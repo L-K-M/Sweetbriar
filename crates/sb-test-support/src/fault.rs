@@ -43,6 +43,10 @@ pub enum FsOp {
     Remove,
     /// `Fs::open`.
     Open,
+    /// `Fs::open_regular`.
+    OpenRegular,
+    /// `Fs::metadata`.
+    Metadata,
     /// `read` on a read handle the wrapper handed out.
     Read,
     /// `seek` on a read handle the wrapper handed out.
@@ -85,6 +89,8 @@ struct Counts {
     clone_file: u64,
     remove: u64,
     open: u64,
+    open_regular: u64,
+    metadata: u64,
     read: u64,
     seek: u64,
 }
@@ -107,6 +113,8 @@ impl Counts {
             FsOp::CloneFile => &mut self.clone_file,
             FsOp::Remove => &mut self.remove,
             FsOp::Open => &mut self.open,
+            FsOp::OpenRegular => &mut self.open_regular,
+            FsOp::Metadata => &mut self.metadata,
             FsOp::Read => &mut self.read,
             FsOp::Seek => &mut self.seek,
         }
@@ -357,6 +365,9 @@ impl Fs for FaultFs {
     }
 
     fn open_regular(&self, path: &Path) -> io::Result<(Box<dyn sb_types::fs::ReadFile>, Metadata)> {
+        if let Some(kind) = self.plan.fire(FsOp::OpenRegular) {
+            return Err(fault_error(kind));
+        }
         let (file, metadata) = self.inner.open_regular(path)?;
         Ok((
             Box::new(FaultRead {
@@ -368,6 +379,9 @@ impl Fs for FaultFs {
     }
 
     fn metadata(&self, path: &Path) -> io::Result<Option<Metadata>> {
+        if let Some(kind) = self.plan.fire(FsOp::Metadata) {
+            return Err(fault_error(kind));
+        }
         self.inner.metadata(path)
     }
 
@@ -553,7 +567,7 @@ impl WriteFile for FaultWrite {
 }
 
 /// A read handle whose `read` counts (and can fail) like any other
-/// operation; `seek` and the rest pass through.
+/// operation, and so does `seek`; the rest pass through.
 struct FaultRead {
     inner: Box<dyn sb_types::fs::ReadFile>,
     plan: Arc<FaultPlan>,
