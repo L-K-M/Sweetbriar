@@ -899,7 +899,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## BSD 3-Clause "New" or "Revised" License (BSD-3-Clause)
 
 Used by:
-- `lol_html 3.0.1` — <https://github.com/cloudflare/lol-html>
+- `lol_html 3.0.3` — <https://github.com/cloudflare/lol-html>
 
 ```text
 Copyright (C) 2019, Cloudflare, Inc.
@@ -1142,7 +1142,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## BSD 3-Clause "New" or "Revised" License (BSD-3-Clause)
 
 Used by:
-- `encoding_rs 0.8.42` — <https://github.com/hsivonen/encoding_rs>
+- `encoding_rs 0.8.44` — <https://github.com/hsivonen/encoding_rs>
 
 ```text
 Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
@@ -6104,7 +6104,7 @@ SOFTWARE.
 ## MIT License (MIT)
 
 Used by:
-- `libc 0.2.190` — <https://github.com/rust-lang/libc>
+- `libc 0.2.191` — <https://github.com/rust-lang/libc>
 
 ```text
 Copyright (c) The Rust Project Developers
@@ -6289,7 +6289,7 @@ DEALINGS IN THE SOFTWARE.
 ## MIT License (MIT)
 
 Used by:
-- `encoding_rs 0.8.42` — <https://github.com/hsivonen/encoding_rs>
+- `encoding_rs 0.8.44` — <https://github.com/hsivonen/encoding_rs>
 - `multiversion_no_op 1.0.0` — <https://github.com/hsivonen/multiversion_no_op>
 - `utf8_iter 1.0.4` — <https://github.com/hsivonen/utf8_iter>
 
@@ -7512,9 +7512,9 @@ THE SOFTWARE.
 
 Used by:
 - `byteorder 1.5.0` — <https://github.com/BurntSushi/byteorder>
-- `jiff-core 0.1.1` — <https://github.com/BurntSushi/jiff>
+- `jiff-core 0.1.8` — <https://github.com/BurntSushi/jiff>
 - `jiff-tzdb 0.1.9` — <https://github.com/BurntSushi/jiff>
-- `jiff 0.2.37` — <https://github.com/BurntSushi/jiff>
+- `jiff 0.2.43` — <https://github.com/BurntSushi/jiff>
 - `memchr 2.8.3` — <https://github.com/BurntSushi/memchr>
 - `walkdir 2.5.0` — <https://github.com/BurntSushi/walkdir>
 
