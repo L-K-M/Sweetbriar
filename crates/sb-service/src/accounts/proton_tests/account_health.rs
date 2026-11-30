@@ -35,6 +35,18 @@ async fn until_condition(h: &Harness, id: &str, want: impl Fn(&crate::AccountCon
     panic!("the condition never held");
 }
 
+/// A row's state and condition change with the receipt; the ending
+/// worker drops its live status as it stops, a little later.
+async fn until_worker_ends(h: &Harness, id: &str) {
+    for _ in 0..10_000 {
+        if fetch(h, id).await.last_sync_ms.is_none() {
+            return;
+        }
+        tokio::time::sleep(TICK).await;
+    }
+    panic!("the worker never ended");
+}
+
 /// Sign in, finish the bootstrap and answer `(account, local archive)`.
 async fn synced(h: &Harness, key: &str) -> (String, String) {
     let (_id, state) = begin(h, key).await;
@@ -122,17 +134,10 @@ async fn healthy_paused_and_disconnected_rows() {
         .disconnect_account("disconnect-1", &id)
         .await
         .expect("disconnect");
-    // The state changes with the receipt; the ending worker drops its
-    // live status as it stops.
     let row = fetch(&h, &id).await;
     assert_eq!(row.state, AccountState::Disconnected);
     assert_eq!(row.condition, crate::AccountCondition::Disconnected);
-    for _ in 0..10_000 {
-        if fetch(&h, &id).await.last_sync_ms.is_none() {
-            break;
-        }
-        tokio::time::sleep(TICK).await;
-    }
+    until_worker_ends(&h, &id).await;
     assert_eq!(fetch(&h, &id).await.last_sync_ms, None);
     h.core.shutdown().await;
 }
@@ -224,6 +229,7 @@ async fn human_verification_and_a_refused_version_need_attention() {
             )
         })
         .await;
+        until_worker_ends(&h, &id).await;
         let row = fetch(&h, &id).await;
         assert_eq!(row.state, AccountState::NeedsAttention);
         assert_eq!(row.state_reason.as_deref(), Some(reason));
@@ -260,6 +266,11 @@ async fn a_refused_refresh_offers_signing_in_again() {
     let core = reopen(&h.scratch, &h.secrets, &h.server, &h.clock).await;
     core.engine().proton_restore_settled().await;
     let h = Harness { core, ..h };
+    until_condition(&h, &id, |condition| {
+        matches!(condition, crate::AccountCondition::SignInAgain)
+    })
+    .await;
+    until_worker_ends(&h, &id).await;
 
     let row = fetch(&h, &id).await;
     assert_eq!(row.state, AccountState::NeedsAttention);
