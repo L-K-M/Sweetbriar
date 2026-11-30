@@ -115,6 +115,14 @@ struct ReadingRendererTests {
         ]
         let list = ReadingBlock.list(partID: "p", ordered: true, start: 3, reversed: reversed, items: items)
         #expect(text([list]) == "3. One\n9. Two\n\(reversed ? 8 : 10). Three\n")
+
+        let downward = [
+            ReadingListItem(partID: "p", number: nil, blocks: [paragraph([literal("One")])]),
+            ReadingListItem(partID: "p", number: 2, blocks: [paragraph([literal("Two")])]),
+            ReadingListItem(partID: "p", number: nil, blocks: [paragraph([literal("Three")])]),
+        ]
+        let lower = ReadingBlock.list(partID: "p", ordered: true, start: 5, reversed: reversed, items: downward)
+        #expect(text([lower]) == "5. One\n2. Two\n\(reversed ? 1 : 3). Three\n")
     }
 
     @Test(arguments: [false, true])

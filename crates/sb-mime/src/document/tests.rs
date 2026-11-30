@@ -398,6 +398,7 @@ fn reversed_lists_default_to_the_item_count() {
             expected_start,
             "start attribute: {start_attr:?}"
         );
+        assert!(list.items().iter().all(|item| item.number().is_none()));
     }
 }
 
