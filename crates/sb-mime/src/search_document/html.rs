@@ -24,6 +24,11 @@ const INPUT_CHUNK_BYTES: usize = 1_024;
 const MAX_NODES: usize = 10_000;
 const MAX_WORK: usize = 4_000_000;
 const MAX_PENDING_BYTES: usize = 16_384;
+// A token may run past `MAX_PENDING_BYTES` only while it holds few
+// places an attribute can start: an inline `data:` image is one long
+// quoted value. This mirrors `paste/dom.rs`, which already accepts
+// that shape; the two HTML parsers must agree.
+const MAX_PENDING_SEPARATORS: usize = 1_024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HtmlLimit {
@@ -47,6 +52,7 @@ struct Tree {
     nodes: RefCell<Vec<Handle>>,
     work: Cell<usize>,
     mutations: Cell<usize>,
+    parse_errors: Cell<usize>,
 }
 
 impl Tree {
@@ -245,6 +251,10 @@ impl TokenSink for BudgetedBuilder {
     fn process_token(&self, token: Token, line: u64) -> TokenSinkResult<Handle> {
         let tree = &self.inner.sink;
         tree.charge(1);
+        if matches!(token, Token::ParseError(_)) {
+            tree.parse_errors
+                .set(tree.parse_errors.get().saturating_add(1));
+        }
         if let Token::TagToken(tag) = &token {
             // A token may start in the preceding feed chunk. Each attempted
             // attribute consumes input, including duplicates the tokenizer drops.
@@ -338,22 +348,27 @@ pub(super) fn html_lines(html: &str) -> Result<Vec<Line>, HtmlLimit> {
     let input = BufferQueue::default();
     let mut offset = 0;
     let mut pending = 0;
+    let mut separators = 0;
     while offset < html.len() {
         let end = html.floor_char_boundary((offset + INPUT_CHUNK_BYTES).min(html.len()));
         let tree = &tokenizer.sink.inner.sink;
         let before = tree.mutations.get();
+        let errors_before = tree.parse_errors.get();
         tree.charge(end - offset);
         tokenizer.sink.input_bytes.set(end);
         input.push_back(StrTendril::from_slice(&html[offset..end]));
         while !matches!(tokenizer.feed(&input), TokenizerResult::Done) {}
         let tree = &tokenizer.sink.inner.sink;
         tree.check_budget()?;
-        pending = if tree.mutations.get() == before {
-            pending + end - offset
+        if tree.mutations.get() == before {
+            pending += end - offset;
+            separators += attribute_separators(&html[offset..end])
+                + (tree.parse_errors.get() - errors_before);
         } else {
-            0
-        };
-        if pending > MAX_PENDING_BYTES {
+            pending = 0;
+            separators = 0;
+        }
+        if pending > MAX_PENDING_BYTES && separators > MAX_PENDING_SEPARATORS {
             return Err(HtmlLimit::PendingToken);
         }
         offset = end;
@@ -405,6 +420,17 @@ pub(super) fn html_lines(html: &str) -> Result<Vec<Line>, HtmlLimit> {
     Ok(lines)
 }
 
+/// An upper bound on the attributes `text` can start: every attribute
+/// after a tag's first follows whitespace, a closing quote, or a `/`,
+/// which outside a value is an unexpected-solidus parse error. Inside a
+/// quoted value a `/` is neither, so base64 adds nothing. Copied from
+/// `paste/dom.rs` so the two parsers apply the same rule.
+fn attribute_separators(text: &str) -> usize {
+    text.bytes()
+        .filter(|b| b.is_ascii_whitespace() || matches!(b, b'"' | b'\''))
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,7 +454,12 @@ mod tests {
 
     #[test]
     fn unfinished_tokens_cannot_accumulate_unbounded_attributes_or_text() {
-        let source = format!("<p title='{}", "a".repeat(MAX_PENDING_BYTES));
-        assert_eq!(html_lines(&source).err(), Some(HtmlLimit::PendingToken));
+        // A long token that holds many places an attribute can start
+        // is still refused; one long quoted value is bounded by the
+        // document size and is accepted.
+        let many = format!("<p title='{}", "a ".repeat(MAX_PENDING_BYTES / 2));
+        assert_eq!(html_lines(&many).err(), Some(HtmlLimit::PendingToken));
+        let one = format!("<p title='{}", "a".repeat(MAX_PENDING_BYTES));
+        assert!(html_lines(&one).is_ok());
     }
 }
