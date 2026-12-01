@@ -287,9 +287,10 @@ final class AppKitPrototypeList: NSView {
         let restoring = restoringSelection
         restoringSelection = true
         defer { restoringSelection = restoring }
+        let ranks = model.ranks(of: selectedOccurrenceIDs)
         var indexes = IndexSet()
         for id in selectedOccurrenceIDs {
-            if let rank = model.index(of: id) {
+            if let rank = ranks[id] {
                 indexes.insert(rank)
             }
         }

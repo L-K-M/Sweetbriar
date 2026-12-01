@@ -127,6 +127,22 @@ public final class ListWindowModel {
     /// `resetRequired` rebuilds instead of landing here.
     public private(set) var lastError: (any Error)?
 
+    /// True while the list is hidden because Search cannot open: the
+    /// subscription's invalidations and page reads stop, and resume when
+    /// it reopens. A hidden list must not keep fetching for a table no
+    /// one can see.
+    public private(set) var paused = false
+
+    /// Pause or resume the window's reads. Unpausing re-applies the
+    /// visible range, so a generation that moved while paused is read
+    /// again (or rebuilt on `resetRequired`).
+    public func setPaused(_ paused: Bool) {
+        guard self.paused != paused, !closed else { return }
+        self.paused = paused
+        guard !paused else { return }
+        applyVisibility()
+    }
+
     /// A Search window's coverage and unknown exclusions, from the
     /// snapshot of the rows it shows (spec/08 "Search"): the oldest
     /// visible page's, so newer counts never sit beside older rows;
@@ -198,6 +214,12 @@ public final class ListWindowModel {
     /// the same page and sees it turn into a placeholder.
     @ObservationIgnored
     private var pages: [Int: Page] = [:]
+
+    /// How many pages currently hold rows. `pages` grows to one entry
+    /// per page ever touched, so the eviction cap keeps its own count
+    /// and skips its whole-map scan while it is within the limit.
+    @ObservationIgnored
+    private var loadedPageCount = 0
 
     /// Live page reads, page number → (request serial, task). A
     /// cancelled read stays counted until its task finishes, so the
@@ -525,6 +547,33 @@ public final class ListWindowModel {
         return reverseIndex?[occurrenceId]
     }
 
+    /// The ranks of `requested`, by occurrence id. A few lookups over a
+    /// large window scan `ids`; a large request builds the reverse index
+    /// once. The index is kept until the id index changes, so a selection
+    /// does not rebuild it once per selected id.
+    public func ranks(of requested: Set<Int64>) -> [Int64: Int] {
+        guard !requested.isEmpty else { return [:] }
+        if requested.count * 8 <= ids.count {
+            var found: [Int64: Int] = [:]
+            var remaining = requested
+            for (offset, id) in ids.enumerated() {
+                if remaining.contains(id) {
+                    found[id] = offset
+                    remaining.remove(id)
+                    if remaining.isEmpty { break }
+                }
+            }
+            return found
+        }
+        if reverseIndex == nil {
+            reverseIndex = Dictionary(
+                ids.enumerated().map { ($0.element, $0.offset) },
+                uniquingKeysWith: { _, last in last }
+            )
+        }
+        return reverseIndex!.filter { requested.contains($0.key) }
+    }
+
     /// Rebuild the model on its existing window (spec/08): cancel
     /// every read, refetch the id index on the same handle, clear the
     /// cache and re-request the wanted pages. `resetRequired` triggers
@@ -587,7 +636,8 @@ public final class ListWindowModel {
         guard !closed, let windowId, !selected.isEmpty else { throw FilingRefusal.listChanged }
         let index = ids
         let generation = generation
-        let ranks = selected.compactMap { self.index(of: $0) }.sorted()
+        let positions = ranks(of: selected)
+        let ranks = selected.compactMap { positions[$0] }.sorted()
         guard ranks.count == selected.count else { throw FilingRefusal.listChanged }
 
         let withinLimit = ranks.count <= FilingSelection.explicitLimit
@@ -759,7 +809,7 @@ public final class ListWindowModel {
     /// Ask for an index fetch: now if the slot is free, else once the
     /// running fetch — or the opening's — ends.
     private func scheduleFetch(_ mode: FetchMode) {
-        guard !closed else { return }
+        guard !closed, !paused else { return }
         if fetching || opening {
             pendingFetch = max(pendingFetch ?? mode, mode)
             return
@@ -807,6 +857,7 @@ public final class ListWindowModel {
     }
 
     private func handle(_ event: WindowEvent) {
+        guard !paused else { return }
         switch event {
         case .invalidated(let changed):
             guard !hasExactIndex || changed > generation else { return }
@@ -824,7 +875,8 @@ public final class ListWindowModel {
     /// meanwhile stay deselected.
     private func reconcileSelection(_ wid: UInt64) async {
         let gen = generation
-        let missing = selection.filter { index(of: $0) == nil }
+        let positions = ranks(of: selection)
+        let missing = selection.filter { positions[$0] == nil }
         guard !missing.isEmpty else { return }
         // The lookups are reads too: page reads hold off meanwhile, and
         // those still unwinding finish first, so at most two run.
@@ -856,10 +908,11 @@ public final class ListWindowModel {
             } catch {}
         }
         guard !closed, gen == generation else { return }
+        let replacementRanks = ranks(of: Set(replacements.values.compactMap { $0 }))
         var next = selection
         for (old, replacement) in replacements where next.contains(old) {
             next.remove(old)
-            if let new = replacement, index(of: new) != nil {
+            if let new = replacement, replacementRanks[new] != nil {
                 next.insert(new)
             }
         }
@@ -922,6 +975,7 @@ public final class ListWindowModel {
     private func dropAllRows() {
         for page in pages.values where page.rows != nil {
             page.rows = nil
+            loadedPageCount -= 1
         }
         rowsGeneration = [:]
         partialPages = []
@@ -942,6 +996,7 @@ public final class ListWindowModel {
                 && rows.map(\.occurrenceId).elementsEqual(ids[s ..< s + held])
             if !matches {
                 page.rows = nil
+                loadedPageCount -= 1
                 rowsGeneration[k] = nil
                 partialPages.remove(k)
             }
@@ -1038,7 +1093,7 @@ public final class ListWindowModel {
     /// not yet landed, or failed until the next visibility change is
     /// skipped.
     private func pump() {
-        guard !closed, !holdingReads, windowId != nil else {
+        guard !closed, !paused, !holdingReads, windowId != nil else {
             return
         }
         let slots = Self.inFlightLimit - (capturing > 0 ? 1 : 0)
@@ -1201,6 +1256,7 @@ public final class ListWindowModel {
                 }
                 let page = pages[completion.page] ?? Page(index: completion.page)
                 pages[completion.page] = page
+                if page.rows == nil { loadedPageCount += 1 }
                 page.rows = window.rows
                 rowsGeneration[completion.page] = completion.generation
                 if partial {
@@ -1265,8 +1321,7 @@ public final class ListWindowModel {
     /// pinned). Eviction clears `rows` and keeps the `Page` object,
     /// so a view holding it sees a placeholder, not a stale row.
     private func evictOverflow() {
-        var excess = pages.values.reduce(0) { $0 + ($1.rows == nil ? 0 : 1) }
-            - Self.cachedPageLimit
+        var excess = loadedPageCount - Self.cachedPageLimit
         guard excess > 0 else { return }
         let evictable = pages.keys
             .filter { !wanted.contains($0) && pages[$0]?.rows != nil }
@@ -1274,6 +1329,7 @@ public final class ListWindowModel {
         for k in evictable {
             guard excess > 0 else { return }
             pages[k]?.rows = nil
+            loadedPageCount -= 1
             rowsGeneration[k] = nil
             partialPages.remove(k)
             lruStamp[k] = nil
