@@ -417,6 +417,13 @@ func aMetadataRefreshKeepsTheShownBody() async throws {
     await controller.show(selection: [42])
     let shown = controller.html.showCount
     #expect(shown == 1)
+    // The reuse rule requires the body to be on screen, so wait for the
+    // navigation to finish before the refresh.
+    let deadline = ContinuousClock.now + .seconds(5)
+    while controller.html.webView.isHidden, ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(!controller.html.webView.isHidden)
     await controller.render()
     #expect(controller.html.showCount == shown)
     #expect(!controller.html.isHidden)
