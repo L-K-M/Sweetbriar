@@ -422,3 +422,18 @@ func aMetadataRefreshKeepsTheShownBody() async throws {
     #expect(!controller.html.isHidden)
     controller.close()
 }
+
+/// A body whose load failed must not be mistaken for a rendered one: a
+/// metadata refresh keeps the error visible and retries the load.
+@Test @MainActor
+func aFailedBodyLoadIsNotHiddenByAMetadataRefresh() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    try FileManager.default.removeItem(at: source.directory.appendingPathComponent("body.html"))
+    let controller = ReaderViewController(model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    await controller.show(selection: [42])
+    #expect(!controller.status.isHidden)
+    await controller.render()
+    #expect(!controller.status.isHidden)
+    controller.close()
+}

@@ -542,6 +542,9 @@ final class ReaderViewController: NSViewController {
             unchangedHTML = message?.messageId == shownMessageID
                 && rendition.token == shownRenditionToken
                 && !model.isShowingSource && !model.showsReadingView
+                // A failed load leaves the web view hidden; reusing it
+                // would show a blank pane and hide the error.
+                && !html.webView.isHidden
         default:
             unchangedHTML = false
         }
