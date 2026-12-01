@@ -502,8 +502,16 @@ fn address_value(
 }
 
 fn complete_fields(state: &str, mask: &str, needed: &str) -> Result<bool, StoreError> {
-    let fields: Vec<String> = serde_json::from_str(mask)
-        .map_err(|_| StoreError::corrupt("invalid stored truncation mask"))?;
+    // The overwhelmingly common stored mask is exactly `[]` (index.rs
+    // serialises an empty `truncated_fields` vec). This UDF runs for every
+    // candidate row and every FTS leaf, so parsing that two-byte string with
+    // serde each time is pure overhead; recognise it before decoding.
+    let fields: Vec<String> = if mask == "[]" {
+        Vec::new()
+    } else {
+        serde_json::from_str(mask)
+            .map_err(|_| StoreError::corrupt("invalid stored truncation mask"))?
+    };
     match (state, fields.is_empty()) {
         ("indexed", true) | ("partial", false) => {}
         _ => {
