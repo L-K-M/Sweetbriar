@@ -165,6 +165,28 @@ struct SearchFieldModelTests {
         }
     }
 
+    /// A marked composition followed by the same committed text is the
+    /// IME finishing, not a no-op: it must commit and parse.
+    @Test(.timeLimit(.minutes(1)))
+    func aMarkedCompositionCommitsIdenticalText() async throws {
+        try await withFieldCore { bridge in
+            let model = SearchFieldModel(parser: bridge, debounce: .zero,
+                                         context: { .init(tz: "UTC", clock: 0) })
+            defer { model.close() }
+            var shown = 0
+            model.onPresent = { _, _ in shown += 1 }
+            model.updateText("is:read")
+            try await settled(model)
+            #expect(shown == 1)
+            model.updateText("is:read", composition: .marked)
+            #expect(model.isComposing)
+            model.updateText("is:read", composition: .committed)
+            try await settled(model)
+            #expect(!model.isComposing)
+            #expect(shown == 2)
+        }
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func clauseProjectionKeepsInt64PrecisionAndUnicodeIdentity() async throws {
         try await withFieldCore { bridge in
