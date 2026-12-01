@@ -1,6 +1,7 @@
 //! Owned renditions. The caller owns lease creation and all filesystem work.
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fmt::Write;
 
 use crate::{AttachmentDescriptor, LinkRecord, RenderInput, RenderWarning, RenderWarningCode};
@@ -181,12 +182,7 @@ pub fn render(input: &RenderInput, token: &str, preferred: RenderKind) -> Rendit
         enforce_limit(&mut result, MAX_RENDITION_BYTES);
         return result;
     };
-    let mut state = Inventory {
-        input,
-        token,
-        result: &mut result,
-        used: Vec::new(),
-    };
+    let mut state = Inventory::new(input, token, &mut result);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if token.is_empty()
             || !token
@@ -308,7 +304,35 @@ pub(crate) struct Inventory<'a> {
     token: &'a str,
     result: &'a mut Rendition,
     used: Vec<usize>,
+    /// Membership for `used`, so a repeated reference is O(1).
+    used_set: HashSet<usize>,
+    /// content id → resource index, built once. A message with N inline
+    /// images and N references would otherwise resolve each reference
+    /// with a linear scan and then scan `used` again.
+    content_ids: HashMap<&'a str, usize>,
 }
+
+impl<'a> Inventory<'a> {
+    pub(crate) fn new(
+        input: &'a RenderInput, token: &'a str, result: &'a mut Rendition
+    ) -> Self {
+        let mut content_ids: HashMap<&'a str, usize> = HashMap::new();
+        for (i, resource) in input.resources().iter().enumerate() {
+            if !resource.content_id().is_empty() {
+                content_ids.entry(resource.content_id()).or_insert(i);
+            }
+        }
+        Self {
+            input,
+            token,
+            result,
+            used: Vec::new(),
+            used_set: HashSet::new(),
+            content_ids,
+        }
+    }
+}
+
 impl Inventory<'_> {
     pub(crate) fn warn(&mut self, code: RenderWarningCode) {
         push_warning(&mut self.result.warnings, code);
@@ -330,12 +354,7 @@ impl Inventory<'_> {
                 self.warn(RenderWarningCode::AmbiguousCid);
                 return None;
             }
-            let Some(i) = id.and_then(|id| {
-                self.input
-                    .resources()
-                    .iter()
-                    .position(|r| r.content_id() == id)
-            }) else {
+            let Some(&i) = id.as_ref().and_then(|id| self.content_ids.get(id.as_str())) else {
                 self.warn(RenderWarningCode::MissingCid);
                 return None;
             };
@@ -353,7 +372,7 @@ impl Inventory<'_> {
                 return None;
             };
             let id = format!("r{}", i + 1);
-            if !self.used.contains(&i) {
+            if self.used_set.insert(i) {
                 self.used.push(i);
                 self.result.manifest.resources.push(Resource {
                     file: format!("{id}.{ext}"),
@@ -854,12 +873,7 @@ mod tests {
         let source = input("<p>ok</p>");
         let mut result = render(&source, "lease_1", RenderKind::Html);
         result.remote_content_blocked = u32::MAX - 1;
-        let mut state = Inventory {
-            input: &source,
-            token: "lease_1",
-            result: &mut result,
-            used: Vec::new(),
-        };
+        let mut state = Inventory::new(&source, "lease_1", &mut result);
         state.observe_url("/a");
         state.observe_url("/b");
         assert_eq!(result.remote_content_blocked(), u32::MAX);
