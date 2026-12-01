@@ -124,6 +124,7 @@ private func target(_ id: Int64, _ account: String, unread: Bool = false, flagge
         await source.setWindowFlags(SelectionFlags(count: 700, unread: 0, flagged: 699))
         let star = WindowFlagToggle(flag: .flagged, selection: selection)
         #expect(await star.run(source: source) == nil)
+        #expect(await source.calls.count == 2)
         #expect(
             await source.calls.last
                 == .init(ids: [1, 2, 3], add: ["\\Flagged"], remove: []))
