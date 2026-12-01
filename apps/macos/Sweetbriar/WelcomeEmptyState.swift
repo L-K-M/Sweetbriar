@@ -29,19 +29,39 @@ struct WelcomeEmptyState: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 460)
             }
-            HStack(spacing: 12) {
-                Button("Add Proton Account…") { Task { @MainActor in onAddAccount() } }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .accessibilityIdentifier("welcomeAddAccount")
-                Button("Import Mail…") { Task { @MainActor in onImport() } }
-                    .controlSize(.large)
-                    .accessibilityIdentifier("welcomeImport")
-            }
+            WelcomeActions(onAddAccount: onAddAccount, onImport: onImport)
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("welcome")
+    }
+}
+
+/// The welcome's two commands: side by side when both whole titles fit,
+/// stacked when they don't. The list pane's 320 pt minimum leaves 256 pt
+/// inside the padding, less than the pair needs, and a title must never
+/// truncate ("Add Proton Accou…").
+struct WelcomeActions: View {
+    var onAddAccount: @MainActor () -> Void
+    var onImport: @MainActor () -> Void
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { buttons }
+            VStack(spacing: 8) { buttons }
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        Button("Add Proton Account…") { Task { @MainActor in onAddAccount() } }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .fixedSize()
+            .accessibilityIdentifier("welcomeAddAccount")
+        Button("Import Mail…") { Task { @MainActor in onImport() } }
+            .controlSize(.large)
+            .fixedSize()
+            .accessibilityIdentifier("welcomeImport")
     }
 }
