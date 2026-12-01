@@ -546,7 +546,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     }
 
     private var canChangeIdentity: Bool {
+        // A send in flight freezes the editor, recipients and subject;
+        // the From popup and Attach… belong to the same fence.
         !finished && !isClosing && model.content != nil && keepingBoth == nil && keepBothIntent == nil
+            && sendModel?.isBusy != true
     }
     private var canAttach: Bool {
         canChangeIdentity && canWrite() && abandonAlert == nil && !identityControls.isDeciding
