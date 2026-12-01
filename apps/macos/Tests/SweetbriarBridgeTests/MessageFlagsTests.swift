@@ -107,6 +107,27 @@ private func target(_ id: Int64, _ account: String, unread: Bool = false, flagge
         #expect(await read.run(source: source) != nil)
         #expect(await source.windowCalls.count == 2, "a failed read sends nothing")
     }
+
+    /// A mailbox selection whose rows are not cached still goes
+    /// through one occurrence-id call: the core reads the direction, so
+    /// the evicted rows count too (spec/08 "Message list" Keyboard).
+    @Test func anOccurrenceIdSelectionReadsThenSendsOneCall() async {
+        let source = FakeFlagsSource(markRead: nil)
+        await source.setWindowFlags(SelectionFlags(count: 700, unread: 1, flagged: 700))
+        let selection = MessageSelection.occurrenceIds([1, 2, 3])
+        let toggle = WindowFlagToggle(flag: .seen, selection: selection)
+        #expect(await toggle.run(source: source) == nil)
+        #expect(await source.flagReads == [selection])
+        #expect(await source.calls == [.init(ids: [1, 2, 3], add: ["\\Seen"], remove: [])])
+        #expect(await source.windowCalls.isEmpty)
+
+        await source.setWindowFlags(SelectionFlags(count: 700, unread: 0, flagged: 699))
+        let star = WindowFlagToggle(flag: .flagged, selection: selection)
+        #expect(await star.run(source: source) == nil)
+        #expect(
+            await source.calls.last
+                == .init(ids: [1, 2, 3], add: ["\\Flagged"], remove: []))
+    }
 }
 
 @Suite struct FlagToggleTests {

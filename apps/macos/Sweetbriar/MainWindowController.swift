@@ -101,6 +101,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// The flags last read for a whole-window selection, for the flag
     /// commands' titles.
     private var windowFlags: (selection: MessageSelection, flags: SelectionFlags)?
+    /// The flags last read for a mailbox selection whose rows are not
+    /// all cached, for the same titles.
+    private var mailboxFlags: (selection: MessageSelection, flags: SelectionFlags)?
     /// Messages opened in their own windows (spec/08 "Message window").
     private let messageWindows = MessageWindows()
     private(set) var filing: FilingController?
@@ -227,6 +230,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         messageList?.onSelectionChange = nil
         markRead?.cancel()
         windowFlags = nil
+        mailboxFlags = nil
         pendingAccountReveal = nil
         messageWindows.closeAll()
         filing?.retire()
@@ -423,6 +427,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             let targets = self.backups.canWrite ? self.flagTargets : nil
             self.markRead?.show(targets?.count == 1 ? targets?.first : nil)
             self.refreshWindowFlags()
+            self.refreshMailboxFlags()
         }
         messageList.onOpenMessage = { [weak self] id in
             guard let self, !closed, contentSerial == serial else { return }
@@ -793,10 +798,40 @@ extension MainWindowController: MessageFlagCommands {
     private func flagWindowSelection(for ids: Set<Int64>) -> MessageSelection? {
         guard listPane?.pane == .messages, let model = messageList?.model,
             ids.count > Self.maxFlagSelection,
-            let selection = model.wholeWindowSelection(of: ids),
-            let row = model.row(at: 0), isProton(row.accountId)
+            let selection = model.wholeWindowSelection(of: ids)
         else { return nil }
+        // A mailbox has one account, so its rows need not be cached to
+        // admit the command; a mixed window still reads its first row.
+        if let accountId = mailboxAccountId() {
+            return isProton(accountId) ? selection : nil
+        }
+        guard let row = model.row(at: 0), isProton(row.accountId) else { return nil }
         return selection
+    }
+
+    /// A mailbox window's selection as the flag commands take it: one
+    /// occurrence-id call, whose direction the core reads when it runs.
+    /// A mailbox has one account, so a shift-click across pages or
+    /// Select All with evicted pages is admitted without cached rows;
+    /// the account still has to be Proton (spec/08 "Message list").
+    private func mailboxFlagSelection(for ids: Set<Int64>) -> MessageSelection? {
+        guard listPane?.pane == .messages, let model = messageList?.model,
+            model.mailboxId != nil, !ids.isEmpty, ids.count <= Self.maxFlagSelection,
+            let accountId = mailboxAccountId(), isProton(accountId)
+        else { return nil }
+        return .occurrenceIds(ids.sorted())
+    }
+
+    /// The account a mailbox window's rows belong to; nil for a window
+    /// that mixes accounts.
+    private func mailboxAccountId() -> String? {
+        guard let model = messageList?.model, let mailboxId = model.mailboxId else { return nil }
+        if let selected = sidebar?.selectedAccountId { return selected }
+        // The sidebar's choice is the usual source; the mailbox map is
+        // the fallback when the list was shown before the sidebar chose.
+        return sidebarModel?.mailboxes.first { (_, list) in
+            list.contains { $0.mailboxId == mailboxId }
+        }?.key
     }
 
     /// Read the whole-window selection's flags for the commands'
@@ -815,6 +850,25 @@ extension MainWindowController: MessageFlagCommands {
         }
     }
 
+    /// Read a mailbox selection's flags for the commands' titles; the
+    /// command itself reads them again when it runs.
+    private func refreshMailboxFlags() {
+        let ids = messageList?.list?.selectedIDs ?? []
+        guard let selection = mailboxFlagSelection(for: ids), let bridge else {
+            mailboxFlags = nil
+            return
+        }
+        if mailboxFlags?.selection == selection { return }
+        mailboxFlags = nil
+        contentTasks.run { [weak self] in
+            guard let flags = try? await bridge.selectionFlags(selection: selection) else { return }
+            guard let self, !closed,
+                self.mailboxFlagSelection(for: self.messageList?.list?.selectedIDs ?? []) == selection
+            else { return }
+            self.mailboxFlags = (selection, flags)
+        }
+    }
+
     private func isProton(_ accountId: String) -> Bool {
         sidebarModel?.sections.first { $0.id == accountId }?.account?.kind == .proton
     }
@@ -826,11 +880,17 @@ extension MainWindowController: MessageFlagCommands {
     @objc func toggleStar(_ sender: Any?) { toggle(.flagged) }
 
     private func toggle(_ flag: MessageFlag, ids: Set<Int64>? = nil) {
-        let targets = ids.map(flagTargets(for:)) ?? flagTargets
-        let whole = ids.map(flagWindowSelection(for:)) ?? flagWindowSelection
-        if backups.canWrite, targets == nil, let bridge, let selection = whole {
-            toggleWindow(flag, selection: selection, bridge: bridge)
-            return
+        let wanted = ids ?? messageList?.list?.selectedIDs ?? []
+        let targets = flagTargets(for: wanted)
+        if backups.canWrite, targets == nil, let bridge {
+            if let whole = flagWindowSelection(for: wanted) {
+                toggleWindow(flag, selection: whole, bridge: bridge)
+                return
+            }
+            if let mailbox = mailboxFlagSelection(for: wanted) {
+                toggleMailbox(flag, selection: mailbox, bridge: bridge)
+                return
+            }
         }
         guard backups.canWrite, let bridge, let targets,
             let toggle = FlagToggle.plan(flag, targets: targets)
@@ -863,6 +923,22 @@ extension MainWindowController: MessageFlagCommands {
         }
     }
 
+    /// One occurrence-id call for a mailbox selection whose rows are
+    /// not all cached; the core reads the direction, so the evicted
+    /// rows count too.
+    private func toggleMailbox(_ flag: MessageFlag, selection: MessageSelection, bridge: CoreBridge) {
+        if flag == .seen { markRead?.cancel() }
+        mailboxFlags = nil
+        let toggle = WindowFlagToggle(flag: flag, selection: selection)
+        writes.run(revision: writes.revision) { [weak self] in
+            let failure = await toggle.run(source: bridge)
+            guard let self, !closed else { return }
+            self.refreshMailboxFlags()
+            guard let failure, let window else { return }
+            NSAlert(error: failure).beginSheetModal(for: window) { _ in }
+        }
+    }
+
     /// The commands' titles follow what they would do to the selection.
     /// A whole-window selection takes its title from the flags last
     /// read for it, and reads as setting until they arrive.
@@ -870,13 +946,19 @@ extension MainWindowController: MessageFlagCommands {
         _ action: Selector, ids: Set<Int64>? = nil
     ) -> (enabled: Bool, title: String)? {
         let targets = backups.canWrite ? (ids.map(flagTargets(for:)) ?? flagTargets) : nil
-        let window =
-            backups.canWrite && targets == nil
-            ? (ids.map(flagWindowSelection(for:)) ?? flagWindowSelection) : nil
-        let flags = window.flatMap { selection in
-            windowFlags?.selection == selection ? windowFlags?.flags : nil
-        }
-        let enabled = targets != nil || window != nil
+        let wanted = ids ?? messageList?.list?.selectedIDs ?? []
+        let window = backups.canWrite && targets == nil
+            ? flagWindowSelection(for: wanted) : nil
+        let mailbox = backups.canWrite && targets == nil && window == nil
+            ? mailboxFlagSelection(for: wanted) : nil
+        let flags =
+            window.flatMap { selection in
+                windowFlags?.selection == selection ? windowFlags?.flags : nil
+            }
+            ?? mailbox.flatMap { selection in
+                mailboxFlags?.selection == selection ? mailboxFlags?.flags : nil
+            }
+        let enabled = targets != nil || window != nil || mailbox != nil
         switch action {
         case #selector(toggleRead(_:)):
             let read =
