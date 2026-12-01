@@ -539,6 +539,9 @@ public final class ListWindowModel {
     /// dictionary, whose O(1) lookups then pay for it.
     public func ranks(of selection: Set<Int64>) -> [Int] {
         guard !selection.isEmpty else { return [] }
+        if let reverseIndex {
+            return selection.compactMap { reverseIndex[$0] }
+        }
         if selection.count * 8 <= ids.count {
             var ranks: [Int] = []
             ranks.reserveCapacity(selection.count)

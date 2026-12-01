@@ -591,6 +591,31 @@ func theIdIndexDrivesSelectionAndPlaceholders() async throws {
     await model.close()
 }
 
+/// `ranks(of:)` answers a small selection with one scan, reuses a
+/// built reverse index when one exists, and maps a whole window.
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func ranksFollowTheSelectionAndReuseTheReverseIndex() async throws {
+    let n = 1_000
+    let fake = FakeListWindowSource()
+    _ = await fake.fill(n)
+    let clock = ManualFrameClock()
+    let model = try await openModel(over: fake, clock: clock)
+
+    let small: Set<Int64> = [syntheticId(10, n), syntheticId(20, n), syntheticId(30, n)]
+    #expect(model.ranks(of: small).sorted() == [10, 20, 30])
+
+    // Once a lookup has built the reverse index, a small selection
+    // uses it instead of scanning.
+    #expect(model.index(of: syntheticId(999, n)) == 999)
+    #expect(model.ranks(of: small).sorted() == [10, 20, 30])
+
+    let large = Set((0..<n).map { syntheticId($0, n) })
+    #expect(model.ranks(of: large).count == n)
+
+    await model.close()
+}
+
 // MARK: - Observation
 
 /// A row observer watches only its own page (spec/08: a landing page
