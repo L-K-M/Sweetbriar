@@ -470,6 +470,9 @@ final class MessageListViewController: NSViewController {
 
     /// Close the list's model; the window is going away.
     func close() async {
+        // The display link retains its target; invalidate it so the clock
+        // and this controller do not leak for the process lifetime.
+        clock?.invalidate()
         indexControls.stopPolling()
         searchModel.close()
         tickets.close()

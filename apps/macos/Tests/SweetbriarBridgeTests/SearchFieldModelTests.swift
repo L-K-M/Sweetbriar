@@ -140,6 +140,31 @@ struct SearchFieldModelTests {
         }
     }
 
+    /// Editing a clause or pressing Return re-sends the committed text;
+    /// nothing about the query changed, so the current request and results
+    /// stand and no new parse or presentation runs.
+    @Test(.timeLimit(.minutes(1)))
+    func resendingTheCommittedTextDoesNotReparseOrRepresent() async throws {
+        try await withFieldCore { bridge in
+            let model = SearchFieldModel(parser: bridge, debounce: .zero,
+                                         context: { .init(tz: "UTC", clock: 0) })
+            defer { model.close() }
+            var edited = 0
+            var shown = 0
+            model.onQueryEdited = { _ in edited += 1 }
+            model.onPresent = { _, _ in shown += 1 }
+            model.updateText("is:read")
+            try await settled(model)
+            #expect(edited == 1 && shown == 1)
+            model.updateText("is:read")
+            model.updateText("is:read", composition: .committed)
+            #expect(edited == 1 && shown == 1 && !model.isParsing)
+            // A marked composition is still admitted.
+            model.updateText("is:read", composition: .marked)
+            #expect(edited == 1 && shown == 1)
+        }
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func clauseProjectionKeepsInt64PrecisionAndUnicodeIdentity() async throws {
         try await withFieldCore { bridge in
