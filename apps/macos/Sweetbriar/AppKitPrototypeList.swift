@@ -626,6 +626,10 @@ final class MessageRowCellView: NSTableCellView {
     /// resolved again when the appearance changes.
     private var accountColor: NSColor = .clear
     private var accountAppearance: AccountAppearance?
+    /// Whether this row should show the account label at all, as
+    /// `configure` last decided. Layout may hide it for a narrow row and
+    /// bring it back when the row widens.
+    private var accountLabelWanted = false
 
     /// Whether the rail and monogram show; without them the text
     /// starts at the leading edge.
@@ -750,6 +754,7 @@ final class MessageRowCellView: NSTableCellView {
         monogram.isHidden = !showsMarker
         guard let content else {
             overflowCount = 0
+            accountLabelWanted = false
             setAccessibilityElement(false)
             setAccessibilityLabel(nil)
             return
@@ -761,8 +766,9 @@ final class MessageRowCellView: NSTableCellView {
         )
         applyLayerColors()
         monogram.title = account?.monogram ?? content.monogram
+        accountLabelWanted = showsAccountMarker && account?.collides == true
         accountField.stringValue = accountLabel ?? ""
-        accountField.isHidden = !showsAccountMarker || account?.collides != true
+        accountField.isHidden = !accountLabelWanted
 
         senderField.stringValue = content.sender
         senderField.font = content.unread
@@ -872,17 +878,38 @@ final class MessageRowCellView: NSTableCellView {
             ? rail.frame.maxX + metrics.innerGap + metrics.monogramSize + metrics.innerGap
             : metrics.innerGap
 
-        // Top line: [dot] sender … [flag] [paperclip] date.
+        // Top line: [dot] sender … [flag] [paperclip] date. The sender
+        // keeps a floor; the account label gives up its width, then
+        // hides, before the sender collapses to nothing.
+        var leading = contentX
+        if !unreadDot.isHidden {
+            unreadDot.frame = NSRect(
+                x: leading, y: 11.5,
+                width: metrics.unreadDotSize, height: metrics.unreadDotSize
+            )
+            leading += metrics.unreadDotSize + metrics.markerSpacing
+        }
         var trailing = width - metrics.trailingPadding
         dateField.frame = NSRect(
             x: trailing - reservedDateWidth, y: 7,
             width: reservedDateWidth, height: 16
         )
         trailing = dateField.frame.minX - metrics.markerSpacing
-        if !accountField.isHidden {
-            let labelWidth = min(100, max(0, trailing - contentX), accountField.intrinsicContentSize.width)
-            accountField.frame = NSRect(x: trailing - labelWidth, y: 7, width: labelWidth, height: 16)
-            trailing = accountField.frame.minX - metrics.markerSpacing
+        let markerCount = [attachmentMarker, flagMarker].filter { !$0.isHidden }.count
+        let markersWidth = CGFloat(markerCount) * (metrics.markerSize + metrics.markerSpacing)
+        if accountLabelWanted {
+            let available =
+                trailing - leading - metrics.senderMinWidth - markersWidth - metrics.markerSpacing
+            let labelWidth = min(100, max(0, available), accountField.intrinsicContentSize.width)
+            if labelWidth >= 24 {
+                accountField.frame = NSRect(x: trailing - labelWidth, y: 7, width: labelWidth, height: 16)
+                accountField.isHidden = false
+                trailing = accountField.frame.minX - metrics.markerSpacing
+            } else {
+                accountField.isHidden = true
+            }
+        } else {
+            accountField.isHidden = true
         }
         // Right-to-left: the paperclip lands nearest the date, the
         // flag left of it — visually [flag] [paperclip] date.
@@ -892,15 +919,6 @@ final class MessageRowCellView: NSTableCellView {
                 width: metrics.markerSize, height: metrics.markerSize
             )
             trailing = marker.frame.minX - metrics.markerSpacing
-        }
-
-        var leading = contentX
-        if !unreadDot.isHidden {
-            unreadDot.frame = NSRect(
-                x: leading, y: 11.5,
-                width: metrics.unreadDotSize, height: metrics.unreadDotSize
-            )
-            leading += metrics.unreadDotSize + metrics.markerSpacing
         }
         senderField.frame = NSRect(
             x: leading, y: 7,
