@@ -20,6 +20,51 @@ private final class MemorySource: ReadingViewMemorySource, @unchecked Sendable {
     }
 }
 
+/// A source whose read and write can each be held, so a test can place
+/// one operation in flight and interleave another.
+private actor GatedMemorySource: ReadingViewMemorySource {
+    var stored: [String] = []
+    var writes = 0
+    private var readGate: CheckedContinuation<Void, Never>?
+    private var writeGate: CheckedContinuation<Void, Never>?
+    private var holdRead = false
+    private var holdWrite = false
+    var isHoldingRead: Bool { readGate != nil }
+    var isHoldingWrite: Bool { writeGate != nil }
+    func holdNextRead() { holdRead = true }
+    func holdNextWrite() { holdWrite = true }
+    func releaseRead() { readGate?.resume() }
+    func releaseWrite() { writeGate?.resume() }
+    func readingViewSenders() async throws -> [String] {
+        if holdRead {
+            holdRead = false
+            await withCheckedContinuation { readGate = $0 }
+        }
+        return stored
+    }
+    func setReadingViewSenders(_ senders: [String]) async throws -> Receipt {
+        writes += 1
+        if holdWrite {
+            holdWrite = false
+            await withCheckedContinuation { writeGate = $0 }
+        }
+        stored = senders
+        return Receipt(command: "set_setting", resultJson: "{}", createdAtMs: Int64(writes))
+    }
+}
+
+@MainActor
+private func waitUntil(
+    _ deadline: ContinuousClock.Instant = .now + .seconds(5),
+    _ condition: @MainActor () async -> Bool
+) async -> Bool {
+    while !(await condition()) {
+        if ContinuousClock.now >= deadline { return false }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return true
+}
+
 @Suite @MainActor
 struct ReadingViewMemoryTests {
     @Test func canonicalEncodingIsLowercaseSortedUnique() {
@@ -73,5 +118,37 @@ struct ReadingViewMemoryTests {
         } catch {}
         #expect(memory.senders == ["a@x"])
         #expect(source.stored == ["a@x"])
+    }
+
+    @Test func anOffClickBehindAnInFlightOnClickStillRemoves() async throws {
+        let source = GatedMemorySource()
+        let memory = ReadingViewMemory(source: source)
+        await memory.reload()
+        await source.holdNextWrite()
+        let on = Task { try await memory.addSender("a@x") }
+        try #require(await waitUntil { await source.isHoldingWrite })
+        let off = Task { try await memory.removeSender("a@x") }
+        await source.releaseWrite()
+        _ = try await on.value
+        try await off.value
+        #expect(memory.senders.isEmpty)
+        #expect(await source.stored.isEmpty)
+    }
+
+    @Test func aLateReloadDoesNotReplaceAWrite() async throws {
+        let source = GatedMemorySource()
+        let memory = ReadingViewMemory(source: source)
+        await memory.reload()
+        await source.holdNextRead()
+        let reload = Task { await memory.reload() }
+        try #require(await waitUntil { await source.isHoldingRead })
+        // The add queues behind the held reload; release the read so both
+        // can finish, then check the write landed after the stale load.
+        let add = Task { try await memory.addSender("b@x") }
+        await source.releaseRead()
+        _ = try await add.value
+        await reload.value
+        #expect(memory.senders == ["b@x"])
+        #expect(await source.stored == ["b@x"])
     }
 }
