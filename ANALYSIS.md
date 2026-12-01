@@ -15,11 +15,13 @@ passes don't redo the work.
 
 Sources: the full review of `19fde48e` (2026-11-26) and its further
 passes (opencode, synthetic-mail, friendly-wasp, LongCat), the Opus
-review of `2ab99fe0` (2026-12-01), and the Longcat1 pass of `2ab99fe0`
-(2026-12-01). The Opus review read the code and drove a Debug build over
-a 240-message synthetic import in Dark Mode; the Longcat1 pass built
-the app and ran the app-hosted suites, and its findings are open as PRs
-#632, #633, #636, #637, #640, #642, #646, #648 and #651.
+review of `2ab99fe0` (2026-12-01), the Longcat1 pass of the same
+commit, and the Longcat2 pass of the same commit. The Opus review read
+the code and drove a Debug build over a 240-message synthetic import in
+Dark Mode; the Longcat1 pass built the app and ran the app-hosted
+suites, and its findings are open as PRs #632, #633, #636, #637, #640,
+#642, #646, #648 and #651; the Longcat2 pass's four open pull requests
+(#631, #645, #649 and #650) carry its fixes.
 
 No blocking finding is open: the one the Opus review found, cargo-deny
 failing every PR on RUSTSEC-2026-0620, is PR #635.
@@ -65,30 +67,6 @@ index change and that reconciliation.
 
 Fix: Assign the mapped id set in `restoreSelection`, and test an index
 change that removes a selected row before reconciliation lands.
-
-### Mark as Read and Star disable for a selection whose rows aren't cached
-
-Bugs — important
-
-`flagTargets` and `flagWindowSelection`
-(`apps/macos/Sweetbriar/MainWindowController.swift:681`) validate against
-`ListWindowModel.row(at:)`, which answers only for the three cached
-pages. A shift-click across pages, or Select All followed by scrolling,
-leaves selected ids uncached. Both commands then disable with no
-explanation, and the whole-window path needs `row(at: 0)`, which is gone
-once page 0 is evicted. `ListWindowModel.applyVisibility` derives its
-wanted pages from the visible range only, and `reconcileSelection`
-discards the row it looked up, so a selection held by occurrence id can
-point at pages that are never requested. spec/08 disables these commands
-only for local-archive rows or selections over 1,000 rows.
-
-Fix: Decide enablement from the selection's ids or its window token,
-not from cached rows. Either make paging selection-aware, or give the
-flag commands an async account query like `filingSelection`'s. A
-mailbox window's rows all belong to one account, so its uncached
-selection can be enabled from the mailbox; a mixed window needs the
-core's account query. Test a shift-click across two pages, and Select
-All in a long mailbox followed by a scroll.
 
 ### Reading-view sender preferences can persist the opposite of the last click
 
@@ -923,6 +901,31 @@ layering check runs twice per leg.
 
 Fix: Confirm each against the workflows and fix the ones that hold.
 
+### The prototype context menu says "Flag" where the app says "Star"
+
+General issues — nice-to-have
+
+`ContextClickTarget.actionTitles`
+(`apps/macos/Sweetbriar/MessageRowPresentation.swift:265`) is used only
+by the Debug prototype lists, but it reads "Mark as Read", "Flag",
+"Archive", "Move to Trash" while the real menu reads "Mark as Read",
+"Star", "Archive", "Move to Trash". A prototype-driven check of the
+menu gets the wrong strings.
+
+Fix: Rename the entry to "Star" so the shared constant matches the menu
+the app builds.
+
+### A duplicated doc comment on the first-run welcome rule
+
+General issues — nice-to-have
+
+`MessageListViewController.shouldShowWelcome`
+(`apps/macos/Sweetbriar/MessageListViewController.swift:668`) repeats
+the same three-line comment twice in a row. It is harmless, but it
+signals a bad merge and makes the rule look more complicated than it is.
+
+Fix: Delete the second copy.
+
 ### A partly indexed message reads "not yet searchable" and invites a pointless rebuild
 
 Performance — nice-to-have
@@ -1113,18 +1116,6 @@ page's edges in #611.)
 
 Fix: Parse once per binding and keep the parsed spec in the search memo.
 
-### `index(of:)` rebuilds a whole-window dictionary per index fetch
-
-Performance — nice-to-have
-
-`ListWindowModel.index(of:)` lazily builds a dictionary over the entire
-id index and `install` clears it, so every index change pays a full build
-the next time a selection is restored, and `restoreSelection` calls it
-once per selected id.
-
-Fix: Scan `ids` when the selection is small and build the dictionary only
-when it is large; test a 500k-row window with a multi-row selection.
-
 ### Per-row and per-update work in the message list
 
 Performance — nice-to-have
@@ -1166,6 +1157,20 @@ Fix: Cache presentations per occurrence and appearance revision, guard
 each `didSet` against equal values, cache chip widths, keep
 `contentSubviews` stored, compare selections incrementally, and fix the
 store items as described. Re-baseline the list benchmark afterwards.
+
+### The list's page map never shrinks
+
+Performance — nice-to-have
+
+`ListWindowModel.page(containing:)` inserts a `Page` for every rank a
+row view asks about and nothing removes entries, so `pages` grows to one
+object per page of the window, about 2,500 for a 500k-row mailbox. The
+loaded-page counter added with the hot-path work stops
+`evictOverflow`'s scan, but the map itself still grows for the life of
+the list.
+
+Fix: Drop a page entry when its rows are evicted and it is not wanted,
+or bound the map with the same LRU order.
 
 ### `search_ids` collects every matching id unbounded
 
