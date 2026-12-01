@@ -774,6 +774,9 @@ final class ReaderViewController: NSViewController {
                     self.noteSent = (message.messageId, previous)
                 }
                 if self.noteDraft?.messageId == message.messageId { self.noteEditor.text = previous }
+            // The shown message may have changed while the save ran;
+            // its error belongs to the old selection, not the new one.
+            guard ticket == self.model.navigationTicket else { return }
                 self.showError(error)
             }
         }
