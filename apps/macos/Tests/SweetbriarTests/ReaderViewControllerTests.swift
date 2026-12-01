@@ -9,6 +9,9 @@ private struct PresentationSource: ReaderSource {
     let message: ReaderMessage
     let plainOnly: Bool
     var remoteContentBlocked: UInt32 = 3
+    /// Test hooks for the metadata writes; the stored message is fixed.
+    var addTagHandler: (@MainActor (String) async throws -> Void)?
+    var setNoteHandler: (@MainActor (String) async throws -> Void)?
 
     init(plainOnly: Bool = false) throws {
         self.plainOnly = plainOnly
@@ -44,6 +47,20 @@ private struct PresentationSource: ReaderSource {
                         byteLength: 10, partId: partID, displayName: "hello.txt", mediaType: "text/plain")
     }
     func releaseLease(_ leaseID: String) {}
+
+    func addTag(idempotencyKey: String, selection: MessageSelection, tag: String) async throws -> Receipt {
+        try await addTagHandler?(tag)
+        return Receipt(command: "add_tag", resultJson: "{}", createdAtMs: 0)
+    }
+
+    func removeTag(idempotencyKey: String, selection: MessageSelection, tag: String) async throws -> Receipt {
+        Receipt(command: "remove_tag", resultJson: "{}", createdAtMs: 0)
+    }
+
+    func setNote(idempotencyKey: String, messageId: Int64, text: String) async throws -> Receipt {
+        try await setNoteHandler?(text)
+        return Receipt(command: "set_note", resultJson: "{}", createdAtMs: 0)
+    }
 }
 
 /// The reader's blocked-content line names one item correctly.
@@ -365,5 +382,30 @@ func readerCanReadAgainAfterWindowClearsItsLeases() async throws {
     await controller.select([42]).value
     #expect(controller.model.currentMessage?.messageId == 7)
     #expect(controller.plainText.text == "Plain fallback body")
+    controller.close()
+}
+
+/// A tag write refreshes the header and chips without re-showing an
+/// unchanged body rendition.
+@Test @MainActor
+func aTagWriteDoesNotReshowTheBody() async throws {
+    var source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    var added: [String] = []
+    source.addTagHandler = { added.append($0) }
+    let controller = ReaderViewController(
+        model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    await controller.show(selection: [42])
+    let shows = controller.html.showCount
+    #expect(shows > 0)
+
+    controller.tagPicker.onAdd?("work")
+    let deadline = ContinuousClock.now + .seconds(5)
+    while added != ["work"], ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(added == ["work"])
+    // The rendition is unchanged, so it is not cleared and re-shown.
+    #expect(controller.html.showCount == shows)
     controller.close()
 }
