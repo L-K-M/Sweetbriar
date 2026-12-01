@@ -4,12 +4,12 @@ import WebKit
 import SweetbriarBridge
 @testable import Sweetbriar
 
-private struct PresentationSource: ReaderSource {
+private final class PresentationSource: ReaderSource, @unchecked Sendable {
     let directory: URL
-    let message: ReaderMessage
+    var message: ReaderMessage
     let plainOnly: Bool
     var remoteContentBlocked: UInt32 = 3
-    /// Test hooks for the metadata writes; the stored message is fixed.
+    /// Test hooks for the metadata writes; a handler may update `message`.
     var addTagHandler: (@MainActor (String) async throws -> Void)?
     var setNoteHandler: (@MainActor (String) async throws -> Void)?
 
@@ -66,7 +66,7 @@ private struct PresentationSource: ReaderSource {
 /// The reader's blocked-content line names one item correctly.
 @Test @MainActor
 func readerCopyUsesSingularForOneBlockedItem() async throws {
-    var source = try PresentationSource()
+    let source = try PresentationSource()
     source.remoteContentBlocked = 1
     defer { try? FileManager.default.removeItem(at: source.directory) }
     let controller = ReaderViewController(
@@ -389,10 +389,11 @@ func readerCanReadAgainAfterWindowClearsItsLeases() async throws {
 /// unchanged body rendition.
 @Test @MainActor
 func aTagWriteDoesNotReshowTheBody() async throws {
-    var source = try PresentationSource()
+    let source = try PresentationSource()
     defer { try? FileManager.default.removeItem(at: source.directory) }
-    var added: [String] = []
-    source.addTagHandler = { added.append($0) }
+    source.addTagHandler = { tag in
+        source.message.tags.append(ReaderTag(tagId: "tag-\(tag)", name: tag, colorSrgb: nil))
+    }
     let controller = ReaderViewController(
         model: ReaderModel(source: source, preferred: .sanitizedHtml))
     await controller.show(selection: [42])
@@ -400,11 +401,12 @@ func aTagWriteDoesNotReshowTheBody() async throws {
     #expect(shows > 0)
 
     controller.tagPicker.onAdd?("work")
+    // Wait for the metadata refresh to land, not just the source write.
     let deadline = ContinuousClock.now + .seconds(5)
-    while added != ["work"], ContinuousClock.now < deadline {
+    while controller.tagPicker.tagNames != ["Keep", "work"], ContinuousClock.now < deadline {
         try? await Task.sleep(for: .milliseconds(10))
     }
-    #expect(added == ["work"])
+    #expect(controller.tagPicker.tagNames == ["Keep", "work"])
     // The rendition is unchanged, so it is not cleared and re-shown.
     #expect(controller.html.showCount == shows)
     controller.close()
