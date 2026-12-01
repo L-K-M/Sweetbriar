@@ -16,12 +16,14 @@ passes don't redo the work.
 Sources: the full review of `19fde48e` (2026-11-26) and its further
 passes (opencode, synthetic-mail, friendly-wasp, LongCat), the Opus
 review of `2ab99fe0` (2026-12-01), the Longcat1 pass of the same
-commit, and the Longcat2 pass of the same commit. The Opus review read
-the code and drove a Debug build over a 240-message synthetic import in
-Dark Mode; the Longcat1 pass built the app and ran the app-hosted
-suites, and its findings are open as PRs #632, #633, #636, #637, #640,
-#642, #646, #648 and #651; the Longcat2 pass's four open pull requests
-(#631, #645, #649 and #650) carry its fixes.
+commit, the Longcat2 pass of the same commit, and the Longcat3 pass of
+the same commit. The Opus review read the code and drove a Debug build
+over a 240-message synthetic import in Dark Mode; the Longcat1 pass
+built the app and ran the app-hosted suites, and its findings are open as
+PRs #632, #633, #636, #637, #640, #642, #646, #648 and #651; the
+Longcat2 pass's four open pull requests (#631, #645, #649 and #650)
+carry its fixes; the Longcat3 pass's open pull requests (#630, #638,
+#643, #647, #652, #653, #654, #655 and #656) carry its fixes.
 
 No blocking finding is open: the one the Opus review found, cargo-deny
 failing every PR on RUSTSEC-2026-0620, is PR #635.
@@ -52,40 +54,6 @@ malformed HTML, and full versus partial input. Decide separately whether
 stored snippets are rebuilt. Consider preferring authored text over
 quoted replies and signatures, with a fallback.
 
-### A selection keeps ids that have left the list
-
-Bugs — important
-
-`AppKitPrototypeList.swift:269` (`restoreSelection`) drops ids that are
-absent from the new index from the table, but not from
-`selectedOccurrenceIDs`, which the command path reads. Until
-reconciliation finishes, `perform(.open)` can open a message that has
-left the list, and filing commands refuse with a spurious "list
-changed". `model.onSelectionChanged` now corrects the property once
-`reconcileSelection` lands, so the window is the interval between the
-index change and that reconciliation.
-
-Fix: Assign the mapped id set in `restoreSelection`, and test an index
-change that removes a selected row before reconciliation lands.
-
-### Reading-view sender preferences can persist the opposite of the last click
-
-Bugs — important
-
-`apps/macos/SweetbriarBridge/ReadingViewMemory.swift:48`, `:53`, `:63`:
-membership is checked before the settings write returns.
-`removeSender` returns early when `senders` lacks the address, so an
-OFF click landing while an ON write is in flight writes nothing, and the
-ON write persists: the opposite of what the user asked. Two senders can
-also start from the same array. `reload()` has the mirror hazard: a read
-resolving after a write replaces `senders` with the stale stored list.
-
-Fix: Serialize the three operations through one task or actor, applying
-each against the last committed set, and keep the immediate rendition
-switch. With a gated source, test on and off during a pending write, two
-senders across windows, a write failure and archive retirement during a
-write.
-
 ### Sidebar account names go stale after a Settings rename, pause or disconnect
 
 Bugs — important
@@ -112,18 +80,6 @@ publication finishes during `publications.settle()`.
 
 Fix: Commit pending recipient tokens and await settled publications
 before taking the Keep Both copy, and test both cases.
-
-### A refused close or quit leaves the autosave timer stopped
-
-Bugs — important
-
-`ComposeWindowController.swift:800` cancels the autosave debounce and,
-when the flush fails, aborts the close without restarting it. Dirty text
-is then never autosaved again until the user types.
-
-Fix: Restore the timer in both abort paths when the draft is still
-dirty, as the abandon alert's Keep Editing branch does, and test a
-failed flush on close and on quit.
 
 ### Pressing Send while an inline image publishes can drop the image
 
@@ -519,17 +475,6 @@ account chips do. `AccountLogoImages.image(for:in:)` and
 canonically equivalent spellings as equal.
 
 Fix: Use the same byte comparison there.
-
-### A local write-gate refusal is recorded as "may have committed"
-
-Bugs — nice-to-have
-
-`apps/macos/SweetbriarBridge/DraftModel.swift:187` sets `began = true`
-before the store call and classifies `CoreFailure.unavailable` as
-unresolved, so a refusal before any write replays a stale intent on the
-next save.
-
-Fix: Give the local gate a distinct error case that maps to `false`.
 
 ### A failed initial draft load has no retry
 
@@ -961,19 +906,6 @@ Fix: Pass the priority through `acquire_one` so an opened key fetches as
 `Interactive`, and measure open-to-body latency during a bootstrap
 before and after with the M6.4 log.
 
-### `cid:` resolution is quadratic in a message's resource count
-
-Performance — nice-to-have
-
-`crates/sb-mime/src/rendition.rs:333` resolves each `cid:` reference with
-`resources().iter().position(..)`, then checks membership with
-`self.used.contains(&i)`, a `Vec` scan: N references cost N × 2N, and the
-`Inventory` is rebuilt per render, so the double render (see "Every
-message open renders the body twice") pays it twice.
-
-Fix: Build a `HashMap<content_id, usize>` in `Inventory::new` and track
-used indices in a `HashSet`.
-
 ### A fresh in-memory FTS5 database is opened per search keystroke
 
 Performance — nice-to-have
@@ -1083,7 +1015,8 @@ Performance — nice-to-have
 
 `crates/sb-store/src/query/counts.rs:230` (`Compiled::read`) uses
 `tx.prepare`, bypassing the statement cache (`store.rs:1568`), for
-multi-kilobyte statements; `paging.rs:323` and `lists.rs:563` prepare a
+multi-kilobyte statements. PR #655 moved that read to `prepare_cached`;
+still open: `paging.rs:323` and `lists.rs:563` prepare a
 1,000-placeholder IN-list uncached; `counts.rs:228` re-registers both
 scalar functions per execution; `counts.rs:268` re-queries
 `latest_rebuild`, `search_generation` and `target_version` per count,
@@ -1091,8 +1024,8 @@ page and id read, with `drive::guards` scanning
 `d_search_docs_by_version`; and `paging.rs:237` re-runs
 `check_bindings`, which `search_snapshot` already ran.
 
-Fix: Use `prepare_cached` for stable shapes, register once per
-transaction, and read the constant metadata once into the search memo.
+Fix: Register once per transaction, read the constant metadata once into
+the search memo, and cache the IN-list shapes.
 
 ### Coverage scans run two full aggregate passes
 
@@ -1121,7 +1054,8 @@ Fix: Parse once per binding and keep the parsed spec in the search memo.
 Performance — nice-to-have
 
 Still open from the list hot path (spec/08 budgets under 5 ms of main
-thread per update):
+thread per update). PR #656 guarded the badge `didSet`s and the
+duplicate bounds layout; the rest is still open:
 
 - `AppKitPrototypeList.swift:359` calls `formatter.present($0)` for every
   visible row on every reload and reuse, with no cache, and `:358` scans
@@ -1129,11 +1063,10 @@ thread per update):
 - `:705` `configure` always sets `needsLayout = true`.
 - `:678` `applyLayerColors()` resolves the appearance, reads two
   `NSWorkspace` flags, creates `CGColor`s and assigns five layer colours
-  plus the `BadgeView` properties on every reuse; `BadgeView`'s `title`,
-  `font`, `fillColor` and `titleColor` each `didSet { needsDisplay = true }`
-  unconditionally, and `:877` `BadgeView.draw` builds an `NSBezierPath`
-  and measures its title per dirty rect. `layoutSubviews` calls
-  `chip.fittingWidth()`, a CoreText measurement per chip per row.
+  plus the `BadgeView` properties on every reuse, and `:877`
+  `BadgeView.draw` builds an `NSBezierPath` and measures its title per
+  dirty rect. `layoutSubviews` calls `chip.fittingWidth()`, a CoreText
+  measurement per chip per row.
 - `:566` `contentSubviews` allocates a fresh array on every access.
 - `:394` `tableViewSelectionDidChange` maps every selected index into a
   `Set<Int64>` per change; Select All over a large window costs O(n) per
@@ -1153,10 +1086,10 @@ thread per update):
   `db.available()` per date operand; `crates/sb-store/src/store.rs:271`
   `generations_to_verify` loads every due generation id with no `LIMIT`.
 
-Fix: Cache presentations per occurrence and appearance revision, guard
-each `didSet` against equal values, cache chip widths, keep
-`contentSubviews` stored, compare selections incrementally, and fix the
-store items as described. Re-baseline the list benchmark afterwards.
+Fix: Cache presentations per occurrence and appearance revision, cache
+chip widths, keep `contentSubviews` stored, compare selections
+incrementally, and fix the store items as described. Re-baseline the
+list benchmark afterwards.
 
 ### The list's page map never shrinks
 
@@ -1165,7 +1098,7 @@ Performance — nice-to-have
 `ListWindowModel.page(containing:)` inserts a `Page` for every rank a
 row view asks about and nothing removes entries, so `pages` grows to one
 object per page of the window, about 2,500 for a 500k-row mailbox. The
-loaded-page counter added with the hot-path work stops
+loaded-page counter added in #651/#652 stops
 `evictOverflow`'s scan, but the map itself still grows for the life of
 the list.
 
@@ -1217,16 +1150,6 @@ row object and calls `reloadData()`: a sync landing fifty changes
 reloads it fifty times. (The list's half of this was fixed in #612.)
 
 Fix: Reload the counts in place, or debounce to one reload per burst.
-
-### A hidden Search list keeps its subscription and page reads running
-
-Performance — nice-to-have
-
-`MessageListViewController.enterStandalone()` only hides the view; the
-model is neither closed nor paused, so index invalidations during a
-rebuild keep re-fetching and re-reading pages for a hidden table.
-
-Fix: Add a `paused` flag checked in `handle`, `scheduleFetch` and `pump`.
 
 ### GC's reference check is O(objects × attempts) and uses a substring test
 
@@ -1430,7 +1353,8 @@ Missing features — nice-to-have
 Deferred by spec rather than forgotten: remote-content loading in the
 reader, IDN and homoglyph warnings on link hover, per-tab window
 swatches, Save As… for attachments, and a jump-to-mailbox command
-palette.
+palette. The reader's HTML canvas (see "An HTML message is a white
+rectangle in Dark Mode") also needs a spec line.
 
 Fix: Give each a spec line before implementation.
 
@@ -1909,15 +1833,16 @@ pane width.
 
 Aesthetics and theming — nice-to-have
 
-Neither the sanitizer nor `HTMLReaderView` sets a canvas colour or
-`color-scheme`, so an HTML message with no background of its own renders
-as a white rectangle across the dark reader. A message that sets a text
-colour but no background is the common case.
+PR #638 paints the web view's canvas with the window surface and injects
+a short `html,body` background, so a message with no background of its
+own is no longer a white rectangle in Dark Mode; a message's own
+background still wins. What remains is the spec line in 08 "Reader" and
+the narrower rule: inject the canvas only when the message sets neither
+a colour nor a background, so a message that sets only a text colour
+keeps a readable canvas.
 
-Fix: Have the sanitizer report whether the message sets a colour or a
-background, and inject a small `color-scheme` and canvas style only for
-one that sets neither; a spec line in 08 "Reader" covers it. A message
-that sets its own colours keeps them.
+Fix: Add the spec line and have the sanitizer report whether the message
+sets a colour or a background.
 
 ### Account rail colours collide and monograms can be digits
 
@@ -2140,6 +2065,17 @@ Aesthetics and theming — nice-to-have
 (`media-sources/icon.png`).
 
 Fix: A dedicated 16/32 px master or a vector master for the small end.
+
+### The app has no appearance or accent control of its own
+
+Aesthetics and theming — nice-to-have
+
+Appearance follows the system and the per-account colour wash, but there
+is no light/dark override and no accent choice for the app itself
+(`AppearanceSettingsModel`).
+
+Fix: Add an appearance override and a small accent palette, persisted in
+settings, with a spec line first.
 
 ### "What time was it for them?"
 
