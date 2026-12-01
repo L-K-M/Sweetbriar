@@ -1,7 +1,7 @@
 //! Owned renditions. The caller owns lease creation and all filesystem work.
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fmt::Write;
 
 use crate::{AttachmentDescriptor, LinkRecord, RenderInput, RenderWarning, RenderWarningCode};
@@ -313,9 +313,7 @@ pub(crate) struct Inventory<'a> {
 }
 
 impl<'a> Inventory<'a> {
-    pub(crate) fn new(
-        input: &'a RenderInput, token: &'a str, result: &'a mut Rendition
-    ) -> Self {
+    pub(crate) fn new(input: &'a RenderInput, token: &'a str, result: &'a mut Rendition) -> Self {
         let mut content_ids: HashMap<&'a str, usize> = HashMap::new();
         for (i, resource) in input.resources().iter().enumerate() {
             if !resource.content_id().is_empty() {
