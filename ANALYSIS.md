@@ -14,9 +14,12 @@ verified non-bugs and the notes for agents at the end are kept so later
 passes don't redo the work.
 
 Sources: the full review of `19fde48e` (2026-11-26) and its further
-passes (opencode, synthetic-mail, friendly-wasp, LongCat), and the Opus
-review of `2ab99fe0` (2026-12-01). The Opus review read the code and
-drove a Debug build over a 240-message synthetic import in Dark Mode.
+passes (opencode, synthetic-mail, friendly-wasp, LongCat), the Opus
+review of `2ab99fe0` (2026-12-01), and the Longcat1 pass of `2ab99fe0`
+(2026-12-01). The Opus review read the code and drove a Debug build over
+a 240-message synthetic import in Dark Mode; the Longcat1 pass built
+the app and ran the app-hosted suites, and its findings are open as PRs
+#632, #633, #636, #637, #640, #642, #646, #648 and #651.
 
 No blocking finding is open: the one the Opus review found, cargo-deny
 failing every PR on RUSTSEC-2026-0620, is PR #635.
@@ -56,7 +59,9 @@ absent from the new index from the table, but not from
 `selectedOccurrenceIDs`, which the command path reads. Until
 reconciliation finishes, `perform(.open)` can open a message that has
 left the list, and filing commands refuse with a spurious "list
-changed".
+changed". `model.onSelectionChanged` now corrects the property once
+`reconcileSelection` lands, so the window is the interval between the
+index change and that reconciliation.
 
 Fix: Assign the mapped id set in `restoreSelection`, and test an index
 change that removes a selected row before reconciliation lands.
@@ -79,9 +84,11 @@ only for local-archive rows or selections over 1,000 rows.
 
 Fix: Decide enablement from the selection's ids or its window token,
 not from cached rows. Either make paging selection-aware, or give the
-flag commands an async account query like `filingSelection`'s. Test a
-shift-click across two pages, and Select All in a long mailbox followed
-by a scroll.
+flag commands an async account query like `filingSelection`'s. A
+mailbox window's rows all belong to one account, so its uncached
+selection can be enabled from the mailbox; a mixed window needs the
+core's account query. Test a shift-click across two pages, and Select
+All in a long mailbox followed by a scroll.
 
 ### Reading-view sender preferences can persist the opposite of the last click
 
@@ -114,22 +121,6 @@ event or a restart.
 Fix: Wire an `onAccountsChanged` closure from the settings model to
 `reloadSidebar()`, and test rename, pause and disconnect with the main
 window open.
-
-### A send in flight leaves From, Refresh Identities, Attach and Remove live
-
-Bugs — important
-
-`apps/macos/Sweetbriar/Composer/ComposeWindowController.swift:536`
-computes a `busy`-aware `editable` for the subject, body, format control,
-recipient fields and Save. `ComposeAttachmentControls` and
-`ComposeIdentityControls` admit from their own closures, which omit
-`busy`, so the window is half frozen and a revision can be saved while
-the attempt is held. File drops go through `textView.fileDropHandler`,
-which bypasses editability too.
-
-Fix: Include `sendModel?.isBusy` in `canChangeIdentity`/`canAttach`, or
-pass the render's `editable` in, and route file drops through the same
-check. Test each control during a held send.
 
 ### Keep Both drops uncommitted recipient input and in-flight inline images
 
@@ -490,7 +481,8 @@ Bugs — nice-to-have
 `MessageRowCellView.init` (`apps/macos/Sweetbriar/AppKitPrototypeList.swift`)
 observes `NSWorkspace.accessibilityDisplayOptionsDidChangeNotification`
 and no `deinit` removes it; cells live as long as the table's reuse pool.
-The identity strip had the same pattern (its fix is open separately).
+The identity strip had the same pattern; its observers are removed in
+PR #640.
 
 Fix: Check with a test that deallocates a window's table while
 registered. Modern AppKit zero-weakens selector observers, so if it is
@@ -1056,6 +1048,17 @@ exported as the intended cache key, but no cache exists.
 Fix: Derive the document from the already sanitised body HTML and
 memoise it per message, acquisition and `DOCUMENT_VERSION`.
 
+### View Source fetches the reading document it never shows
+
+Performance — nice-to-have
+
+`ReaderModel.load` starts and awaits `readingDocument(messageId:)`
+unconditionally, and View Source never uses the document, so it pays a
+core round trip and delays showing the raw bytes.
+
+Fix: Skip the document fetch when `isShowingSource` is set, and test a
+source toggle on a message with a slow reading document.
+
 ### Image bytes are copied twice during a render
 
 Performance — nice-to-have
@@ -1109,6 +1112,18 @@ two `store_meta` lookups per page. (Per-row cursors were cut to the
 page's edges in #611.)
 
 Fix: Parse once per binding and keep the parsed spec in the search memo.
+
+### `index(of:)` rebuilds a whole-window dictionary per index fetch
+
+Performance — nice-to-have
+
+`ListWindowModel.index(of:)` lazily builds a dictionary over the entire
+id index and `install` clears it, so every index change pays a full build
+the next time a selection is restored, and `restoreSelection` calls it
+once per selected id.
+
+Fix: Scan `ids` when the selection is small and build the dictionary only
+when it is large; test a 500k-row window with a multi-row selection.
 
 ### Per-row and per-update work in the message list
 
@@ -1847,6 +1862,18 @@ Fix: Show the header at once with a progress indicator; measure a grace
 period for the placeholder, and never let old links, actions or CID
 requests act on the new message.
 
+### "Show All Recipients" expands an unbounded header
+
+Visual and layout — nice-to-have
+
+The reader header collapses recipients by default, but "Show All
+Recipients" expands every To and Cc address into a non-scrolling header,
+so a mailing-list message with hundreds of recipients pushes the body out
+of the pane.
+
+Fix: Cap the expanded list (for example the first 50 with an "and K
+more" line), and test a message with several hundred recipients.
+
 ### Density and typography differ across the three panes
 
 Visual and layout — nice-to-have
@@ -1866,12 +1893,26 @@ Sanitized HTML shows with WebKit defaults: small margins and an
 oversized blocked-image placeholder
 ([sanitizer](crates/sb-mime/src/render.rs),
 [reader](apps/macos/Sweetbriar/Reader/HTMLReaderView.swift)). The dark
-canvas is handled separately.
+canvas has its own entry below.
 
 Fix: Specify a restrained base font, spacing and overflow behaviour,
 keeping sender inline styles and the content-blocking boundary; test no
 styling, explicit colours, inline images and wide tables at the minimum
 pane width.
+
+### An HTML message is a white rectangle in Dark Mode
+
+Aesthetics and theming — nice-to-have
+
+Neither the sanitizer nor `HTMLReaderView` sets a canvas colour or
+`color-scheme`, so an HTML message with no background of its own renders
+as a white rectangle across the dark reader. A message that sets a text
+colour but no background is the common case.
+
+Fix: Have the sanitizer report whether the message sets a colour or a
+background, and inject a small `color-scheme` and canvas style only for
+one that sets neither; a spec line in 08 "Reader" covers it. A message
+that sets its own colours keeps them.
 
 ### Account rail colours collide and monograms can be digits
 
@@ -2030,6 +2071,17 @@ only an identifier on Cancel and Dismiss, so with several publications
 in flight VoiceOver cannot tell which row a button belongs to.
 
 Fix: Label each with its file name.
+
+### The reader gives no note-saved cue
+
+Usability — nice-to-have
+
+A note is saved on end-editing and the close path commits it, but there
+is no visible confirmation; a user who types a note and clicks another
+row sees the note appear elsewhere with no feedback that it was written.
+
+Fix: A brief saved cue in the reader status line, and test the
+end-editing, navigation and close paths.
 
 ### Each sidebar and list row is several VoiceOver stops
 
@@ -2290,6 +2342,18 @@ Mirror the composer's crossfade when the list changes account, honouring
 Reduce Motion.
 
 Fix: Small; connects the colour system across surfaces.
+
+### A quiet account wash behind the Reading view
+
+Ideas — nice-to-have
+
+A message window's header tint is solved for contrast, but the reader
+body keeps its own surface. A subtle per-account wash behind the Reading
+view (never behind sender HTML, which draws its own colours) could make
+the pane feel continuous.
+
+Fix: Prototype an opt-in wash and compare both appearances, Increase
+Contrast and Reduce Transparency.
 
 ### Copy a passage as a Markdown citation
 
