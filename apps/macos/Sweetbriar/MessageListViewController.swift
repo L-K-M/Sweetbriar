@@ -454,7 +454,7 @@ final class MessageListViewController: NSViewController {
     private func endLeftSpans() {
         guard let model, let list, !leaving.isEmpty else { return }
         leaving.removeAll { pending in
-            guard pending.ids.allSatisfy({ model.index(of: $0) == nil }) else { return false }
+            guard model.ranks(of: pending.ids).isEmpty else { return false }
             latency.end(pending.span, shownIn: list)
             return true
         }

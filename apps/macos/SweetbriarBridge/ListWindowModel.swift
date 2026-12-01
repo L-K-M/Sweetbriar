@@ -284,6 +284,12 @@ public final class ListWindowModel {
     @ObservationIgnored
     private var stamp: UInt64 = 0
 
+    /// How many pages currently hold rows. `evictOverflow` returns
+    /// while this is within the cap, so a landing does not scan and
+    /// sort a page map that has grown over the whole window.
+    @ObservationIgnored
+    private var loadedPages = 0
+
     /// id → rank, built on the first `index(of:)` and invalidated
     /// whenever the id index is refetched.
     @ObservationIgnored
@@ -525,6 +531,26 @@ public final class ListWindowModel {
         return reverseIndex?[occurrenceId]
     }
 
+    /// The window ranks of `selection`, in no particular order. A
+    /// small selection scans the id index once instead of building the
+    /// whole-window reverse dictionary: restoring one selected row (or
+    /// a shift-click across a page) should not allocate a 500k-entry
+    /// map. A selection larger than an eighth of the window builds the
+    /// dictionary, whose O(1) lookups then pay for it.
+    public func ranks(of selection: Set<Int64>) -> [Int] {
+        guard !selection.isEmpty else { return [] }
+        if selection.count * 8 <= ids.count {
+            var ranks: [Int] = []
+            ranks.reserveCapacity(selection.count)
+            for (rank, id) in ids.enumerated() where selection.contains(id) {
+                ranks.append(rank)
+                if ranks.count == selection.count { break }
+            }
+            return ranks
+        }
+        return selection.compactMap { index(of: $0) }
+    }
+
     /// Rebuild the model on its existing window (spec/08): cancel
     /// every read, refetch the id index on the same handle, clear the
     /// cache and re-request the wanted pages. `resetRequired` triggers
@@ -587,7 +613,7 @@ public final class ListWindowModel {
         guard !closed, let windowId, !selected.isEmpty else { throw FilingRefusal.listChanged }
         let index = ids
         let generation = generation
-        let ranks = selected.compactMap { self.index(of: $0) }.sorted()
+        let ranks = ranks(of: selected).sorted()
         guard ranks.count == selected.count else { throw FilingRefusal.listChanged }
 
         let withinLimit = ranks.count <= FilingSelection.explicitLimit
@@ -824,7 +850,17 @@ public final class ListWindowModel {
     /// meanwhile stay deselected.
     private func reconcileSelection(_ wid: UInt64) async {
         let gen = generation
-        let missing = selection.filter { index(of: $0) == nil }
+        let ranks = ranks(of: selection)
+        guard ranks.count < selection.count else { return }
+        // One more pass to name the ids the index lacks; the common
+        // case (nothing missing) never reaches it.
+        var found: Set<Int64> = []
+        found.reserveCapacity(selection.count)
+        for id in ids where selection.contains(id) {
+            found.insert(id)
+            if found.count == selection.count { break }
+        }
+        let missing = selection.subtracting(found)
         guard !missing.isEmpty else { return }
         // The lookups are reads too: page reads hold off meanwhile, and
         // those still unwinding finish first, so at most two run.
@@ -922,6 +958,7 @@ public final class ListWindowModel {
     private func dropAllRows() {
         for page in pages.values where page.rows != nil {
             page.rows = nil
+            loadedPages -= 1
         }
         rowsGeneration = [:]
         partialPages = []
@@ -942,6 +979,7 @@ public final class ListWindowModel {
                 && rows.map(\.occurrenceId).elementsEqual(ids[s ..< s + held])
             if !matches {
                 page.rows = nil
+                loadedPages -= 1
                 rowsGeneration[k] = nil
                 partialPages.remove(k)
             }
@@ -1201,7 +1239,9 @@ public final class ListWindowModel {
                 }
                 let page = pages[completion.page] ?? Page(index: completion.page)
                 pages[completion.page] = page
+                let wasEmpty = page.rows == nil
                 page.rows = window.rows
+                if wasEmpty { loadedPages += 1 }
                 rowsGeneration[completion.page] = completion.generation
                 if partial {
                     partialPages.insert(completion.page)
@@ -1265,15 +1305,15 @@ public final class ListWindowModel {
     /// pinned). Eviction clears `rows` and keeps the `Page` object,
     /// so a view holding it sees a placeholder, not a stale row.
     private func evictOverflow() {
-        var excess = pages.values.reduce(0) { $0 + ($1.rows == nil ? 0 : 1) }
-            - Self.cachedPageLimit
-        guard excess > 0 else { return }
+        guard loadedPages > Self.cachedPageLimit else { return }
+        var excess = loadedPages - Self.cachedPageLimit
         let evictable = pages.keys
             .filter { !wanted.contains($0) && pages[$0]?.rows != nil }
             .sorted { (lruStamp[$0] ?? 0) < (lruStamp[$1] ?? 0) }
         for k in evictable {
             guard excess > 0 else { return }
             pages[k]?.rows = nil
+            loadedPages -= 1
             rowsGeneration[k] = nil
             partialPages.remove(k)
             lruStamp[k] = nil

@@ -130,28 +130,26 @@ struct MessageRowContent: Equatable {
 /// the date rule — today shows the time, this year the day and month,
 /// older a short date — the VoiceOver label, the account color index
 /// and monogram, and the context menu's target count. Main-actor
-/// bound: it holds the one cached `DateFormatter` and the count
-/// formatter so a fast-scrolling list never re-creates them.
+/// bound: it holds one preconfigured `DateFormatter` per bucket and
+/// the count formatter so a fast-scrolling list never re-creates or
+/// re-configures them.
 @MainActor
 final class MessageRowFormatter {
-    /// The one cached formatter; its format string is swapped per
-    /// bucket — `DateFormatter` must not be re-created per row.
-    private let dateFormatter = DateFormatter()
-
-    /// The bucket format strings, resolved once through the locale's
-    /// templates so they order fields the way the locale expects.
-    private let todayFormat: String
-    private let thisYearFormat: String
-    private let olderFormat: String
+    /// One formatter per bucket. Assigning `dateFormat` makes
+    /// Foundation re-parse the pattern and rebuild the ICU formatter,
+    /// so each format is set once at init and never swapped per row.
+    private let todayFormatter = DateFormatter()
+    private let thisYearFormatter = DateFormatter()
+    private let olderFormatter = DateFormatter()
 
     init() {
-        todayFormat = DateFormatter.dateFormat(
+        todayFormatter.dateFormat = DateFormatter.dateFormat(
             fromTemplate: "jmm", options: 0, locale: .current
         ) ?? "HH:mm"
-        thisYearFormat = DateFormatter.dateFormat(
+        thisYearFormatter.dateFormat = DateFormatter.dateFormat(
             fromTemplate: "dMMM", options: 0, locale: .current
         ) ?? "d MMM"
-        olderFormat = DateFormatter.dateFormat(
+        olderFormatter.dateFormat = DateFormatter.dateFormat(
             fromTemplate: "yMd", options: 0, locale: .current
         ) ?? "yyyy-MM-dd"
     }
@@ -237,14 +235,15 @@ final class MessageRowFormatter {
     private func dateString(_ milliseconds: Int64, now: Date) -> String {
         let date = Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1_000)
         let calendar = Calendar.current
+        let formatter: DateFormatter
         if calendar.isDate(date, inSameDayAs: now) {
-            dateFormatter.dateFormat = todayFormat
+            formatter = todayFormatter
         } else if calendar.isDate(date, equalTo: now, toGranularity: .year) {
-            dateFormatter.dateFormat = thisYearFormat
+            formatter = thisYearFormatter
         } else {
-            dateFormatter.dateFormat = olderFormat
+            formatter = olderFormatter
         }
-        return dateFormatter.string(from: date)
+        return formatter.string(from: date)
     }
 
     /// A trimmed-empty field draws as `fallback`, so a row never

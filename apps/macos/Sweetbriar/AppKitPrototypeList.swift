@@ -288,10 +288,8 @@ final class AppKitPrototypeList: NSView {
         restoringSelection = true
         defer { restoringSelection = restoring }
         var indexes = IndexSet()
-        for id in selectedOccurrenceIDs {
-            if let rank = model.index(of: id) {
-                indexes.insert(rank)
-            }
+        for rank in model.ranks(of: selectedOccurrenceIDs) {
+            indexes.insert(rank)
         }
         if let first = indexes.first { selectionRank = first }
         tableView.selectRowIndexes(indexes, byExtendingSelection: false)
@@ -620,6 +618,13 @@ final class MessageRowCellView: NSTableCellView {
     /// How many tag chips the current row shows at all, set by
     /// `configure`; layout decides which of them fit.
     private var shownTagCount = 0
+    /// The content `layoutSubviews` last framed, and the size it
+    /// framed it at. A bounds change reaches `layout()` and
+    /// `resizeSubviews` both; without this guard the cell's 25-odd
+    /// subviews are framed twice.
+    private var laidOutGeneration = -1
+    private var laidOutSize = NSSize(width: -1, height: -1)
+    private var contentGeneration = 0
     private let placeholderFill = NSView()
 
     /// The row's account color, kept so the layer colors can be
@@ -736,6 +741,7 @@ final class MessageRowCellView: NSTableCellView {
     /// is worse than an absent one.
     func configure(content: MessageRowContent?, account: AccountAppearance? = nil,
                    accountLabel: String? = nil, usesAppearance: Bool = false) {
+        contentGeneration += 1
         placeholderFill.isHidden = content != nil
         for subview in contentSubviews {
             subview.isHidden = content == nil
@@ -848,7 +854,11 @@ final class MessageRowCellView: NSTableCellView {
     /// Frame every subview by hand — the row is `pitch` tall in three
     /// text zones: sender + markers + date, subject, snippet + chips.
     private func layoutSubviews() {
-        let width = bounds.width
+        let size = bounds.size
+        guard size != laidOutSize || contentGeneration != laidOutGeneration else { return }
+        laidOutSize = size
+        laidOutGeneration = contentGeneration
+        let width = size.width
         let metrics = MessageRowMetrics.self
 
         placeholderFill.frame = bounds.insetBy(
@@ -858,14 +868,14 @@ final class MessageRowCellView: NSTableCellView {
 
         rail.frame = NSRect(
             x: 0, y: 0,
-            width: metrics.railSurfaceWidth, height: bounds.height
+            width: metrics.railSurfaceWidth, height: size.height
         )
-        railMarker.frame = NSRect(x: 3, y: 0, width: metrics.railWidth, height: bounds.height)
-        railLeftEdge.frame = NSRect(x: 0, y: 0, width: 1, height: bounds.height)
-        railRightEdge.frame = NSRect(x: metrics.railSurfaceWidth - 1, y: 0, width: 1, height: bounds.height)
+        railMarker.frame = NSRect(x: 3, y: 0, width: metrics.railWidth, height: size.height)
+        railLeftEdge.frame = NSRect(x: 0, y: 0, width: 1, height: size.height)
+        railRightEdge.frame = NSRect(x: metrics.railSurfaceWidth - 1, y: 0, width: 1, height: size.height)
         monogram.frame = NSRect(
             x: metrics.railSurfaceWidth + metrics.innerGap,
-            y: (bounds.height - metrics.monogramSize) / 2,
+            y: (size.height - metrics.monogramSize) / 2,
             width: metrics.monogramSize, height: metrics.monogramSize
         )
         let contentX = showsMarker
