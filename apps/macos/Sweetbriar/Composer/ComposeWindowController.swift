@@ -546,7 +546,11 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     }
 
     private var canChangeIdentity: Bool {
+        // A send in flight or a held attempt owns the window, so From,
+        // Refresh Identities, Attach…, Remove and file drops freeze with
+        // the subject, body and recipients (spec/08).
         !finished && !isClosing && model.content != nil && keepingBoth == nil && keepBothIntent == nil
+            && sendModel?.isBusy != true
     }
     private var canAttach: Bool {
         canChangeIdentity && canWrite() && abandonAlert == nil && !identityControls.isDeciding
@@ -812,6 +816,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             if mode == .save, model.content != nil, !(await autosave.flush()) {
                 closeIntent = nil
                 closing = nil
+                // The debounce was suspended for the close and the flush
+                // failed, so restart it: dirty text must autosave again
+                // without waiting for the next keystroke.
+                autosave.contentDidChange()
                 identityControls.startDiscovery()
                 render()
                 return false
@@ -1579,7 +1587,9 @@ private final class ComposeSavePolicy: DraftStore {
     }
     private func requireWrites() throws {
         guard canWrite() else {
-            throw CoreFailure.unavailable(
+            // A local refusal: no command began, so nothing can have
+            // committed and no intent should be replayed.
+            throw CoreFailure.localRefusal(
                 reason:
                     "Archive writes are unavailable. Keep this draft open or explicitly close without saving."
             )
