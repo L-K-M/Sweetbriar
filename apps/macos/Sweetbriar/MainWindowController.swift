@@ -826,12 +826,14 @@ extension MainWindowController: MessageFlagCommands {
     /// that mixes accounts.
     private func mailboxAccountId() -> String? {
         guard let model = messageList?.model, let mailboxId = model.mailboxId else { return nil }
-        if let selected = sidebar?.selectedAccountId { return selected }
-        // The sidebar's choice is the usual source; the mailbox map is
-        // the fallback when the list was shown before the sidebar chose.
-        return sidebarModel?.mailboxes.first { (_, list) in
+        // The mailbox map names the actual owner; the sidebar's choice
+        // can lag the list during navigation, so it is only a fallback.
+        if let owner = sidebarModel?.mailboxes.first(where: { (_, list) in
             list.contains { $0.mailboxId == mailboxId }
-        }?.key
+        })?.key {
+            return owner
+        }
+        return sidebar?.selectedAccountId
     }
 
     /// Read the whole-window selection's flags for the commands'
