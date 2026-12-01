@@ -277,6 +277,8 @@ struct SavedViewUITests {
         sidebar.reloadSections()
         sidebar.promptName = { confirm in confirm("Renamed") }
         sidebar.confirmDelete = { _, confirm in confirm(true) }
+        var renamed = false
+        sidebar.onChoiceRenamed = { renamed = true }
         #expect(sidebar.contextMenu.items.map(\.title) == ["Rename…", "Delete", "Sign In Again…"])
         #expect(sidebar.contextMenu.items.allSatisfy { $0.target === sidebar } && !sidebar.contextMenu.autoenablesItems)
 
@@ -284,6 +286,9 @@ struct SavedViewUITests {
         #expect(await waitUntil { await source.views.first?.name == "Renamed" })
         #expect(sidebarModel.savedViews.first?.name == "Renamed")
         #expect(sidebarModel.savedViews.first?.queryJson == savedView.queryJson)
+        // The window's title follows the rename; the sidebar's own
+        // selection is unchanged.
+        #expect(await waitUntil { renamed })
 
         sidebar.deleteSavedView(id: savedView.viewId)
         #expect(await waitUntil { await source.views.isEmpty })
