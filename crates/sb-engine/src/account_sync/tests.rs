@@ -167,6 +167,27 @@ fn oversized_inbox(profile: &Profile) -> Vec<Step> {
                 Reply::ok("UID FETCH completed"),
             ],
         ),
+        Step::on(
+            Expect::command("UID FETCH"),
+            vec![
+                Reply::UntaggedLiteral {
+                    head:
+                        "1 FETCH (UID 7 FLAGS (\\Seen) INTERNALDATE \"02-Nov-2026 09:15:02 +0000\" \
+                           RFC822.SIZE 2048 BODY[HEADER.FIELDS (X-PM-INTERNAL-ID)]"
+                            .to_owned(),
+                    bytes: b"X-Pm-Internal-Id: pm-7f3a9c21\r\n\r\n".to_vec(),
+                    tail: ")".to_owned(),
+                },
+                Reply::UntaggedLiteral {
+                    head: "2 FETCH (UID 8 FLAGS () INTERNALDATE \"02-Nov-2026 10:00:00 +0000\" \
+                           RFC822.SIZE 4096 BODY[HEADER.FIELDS (X-PM-INTERNAL-ID)]"
+                        .to_owned(),
+                    bytes: b"X-Pm-Internal-Id: pm-oversized\r\n\r\n".to_vec(),
+                    tail: ")".to_owned(),
+                },
+                Reply::ok("UID FETCH completed"),
+            ],
+        ),
         rows,
     ]
 }
@@ -219,6 +240,8 @@ fn refusing_script(inbox: Inbox, refused: Option<&str>) -> Script {
         steps.push(profile.uid_search_step(mailbox));
         steps.push(profile.fetch_flags_step(mailbox));
         if MEMBERS.iter().any(|member| member.0 == mailbox) {
+            // The session's first pass re-checks identities (step 7).
+            steps.push(profile.identity_step(mailbox));
             let mut rows = profile.header_rows_step(mailbox);
             if mailbox == "INBOX" && inbox == Inbox::Stalled {
                 rows.send.insert(0, Reply::Delay(STALL));
@@ -405,12 +428,13 @@ fn commands(server: &FakeImapServer, prefix: &str) -> usize {
 }
 
 /// The header-rows fetches (spec/04 step 3), as opposed to the flag
-/// sweeps (step 5), which fetch `1:* (UID FLAGS)`.
+/// sweeps (step 5) and the identity re-check (step 7), which fetch
+/// `X-PM-INTERNAL-ID` alone.
 fn header_fetches(server: &FakeImapServer) -> usize {
     server
         .received()
         .iter()
-        .filter(|command| command.line.contains("HEADER.FIELDS"))
+        .filter(|command| command.line.contains("IN-REPLY-TO"))
         .count()
 }
 
@@ -632,6 +656,9 @@ fn flags_changed_script() -> Script {
         } else {
             steps.push(profile.fetch_flags_step(mailbox));
         }
+        if MEMBERS.iter().any(|member| member.0 == mailbox) {
+            steps.push(profile.identity_step(mailbox));
+        }
     }
     steps.push(Step::on(
         Expect::command("IDLE"),
@@ -718,6 +745,9 @@ fn inbox_emptied_script() -> Script {
         steps.push(profile.examine_step(mailbox));
         steps.push(profile.uid_search_step(mailbox));
         steps.push(profile.fetch_flags_step(mailbox));
+        if MEMBERS.iter().any(|member| member.0 == mailbox) {
+            steps.push(profile.identity_step(mailbox));
+        }
     }
     steps.push(Step::on(
         Expect::command("IDLE"),
@@ -771,6 +801,9 @@ fn inbox_partial_sweep_script() -> Script {
         steps.push(profile.examine_step(mailbox));
         steps.push(profile.uid_search_step(mailbox));
         steps.push(profile.fetch_flags_step(mailbox));
+        if MEMBERS.iter().any(|member| member.0 == mailbox) {
+            steps.push(profile.identity_step(mailbox));
+        }
     }
     steps.push(Step::on(
         Expect::command("IDLE"),
@@ -884,6 +917,100 @@ fn an_incomplete_sweep_never_decides_that_a_message_is_gone() {
         assert!(breaker_events(&engine, &account).is_empty());
         shutdown_promptly(engine);
     }
+}
+
+/// A session whose server rebuilt every mailbox: EXAMINE reports a new
+/// UIDVALIDITY and the shared message sits at the same UIDs.
+fn rebuilt_script() -> Script {
+    let profile = Profile::bridge();
+    let mut steps = login_steps(&profile, true);
+    steps.push(profile.list_step());
+    for (index, mailbox) in SYNC_ORDER.into_iter().enumerate() {
+        if index > 0 {
+            steps.push(Step::on(
+                Expect::command("UNSELECT"),
+                vec![Reply::ok("UNSELECT completed")],
+            ));
+        }
+        let members: Vec<&(&str, i64, bool, bool)> = MEMBERS
+            .iter()
+            .filter(|(name, ..)| *name == mailbox)
+            .collect();
+        let uidnext = members
+            .iter()
+            .map(|(_, uid, ..)| uid + 1)
+            .max()
+            .unwrap_or(1);
+        steps.push(Step::on(
+            Expect::command(format!("EXAMINE {mailbox}")),
+            vec![
+                Reply::untagged("FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)"),
+                Reply::untagged(format!("{} EXISTS", members.len())),
+                Reply::untagged("0 RECENT"),
+                Reply::untagged("OK [UIDVALIDITY 4200] UIDs valid"),
+                Reply::untagged(format!("OK [UIDNEXT {uidnext}] Predicted next UID")),
+                Reply::ok("[READ-ONLY] EXAMINE completed"),
+            ],
+        ));
+        steps.push(profile.uid_search_step(mailbox));
+        steps.push(profile.fetch_flags_step(mailbox));
+        if !members.is_empty() {
+            steps.push(profile.identity_step(mailbox));
+            steps.push(profile.header_rows_step(mailbox));
+        }
+    }
+    steps.push(Step::on(
+        Expect::command("IDLE"),
+        vec![Reply::Continuation("idling".to_owned())],
+    ));
+    Script::new(steps).implicit_tls()
+}
+
+#[test]
+fn a_rebuilt_server_resyncs_every_mailbox_and_opens_one_epoch_event() {
+    let scratch = ScratchDir::new("account-worker-epoch");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        rebuilt_script(),
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    let engine = open(&scratch, &secrets);
+    // The pass resolves every mailbox and records the event once, at
+    // its end: wait for both.
+    eventually("the mailboxes resync", || {
+        all_synced(&engine, &account) && !breaker_events(&engine, &account).is_empty()
+    });
+
+    // One event for the rebuild (spec/04 "Epoch changes" step 5), and
+    // the message is one logical message again under the new epoch.
+    let kinds: Vec<String> = engine
+        .resources()
+        .read({
+            let account = account.clone();
+            move |tx| {
+                let mut statement = tx
+                    .prepare("SELECT kind FROM breaker_events WHERE account_id = ?1")
+                    .unwrap();
+                let rows = statement
+                    .query_map([account], |row| row.get(0))
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect();
+                Ok(rows)
+            }
+        })
+        .unwrap();
+    assert_eq!(kinds, vec!["epoch_change".to_owned()]);
+    assert_eq!(occurrences(&engine, &account).len(), MEMBERS.len());
+    assert_eq!(messages(&engine, &account), (1, 1));
+    shutdown_promptly(engine);
 }
 
 #[test]

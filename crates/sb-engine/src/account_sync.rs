@@ -438,6 +438,7 @@ async fn run_account(
     let start_idle = move || start_watcher(worker, &watched_endpoint, pin, &watcher_stop);
     let mut carried = Carried {
         refusals: pass::Refusals::default(),
+        identity: pass::IdentityChecks::default(),
         idle: None,
         start_idle: &start_idle,
         threads,
@@ -572,6 +573,9 @@ async fn serve(
     carried: &mut Carried<'_>,
 ) -> Served {
     let mut schedule = Schedule::new(Instant::now());
+    // A new session is the pass after a reconnect: every mailbox's
+    // identity is due again (spec/04 step 7).
+    carried.identity.reset();
     // The watcher may be gone (no IDLE, or it could not start); then
     // its last state says nothing and the worker polls.
     let mut watching = true;
@@ -586,7 +590,15 @@ async fn serve(
             .map_or_else(IdleState::default, |idle| *idle.borrow_and_update());
         let scope = schedule.scope(Instant::now(), seen);
         let passed = tokio::select! {
-            result = pass::run(worker, account_id, policy, connection, scope, &mut carried.refusals) => result,
+            result = pass::run(
+                worker,
+                account_id,
+                policy,
+                connection,
+                scope,
+                &mut carried.refusals,
+                &mut carried.identity,
+            ) => result,
             () = stopped(stop.clone()) => return Served::Stopped,
         };
         // The pass has ended, however it ended: messages it stored get
@@ -642,6 +654,8 @@ async fn serve(
 /// first pass.
 struct Carried<'a> {
     refusals: pass::Refusals,
+    /// When each mailbox's identity re-check last ran (spec/04 step 7).
+    identity: pass::IdentityChecks,
     idle: Option<watch::Receiver<IdleState>>,
     start_idle: &'a (dyn Fn() -> watch::Receiver<IdleState> + Sync),
     /// The engine's thread rebuilds, asked for after each pass.
