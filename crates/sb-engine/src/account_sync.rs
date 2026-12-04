@@ -33,6 +33,7 @@ use crate::{Engine, EngineError};
 
 mod bodies;
 mod idle;
+mod intents;
 mod pass;
 
 use idle::{IdleState, Schedule};
@@ -618,6 +619,21 @@ async fn serve(
             ) => result,
             () = stopped(stop.clone()) => return Served::Stopped,
         };
+        // Intents next (spec/04 "Intents and the mutation matrix"):
+        // a planned flag change reaches the server as soon as the
+        // pass that stored its occurrence has run.
+        if passed.is_ok() {
+            let ran = tokio::select! {
+                result = intents::drain(worker, account_id, policy, connection) => result,
+                () = stopped(stop.clone()) => return Served::Stopped,
+            };
+            if let Err(error) = ran {
+                return Served::Failed {
+                    error,
+                    completed_a_pass,
+                };
+            }
+        }
         // Bodies next (spec/04 step 4): a session that ended on a
         // transport failure fetches none, and the next session's pass
         // brings the queue back.

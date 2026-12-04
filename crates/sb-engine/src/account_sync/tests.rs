@@ -115,6 +115,16 @@ enum Inbox {
     Oversized,
 }
 
+/// The header fields as the client sends them: uppercased and sorted.
+fn requested_fields() -> String {
+    let mut fields: Vec<String> = HEADER_FIELDS
+        .split_whitespace()
+        .map(|field| field.to_ascii_uppercase())
+        .collect();
+    fields.sort();
+    fields.join(" ")
+}
+
 /// The header fields the sync loop asks for, as the server echoes them.
 const HEADER_FIELDS: &str = "DATE FROM REPLY-TO TO CC SUBJECT MESSAGE-ID IN-REPLY-TO \
      REFERENCES LIST-ID DELIVERED-TO X-ORIGINAL-TO X-PM-INTERNAL-ID";
@@ -130,6 +140,10 @@ fn oversized_inbox(profile: &Profile) -> Vec<Step> {
          X-Pm-Internal-Id: pm-oversized\r\n\r\n"
     );
     let mut rows = profile.header_rows_step("INBOX");
+    rows.expect = Expect::command(format!(
+        "UID FETCH 7,8 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({})])",
+        requested_fields()
+    ));
     let ok = rows.send.pop().expect("the tagged OK");
     rows.send.push(Reply::UntaggedLiteral {
         head: format!(
@@ -160,7 +174,7 @@ fn oversized_inbox(profile: &Profile) -> Vec<Step> {
             ],
         ),
         Step::on(
-            Expect::command("UID FETCH"),
+            Expect::command("UID FETCH 1:* (UID FLAGS)"),
             vec![
                 Reply::untagged("1 FETCH (UID 7 FLAGS (\\Seen))"),
                 Reply::untagged("2 FETCH (UID 8 FLAGS ())"),
@@ -168,7 +182,10 @@ fn oversized_inbox(profile: &Profile) -> Vec<Step> {
             ],
         ),
         Step::on(
-            Expect::command("UID FETCH"),
+            Expect::command(
+                "UID FETCH 7,8 (UID FLAGS INTERNALDATE RFC822.SIZE \
+                 BODY.PEEK[HEADER.FIELDS (X-PM-INTERNAL-ID)])",
+            ),
             vec![
                 Reply::UntaggedLiteral {
                     head:
@@ -258,7 +275,7 @@ fn refusing_script(inbox: Inbox, refused: Option<&str>) -> Script {
         steps.push(profile.fetch_flags_step(mailbox));
         if MEMBERS.iter().any(|member| member.0 == mailbox) {
             // The session's first pass re-checks identities (step 7).
-            steps.push(profile.identity_step(mailbox));
+            steps.extend(profile.identity_steps(mailbox));
             let mut rows = profile.header_rows_step(mailbox);
             if mailbox == "INBOX" && inbox == Inbox::Stalled {
                 rows.send.insert(0, Reply::Delay(STALL));
@@ -697,7 +714,7 @@ fn flags_changed_script() -> Script {
             steps.push(profile.fetch_flags_step(mailbox));
         }
         if MEMBERS.iter().any(|member| member.0 == mailbox) {
-            steps.push(profile.identity_step(mailbox));
+            steps.extend(profile.identity_steps(mailbox));
         }
     }
     steps.push(Step::on(
@@ -786,7 +803,7 @@ fn inbox_emptied_script() -> Script {
         steps.push(profile.uid_search_step(mailbox));
         steps.push(profile.fetch_flags_step(mailbox));
         if MEMBERS.iter().any(|member| member.0 == mailbox) {
-            steps.push(profile.identity_step(mailbox));
+            steps.extend(profile.identity_steps(mailbox));
         }
     }
     steps.push(Step::on(
@@ -842,7 +859,7 @@ fn inbox_partial_sweep_script() -> Script {
         steps.push(profile.uid_search_step(mailbox));
         steps.push(profile.fetch_flags_step(mailbox));
         if MEMBERS.iter().any(|member| member.0 == mailbox) {
-            steps.push(profile.identity_step(mailbox));
+            steps.extend(profile.identity_steps(mailbox));
         }
     }
     steps.push(Step::on(
@@ -995,7 +1012,7 @@ fn rebuilt_script() -> Script {
         steps.push(profile.uid_search_step(mailbox));
         steps.push(profile.fetch_flags_step(mailbox));
         if !members.is_empty() {
-            steps.push(profile.identity_step(mailbox));
+            steps.extend(profile.identity_steps(mailbox));
             steps.push(profile.header_rows_step(mailbox));
         }
     }
@@ -1058,6 +1075,103 @@ fn a_message_in_several_mailboxes_is_fetched_once_and_never_marks_it_seen() {
     // The message is one logical message with its five occurrences.
     assert_eq!(occurrences(&engine, &account).len(), MEMBERS.len());
     assert_eq!(messages(&engine, &account), (1, 1));
+    shutdown_promptly(engine);
+}
+
+/// A session that runs a pass and then the account's intents: the
+/// shared message is marked unread (spec/04 "Intents and the mutation
+/// matrix").
+fn flag_intent_script() -> Script {
+    let mut script = sync_script(Inbox::Listed);
+    let profile = Profile::bridge();
+    script.steps.push(profile.select_step("INBOX"));
+    script.steps.extend(profile.identity_steps("INBOX"));
+    script
+        .steps
+        .push(profile.store_flag_step("INBOX", "\\Seen", false));
+    script.steps.push(profile.confirm_flags_step("INBOX", ""));
+    script
+}
+
+/// The account's intents as `(state, op, attempts)`.
+fn intents(engine: &Engine, account: &str) -> Vec<(String, String, i64)> {
+    let account = account.to_owned();
+    engine
+        .resources()
+        .read(move |tx| {
+            let mut statement = tx
+                .prepare(
+                    "SELECT state, op, attempts FROM intents WHERE account_id = ?1
+                     ORDER BY intent_id",
+                )
+                .unwrap();
+            let rows = statement
+                .query_map([account], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            Ok(rows)
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_planned_flag_change_reaches_the_server_once_and_is_confirmed() {
+    let scratch = ScratchDir::new("account-worker-flag-intent");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        flag_intent_script(),
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    let engine = open(&scratch, &secrets);
+    // INBOX's occurrence (UID 7) is read; mark it unread.
+    let occurrence: i64 = engine
+        .resources()
+        .read({
+            let account = account.clone();
+            move |tx| {
+                Ok(tx
+                    .query_row(
+                        "SELECT o.occurrence_id FROM occurrences o
+                         JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                         WHERE o.account_id = ?1 AND m.remote_name = 'INBOX' AND o.uid = 7",
+                        [account],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            }
+        })
+        .unwrap();
+    let token = block_on(engine.set_flags(
+        "flag-intent-1",
+        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
+        Vec::new(),
+        vec!["\\Seen".to_owned()],
+    ))
+    .expect("the flag change is planned");
+    assert!(token.is_none(), "a flag change is its own inverse");
+
+    eventually("the intent is done", || {
+        intents(&engine, &account)
+            .iter()
+            .any(|(state, op, _)| state == "done" && op == "set_flags")
+    });
+    // One store, and the local effect stands: INBOX's occurrence is
+    // unread, while the other mailboxes' occurrences are untouched.
+    assert_eq!(commands(&server, "UID STORE"), 1);
+    let inbox_unread = occurrences(&engine, &account)
+        .into_iter()
+        .find(|(mailbox, uid, ..)| mailbox == "INBOX" && *uid == 7)
+        .map(|(_, _, seen, _, _)| seen);
+    assert_eq!(inbox_unread, Some(false));
+    assert_eq!(intents(&engine, &account).len(), 1);
     shutdown_promptly(engine);
 }
 
