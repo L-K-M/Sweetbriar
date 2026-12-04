@@ -36,7 +36,7 @@ html5ever = "=0.40.1"
 
 # spec/01 crate table: outgoing MIME composing (M4.2). Default
 # features off: no gethostname; callers supply Message-ID and Date.
-mail-builder = { version = "=1.0.0", default-features = false }
+mail-builder = { version = "=2.0.1", default-features = false }
 # spec/01 crate table: the composer's Markdown source (M4.2). Default
 # features off; the `html` feature renders the HTML part, and compose.rs
 # escapes raw HTML as literal text and applies the built-in CSS (spec/05).
