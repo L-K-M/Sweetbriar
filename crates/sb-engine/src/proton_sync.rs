@@ -31,7 +31,7 @@ use sb_resources::proton_sync::{
     BreakerResolution, EventChunk, ListedPage, ProtonChange, ProtonListingState, RereadMessage,
     anchor, apply_event_chunk, apply_reread_message, begin_listing, checkpoint, commit_listed_page,
     finish_listing, listed_message, reconcile_proton_labels, record_refusal,
-    refresh_proton_identities, resolve_breaker_event, withhold_unlisted,
+    refresh_proton_identities, withhold_unlisted,
 };
 use sb_resources::{
     APP_IDENTITY_REFUSED_REASON, AccountKind, AccountState, ApiCode, BackoffKind, EventAction,
@@ -39,7 +39,8 @@ use sb_resources::{
     ProtonClient, ProtonError, Receipt, Secret, Session, StoreError, StoredAccount, Transaction,
     WaitReason, WritePriority, accounts, clear_account_intents_waiting, earliest_hold_until,
     mark_send_accepted, pause_for_reason, proton_account, proton_identities, queue_due_held,
-    recover_proton_submitting, run_once, set_account_intents_waiting, unknown_proton_attempts,
+    recover_proton_submitting, resolve_account_breaker_event, run_once,
+    set_account_intents_waiting, unknown_proton_attempts,
 };
 
 use std::collections::{BTreeSet, HashSet};
@@ -237,11 +238,11 @@ impl Engine {
     }
 
     /// `resolve_breaker_event(key, id, resolution)` (spec/07 "Safety",
-    /// spec/04-sync-proton "The breaker"): Accept applies a Proton
-    /// event's withheld deletes and Keep leaves them withheld. Either
-    /// lifts the account's pause, classifying the deletes it held. A
-    /// repeated key answers its stored receipt and resolves nothing
-    /// again; an unknown event is `NotFound`.
+    /// spec/04-sync-proton and 04-sync-imap "The breaker"): Accept
+    /// applies an event's withheld disappearances and Keep leaves them
+    /// withheld. Either lifts the account's pause, classifying what it
+    /// held. A repeated key answers its stored receipt and resolves
+    /// nothing again; an unknown event is `NotFound`.
     pub async fn resolve_breaker_event(
         &self,
         idempotency_key: &str,
@@ -257,7 +258,7 @@ impl Engine {
                     .resources()
                     .write(WritePriority::User, move |tx| {
                         run_once(tx, &key, RESOLVE_BREAKER_EVENT, now, |tx| {
-                            resolve_breaker_event(tx, &id, resolution, now)?;
+                            resolve_account_breaker_event(tx, &id, resolution, now)?;
                             Ok("{}".to_owned())
                         })
                     })

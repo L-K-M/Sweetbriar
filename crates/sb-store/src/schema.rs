@@ -66,7 +66,8 @@ const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35];
 /// column (02, 05 step 4); version 37 adds `account_logos`, the
 /// per-account logo table (02); version 38 adds `d_account_senders`
 /// and `recipient_allowances`, the account-sender and allowance tables
-/// (02).
+/// (02); version 39 adds `imap_disappearances`, the occurrences an
+/// IMAP inventory withholds for the breaker (04 "The breaker").
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -219,6 +220,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 38,
         run: migration_38,
+    },
+    Migration {
+        version: 39,
+        run: migration_39,
     },
 ];
 
@@ -1200,6 +1205,25 @@ CREATE TABLE recipient_allowances (               -- the user's decisions; kept 
     tx.execute(
         "INSERT INTO store_meta (key, value) VALUES ('account_senders_from', ?1)",
         [from.to_string()],
+    )
+    .map_err(bug)?;
+    Ok(())
+}
+
+/// Version 39 (spec/04 "The breaker"): the IMAP occurrences a complete
+/// inventory no longer lists, held as `vanish_pending` until a second
+/// inventory decides them. Additive; Proton keeps its message-keyed
+/// table.
+fn migration_39(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "CREATE TABLE imap_disappearances (             -- one per withheld IMAP occurrence
+  occurrence_id INTEGER PRIMARY KEY REFERENCES occurrences(occurrence_id),
+  account_id    TEXT NOT NULL REFERENCES accounts(account_id),
+  mailbox_id    INTEGER NOT NULL,
+  event_id      TEXT REFERENCES breaker_events(event_id),
+  FOREIGN KEY (mailbox_id, account_id) REFERENCES mailboxes(mailbox_id, account_id)
+) STRICT;
+CREATE INDEX imap_disappearances_account ON imap_disappearances(account_id, event_id);",
     )
     .map_err(bug)?;
     Ok(())
