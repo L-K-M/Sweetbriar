@@ -57,6 +57,19 @@ const IDENTITY_FIELDS: &str = "X-PM-INTERNAL-ID";
 /// message's provider id and nothing else.
 const IDENTITY_HEADERS: &str = "X-Pm-Internal-Id: pm-7f3a9c21\r\n\r\n";
 
+/// The shared message's full bytes, as a body fetch returns them
+/// (spec/04 step 4): the same headers, then a body.
+const BODY: &str = concat!(
+    "Date: Mon, 02 Nov 2026 09:15:00 +0000\r\n",
+    "From: tickets@example.org\r\n",
+    "To: owner@example.org\r\n",
+    "Subject: Re: boarding pass\r\n",
+    "Message-ID: <msg-7@example.org>\r\n",
+    "X-Pm-Internal-Id: pm-7f3a9c21\r\n",
+    "\r\n",
+    "Your boarding pass is attached.\r\n",
+);
+
 /// The shared message's INTERNALDATE and RFC822.SIZE.
 const INTERNALDATE: &str = "02-Nov-2026 09:15:02 +0000";
 const RFC822_SIZE: u32 = 2048;
@@ -221,6 +234,28 @@ impl Profile {
         }
         sends.push(Reply::ok("UID FETCH completed"));
         Step::on(Expect::command("UID FETCH"), sends)
+    }
+
+    /// `UID FETCH <uid> (UID BODY.PEEK[])` for each membership: the
+    /// shared message's bytes (spec/04 "Sync loop" step 4). The
+    /// expectation names the UID, so no other fetch matches it.
+    pub fn body_steps(&self, mailbox: &str) -> Vec<Step> {
+        memberships(mailbox)
+            .into_iter()
+            .map(|(seq, uid, _)| {
+                Step::on(
+                    Expect::command(format!("UID FETCH {uid} (UID BODY.PEEK[])")),
+                    vec![
+                        Reply::UntaggedLiteral {
+                            head: format!("{seq} FETCH (UID {uid} BODY[]"),
+                            bytes: BODY.as_bytes().to_vec(),
+                            tail: ")".to_string(),
+                        },
+                        Reply::ok("UID FETCH completed"),
+                    ],
+                )
+            })
+            .collect()
     }
 
     /// The UIDPLUS `APPENDUID` receipt for an APPEND's tagged OK.

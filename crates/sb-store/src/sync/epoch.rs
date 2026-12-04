@@ -236,6 +236,19 @@ pub fn open_epoch_change_event(
     Ok(Some(event_id))
 }
 
+/// Quarantine the account's pending and in-flight intents targeting
+/// one occurrence (spec/04 step 4: a body that does not belong to the
+/// message at its UID); answers how many.
+pub fn quarantine_occurrence_intents(
+    tx: &Transaction,
+    account_id: &str,
+    occurrence_id: i64,
+    reason: QuarantineReason,
+    now: Timestamp,
+) -> Result<usize, StoreError> {
+    quarantine_targeting(tx, account_id, &[occurrence_id], reason, now)
+}
+
 /// Quarantine the account's pending and in-flight intents that target
 /// any of `occurrences`; answers how many. An occurrence no live
 /// intent names contributes none.
