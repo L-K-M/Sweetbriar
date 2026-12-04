@@ -12,6 +12,7 @@ use crate::accounts::{
     EndpointSecurity, IdentitySendable, NewBridgeAccount, NewIdentity, NewImapEndpoint,
     insert_bridge_account,
 };
+use crate::objects::ObjectStore;
 use crate::testing::{reading, scratch_paths, test_seams, writing};
 use crate::{BreakerResolution, Classified, Store, Timestamp, open};
 
@@ -1941,4 +1942,146 @@ fn an_epoch_change_on_more_than_one_mailbox_opens_one_event() {
         Ok(rows)
     });
     assert_eq!(kinds, vec!["epoch_change".to_owned()]);
+}
+
+// Body acquisition and coverage (spec/04 "Sync loop" step 4 and
+// "Coverage").
+
+/// A committed body for the message at `message_id`, fetched from the
+/// locator `source_ref`.
+fn commit_body(
+    store: &Store,
+    message_id: i64,
+    source_ref: &str,
+    bytes: &[u8],
+) -> Result<ImapBodyCommit, StoreError> {
+    let object = store.objects().publish(bytes).unwrap();
+    let body = ImapBody {
+        account_id: "a".to_owned(),
+        message_id,
+        object,
+        source_ref: source_ref.to_owned(),
+        raw_header: b"Subject: A\r\nX-Pm-Internal-Id: pm-1\r\n".to_vec(),
+        columns: HeaderColumns {
+            subject: Some("A".to_owned()),
+            ..HeaderColumns::default()
+        },
+        summary: crate::imports::ImportSummary::default(),
+    };
+    sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        commit_imap_body(tx, &body, Timestamp::from_millis(NOW_MS + 7))
+    }))
+}
+
+fn pending(store: &Store, first: &[i64], limit: usize) -> Vec<PendingImapBody> {
+    let first = first.to_vec();
+    writing(store, move |tx| pending_imap_bodies(tx, "a", &first, limit))
+}
+
+fn message_id_of(store: &Store, mailbox: i64, uid: u32) -> i64 {
+    writing(store, move |tx| {
+        Ok(tx
+            .query_row(
+                "SELECT message_id FROM occurrences WHERE mailbox_id = ?1 AND uid = ?2",
+                params![mailbox, i64::from(uid)],
+                |row| row.get(0),
+            )
+            .unwrap())
+    })
+}
+
+#[test]
+fn the_queue_orders_opened_messages_first_then_the_newest() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        4,
+        vec![
+            header(1, Some("pm-1"), "Old"),
+            header(2, Some("pm-2"), "Middle"),
+            header(3, Some("pm-3"), "New"),
+        ],
+    )
+    .unwrap();
+    let opened = message_id_of(&store, inbox, 1);
+
+    let queue = pending(&store, &[opened], 10);
+
+    assert_eq!(queue.len(), 3);
+    assert_eq!(queue[0].message_id, opened, "the opened message leads");
+    // The rest are newest first: the test headers' internal dates fall
+    // as their UIDs rise, so UID 2 is newer than UID 3.
+    assert_eq!(
+        queue[1..].iter().map(|body| body.uid).collect::<Vec<u32>>(),
+        vec![2, 3]
+    );
+    assert_eq!(queue[0].uid, 1);
+    assert_eq!(queue[0].remote_name, "INBOX");
+    assert_eq!(queue[0].provider_key.as_deref(), Some("pm-1"));
+}
+
+#[test]
+fn a_committed_body_links_its_message_and_a_replay_changes_nothing() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(&store, inbox, None, 2, vec![header(1, Some("pm-1"), "A")]).unwrap();
+    let message_id = message_id_of(&store, inbox, 1);
+
+    let committed = commit_body(&store, message_id, "1/7/1", b"body bytes").unwrap();
+
+    assert_eq!(committed.message_id, message_id);
+    assert!(committed.new_object);
+    assert!(pending(&store, &[], 10).is_empty(), "the queue drops it");
+    let linked: Option<i64> = writing(&store, move |tx| {
+        Ok(tx
+            .query_row(
+                "SELECT acquisition_id FROM logical_messages WHERE message_id = ?1",
+                params![message_id],
+                |row| row.get(0),
+            )
+            .unwrap())
+    });
+    assert_eq!(linked, Some(committed.acquisition_id));
+
+    // The same source with the same bytes replays; other bytes conflict.
+    let replay = commit_body(&store, message_id, "1/7/1", b"body bytes").unwrap();
+    assert_eq!(replay.acquisition_id, committed.acquisition_id);
+    assert!(!replay.new_object);
+    let other = commit_body(&store, message_id, "1/7/1", b"other bytes");
+    assert!(
+        matches!(other, Err(StoreError::Conflict { .. })),
+        "{other:?}"
+    );
+}
+
+#[test]
+fn coverage_counts_bodies_and_header_completeness() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, Some("pm-1"), "A"), header(2, Some("pm-2"), "B")],
+    )
+    .unwrap();
+    // Before any complete inventory, headers are not known complete.
+    let before = writing(&store, |tx| imap_coverage(tx, "a"));
+    assert!(!before.mailboxes[0].headers_complete);
+    assert_eq!((before.messages, before.with_bodies), (2, 0));
+
+    // A complete inventory that lists both UIDs: headers complete.
+    inventory(&store, inbox, &[1, 2]).unwrap();
+    commit_body(&store, message_id_of(&store, inbox, 1), "1/7/1", b"one").unwrap();
+
+    let after = writing(&store, |tx| imap_coverage(tx, "a"));
+
+    assert!(after.mailboxes[0].headers_complete);
+    assert_eq!(after.mailboxes[0].messages, 2);
+    assert_eq!(after.mailboxes[0].with_bodies, 1);
+    assert_eq!((after.messages, after.with_bodies), (2, 1));
 }

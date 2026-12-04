@@ -249,6 +249,7 @@ fn a_store_migrating_in_starts_due() {
          DROP INDEX mailboxes_provider_key;
          ALTER TABLE mailboxes DROP COLUMN provider_key;
          ALTER TABLE mailboxes DROP COLUMN remote_total;
+         ALTER TABLE mailboxes DROP COLUMN listed_uids;
          DROP INDEX send_attempts_runnable;
          ALTER TABLE send_attempts DROP COLUMN send_requested_at;
          ALTER TABLE send_attempts DROP COLUMN proton_uploads_json;

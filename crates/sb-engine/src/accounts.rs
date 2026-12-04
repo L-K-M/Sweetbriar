@@ -126,6 +126,7 @@ impl Engine {
         let jobs = Arc::clone(self.account_jobs());
         let sessions = Arc::clone(&self.proton_sessions);
         let opened = Arc::clone(self.proton_opened());
+        let imap_opened = Arc::clone(self.imap_opened());
         let evidence = Arc::clone(&self.send_evidence);
         let verifications = Arc::clone(&self.proton_verifications);
         let threads = Arc::clone(self.imports().threads());
@@ -186,6 +187,7 @@ impl Engine {
                     &jobs,
                     &sessions,
                     &opened,
+                    &imap_opened,
                     &evidence,
                     &verifications,
                     &threads,
@@ -221,6 +223,7 @@ impl Engine {
         let jobs = Arc::clone(self.account_jobs());
         let sessions = Arc::clone(&self.proton_sessions);
         let opened = Arc::clone(self.proton_opened());
+        let imap_opened = Arc::clone(self.imap_opened());
         let evidence = Arc::clone(&self.send_evidence);
         let verifications = Arc::clone(&self.proton_verifications);
         let threads = Arc::clone(self.imports().threads());
@@ -278,6 +281,7 @@ impl Engine {
                 &jobs,
                 &sessions,
                 &opened,
+                &imap_opened,
                 &evidence,
                 &verifications,
                 &threads,
@@ -360,6 +364,7 @@ impl Engine {
         let jobs = Arc::clone(self.account_jobs());
         let sessions = Arc::clone(&self.proton_sessions);
         let opened = Arc::clone(self.proton_opened());
+        let imap_opened = Arc::clone(self.imap_opened());
         let evidence = Arc::clone(&self.send_evidence);
         let verifications = Arc::clone(&self.proton_verifications);
         let threads = Arc::clone(self.imports().threads());
@@ -423,6 +428,7 @@ impl Engine {
                 &jobs,
                 &sessions,
                 &opened,
+                &imap_opened,
                 &evidence,
                 &verifications,
                 &threads,
@@ -459,6 +465,7 @@ async fn start_worker(
     jobs: &Arc<AccountJobs>,
     sessions: &Arc<Sessions>,
     opened: &Arc<ProtonOpened>,
+    imap_opened: &Arc<crate::account_sync::ImapOpened>,
     evidence: &Arc<crate::proton_send::SendEvidence>,
     verifications: &Arc<crate::proton_verification::ProtonVerifications>,
     threads: &Arc<ThreadRebuilds>,
@@ -473,7 +480,9 @@ async fn start_worker(
             }
             crate::proton_sync::start(worker, jobs, sessions, opened, evidence, verifications, id);
         }
-        AccountKind::Imap => crate::account_sync::start_account(worker, jobs, threads, id),
+        AccountKind::Imap => {
+            crate::account_sync::start_account(worker, jobs, threads, imap_opened, id)
+        }
         AccountKind::Local => {}
     }
 }

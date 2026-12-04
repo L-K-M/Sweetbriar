@@ -1080,7 +1080,7 @@ fn stored_failure(
 mod bodies;
 pub(crate) mod breaker;
 mod events;
-mod listing;
+pub(crate) mod listing;
 mod refresh;
 pub use bodies::{
     BodyBeforeMove, MAX_PENDING_BODIES, PendingBody, ProtonBody, ProtonBodyCommit, ProtonOpenState,

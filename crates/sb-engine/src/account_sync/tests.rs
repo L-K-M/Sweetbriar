@@ -194,9 +194,26 @@ fn oversized_inbox(profile: &Profile) -> Vec<Step> {
 
 const STALL: Duration = Duration::from_secs(8);
 
+/// The body queue's conversation after a pass (spec/04 step 4): it
+/// examines the mailbox holding the message's lowest occurrence and
+/// fetches the body once. Steps a session does not reach stay in the
+/// script: the fake matches the first step that fits.
+fn body_steps(profile: &Profile, mailbox: &str) -> Vec<Step> {
+    let mut steps = vec![
+        Step::on(
+            Expect::command("UNSELECT"),
+            vec![Reply::ok("UNSELECT completed")],
+        ),
+        profile.examine_step(mailbox),
+    ];
+    steps.extend(profile.body_steps(mailbox));
+    steps
+}
+
 /// A worker's session: login, then one pass over the Bridge profile
 /// (LIST, then EXAMINE, UID SEARCH and the header rows per mailbox in
-/// pass order, UNSELECT between selections).
+/// pass order, UNSELECT between selections), then the body queue's
+/// fetch of the shared message.
 fn sync_script(inbox: Inbox) -> Script {
     refusing_script(inbox, None)
 }
@@ -249,6 +266,10 @@ fn refusing_script(inbox: Inbox, refused: Option<&str>) -> Script {
             steps.push(rows);
         }
     }
+    // The body queue fetches the shared message once, from whichever
+    // mailbox holds its lowest occurrence.
+    steps.extend(body_steps(&profile, "INBOX"));
+    steps.extend(body_steps(&profile, "All Mail"));
     // The IDLE watcher's session, started after the pass, idles on
     // INBOX without a hint.
     steps.push(Step::on(
@@ -318,6 +339,25 @@ fn hinting_script() -> Script {
                          RFC822.SIZE 1024 BODY[HEADER.FIELDS ({HEADER_FIELDS})]"
                     ),
                     bytes: literal.as_bytes().to_vec(),
+                    tail: ")".to_owned(),
+                },
+                Reply::ok("UID FETCH completed"),
+            ],
+        ),
+        // The queue then fetches the new message's body.
+        Step::on(
+            Expect::command("UNSELECT"),
+            vec![Reply::ok("UNSELECT completed")],
+        ),
+        Profile::bridge().examine_step("INBOX"),
+        Step::on(
+            Expect::command("UID FETCH 8 (UID BODY.PEEK[])"),
+            vec![
+                Reply::UntaggedLiteral {
+                    head: "2 FETCH (UID 8 BODY[]".to_owned(),
+                    bytes: b"Message-ID: <msg-8@example.org>\r\n\
+                             X-Pm-Internal-Id: pm-8b2d4e60\r\n\r\nGate change.\r\n"
+                        .to_vec(),
                     tail: ")".to_owned(),
                 },
                 Reply::ok("UID FETCH completed"),
@@ -964,6 +1004,61 @@ fn rebuilt_script() -> Script {
         vec![Reply::Continuation("idling".to_owned())],
     ));
     Script::new(steps).implicit_tls()
+}
+
+/// A session whose pass is followed by the body queue (spec/04 step
+/// 4): the shared message's body is fetched once, from INBOX.
+fn body_script() -> Script {
+    sync_script(Inbox::Listed)
+}
+
+/// The account's logical messages that have a body.
+fn acquired(engine: &Engine, account: &str) -> i64 {
+    let account = account.to_owned();
+    engine
+        .resources()
+        .read(move |tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT COUNT(*) FROM logical_messages
+                     WHERE account_id = ?1 AND acquisition_id IS NOT NULL",
+                    [account],
+                    |row| row.get(0),
+                )
+                .unwrap())
+        })
+        .unwrap()
+}
+
+/// The body fetches the session made.
+fn body_fetches(server: &FakeImapServer) -> usize {
+    server
+        .received()
+        .iter()
+        .filter(|command| command.line.contains("BODY.PEEK[]"))
+        .count()
+}
+
+#[test]
+fn a_message_in_several_mailboxes_is_fetched_once_and_never_marks_it_seen() {
+    let scratch = ScratchDir::new("account-worker-bodies");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![bridge_script(true), body_script()]).unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+
+    eventually("the body is acquired", || acquired(&engine, &account) == 1);
+
+    assert_eq!(body_fetches(&server), 1, "one fetch per logical message");
+    assert_eq!(
+        commands(&server, "UID STORE"),
+        0,
+        "reading never sets \\Seen"
+    );
+    // The message is one logical message with its five occurrences.
+    assert_eq!(occurrences(&engine, &account).len(), MEMBERS.len());
+    assert_eq!(messages(&engine, &account), (1, 1));
+    shutdown_promptly(engine);
 }
 
 #[test]

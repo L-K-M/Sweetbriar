@@ -67,7 +67,9 @@ const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35];
 /// per-account logo table (02); version 38 adds `d_account_senders`
 /// and `recipient_allowances`, the account-sender and allowance tables
 /// (02); version 39 adds `imap_disappearances`, the occurrences an
-/// IMAP inventory withholds for the breaker (04 "The breaker").
+/// IMAP inventory withholds for the breaker (04 "The breaker"); version
+/// 40 adds `mailboxes.listed_uids`, the UID count of an IMAP mailbox's
+/// last complete inventory (04 "Coverage").
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -224,6 +226,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 39,
         run: migration_39,
+    },
+    Migration {
+        version: 40,
+        run: migration_40,
     },
 ];
 
@@ -1224,6 +1230,19 @@ fn migration_39(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
   FOREIGN KEY (mailbox_id, account_id) REFERENCES mailboxes(mailbox_id, account_id)
 ) STRICT;
 CREATE INDEX imap_disappearances_account ON imap_disappearances(account_id, event_id);",
+    )
+    .map_err(bug)?;
+    Ok(())
+}
+
+/// Version 40 (spec/04 "Coverage"): how many UIDs an IMAP mailbox's
+/// last complete inventory reported below its `uidnext`, which coverage
+/// compares with the occurrences stored. NULL until the first complete
+/// inventory; Proton's `remote_total` stays its own column.
+fn migration_40(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "ALTER TABLE mailboxes ADD COLUMN listed_uids INTEGER
+             CHECK (listed_uids IS NULL OR listed_uids >= 0);",
     )
     .map_err(bug)?;
     Ok(())
