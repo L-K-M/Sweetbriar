@@ -16,9 +16,14 @@
 //!   resolves it (plan M2.5) and sync skips the mailbox until then;
 //! - `gone`: absent from the last LIST; its occurrences are kept.
 
+mod epoch;
 mod flags;
 mod headers;
 mod inventory;
+pub use epoch::{
+    EpochChangeStats, IdentityCheckStats, apply_identity_check, open_epoch_change_event,
+    resolve_epoch_change,
+};
 pub use flags::{
     FlagSweepStats, MAX_FLAG_SWEEP_BYTES, MAX_FLAG_SWEEP_ROWS, SweptFlags, apply_flag_sweep,
 };
@@ -506,5 +511,7 @@ fn has_current_occurrences(tx: &Transaction, mailbox_id: i64) -> Result<bool, St
     .map_err(|e| classify(e, "check a mailbox's occurrences"))
 }
 
+#[cfg(test)]
+mod model_tests;
 #[cfg(test)]
 mod tests;

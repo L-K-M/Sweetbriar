@@ -458,10 +458,10 @@ the provider policies (`proton_bridge`, `generic_imap`) live in
     and `vanished`, and the breaker with `breaker_events`. Acceptance:
     an occurrence never vanishes on an incomplete observation, and the
     breaker opens on the default thresholds;
-  - M2.5c (about 800): epoch changes with quarantine, the identity
-    re-check (step 7) and the proptest model over the whole step.
-    Acceptance: the UID-reuse and epoch-quarantine checks above, and
-    the model converging.
+  - M2.5c (measured about 1,100): epoch changes with quarantine, the
+    identity re-check (step 7) and the proptest model over the whole
+    step. Acceptance: the UID-reuse and epoch-quarantine checks above,
+    and the model converging.
 
 ### M2.6 Body acquisition and coverage — M, linux
 

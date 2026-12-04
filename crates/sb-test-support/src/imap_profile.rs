@@ -50,6 +50,13 @@ const HEADERS: &str = concat!(
     "\r\n",
 );
 
+/// The header fields the identity re-check fetches (spec/04 step 7).
+const IDENTITY_FIELDS: &str = "X-PM-INTERNAL-ID";
+
+/// What the identity re-check's header FETCH returns: the shared
+/// message's provider id and nothing else.
+const IDENTITY_HEADERS: &str = "X-Pm-Internal-Id: pm-7f3a9c21\r\n\r\n";
+
 /// The shared message's INTERNALDATE and RFC822.SIZE.
 const INTERNALDATE: &str = "02-Nov-2026 09:15:02 +0000";
 const RFC822_SIZE: u32 = 2048;
@@ -170,6 +177,25 @@ impl Profile {
             sends.push(Reply::UntaggedLiteral {
                 head: format!("{seq} FETCH (UID {uid} BODY[HEADER.FIELDS ({HEADER_FIELDS})]"),
                 bytes: HEADERS.as_bytes().to_vec(),
+                tail: ")".to_string(),
+            });
+        }
+        sends.push(Reply::ok("UID FETCH completed"));
+        Step::on(Expect::command("UID FETCH"), sends)
+    }
+
+    /// `UID FETCH … (UID FLAGS INTERNALDATE RFC822.SIZE
+    /// BODY.PEEK[HEADER.FIELDS (X-PM-INTERNAL-ID)])`: the identity
+    /// re-check's rows (spec/04 step 7), one per membership.
+    pub fn identity_step(&self, mailbox: &str) -> Step {
+        let mut sends: Vec<Reply> = Vec::new();
+        for (seq, uid, flags) in memberships(mailbox) {
+            sends.push(Reply::UntaggedLiteral {
+                head: format!(
+                    "{seq} FETCH (UID {uid} FLAGS ({flags}) INTERNALDATE \"{INTERNALDATE}\" \
+                     RFC822.SIZE {RFC822_SIZE} BODY[HEADER.FIELDS ({IDENTITY_FIELDS})]"
+                ),
+                bytes: IDENTITY_HEADERS.as_bytes().to_vec(),
                 tail: ")".to_string(),
             });
         }
