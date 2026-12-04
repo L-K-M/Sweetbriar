@@ -1,10 +1,13 @@
-//! One sync pass over a live session (spec/04 "Sync loop" steps 1–3):
-//! LIST reconciles the account's mailboxes through its policy; then,
-//! for every selectable mailbox, EXAMINE checks the epoch, the
-//! complete UID list names the UIDs without a current occurrence (new
-//! ones above the checkpoint, and ones Bridge materialized late below
-//! it), and their headers arrive in batches of at most 250 UIDs, each
-//! committed with its `uidnext` checkpoint in one transaction.
+//! One sync pass over a live session (spec/04 "Sync loop" steps 1–3
+//! and 5): LIST reconciles the account's mailboxes through its policy;
+//! then, for every selectable mailbox, EXAMINE checks the epoch, the
+//! flag sweep's complete UID list names the UIDs without a current
+//! occurrence (new ones above the checkpoint, and ones Bridge
+//! materialized late below it), and their headers arrive in batches of
+//! at most 250 UIDs, each committed with its `uidnext` checkpoint in
+//! one transaction. The sweep's flags reach the occurrences the pass
+//! already knows (step 5); the rows it fetches arrive with their
+//! headers.
 //!
 //! The transport's failures end the pass for the caller's reconnect
 //! path. A command the server refuses for one mailbox (a tagged NO or
@@ -21,13 +24,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sb_resources::sync::{
-    EpochCheck, HeaderBatch, MAX_HEADER_BATCH, ObservedMailbox, SyncTarget, SyncedFlags,
-    SyncedHeader, check_epoch, commit_header_batch, header_columns, mailbox_cursor,
-    reconcile_mailboxes, sync_targets,
+    EpochCheck, HeaderBatch, MAX_FLAG_SWEEP_ROWS, MAX_HEADER_BATCH, ObservedMailbox, SweptFlags,
+    SyncTarget, SyncedFlags, SyncedHeader, apply_flag_sweep, check_epoch, commit_header_batch,
+    header_columns, mailbox_cursor, reconcile_mailboxes, sync_targets,
 };
 use sb_resources::{
     Connection, HeaderBytes, HeaderFetchMode, HeaderRequest, HeaderRow, ImapError, StoreError,
-    Timestamp, WritePriority,
+    Timestamp, UidFlags, WritePriority,
 };
 
 use super::idle::{Scope, is_inbox};
@@ -208,7 +211,19 @@ async fn sync_mailbox(
         Err(_) => return Ok(()),
     };
 
-    let inventory = connection.uid_inventory().await?.observation;
+    let sweep = connection.flag_sweep().await?.observation;
+    let inventory = sweep.inventory;
+    // Step 5: the flags of the occurrences this pass already knows.
+    // A store failure only skips the sweep: the next pass reads them
+    // again, and the rows fetched below carry their own flags.
+    apply_sweep(
+        worker,
+        account_id,
+        target.mailbox_id,
+        uidvalidity,
+        &sweep.rows,
+    )
+    .await;
     let known: HashSet<u32> = cursor.current_uids.into_iter().collect();
     // A UID of u32::MAX has no checkpoint above it to commit with; it
     // stays unfetched and the mailbox `backfilling`.
@@ -281,6 +296,38 @@ async fn sync_mailbox(
         }
     }
     Ok(())
+}
+
+/// Step 5 for one mailbox: apply the sweep's flag rows in batches of
+/// at most [`MAX_FLAG_SWEEP_ROWS`]. Nothing here decides that a
+/// message is gone; that is the inventory's (step 6).
+async fn apply_sweep(
+    worker: &Worker,
+    account_id: &str,
+    mailbox_id: i64,
+    uidvalidity: u32,
+    rows: &[UidFlags],
+) {
+    for chunk in rows.chunks(MAX_FLAG_SWEEP_ROWS) {
+        let swept: Vec<SweptFlags> = chunk
+            .iter()
+            .map(|row| SweptFlags {
+                uid: row.uid.get(),
+                flags: synced_flags(&row.flags),
+            })
+            .collect();
+        let id = account_id.to_owned();
+        let now = worker.resources().now();
+        let written = worker
+            .resources()
+            .write(WritePriority::Sync, move |tx| {
+                apply_flag_sweep(tx, &id, mailbox_id, uidvalidity, &swept, now)
+            })
+            .await;
+        if written.is_err() {
+            return;
+        }
+    }
 }
 
 /// Commit one fetched chunk. A part the store refuses as invalid (in
