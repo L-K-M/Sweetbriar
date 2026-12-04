@@ -622,6 +622,25 @@ CREATE TABLE message_headers (                    -- headers fetched at sync, be
   and Gmail labels get their own tables when those backends arrive
   (*later*).
 
+### IMAP disappearances (M2.5b)
+
+An IMAP inventory withholds an occurrence the server no longer lists as
+`vanish_pending` and records it here; a second complete inventory
+decides it through the breaker (04 "The breaker"). The row goes when
+the disappearance is applied or the occurrence reappears. Proton keeps
+its message-keyed `proton_disappearances`.
+
+```sql
+CREATE TABLE imap_disappearances (                    -- IMAP occurrences the breaker classifies (04)
+  occurrence_id INTEGER PRIMARY KEY REFERENCES occurrences(occurrence_id),
+  account_id    TEXT NOT NULL REFERENCES accounts(account_id),
+  mailbox_id    INTEGER NOT NULL,
+  event_id      TEXT REFERENCES breaker_events(event_id), -- the event holding it; NULL until classified
+  FOREIGN KEY (mailbox_id, account_id) REFERENCES mailboxes(mailbox_id, account_id)
+) STRICT;
+CREATE INDEX imap_disappearances_account ON imap_disappearances(account_id, event_id);
+```
+
 ## Private user metadata
 
 ```sql
@@ -1905,6 +1924,8 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
   `recipient_allowances` ("Account senders and recipient allowances"),
   advances `seen_address_inputs` and stores `account_senders_from`
   ("Readiness"); it rewrites no data, so it takes no snapshot.
+- **Migration 39 (plan M2.5b)** adds `imap_disappearances` ("IMAP
+  disappearances"); it only adds a table, so it takes no snapshot.
 - **Before any migration that rewrites or drops data,** the engine takes a
   `VACUUM INTO` snapshot, keeping the last two. Migration 28 is the first;
   migration 1 has none. A new store migrating from version 0 holds

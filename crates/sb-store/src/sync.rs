@@ -18,6 +18,7 @@
 
 mod flags;
 mod headers;
+mod inventory;
 pub use flags::{
     FlagSweepStats, MAX_FLAG_SWEEP_BYTES, MAX_FLAG_SWEEP_ROWS, SweptFlags, apply_flag_sweep,
 };
@@ -25,6 +26,7 @@ pub use headers::{
     HeaderBatch, HeaderBatchStats, HeaderColumns, MAX_HEADER_BATCH, MAX_HEADER_BATCH_BYTES,
     SyncedFlags, SyncedHeader, commit_header_batch,
 };
+pub use inventory::{InventoryStats, record_inventory, resolve_imap_breaker_event};
 
 use std::collections::BTreeMap;
 

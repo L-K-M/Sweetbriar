@@ -13,7 +13,7 @@ use crate::accounts::{
     insert_bridge_account,
 };
 use crate::testing::{reading, scratch_paths, test_seams, writing};
-use crate::{Store, Timestamp, open};
+use crate::{BreakerResolution, Classified, Store, Timestamp, open};
 
 const NOW_MS: i64 = 1_735_689_600_000;
 
@@ -1351,5 +1351,323 @@ fn a_sweep_rejects_a_zero_or_repeated_uid_and_an_oversized_batch() {
     assert!(
         matches!(oversized, Err(StoreError::InvalidInput { .. })),
         "{oversized:?}"
+    );
+}
+
+// The inventory and the breaker (spec/04 step 6).
+
+/// One complete inventory of account `a`'s mailbox in its epoch.
+fn inventory(store: &Store, mailbox: i64, uids: &[u32]) -> Result<InventoryStats, StoreError> {
+    let uids = uids.to_vec();
+    sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        record_inventory(
+            tx,
+            "a",
+            mailbox,
+            EPOCH,
+            &uids,
+            Timestamp::from_millis(NOW_MS + 2),
+        )
+    }))
+}
+
+/// `(uid, state)` of a mailbox's occurrences, by UID.
+fn states(store: &Store, mailbox: i64) -> Vec<(u32, String)> {
+    writing(store, move |tx| {
+        let mut statement = tx
+            .prepare("SELECT uid, state FROM occurrences WHERE mailbox_id = ?1 ORDER BY uid")
+            .unwrap();
+        let rows = statement
+            .query_map(params![mailbox], |row| {
+                Ok((row.get::<_, i64>(0)? as u32, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        Ok(rows)
+    })
+}
+
+/// `(event_id, state)` of account `a`'s breaker events, by id.
+fn breaker_events(store: &Store) -> Vec<(String, String)> {
+    writing(store, |tx| {
+        let mut statement = tx
+            .prepare("SELECT event_id, state FROM breaker_events WHERE account_id = 'a' ORDER BY event_id")
+            .unwrap();
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        Ok(rows)
+    })
+}
+
+/// A `done` `move` intent naming one occurrence (spec/02's Payloads).
+fn done_move(store: &Store, occurrence: i64) {
+    let (target, intent_id) = (
+        format!("{{\"v\":1,\"occurrence_ids\":[{occurrence}]}}"),
+        format!("move-{occurrence}"),
+    );
+    writing(store, move |tx| {
+        tx.execute(
+            "INSERT INTO intents (intent_id, account_id, config_generation, op, target_json,
+             args_json, preconditions_json, state, attempts, idempotency_key, origin,
+             created_at, updated_at)
+             VALUES (?1, 'a', 1, 'move', ?2, '{\"v\":1}', '{\"v\":1}', 'done', 1, ?1, 'user',
+             ?3, ?3)",
+            params![intent_id, target, NOW_MS],
+        )
+        .unwrap();
+        Ok(())
+    });
+}
+
+fn resolve(
+    store: &Store,
+    event_id: &str,
+    choice: BreakerResolution,
+) -> Result<Classified, StoreError> {
+    let event_id = event_id.to_owned();
+    sb_test_support::block_on(store.write(crate::WritePriority::User, move |tx| {
+        crate::breaker::resolve_account_breaker_event(
+            tx,
+            &event_id,
+            choice,
+            Timestamp::from_millis(NOW_MS + 3),
+        )
+    }))
+}
+
+fn three_messages(store: &Store, mailbox: i64) {
+    commit(
+        store,
+        mailbox,
+        None,
+        4,
+        vec![
+            header(1, Some("pm-1"), "A"),
+            header(2, Some("pm-2"), "B"),
+            header(3, Some("pm-3"), "C"),
+        ],
+    )
+    .unwrap();
+}
+
+#[test]
+fn one_inventory_only_withholds_and_the_second_decides() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    three_messages(&store, inbox);
+
+    let first = inventory(&store, inbox, &[1, 3]).unwrap();
+
+    assert_eq!(
+        first,
+        InventoryStats {
+            withheld: 1,
+            ..InventoryStats::default()
+        }
+    );
+    assert_eq!(
+        states(&store, inbox),
+        vec![
+            (1, "present".to_owned()),
+            (2, "vanish_pending".to_owned()),
+            (3, "present".to_owned()),
+        ],
+        "one observation is not a disappearance"
+    );
+
+    // One of three: under every threshold, so it applies.
+    let second = inventory(&store, inbox, &[1, 3]).unwrap();
+
+    assert_eq!(second.classified, 1);
+    assert_eq!(second.opened, 0);
+    assert_eq!(
+        states(&store, inbox),
+        vec![
+            (1, "present".to_owned()),
+            (2, "vanished".to_owned()),
+            (3, "present".to_owned()),
+        ]
+    );
+    assert!(breaker_events(&store).is_empty());
+}
+
+#[test]
+fn a_mailbox_emptied_at_once_opens_an_event_and_holds_its_messages() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    three_messages(&store, inbox);
+    inventory(&store, inbox, &[]).unwrap();
+
+    let second = inventory(&store, inbox, &[]).unwrap();
+
+    assert_eq!(second.opened, 1);
+    assert_eq!(second.classified, 0);
+    assert!(
+        states(&store, inbox)
+            .iter()
+            .all(|(_, state)| state == "vanish_pending"),
+        "the event holds them"
+    );
+    let events = breaker_events(&store);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1, "open");
+
+    // Keep leaves them withheld; Accept applies them.
+    resolve(&store, &events[0].0, BreakerResolution::Keep).unwrap();
+    assert!(
+        states(&store, inbox)
+            .iter()
+            .all(|(_, state)| state == "vanish_pending")
+    );
+    let applied = resolve(&store, &events[0].0, BreakerResolution::Accept).unwrap();
+
+    assert_eq!(applied.applied, 3);
+    assert!(
+        states(&store, inbox)
+            .iter()
+            .all(|(_, state)| state == "vanished")
+    );
+    assert_eq!(breaker_events(&store)[0].1, "accepted");
+}
+
+#[test]
+fn more_than_25_disappearances_open_an_event_even_when_the_mailbox_keeps_messages() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    let headers: Vec<SyncedHeader> = (1..=30)
+        .map(|uid| header(uid, Some(&format!("pm-{uid}")), "Mail"))
+        .collect();
+    commit(&store, inbox, None, 31, headers).unwrap();
+    let kept: Vec<u32> = (1..=4).collect();
+    inventory(&store, inbox, &kept).unwrap();
+
+    let second = inventory(&store, inbox, &kept).unwrap();
+
+    assert_eq!(second.opened, 1);
+    assert_eq!(second.classified, 0);
+    assert_eq!(
+        states(&store, inbox)
+            .iter()
+            .filter(|(_, state)| state == "vanish_pending")
+            .count(),
+        26
+    );
+    assert_eq!(breaker_events(&store)[0].1, "open");
+}
+
+#[test]
+fn messages_that_come_back_are_present_again_and_clear_their_event() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    three_messages(&store, inbox);
+    inventory(&store, inbox, &[]).unwrap();
+    inventory(&store, inbox, &[]).unwrap();
+    assert_eq!(breaker_events(&store)[0].1, "open");
+
+    let back = inventory(&store, inbox, &[1, 2, 3]).unwrap();
+
+    assert_eq!(back.reappeared, 3);
+    assert!(
+        states(&store, inbox)
+            .iter()
+            .all(|(_, state)| state == "present")
+    );
+    assert_eq!(breaker_events(&store)[0].1, "cleared");
+}
+
+#[test]
+fn a_done_move_explains_a_disappearance_and_never_counts() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    three_messages(&store, inbox);
+    done_move(&store, occurrence_id(&store, inbox, 2));
+    inventory(&store, inbox, &[1, 3]).unwrap();
+
+    let second = inventory(&store, inbox, &[1, 3]).unwrap();
+
+    assert_eq!(second.classified, 1);
+    assert_eq!(second.explained, 1);
+    assert_eq!(second.opened, 0);
+    assert_eq!(states(&store, inbox)[1].1, "vanished");
+}
+
+#[test]
+fn a_message_present_in_another_mailbox_applies_as_a_move() {
+    let (_scratch, store) = scratch();
+    let (inbox, all) = syncing(&store);
+    // One logical message in two mailboxes (the Bridge profile's
+    // grouping), then it leaves INBOX.
+    commit(
+        &store,
+        inbox,
+        None,
+        8,
+        vec![header(7, Some("pm-7"), "Mail")],
+    )
+    .unwrap();
+    commit(&store, all, None, 10, vec![header(9, Some("pm-7"), "Mail")]).unwrap();
+    inventory(&store, inbox, &[]).unwrap();
+
+    let second = inventory(&store, inbox, &[]).unwrap();
+
+    assert_eq!(second.classified, 1);
+    assert_eq!(second.opened, 0, "a move is not a disappearance");
+    assert_eq!(states(&store, inbox), vec![(7, "vanished".to_owned())]);
+    assert_eq!(states(&store, all), vec![(9, "present".to_owned())]);
+}
+
+#[test]
+fn an_open_event_pauses_the_account_and_an_unknown_event_is_not_found() {
+    let (_scratch, store) = scratch();
+    let (inbox, all) = syncing(&store);
+    three_messages(&store, inbox);
+    inventory(&store, inbox, &[]).unwrap();
+    inventory(&store, inbox, &[]).unwrap();
+    let event = breaker_events(&store)[0].0.clone();
+    // While INBOX's event is open, All Mail's disappearance is
+    // recorded but not decided.
+    commit(&store, all, None, 2, vec![header(1, Some("pm-9"), "Other")]).unwrap();
+    inventory(&store, all, &[]).unwrap();
+    let paused = inventory(&store, all, &[]).unwrap();
+    assert_eq!(paused.classified, 0);
+    assert_eq!(states(&store, all), vec![(1, "vanish_pending".to_owned())]);
+
+    // Resolving INBOX's event lifts the pause: All Mail's own
+    // disappearance is then decided, and emptying it opens its own
+    // event.
+    let applied = resolve(&store, &event, BreakerResolution::Accept).unwrap();
+    assert_eq!(applied.applied, 3, "the event's own three");
+    assert_eq!(applied.opened, 1, "the paused mailbox emptied");
+    assert_eq!(states(&store, all), vec![(1, "vanish_pending".to_owned())]);
+    assert_eq!(breaker_events(&store).len(), 2);
+
+    let unknown = resolve(&store, "imap-a-99", BreakerResolution::Accept);
+    assert!(
+        matches!(unknown, Err(StoreError::NotFound { .. })),
+        "{unknown:?}"
+    );
+}
+
+#[test]
+fn an_inventory_of_another_epoch_is_refused() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    let refused = sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        record_inventory(
+            tx,
+            "a",
+            inbox,
+            EPOCH + 1,
+            &[],
+            Timestamp::from_millis(NOW_MS),
+        )
+    }));
+    assert!(
+        matches!(refused, Err(StoreError::Conflict { .. })),
+        "{refused:?}"
     );
 }
