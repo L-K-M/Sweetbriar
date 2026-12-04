@@ -6,6 +6,8 @@ mod body;
 mod headers;
 mod idle;
 pub use idle::IdleEvent;
+mod mutations;
+pub use mutations::SystemFlag;
 mod uids;
 
 use std::collections::BTreeSet;
@@ -69,11 +71,15 @@ pub struct ReadObservation<T> {
 enum ReadKind {
     List,
     Examine,
+    Select,
     Unselect,
     UidSearch,
     FlagSweep,
     HeaderFetch,
     BodyFetch,
+    UidFlags,
+    UidExists,
+    FlagStore,
     SelectedCapability,
     Idle,
 }
@@ -83,11 +89,15 @@ impl ReadKind {
         match self {
             Self::List => "LIST",
             Self::Examine => "EXAMINE",
+            Self::Select => "SELECT",
             Self::Unselect => "UNSELECT",
             Self::UidSearch => "UID SEARCH",
             Self::FlagSweep => "UID FETCH",
             Self::HeaderFetch => "UID FETCH",
             Self::BodyFetch => "UID FETCH",
+            Self::UidFlags => "UID FETCH",
+            Self::UidExists => "UID FETCH",
+            Self::FlagStore => "UID STORE",
             Self::SelectedCapability => "CAPABILITY",
             Self::Idle => "IDLE",
         }
@@ -100,6 +110,9 @@ impl ReadKind {
                 | Self::FlagSweep
                 | Self::HeaderFetch
                 | Self::BodyFetch
+                | Self::UidFlags
+                | Self::UidExists
+                | Self::FlagStore
                 | Self::SelectedCapability
                 | Self::Idle
         )
@@ -178,6 +191,25 @@ impl Connection {
         &mut self,
         name: &str,
     ) -> Result<ReadObservation<MailboxSelection>, ImapError> {
+        self.select_mailbox(name, true).await
+    }
+
+    /// Establish a read-write selection (`SELECT`), for a mailbox a
+    /// mutation is planned in (spec/04 "Mailbox state": EXAMINE unless a
+    /// write is planned). Every other rule of [`Connection::examine`]
+    /// applies.
+    pub async fn select(
+        &mut self,
+        name: &str,
+    ) -> Result<ReadObservation<MailboxSelection>, ImapError> {
+        self.select_mailbox(name, false).await
+    }
+
+    async fn select_mailbox(
+        &mut self,
+        name: &str,
+        read_only: bool,
+    ) -> Result<ReadObservation<MailboxSelection>, ImapError> {
         if name.is_empty() || name.len() > MAX_METADATA_BYTES {
             return Err(ImapError::command("EXAMINE", "invalid mailbox name length"));
         }
@@ -188,8 +220,19 @@ impl Connection {
                 "mailbox name exceeds metadata budget",
             ));
         }
-        let body = CommandBody::examine(encoded)
-            .map_err(|_| ImapError::command("EXAMINE", "invalid mailbox name"))?;
+        let (body, kind) = if read_only {
+            (
+                CommandBody::examine(encoded)
+                    .map_err(|_| ImapError::command("EXAMINE", "invalid mailbox name"))?,
+                ReadKind::Examine,
+            )
+        } else {
+            (
+                CommandBody::select(encoded)
+                    .map_err(|_| ImapError::command("SELECT", "invalid mailbox name"))?,
+                ReadKind::Select,
+            )
+        };
         let mut notices = Vec::new();
         if self.selection.is_some() {
             // A drain cannot identify old bytes still in flight. Returning
@@ -212,18 +255,21 @@ impl Connection {
         }
         let mut builder = ExamineBuilder::default();
         let selection_notices = self
-            .read_metadata(body, ReadKind::Examine, |response| builder.push(response))
+            .read_metadata(body, kind, |response| builder.push(response))
             .await?;
         for notice in selection_notices {
             if !notices.contains(&notice) {
                 notices.push(notice);
             }
         }
-        let selection = match builder.finish(if name.eq_ignore_ascii_case("INBOX") {
-            "INBOX".to_string()
-        } else {
-            name.to_string()
-        }) {
+        let selection = match builder.finish_with(
+            if name.eq_ignore_ascii_case("INBOX") {
+                "INBOX".to_string()
+            } else {
+                name.to_string()
+            },
+            read_only,
+        ) {
             Ok(selection) => selection,
             Err(error) => {
                 self.wire = None;
