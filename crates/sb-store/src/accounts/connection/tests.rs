@@ -111,6 +111,7 @@ fn the_endpoint_reads_what_setup_stored() {
         endpoint,
         ImapEndpoint {
             provider: ImapProvider::ProtonBridge,
+            host: "127.0.0.1".to_owned(),
             port: 1143,
             security: EndpointSecurity::StartTls,
             username: "owner@example.org".to_owned(),
