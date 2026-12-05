@@ -29,10 +29,10 @@ pub use accounts::{
 // the engine applies the observations through the store.
 pub use sb_imap::CertificatePin;
 pub use sb_imap::{
-    BodyUnavailableReason, BodyValue, ConnectAttempt, Connection, Connector, FetchedBody,
-    FlagCoverage, FlagSweep, HeaderBytes, HeaderFetchMode, HeaderRequest, HeaderRow, IdleEvent,
-    ImapError, MailboxNotice, Password, ReconnectError, ReconnectWait, Reconnector, SystemFlag,
-    UidFlags, UidInventory,
+    BodyUnavailableReason, BodyValue, ConnectAttempt, Connection, Connector, CopyReceipt,
+    FetchedBody, FlagCoverage, FlagSweep, HeaderBytes, HeaderFetchMode, HeaderRequest, HeaderRow,
+    IdleEvent, ImapError, MailboxNotice, Password, ReconnectError, ReconnectWait, Reconnector,
+    SystemFlag, UidFlags, UidInventory,
 };
 pub use sb_platform::{Secret, SecretError, SecretStore};
 pub use sb_store::accounts::{
@@ -42,6 +42,7 @@ pub use sb_store::accounts::{
     resume_account, syncable_accounts, update_account,
 };
 pub use sb_store::breaker::resolve_account_breaker_event;
+pub use sb_store::sync::ImapFilingOp;
 mod bodies;
 pub use bodies::{AttachmentLease, BodyKind, BodyLease, PublishedAttachment, PublishedBody};
 pub use sb_mime::{RenderWarning, RenderWarningCode};

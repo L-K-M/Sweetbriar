@@ -7,15 +7,17 @@
 use sb_mime::{Limits, MailboxAddress};
 pub use sb_store::sync::{
     ClaimedImapIntent, EpochChangeStats, EpochCheck, FlagSweepStats, HeaderBatch, HeaderBatchStats,
-    HeaderColumns, IdentityCheckStats, ImapBody, ImapBodyCommit, ImapCoverage, ImapIntentAction,
-    ImapIntentTarget, ImapMailboxCoverage, InventoryStats, MAX_FLAG_SWEEP_ROWS, MAX_HEADER_BATCH,
-    MAX_HEADER_BATCH_BYTES, MAX_PENDING_BODIES, MailboxCursor, ObservedMailbox, PendingImapBody,
-    Reconciled, SweptFlags, SyncTarget, SyncedFlags, SyncedHeader, apply_flag_sweep,
-    apply_identity_check, check_epoch, claim_next_imap_intent, commit_header_batch,
-    commit_imap_body, imap_account, imap_account_generation, imap_coverage, imap_intent_target,
-    mailbox_cursor, open_epoch_change_event, pending_imap_bodies, plan_imap_flag_intents,
+    HeaderColumns, IdentityCheckStats, ImapBody, ImapBodyCommit, ImapCoverage, ImapFilingOp,
+    ImapIntentAction, ImapIntentTarget, ImapMailboxCoverage, InventoryStats, MAX_FLAG_SWEEP_ROWS,
+    MAX_HEADER_BATCH, MAX_HEADER_BATCH_BYTES, MAX_PENDING_BODIES, MailboxCursor, ObservedMailbox,
+    PendingImapBody, Reconciled, SweptFlags, SyncTarget, SyncedFlags, SyncedHeader,
+    apply_flag_sweep, apply_identity_check, check_epoch, claim_next_imap_intent,
+    commit_header_batch, commit_imap_body, imap_account, imap_account_generation, imap_coverage,
+    imap_destination, imap_intent_evidence, imap_intent_target, mailbox_cursor,
+    open_epoch_change_event, pending_imap_bodies, plan_imap_filing, plan_imap_flag_intents,
     quarantine_imap_occurrence, quarantine_occurrence_intents, reconcile_mailboxes,
-    record_inventory, resolve_epoch_change, resolve_imap_breaker_event, sync_targets,
+    record_imap_evidence, record_inventory, resolve_epoch_change, resolve_imap_breaker_event,
+    sync_targets,
 };
 
 use crate::acquire::{addresses, strings};

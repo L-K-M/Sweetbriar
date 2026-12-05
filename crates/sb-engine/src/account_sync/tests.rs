@@ -1175,6 +1175,88 @@ fn a_planned_flag_change_reaches_the_server_once_and_is_confirmed() {
     shutdown_promptly(engine);
 }
 
+/// A session that runs a pass and then files the shared message into
+/// Archive with `UID MOVE` (spec/04 "Generic IMAP policy").
+fn move_intent_script() -> Script {
+    let mut script = sync_script(Inbox::Listed);
+    let profile = Profile::bridge();
+    script.steps.push(profile.select_step("INBOX"));
+    script.steps.extend(profile.identity_steps("INBOX"));
+    script.steps.push(Step::on(
+        Expect::command("UID MOVE 7 Archive"),
+        vec![Reply::ok("[COPYUID 4100 7 12] MOVE completed")],
+    ));
+    // The source UID is gone: no FETCH row answers.
+    script.steps.push(Step::on(
+        Expect::command("UID FETCH 7 UID"),
+        vec![Reply::ok("UID FETCH completed")],
+    ));
+    script
+}
+
+#[test]
+fn a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone() {
+    let scratch = ScratchDir::new("account-worker-move-intent");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        move_intent_script(),
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    let engine = open(&scratch, &secrets);
+    let (inbox_occurrence, archive) = {
+        let account = account.clone();
+        engine
+            .resources()
+            .read(move |tx| {
+                let occurrence = tx
+                    .query_row(
+                        "SELECT o.occurrence_id FROM occurrences o
+                         JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                         WHERE o.account_id = ?1 AND m.remote_name = 'INBOX' AND o.uid = 7
+                           AND o.state = 'present'",
+                        [account.as_str()],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .unwrap();
+                let archive = tx
+                    .query_row(
+                        "SELECT mailbox_id FROM mailboxes
+                         WHERE account_id = ?1 AND remote_name = 'Archive'",
+                        [account.as_str()],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .unwrap();
+                Ok((occurrence, archive))
+            })
+            .unwrap()
+    };
+
+    block_on(engine.move_messages(
+        "move-intent-1",
+        crate::MessageSelection::OccurrenceIds(vec![inbox_occurrence]),
+        archive,
+    ))
+    .expect("the move is planned");
+
+    eventually("the move is done", || {
+        intents(&engine, &account)
+            .iter()
+            .any(|(state, op, _)| state == "done" && op == "move")
+    });
+    assert_eq!(commands(&server, "UID MOVE"), 1, "one move");
+    // No delete phase: the server moved the message itself.
+    assert_eq!(commands(&server, "UID STORE"), 0);
+    assert_eq!(commands(&server, "UID EXPUNGE"), 0);
+    shutdown_promptly(engine);
+}
+
 #[test]
 fn a_rebuilt_server_resyncs_every_mailbox_and_opens_one_epoch_event() {
     let scratch = ScratchDir::new("account-worker-epoch");
