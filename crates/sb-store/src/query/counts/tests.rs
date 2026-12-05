@@ -802,3 +802,22 @@ fn a_wal_writer_cannot_mix_target_generation_and_results_with_a_held_snapshot() 
     );
     tx.commit().unwrap();
 }
+
+#[test]
+fn empty_mask_is_recognised_without_decoding() {
+    // `[]` is the normal mask: an indexed document has nothing truncated.
+    assert!(complete_fields("indexed", "[]", "subject").unwrap());
+    // A partial document with nothing truncated is a corrupt combination.
+    assert!(matches!(
+        complete_fields("partial", "[]", "subject"),
+        Err(StoreError::Corrupt { .. })
+    ));
+    // A non-empty mask still decodes and still reports the needed field.
+    assert!(!complete_fields("partial", r#"["subject"]"#, "subject").unwrap());
+    assert!(complete_fields("partial", r#"["subject"]"#, "body").unwrap());
+    // A malformed mask is still corrupt.
+    assert!(matches!(
+        complete_fields("indexed", "not json", "subject"),
+        Err(StoreError::Corrupt { .. })
+    ));
+}

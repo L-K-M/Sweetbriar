@@ -27,6 +27,12 @@ struct ShortcutCatalogSection: Sendable, Identifiable, Equatable {
 /// table. `keys` are display strings, not `keyEquivalent` values.
 enum ShortcutCatalog {
     static let sections: [ShortcutCatalogSection] = [
+        ShortcutCatalogSection(title: "Sweetbriar", rows: [
+            ShortcutCatalogRow(action: "Settings…", keys: "⌘,"),
+            ShortcutCatalogRow(action: "Hide Sweetbriar", keys: "⌘H"),
+            ShortcutCatalogRow(action: "Hide Others", keys: "⌥⌘H"),
+            ShortcutCatalogRow(action: "Quit Sweetbriar", keys: "⌘Q"),
+        ]),
         ShortcutCatalogSection(title: "File", rows: [
             ShortcutCatalogRow(action: "New Message", keys: "⌘N"),
             ShortcutCatalogRow(action: "Close", keys: "⌘W"),
@@ -49,11 +55,17 @@ enum ShortcutCatalog {
             ShortcutCatalogRow(action: "Find…", keys: "⌘F"),
             ShortcutCatalogRow(action: "Find Next", keys: "⌘G"),
             ShortcutCatalogRow(action: "Find Previous", keys: "⇧⌘G"),
+            ShortcutCatalogRow(action: "Find and Replace…", keys: ""),
+            ShortcutCatalogRow(action: "Use Selection for Find", keys: "⌘E"),
+            ShortcutCatalogRow(action: "Jump to Selection", keys: "⌘J"),
+            ShortcutCatalogRow(action: "Show Spelling and Grammar", keys: "⌘:"),
+            ShortcutCatalogRow(action: "Check Document Now", keys: "⌘;"),
         ]),
         ShortcutCatalogSection(title: "View", rows: [
             ShortcutCatalogRow(action: "Show or Hide Sidebar", keys: "⌃⌘S"),
             ShortcutCatalogRow(action: "Message Source", keys: "⌥⌘U"),
             ShortcutCatalogRow(action: "Reading View", keys: "⌥⌘R"),
+            ShortcutCatalogRow(action: "Show Toolbar", keys: "⌥⌘T"),
             ShortcutCatalogRow(action: "Enter Full Screen", keys: "⌃⌘F"),
         ]),
         ShortcutCatalogSection(title: "Mailbox", rows: [
@@ -73,6 +85,8 @@ enum ShortcutCatalog {
             ShortcutCatalogRow(action: "Archive", keys: "⌃⌘A"),
             ShortcutCatalogRow(action: "Move to Trash", keys: "⌘⌫"),
             ShortcutCatalogRow(action: "Move to…", keys: "⇧⌘M"),
+            ShortcutCatalogRow(action: "Add Label…", keys: ""),
+            ShortcutCatalogRow(action: "Remove Label…", keys: ""),
         ]),
         ShortcutCatalogSection(title: "Format", rows: [
             ShortcutCatalogRow(action: "Make Plain Text or Markdown", keys: "⇧⌘T"),
@@ -80,6 +94,7 @@ enum ShortcutCatalog {
             ShortcutCatalogRow(action: "Italic", keys: "⌘I"),
         ]),
         ShortcutCatalogSection(title: "Window", rows: [
+            ShortcutCatalogRow(action: "Minimize", keys: "⌘M"),
             ShortcutCatalogRow(action: "Message Viewer", keys: "⌘0"),
             ShortcutCatalogRow(action: "Activity", keys: "⌥⌘0"),
         ]),

@@ -13,6 +13,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::StoreError;
 use crate::accounts::IdentitySendable;
+use crate::message_source::{self, HEADERS, MESSAGES, Source};
 use crate::messages::{self, ReaderAddress};
 use crate::query::AddressOperand;
 use crate::schema::classify;
@@ -399,25 +400,49 @@ pub fn identity_resolution_inputs(
         Some(occurrence_id) => {
             // Headers are left-joined: a message fetched before any body
             // still resolves, and an absent row is empty rather than
-            // damage.
+            // damage. Synced header fields win over the acquisition's
+            // summary, field by field (spec/02); an imported message has
+            // only the summary.
+            let source = Source::Stored;
+            let [name, address, s_reply_to, s_to, s_cc, s_delivered, s_id] = source.fields([
+                "from_name",
+                "from_addr",
+                "reply_to_json",
+                "to_json",
+                "cc_json",
+                "delivered_to_json",
+                "header_message_id",
+            ]);
+            let (summary, validity) = (source.joins(), source.validity());
             let row = tx
                 .query_row(
-                    "SELECT o.account_id, a.kind, h.from_json, h.reply_to_json, h.to_json,
-                            h.cc_json, h.delivered_to_json, h.header_message_id
-                     FROM occurrences o JOIN accounts a USING (account_id)
-                     LEFT JOIN message_headers h ON h.message_id = o.message_id
-                     WHERE o.occurrence_id = ?1",
+                    &format!(
+                        "SELECT o.account_id, a.kind, h.from_json, {name}, {address},
+                                coalesce(h.reply_to_json, {s_reply_to}),
+                                coalesce(h.to_json, {s_to}), coalesce(h.cc_json, {s_cc}),
+                                coalesce(h.delivered_to_json, {s_delivered}),
+                                coalesce(h.header_message_id, {s_id}), {validity}
+                         FROM occurrences o JOIN accounts a USING (account_id)
+                         JOIN {MESSAGES} ON lm.message_id = o.message_id
+                         LEFT JOIN {HEADERS} {summary}
+                         WHERE o.occurrence_id = ?1"
+                    ),
                     params![occurrence_id],
                     |row| {
+                        message_source::check(row, 10)?;
                         Ok((
                             row.get::<_, String>(0)?,
                             row.get::<_, String>(1)?,
-                            row.get::<_, Option<String>>(2)?,
-                            row.get::<_, Option<String>>(3)?,
-                            row.get::<_, Option<String>>(4)?,
+                            (
+                                row.get::<_, Option<String>>(2)?,
+                                row.get::<_, Option<String>>(3)?,
+                                row.get::<_, Option<String>>(4)?,
+                            ),
                             row.get::<_, Option<String>>(5)?,
                             row.get::<_, Option<String>>(6)?,
                             row.get::<_, Option<String>>(7)?,
+                            row.get::<_, Option<String>>(8)?,
+                            row.get::<_, Option<String>>(9)?,
                         ))
                     },
                 )
@@ -427,8 +452,9 @@ pub fn identity_resolution_inputs(
             else {
                 return Err(StoreError::not_found(format!("occurrence {occurrence_id}")));
             };
+            let (from_json, from_name, from_address) = from;
             let (from, reply_to, to, cc, delivered) = (
-                messages::addresses(from)?,
+                messages::from_or_summary(from_json, from_name, from_address)?,
                 messages::addresses(reply_to)?,
                 messages::addresses(to)?,
                 messages::addresses(cc)?,

@@ -43,6 +43,10 @@ enum MessageRowMetrics {
     /// The gap between two trailing markers.
     static let markerSpacing: CGFloat = 4
 
+    /// The sender's minimum width. The account label hides before the
+    /// sender collapses to nothing on a narrow column.
+    static let senderMinWidth: CGFloat = 72
+
     /// How many tag chips a row draws before it collapses the rest
     /// into a `+N` chip. Both lists share this through
     /// `MessageRowContent.visibleTags`.
