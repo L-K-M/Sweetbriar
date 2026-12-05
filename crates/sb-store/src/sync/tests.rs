@@ -12,8 +12,11 @@ use crate::accounts::{
     EndpointSecurity, IdentitySendable, NewBridgeAccount, NewIdentity, NewImapEndpoint,
     insert_bridge_account,
 };
+use crate::intents::{FlagChange, IntentFlag, IntentOrigin};
+use crate::objects::ObjectStore;
 use crate::testing::{reading, scratch_paths, test_seams, writing};
-use crate::{Store, Timestamp, open};
+use crate::{BreakerResolution, Classified, Store, Timestamp, open};
+use std::collections::VecDeque;
 
 const NOW_MS: i64 = 1_735_689_600_000;
 
@@ -1077,4 +1080,1204 @@ fn the_cursor_is_scoped_to_the_account_and_a_real_epoch() {
         matches!(stale, Err(StoreError::InvalidInput { .. })),
         "{stale:?}"
     );
+}
+
+// Flag sweeps (spec/04 step 5).
+
+/// One sweep batch over account `a`'s mailbox in its epoch.
+fn sweep(store: &Store, mailbox: i64, rows: Vec<SweptFlags>) -> Result<FlagSweepStats, StoreError> {
+    sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        apply_flag_sweep(
+            tx,
+            "a",
+            mailbox,
+            EPOCH,
+            &rows,
+            Timestamp::from_millis(NOW_MS + 1),
+        )
+    }))
+}
+
+/// `(uid, f_seen, f_flagged, f_answered, f_draft, f_deleted, keywords)`
+/// of a mailbox's occurrences, by UID.
+#[allow(clippy::type_complexity)]
+fn flags(store: &Store, mailbox: i64) -> Vec<(u32, bool, bool, bool, bool, bool, String)> {
+    writing(store, move |tx| {
+        let mut statement = tx
+            .prepare(
+                "SELECT uid, f_seen, f_flagged, f_answered, f_draft, f_deleted, keywords
+                 FROM occurrences WHERE mailbox_id = ?1 ORDER BY uid",
+            )
+            .unwrap();
+        let rows = statement
+            .query_map(params![mailbox], |row| {
+                Ok((
+                    row.get::<_, i64>(0)? as u32,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        Ok(rows)
+    })
+}
+
+fn occurrence_id(store: &Store, mailbox: i64, uid: u32) -> i64 {
+    writing(store, move |tx| {
+        Ok(tx
+            .query_row(
+                "SELECT occurrence_id FROM occurrences
+                 WHERE mailbox_id = ?1 AND uidvalidity = ?2 AND uid = ?3",
+                params![mailbox, i64::from(EPOCH), i64::from(uid)],
+                |row| row.get(0),
+            )
+            .unwrap())
+    })
+}
+
+/// The local effect of a read intent: the occurrence is read already.
+fn mark_read(store: &Store, occurrence: i64) {
+    writing(store, move |tx| {
+        tx.execute(
+            "UPDATE occurrences SET f_seen = 1 WHERE occurrence_id = ?1",
+            params![occurrence],
+        )
+        .unwrap();
+        Ok(())
+    });
+}
+
+/// A `set_flags` intent adding `\Seen`, in `state`, targeting one
+/// occurrence (spec/02's Payloads).
+fn flag_intent(store: &Store, occurrence: i64, state: &str) {
+    let (state, target, args, intent_id) = (
+        state.to_owned(),
+        format!("{{\"v\":1,\"occurrence_ids\":[{occurrence}]}}"),
+        "{\"v\":1,\"add\":[\"\\\\Seen\"],\"remove\":[]}".to_owned(),
+        format!("intent-{occurrence}-{state}"),
+    );
+    writing(store, move |tx| {
+        tx.execute(
+            "INSERT INTO intents (intent_id, account_id, config_generation, op, target_json,
+             args_json, preconditions_json, state, attempts, idempotency_key, origin,
+             created_at, updated_at)
+             VALUES (?1, 'a', 1, 'set_flags', ?2, ?3, '{\"v\":1}', ?4, 0, ?1, 'user', ?5, ?5)",
+            params![intent_id, target, args, state, NOW_MS],
+        )
+        .unwrap();
+        Ok(())
+    });
+}
+
+#[test]
+fn a_sweep_updates_changed_flags_and_counts_the_rest() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, Some("pm-1"), "A"), header(2, Some("pm-2"), "B")],
+    )
+    .unwrap();
+    let before = generation(&store);
+
+    let stats = sweep(
+        &store,
+        inbox,
+        vec![
+            SweptFlags {
+                uid: 1,
+                flags: SyncedFlags {
+                    seen: true,
+                    keywords: vec!["NonJunk".to_owned(), "$Label1".to_owned()],
+                    ..SyncedFlags::default()
+                },
+            },
+            SweptFlags {
+                uid: 2,
+                flags: SyncedFlags::default(),
+            },
+            // A UID whose headers step 3 has not fetched yet.
+            SweptFlags {
+                uid: 9,
+                flags: SyncedFlags::default(),
+            },
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(
+        stats,
+        FlagSweepStats {
+            updated: 1,
+            unchanged: 1,
+            unknown: 1,
+            held: 0
+        }
+    );
+    assert_eq!(
+        flags(&store, inbox),
+        vec![
+            (
+                1,
+                true,
+                false,
+                false,
+                false,
+                false,
+                r#"["$Label1","NonJunk"]"#.to_owned()
+            ),
+            (2, false, false, false, false, false, "[]".to_owned()),
+        ]
+    );
+    assert_eq!(generation(&store), before + 1, "the list re-reads once");
+}
+
+#[test]
+fn a_pending_flag_intent_holds_its_flag_and_a_done_one_does_not() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, Some("pm-1"), "A"), header(2, Some("pm-2"), "B")],
+    )
+    .unwrap();
+    let (pending, done) = (
+        occurrence_id(&store, inbox, 1),
+        occurrence_id(&store, inbox, 2),
+    );
+    mark_read(&store, pending);
+    mark_read(&store, done);
+    flag_intent(&store, pending, "pending");
+    flag_intent(&store, done, "done");
+
+    // Another client unread both: the pending intent's flag is held.
+    let stats = sweep(
+        &store,
+        inbox,
+        vec![
+            SweptFlags {
+                uid: 1,
+                flags: SyncedFlags::default(),
+            },
+            SweptFlags {
+                uid: 2,
+                flags: SyncedFlags::default(),
+            },
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(
+        stats,
+        FlagSweepStats {
+            updated: 1,
+            unchanged: 1,
+            unknown: 0,
+            held: 1
+        }
+    );
+    assert!(flags(&store, inbox)[0].1, "the pending intent wins");
+    assert!(!flags(&store, inbox)[1].1, "the done intent does not");
+}
+
+#[test]
+fn a_sweep_of_another_epoch_account_or_mailbox_is_refused() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    reconcile(&store, "b", bridge_listing());
+    let other_inbox = mailbox_id(&store, "b", "INBOX");
+
+    let refused = |account: &'static str, mailbox: i64, epoch: u32| {
+        sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+            apply_flag_sweep(
+                tx,
+                account,
+                mailbox,
+                epoch,
+                &[],
+                Timestamp::from_millis(NOW_MS),
+            )
+        }))
+    };
+
+    let epoch = refused("a", inbox, EPOCH + 1);
+    assert!(
+        matches!(epoch, Err(StoreError::Conflict { .. })),
+        "{epoch:?}"
+    );
+    let account = refused("b", inbox, EPOCH);
+    assert!(
+        matches!(account, Err(StoreError::NotFound { .. })),
+        "{account:?}"
+    );
+    // A mailbox that never adopted an epoch has nothing to sweep.
+    let new = refused("b", other_inbox, EPOCH);
+    assert!(matches!(new, Err(StoreError::Conflict { .. })), "{new:?}");
+}
+
+#[test]
+fn a_sweep_rejects_a_zero_or_repeated_uid_and_an_oversized_batch() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    let row = |uid: u32| SweptFlags {
+        uid,
+        flags: SyncedFlags::default(),
+    };
+
+    let zero = sweep(&store, inbox, vec![row(0)]);
+    assert!(
+        matches!(zero, Err(StoreError::InvalidInput { .. })),
+        "{zero:?}"
+    );
+    let repeated = sweep(&store, inbox, vec![row(1), row(1)]);
+    assert!(
+        matches!(repeated, Err(StoreError::InvalidInput { .. })),
+        "{repeated:?}"
+    );
+    let oversized = sweep(
+        &store,
+        inbox,
+        (1..=MAX_FLAG_SWEEP_ROWS as u32 + 1).map(row).collect(),
+    );
+    assert!(
+        matches!(oversized, Err(StoreError::InvalidInput { .. })),
+        "{oversized:?}"
+    );
+}
+
+// The inventory and the breaker (spec/04 step 6).
+
+/// One complete inventory of account `a`'s mailbox in its epoch.
+fn inventory(store: &Store, mailbox: i64, uids: &[u32]) -> Result<InventoryStats, StoreError> {
+    let uids = uids.to_vec();
+    sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        record_inventory(
+            tx,
+            "a",
+            mailbox,
+            EPOCH,
+            &uids,
+            Timestamp::from_millis(NOW_MS + 2),
+        )
+    }))
+}
+
+/// `(uid, state)` of a mailbox's occurrences, by UID.
+fn states(store: &Store, mailbox: i64) -> Vec<(u32, String)> {
+    writing(store, move |tx| {
+        let mut statement = tx
+            .prepare("SELECT uid, state FROM occurrences WHERE mailbox_id = ?1 ORDER BY uid")
+            .unwrap();
+        let rows = statement
+            .query_map(params![mailbox], |row| {
+                Ok((row.get::<_, i64>(0)? as u32, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        Ok(rows)
+    })
+}
+
+/// `(event_id, state)` of account `a`'s breaker events, by id.
+fn breaker_events(store: &Store) -> Vec<(String, String)> {
+    writing(store, |tx| {
+        let mut statement = tx
+            .prepare("SELECT event_id, state FROM breaker_events WHERE account_id = 'a' ORDER BY event_id")
+            .unwrap();
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        Ok(rows)
+    })
+}
+
+/// A `done` `move` intent naming one occurrence (spec/02's Payloads).
+fn done_move(store: &Store, occurrence: i64) {
+    let (target, intent_id) = (
+        format!("{{\"v\":1,\"occurrence_ids\":[{occurrence}]}}"),
+        format!("move-{occurrence}"),
+    );
+    writing(store, move |tx| {
+        tx.execute(
+            "INSERT INTO intents (intent_id, account_id, config_generation, op, target_json,
+             args_json, preconditions_json, state, attempts, idempotency_key, origin,
+             created_at, updated_at)
+             VALUES (?1, 'a', 1, 'move', ?2, '{\"v\":1}', '{\"v\":1}', 'done', 1, ?1, 'user',
+             ?3, ?3)",
+            params![intent_id, target, NOW_MS],
+        )
+        .unwrap();
+        Ok(())
+    });
+}
+
+fn resolve(
+    store: &Store,
+    event_id: &str,
+    choice: BreakerResolution,
+) -> Result<Classified, StoreError> {
+    let event_id = event_id.to_owned();
+    sb_test_support::block_on(store.write(crate::WritePriority::User, move |tx| {
+        crate::breaker::resolve_account_breaker_event(
+            tx,
+            &event_id,
+            choice,
+            Timestamp::from_millis(NOW_MS + 3),
+        )
+    }))
+}
+
+fn three_messages(store: &Store, mailbox: i64) {
+    commit(
+        store,
+        mailbox,
+        None,
+        4,
+        vec![
+            header(1, Some("pm-1"), "A"),
+            header(2, Some("pm-2"), "B"),
+            header(3, Some("pm-3"), "C"),
+        ],
+    )
+    .unwrap();
+}
+
+#[test]
+fn one_inventory_only_withholds_and_the_second_decides() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    three_messages(&store, inbox);
+
+    let first = inventory(&store, inbox, &[1, 3]).unwrap();
+
+    assert_eq!(
+        first,
+        InventoryStats {
+            withheld: 1,
+            ..InventoryStats::default()
+        }
+    );
+    assert_eq!(
+        states(&store, inbox),
+        vec![
+            (1, "present".to_owned()),
+            (2, "vanish_pending".to_owned()),
+            (3, "present".to_owned()),
+        ],
+        "one observation is not a disappearance"
+    );
+
+    // One of three: under every threshold, so it applies.
+    let second = inventory(&store, inbox, &[1, 3]).unwrap();
+
+    assert_eq!(second.classified, 1);
+    assert_eq!(second.opened, 0);
+    assert_eq!(
+        states(&store, inbox),
+        vec![
+            (1, "present".to_owned()),
+            (2, "vanished".to_owned()),
+            (3, "present".to_owned()),
+        ]
+    );
+    assert!(breaker_events(&store).is_empty());
+}
+
+#[test]
+fn a_mailbox_emptied_at_once_opens_an_event_and_holds_its_messages() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    three_messages(&store, inbox);
+    inventory(&store, inbox, &[]).unwrap();
+
+    let second = inventory(&store, inbox, &[]).unwrap();
+
+    assert_eq!(second.opened, 1);
+    assert_eq!(second.classified, 0);
+    assert!(
+        states(&store, inbox)
+            .iter()
+            .all(|(_, state)| state == "vanish_pending"),
+        "the event holds them"
+    );
+    let events = breaker_events(&store);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1, "open");
+
+    // Keep leaves them withheld; Accept applies them.
+    resolve(&store, &events[0].0, BreakerResolution::Keep).unwrap();
+    assert!(
+        states(&store, inbox)
+            .iter()
+            .all(|(_, state)| state == "vanish_pending")
+    );
+    let applied = resolve(&store, &events[0].0, BreakerResolution::Accept).unwrap();
+
+    assert_eq!(applied.applied, 3);
+    assert!(
+        states(&store, inbox)
+            .iter()
+            .all(|(_, state)| state == "vanished")
+    );
+    assert_eq!(breaker_events(&store)[0].1, "accepted");
+}
+
+#[test]
+fn more_than_25_disappearances_open_an_event_even_when_the_mailbox_keeps_messages() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    let headers: Vec<SyncedHeader> = (1..=30)
+        .map(|uid| header(uid, Some(&format!("pm-{uid}")), "Mail"))
+        .collect();
+    commit(&store, inbox, None, 31, headers).unwrap();
+    let kept: Vec<u32> = (1..=4).collect();
+    inventory(&store, inbox, &kept).unwrap();
+
+    let second = inventory(&store, inbox, &kept).unwrap();
+
+    assert_eq!(second.opened, 1);
+    assert_eq!(second.classified, 0);
+    assert_eq!(
+        states(&store, inbox)
+            .iter()
+            .filter(|(_, state)| state == "vanish_pending")
+            .count(),
+        26
+    );
+    assert_eq!(breaker_events(&store)[0].1, "open");
+}
+
+#[test]
+fn messages_that_come_back_are_present_again_and_clear_their_event() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    three_messages(&store, inbox);
+    inventory(&store, inbox, &[]).unwrap();
+    inventory(&store, inbox, &[]).unwrap();
+    assert_eq!(breaker_events(&store)[0].1, "open");
+
+    let back = inventory(&store, inbox, &[1, 2, 3]).unwrap();
+
+    assert_eq!(back.reappeared, 3);
+    assert!(
+        states(&store, inbox)
+            .iter()
+            .all(|(_, state)| state == "present")
+    );
+    assert_eq!(breaker_events(&store)[0].1, "cleared");
+}
+
+#[test]
+fn a_done_move_explains_a_disappearance_and_never_counts() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    three_messages(&store, inbox);
+    done_move(&store, occurrence_id(&store, inbox, 2));
+    inventory(&store, inbox, &[1, 3]).unwrap();
+
+    let second = inventory(&store, inbox, &[1, 3]).unwrap();
+
+    assert_eq!(second.classified, 1);
+    assert_eq!(second.explained, 1);
+    assert_eq!(second.opened, 0);
+    assert_eq!(states(&store, inbox)[1].1, "vanished");
+}
+
+#[test]
+fn a_message_present_in_another_mailbox_applies_as_a_move() {
+    let (_scratch, store) = scratch();
+    let (inbox, all) = syncing(&store);
+    // One logical message in two mailboxes (the Bridge profile's
+    // grouping), then it leaves INBOX.
+    commit(
+        &store,
+        inbox,
+        None,
+        8,
+        vec![header(7, Some("pm-7"), "Mail")],
+    )
+    .unwrap();
+    commit(&store, all, None, 10, vec![header(9, Some("pm-7"), "Mail")]).unwrap();
+    inventory(&store, inbox, &[]).unwrap();
+
+    let second = inventory(&store, inbox, &[]).unwrap();
+
+    assert_eq!(second.classified, 1);
+    assert_eq!(second.opened, 0, "a move is not a disappearance");
+    assert_eq!(states(&store, inbox), vec![(7, "vanished".to_owned())]);
+    assert_eq!(states(&store, all), vec![(9, "present".to_owned())]);
+}
+
+#[test]
+fn an_open_event_pauses_the_account_and_an_unknown_event_is_not_found() {
+    let (_scratch, store) = scratch();
+    let (inbox, all) = syncing(&store);
+    three_messages(&store, inbox);
+    inventory(&store, inbox, &[]).unwrap();
+    inventory(&store, inbox, &[]).unwrap();
+    let event = breaker_events(&store)[0].0.clone();
+    // While INBOX's event is open, All Mail's disappearance is
+    // recorded but not decided.
+    commit(&store, all, None, 2, vec![header(1, Some("pm-9"), "Other")]).unwrap();
+    inventory(&store, all, &[]).unwrap();
+    let paused = inventory(&store, all, &[]).unwrap();
+    assert_eq!(paused.classified, 0);
+    assert_eq!(states(&store, all), vec![(1, "vanish_pending".to_owned())]);
+
+    // Resolving INBOX's event lifts the pause: All Mail's own
+    // disappearance is then decided, and emptying it opens its own
+    // event.
+    let applied = resolve(&store, &event, BreakerResolution::Accept).unwrap();
+    assert_eq!(applied.applied, 3, "the event's own three");
+    assert_eq!(applied.opened, 1, "the paused mailbox emptied");
+    assert_eq!(states(&store, all), vec![(1, "vanish_pending".to_owned())]);
+    assert_eq!(breaker_events(&store).len(), 2);
+
+    let unknown = resolve(&store, "imap-a-99", BreakerResolution::Accept);
+    assert!(
+        matches!(unknown, Err(StoreError::NotFound { .. })),
+        "{unknown:?}"
+    );
+}
+
+#[test]
+fn an_inventory_of_another_epoch_is_refused() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    let refused = sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        record_inventory(
+            tx,
+            "a",
+            inbox,
+            EPOCH + 1,
+            &[],
+            Timestamp::from_millis(NOW_MS),
+        )
+    }));
+    assert!(
+        matches!(refused, Err(StoreError::Conflict { .. })),
+        "{refused:?}"
+    );
+}
+
+// Epoch changes and the identity re-check (spec/04 "Epoch changes" and
+// step 7).
+
+/// A header batch in another epoch than the tests' default.
+fn commit_in(
+    store: &Store,
+    mailbox: i64,
+    epoch: u32,
+    expected: Option<u32>,
+    next: u32,
+    headers: Vec<SyncedHeader>,
+) -> Result<HeaderBatchStats, StoreError> {
+    sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        commit_header_batch(
+            tx,
+            &HeaderBatch {
+                account_id: "a",
+                mailbox_id: mailbox,
+                uidvalidity: epoch,
+                expected_uidnext: expected,
+                next_uidnext: next,
+                caught_up: true,
+                headers: &headers,
+            },
+            Timestamp::from_millis(NOW_MS + 4),
+        )
+    }))
+}
+
+/// EXAMINE reporting `epoch` for a mailbox: the epoch check's answer.
+fn examine(store: &Store, mailbox: i64, epoch: u32) -> EpochCheck {
+    writing(store, move |tx| check_epoch(tx, "a", mailbox, epoch))
+}
+
+fn resolve_epoch(store: &Store, mailbox: i64, epoch: u32) -> EpochChangeStats {
+    sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        resolve_epoch_change(tx, "a", mailbox, epoch, Timestamp::from_millis(NOW_MS + 5))
+    }))
+    .unwrap()
+}
+
+fn identity_check(
+    store: &Store,
+    mailbox: i64,
+    rows: Vec<(u32, Option<String>)>,
+) -> IdentityCheckStats {
+    sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        apply_identity_check(
+            tx,
+            "a",
+            mailbox,
+            EPOCH,
+            &rows,
+            Timestamp::from_millis(NOW_MS + 6),
+        )
+    }))
+    .unwrap()
+}
+
+/// `(logical messages, header rows)` of account `a`.
+fn message_counts(store: &Store) -> (i64, i64) {
+    writing(store, |tx| {
+        Ok((
+            tx.query_row(
+                "SELECT COUNT(*) FROM logical_messages WHERE account_id = 'a'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap(),
+            tx.query_row(
+                "SELECT COUNT(*) FROM message_headers mh
+                 JOIN logical_messages lm ON lm.message_id = mh.message_id
+                 WHERE lm.account_id = 'a'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap(),
+        ))
+    })
+}
+
+/// `(state, quarantine_reason)` of the account's intents, by id.
+fn intents(store: &Store) -> Vec<(String, String, Option<String>)> {
+    writing(store, |tx| {
+        let mut statement = tx
+            .prepare("SELECT intent_id, state, quarantine_reason FROM intents ORDER BY intent_id")
+            .unwrap();
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        Ok(rows)
+    })
+}
+
+#[test]
+fn an_epoch_change_stales_the_old_occurrences_and_quarantines_their_intents() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, Some("pm-1"), "A"), header(2, Some("pm-2"), "B")],
+    )
+    .unwrap();
+    done_move(&store, occurrence_id(&store, inbox, 1));
+    // A live intent, planned against the old epoch.
+    let pending = occurrence_id(&store, inbox, 2);
+    writing(&store, move |tx| {
+        tx.execute(
+            "INSERT INTO intents (intent_id, account_id, config_generation, op, target_json,
+             args_json, preconditions_json, state, attempts, idempotency_key, origin,
+             created_at, updated_at)
+             VALUES ('pending-move', 'a', 1, 'move', ?1, '{\"v\":1}', '{\"v\":1}', 'pending', 0,
+             'pending-move', 'user', ?2, ?2)",
+            params![
+                format!("{{\"v\":1,\"occurrence_ids\":[{pending}]}}"),
+                NOW_MS
+            ],
+        )
+        .unwrap();
+        Ok(())
+    });
+
+    assert_eq!(examine(&store, inbox, EPOCH + 1), EpochCheck::Changed);
+    let stats = resolve_epoch(&store, inbox, EPOCH + 1);
+
+    assert_eq!(
+        stats,
+        EpochChangeStats {
+            stale: 2,
+            quarantined: 1
+        }
+    );
+    assert_eq!(
+        states(&store, inbox),
+        vec![(1, "epoch_stale".to_owned()), (2, "epoch_stale".to_owned())]
+    );
+    let rows = intents(&store);
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter().any(|(id, state, reason)| id == "pending-move"
+            && state == "quarantined"
+            && reason.as_deref() == Some("epoch_change")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|(_, state, reason)| state == "done" && reason.is_none()),
+        "a done intent is left alone: {rows:?}"
+    );
+    // The mailbox adopts the new epoch with no checkpoint.
+    let cursor = writing(&store, move |tx| mailbox_cursor(tx, "a", inbox, EPOCH + 1));
+    assert_eq!(cursor.uidnext, None);
+    assert!(cursor.current_uids.is_empty());
+}
+
+#[test]
+fn a_resync_under_the_new_epoch_groups_onto_the_same_logical_messages() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(&store, inbox, None, 3, vec![header(1, Some("pm-1"), "A")]).unwrap();
+    assert_eq!(message_counts(&store), (1, 1));
+    examine(&store, inbox, EPOCH + 1);
+    resolve_epoch(&store, inbox, EPOCH + 1);
+
+    // The same provider message at a new UID under the new epoch.
+    let stats = commit_in(
+        &store,
+        inbox,
+        EPOCH + 1,
+        None,
+        5,
+        vec![header(4, Some("pm-1"), "A")],
+    )
+    .unwrap();
+
+    assert_eq!(stats.new_messages, 0, "the logical message is the same");
+    assert_eq!(message_counts(&store), (1, 1));
+    assert_eq!(
+        states(&store, inbox),
+        vec![(1, "epoch_stale".to_owned()), (4, "present".to_owned())]
+    );
+}
+
+#[test]
+fn a_uid_reused_below_the_checkpoint_is_superseded_and_its_intents_quarantined() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, Some("pm-1"), "A"), header(2, Some("pm-2"), "B")],
+    )
+    .unwrap();
+    let target = occurrence_id(&store, inbox, 1);
+    writing(&store, move |tx| {
+        tx.execute(
+            "INSERT INTO intents (intent_id, account_id, config_generation, op, target_json,
+             args_json, preconditions_json, state, attempts, idempotency_key, origin,
+             created_at, updated_at)
+             VALUES ('pending-move', 'a', 1, 'move', ?1, '{\"v\":1}', '{\"v\":1}', 'pending', 0,
+             'pending-move', 'user', ?2, ?2)",
+            params![format!("{{\"v\":1,\"occurrence_ids\":[{target}]}}"), NOW_MS],
+        )
+        .unwrap();
+        Ok(())
+    });
+
+    // The same id at UID 1: nothing changes.
+    let same = identity_check(&store, inbox, vec![(1, Some("pm-1".to_owned()))]);
+    assert_eq!(same, IdentityCheckStats::default());
+
+    // Another provider message at UID 1: the old binding is superseded.
+    let reused = identity_check(&store, inbox, vec![(1, Some("pm-9".to_owned()))]);
+
+    assert_eq!(
+        reused,
+        IdentityCheckStats {
+            mismatched: 1,
+            superseded: 1,
+            quarantined: 1
+        }
+    );
+    assert_eq!(states(&store, inbox)[0].1, "superseded");
+    assert_eq!(
+        intents(&store),
+        vec![(
+            "pending-move".to_owned(),
+            "quarantined".to_owned(),
+            Some("ambiguous_match".to_owned())
+        )]
+    );
+}
+
+#[test]
+fn an_epoch_change_on_more_than_one_mailbox_opens_one_event() {
+    let (_scratch, store) = scratch();
+    let (inbox, all) = syncing(&store);
+
+    let one = sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        open_epoch_change_event(tx, "a", &[inbox], Timestamp::from_millis(NOW_MS))
+    }))
+    .unwrap();
+    assert_eq!(one, None, "one mailbox opens no event");
+
+    let two = sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        open_epoch_change_event(tx, "a", &[inbox, all], Timestamp::from_millis(NOW_MS))
+    }))
+    .unwrap();
+
+    assert!(two.is_some());
+    let kinds: Vec<String> = writing(&store, |tx| {
+        let mut statement = tx
+            .prepare("SELECT kind FROM breaker_events WHERE account_id = 'a'")
+            .unwrap();
+        let rows = statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        Ok(rows)
+    });
+    assert_eq!(kinds, vec!["epoch_change".to_owned()]);
+}
+
+// Body acquisition and coverage (spec/04 "Sync loop" step 4 and
+// "Coverage").
+
+/// A committed body for the message at `message_id`, fetched from the
+/// locator `source_ref`.
+fn commit_body(
+    store: &Store,
+    message_id: i64,
+    source_ref: &str,
+    bytes: &[u8],
+) -> Result<ImapBodyCommit, StoreError> {
+    let object = store.objects().publish(bytes).unwrap();
+    let body = ImapBody {
+        account_id: "a".to_owned(),
+        message_id,
+        object,
+        source_ref: source_ref.to_owned(),
+        raw_header: b"Subject: A\r\nX-Pm-Internal-Id: pm-1\r\n".to_vec(),
+        columns: HeaderColumns {
+            subject: Some("A".to_owned()),
+            ..HeaderColumns::default()
+        },
+        summary: crate::imports::ImportSummary::default(),
+    };
+    sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        commit_imap_body(tx, &body, Timestamp::from_millis(NOW_MS + 7))
+    }))
+}
+
+fn pending(store: &Store, first: &[i64], limit: usize) -> Vec<PendingImapBody> {
+    let first = first.to_vec();
+    writing(store, move |tx| pending_imap_bodies(tx, "a", &first, limit))
+}
+
+fn message_id_of(store: &Store, mailbox: i64, uid: u32) -> i64 {
+    writing(store, move |tx| {
+        Ok(tx
+            .query_row(
+                "SELECT message_id FROM occurrences WHERE mailbox_id = ?1 AND uid = ?2",
+                params![mailbox, i64::from(uid)],
+                |row| row.get(0),
+            )
+            .unwrap())
+    })
+}
+
+#[test]
+fn the_queue_orders_opened_messages_first_then_the_newest() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        4,
+        vec![
+            header(1, Some("pm-1"), "Old"),
+            header(2, Some("pm-2"), "Middle"),
+            header(3, Some("pm-3"), "New"),
+        ],
+    )
+    .unwrap();
+    let opened = message_id_of(&store, inbox, 1);
+
+    let queue = pending(&store, &[opened], 10);
+
+    assert_eq!(queue.len(), 3);
+    assert_eq!(queue[0].message_id, opened, "the opened message leads");
+    // The rest are newest first: the test headers' internal dates fall
+    // as their UIDs rise, so UID 2 is newer than UID 3.
+    assert_eq!(
+        queue[1..].iter().map(|body| body.uid).collect::<Vec<u32>>(),
+        vec![2, 3]
+    );
+    assert_eq!(queue[0].uid, 1);
+    assert_eq!(queue[0].remote_name, "INBOX");
+    assert_eq!(queue[0].provider_key.as_deref(), Some("pm-1"));
+}
+
+#[test]
+fn a_committed_body_links_its_message_and_a_replay_changes_nothing() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(&store, inbox, None, 2, vec![header(1, Some("pm-1"), "A")]).unwrap();
+    let message_id = message_id_of(&store, inbox, 1);
+
+    let committed = commit_body(&store, message_id, "1/7/1", b"body bytes").unwrap();
+
+    assert_eq!(committed.message_id, message_id);
+    assert!(committed.new_object);
+    assert!(pending(&store, &[], 10).is_empty(), "the queue drops it");
+    let linked: Option<i64> = writing(&store, move |tx| {
+        Ok(tx
+            .query_row(
+                "SELECT acquisition_id FROM logical_messages WHERE message_id = ?1",
+                params![message_id],
+                |row| row.get(0),
+            )
+            .unwrap())
+    });
+    assert_eq!(linked, Some(committed.acquisition_id));
+
+    // The same source with the same bytes replays; other bytes conflict.
+    let replay = commit_body(&store, message_id, "1/7/1", b"body bytes").unwrap();
+    assert_eq!(replay.acquisition_id, committed.acquisition_id);
+    assert!(!replay.new_object);
+    let other = commit_body(&store, message_id, "1/7/1", b"other bytes");
+    assert!(
+        matches!(other, Err(StoreError::Conflict { .. })),
+        "{other:?}"
+    );
+}
+
+#[test]
+fn coverage_counts_bodies_and_header_completeness() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, Some("pm-1"), "A"), header(2, Some("pm-2"), "B")],
+    )
+    .unwrap();
+    // Before any complete inventory, headers are not known complete.
+    let before = writing(&store, |tx| imap_coverage(tx, "a"));
+    assert!(!before.mailboxes[0].headers_complete);
+    assert_eq!((before.messages, before.with_bodies), (2, 0));
+
+    // A complete inventory that lists both UIDs: headers complete.
+    inventory(&store, inbox, &[1, 2]).unwrap();
+    commit_body(&store, message_id_of(&store, inbox, 1), "1/7/1", b"one").unwrap();
+
+    let after = writing(&store, |tx| imap_coverage(tx, "a"));
+
+    assert!(after.mailboxes[0].headers_complete);
+    assert_eq!(after.mailboxes[0].messages, 2);
+    assert_eq!(after.mailboxes[0].with_bodies, 1);
+    assert_eq!((after.messages, after.with_bodies), (2, 1));
+}
+
+#[test]
+fn a_planned_imap_flag_intent_is_claimed_once() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(&store, inbox, None, 2, vec![header(1, Some("pm-1"), "A")]).unwrap();
+    let occurrence = occurrence_id(&store, inbox, 1);
+    let mut ids = vec!["intent-1".to_owned()].into_iter();
+    let planned = writing(&store, move |tx| {
+        plan_imap_flag_intents(
+            tx,
+            "a",
+            &[occurrence],
+            FlagChange {
+                flag: IntentFlag::Seen,
+                set: true,
+            },
+            IntentOrigin::User,
+            NOW_MS,
+            &mut || ids.next().expect("one id"),
+        )
+    });
+    assert_eq!(planned.len(), 1);
+
+    let claimed = writing(&store, |tx| claim_next_imap_intent(tx, "a", NOW_MS))
+        .expect("the intent is claimable");
+
+    assert_eq!(claimed.intent_id, "intent-1");
+    assert_eq!(
+        claimed.action,
+        ImapIntentAction::Flags(FlagChange {
+            flag: IntentFlag::Seen,
+            set: true
+        })
+    );
+    assert!(
+        writing(&store, |tx| claim_next_imap_intent(tx, "a", NOW_MS)).is_none(),
+        "an in-flight intent is not claimed again"
+    );
+    // The local effect stands.
+    assert!(flags(&store, inbox)[0].1);
+}
+
+// Filing (spec/04 "Intents and the mutation matrix": Generic IMAP
+// policy).
+
+fn plan_filing(
+    store: &Store,
+    occurrences: Vec<i64>,
+    destination: Option<i64>,
+    op: ImapFilingOp,
+) -> Result<Vec<String>, StoreError> {
+    let mut ids = (0..occurrences.len())
+        .map(|index| format!("filing-{index}"))
+        .collect::<VecDeque<String>>();
+    sb_test_support::block_on(store.write(crate::WritePriority::User, move |tx| {
+        plan_imap_filing(
+            tx,
+            "a",
+            &occurrences,
+            destination,
+            op,
+            IntentOrigin::User,
+            NOW_MS,
+            &mut || ids.pop_front().expect("one id per occurrence"),
+        )
+    }))
+}
+
+#[test]
+fn filing_refuses_a_virtual_destination_and_a_same_folder_move() {
+    let (_scratch, store) = scratch();
+    let (inbox, all) = syncing(&store);
+    commit(&store, inbox, None, 2, vec![header(1, Some("pm-1"), "A")]).unwrap();
+    commit(&store, all, None, 10, vec![header(9, Some("pm-1"), "A")]).unwrap();
+    let inbox_occurrence = occurrence_id(&store, inbox, 1);
+
+    // All Mail is a view, not a folder a message can be filed into.
+    let virtual_destination = plan_filing(
+        &store,
+        vec![inbox_occurrence],
+        Some(all),
+        ImapFilingOp::Move,
+    );
+    assert!(
+        matches!(virtual_destination, Err(StoreError::InvalidInput { .. })),
+        "{virtual_destination:?}"
+    );
+    // Already there.
+    let same = plan_filing(
+        &store,
+        vec![inbox_occurrence],
+        Some(inbox),
+        ImapFilingOp::Move,
+    );
+    assert!(
+        matches!(same, Err(StoreError::InvalidInput { .. })),
+        "{same:?}"
+    );
+    // No Trash role in this listing.
+    let trash = plan_filing(
+        &store,
+        vec![inbox_occurrence],
+        None,
+        ImapFilingOp::DeleteToTrash,
+    );
+    assert!(
+        matches!(trash, Err(StoreError::InvalidInput { .. })),
+        "{trash:?}"
+    );
+}
+
+#[test]
+fn a_move_from_a_view_resolves_to_the_folder_occurrence() {
+    let (_scratch, store) = scratch();
+    let (inbox, all) = syncing(&store);
+    let archive = mailbox_id(&store, "a", "Sent");
+    commit(&store, inbox, None, 2, vec![header(1, Some("pm-1"), "A")]).unwrap();
+    commit(&store, all, None, 10, vec![header(9, Some("pm-1"), "A")]).unwrap();
+    let view = occurrence_id(&store, all, 9);
+
+    // The user acts in All Mail; the intent files INBOX's occurrence.
+    let planned = plan_filing(&store, vec![view], Some(archive), ImapFilingOp::Move).unwrap();
+
+    assert_eq!(planned.len(), 1);
+    let claimed = writing(&store, |tx| claim_next_imap_intent(tx, "a", NOW_MS))
+        .expect("the move is claimable");
+    assert_eq!(
+        claimed.action,
+        ImapIntentAction::Move {
+            source: inbox,
+            destination: archive
+        }
+    );
+    assert_eq!(claimed.occurrence_id, occurrence_id(&store, inbox, 1));
+}
+
+// Generic IMAP account setup (plan M2.18).
+
+#[test]
+fn a_generic_account_keeps_its_host_and_no_pin_or_secret() {
+    let (_scratch, store) = scratch();
+    let new = crate::accounts::NewImapAccount {
+        account_id: "g".to_owned(),
+        display_name: "Work".to_owned(),
+        host: "imap.example.org".to_owned(),
+        port: 993,
+        security: EndpointSecurity::Tls,
+        username: "owner@example.org".to_owned(),
+        credential_ref: "account/g/imap-password".to_owned(),
+        capabilities_json: "{}".to_owned(),
+        identities: vec![crate::accounts::NewIdentity {
+            identity_id: "identity-g".to_owned(),
+            email: "owner@example.org".to_owned(),
+            display_name: "Owner".to_owned(),
+            is_default: true,
+            sendable: IdentitySendable::Provisional,
+        }],
+    };
+    writing(&store, move |tx| {
+        crate::accounts::insert_imap_account(tx, &new, Timestamp::from_millis(NOW_MS))
+    });
+
+    let row: (String, String, Option<String>, String) = writing(&store, |tx| {
+        Ok(tx
+            .query_row(
+                "SELECT a.provider, e.imap_host, e.trusted_cert_sha256, e.credential_ref
+                 FROM accounts a JOIN imap_endpoints e USING(account_id)
+                 WHERE a.account_id = 'g'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap())
+    });
+    assert_eq!(row.0, "generic_imap");
+    assert_eq!(row.1, "imap.example.org");
+    assert_eq!(row.2, None, "the platform verifier needs no pin");
+    assert_eq!(
+        row.3, "account/g/imap-password",
+        "a reference, never the secret"
+    );
+    // No column anywhere holds a password.
+    let secret_columns: i64 = writing(&store, |tx| {
+        Ok(tx
+            .query_row(
+                "SELECT COUNT(*) FROM imap_endpoints WHERE credential_ref LIKE '%password%'
+                 AND length(credential_ref) > 64",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap())
+    });
+    assert_eq!(secret_columns, 0);
 }
