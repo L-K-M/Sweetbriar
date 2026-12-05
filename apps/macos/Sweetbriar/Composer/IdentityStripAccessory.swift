@@ -28,6 +28,13 @@ final class IdentityStripAccessory: NSTitlebarAccessoryViewController {
 
     required init?(coder: NSCoder) { fatalError("IdentityStripAccessory is built in code") }
 
+    /// The window owns this accessory and its strip; a later display
+    /// options change or app activation must not post to a closed one.
+    deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
+    }
+
     override func loadView() {
         let host = IdentityStripHost(frame: NSRect(x: 0, y: 0, width: 600, height: 32))
         host.resized = { [weak self] in self?.measure() }
