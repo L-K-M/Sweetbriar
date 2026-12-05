@@ -43,6 +43,10 @@ final class ReaderBackdropView: NSView {
     /// Told when Dark Mode or another appearance change resolves the
     /// tokens differently.
     var appearanceDidChange: (() -> Void)?
+    /// Space and Shift-Space page the reader (spec/08 "Message window").
+    /// The backdrop is the reader's root view, so an unhandled Space
+    /// bubbles here from the body's text view or web view.
+    var onPage: ((ReaderPage) -> Void)?
 
     /// The header area in this view's coordinates; empty while the
     /// header is hidden.
@@ -61,6 +65,18 @@ final class ReaderBackdropView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         appearanceDidChange?()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let held = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard held.isDisjoint(with: [.command, .option, .control]),
+              event.charactersIgnoringModifiers == " ",
+              let onPage
+        else {
+            super.keyDown(with: event)
+            return
+        }
+        onPage(held.contains(.shift) ? .up : .down)
     }
 
     override func draw(_ dirtyRect: NSRect) {

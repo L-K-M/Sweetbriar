@@ -43,6 +43,10 @@ enum MessageRowMetrics {
     /// The gap between two trailing markers.
     static let markerSpacing: CGFloat = 4
 
+    /// The sender's minimum width. The account label hides before the
+    /// sender collapses to nothing on a narrow column.
+    static let senderMinWidth: CGFloat = 72
+
     /// How many tag chips a row draws before it collapses the rest
     /// into a `+N` chip. Both lists share this through
     /// `MessageRowContent.visibleTags`.
@@ -130,17 +134,20 @@ struct MessageRowContent: Equatable {
 /// the date rule — today shows the time, this year the day and month,
 /// older a short date — the VoiceOver label, the account color index
 /// and monogram, and the context menu's target count. Main-actor
-/// bound: it holds one preconfigured `DateFormatter` per bucket and
-/// the count formatter so a fast-scrolling list never re-creates or
-/// re-configures them.
+/// bound: it holds the one cached `DateFormatter` and the count
+/// formatter so a fast-scrolling list never re-creates them.
 @MainActor
 final class MessageRowFormatter {
-    /// One formatter per bucket. Assigning `dateFormat` makes
-    /// Foundation re-parse the pattern and rebuild the ICU formatter,
-    /// so each format is set once at init and never swapped per row.
+    /// One preconfigured formatter per bucket. Swapping `dateFormat` on
+    /// a shared formatter makes Foundation re-parse the pattern and
+    /// rebuild the ICU formatter on every row, which is on the list's
+    /// hot path (spec/08 budgets a scroll update at under 5 ms).
     private let todayFormatter = DateFormatter()
     private let thisYearFormatter = DateFormatter()
     private let olderFormatter = DateFormatter()
+    /// Autoupdating, so a calendar or time-zone change reaches the rows
+    /// without reading `Calendar.current` per row.
+    private let calendar = Calendar.autoupdatingCurrent
 
     init() {
         todayFormatter.dateFormat = DateFormatter.dateFormat(
@@ -234,16 +241,13 @@ final class MessageRowFormatter {
     /// else a short date (plan M0.10).
     private func dateString(_ milliseconds: Int64, now: Date) -> String {
         let date = Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1_000)
-        let calendar = Calendar.current
-        let formatter: DateFormatter
         if calendar.isDate(date, inSameDayAs: now) {
-            formatter = todayFormatter
-        } else if calendar.isDate(date, equalTo: now, toGranularity: .year) {
-            formatter = thisYearFormatter
-        } else {
-            formatter = olderFormatter
+            return todayFormatter.string(from: date)
         }
-        return formatter.string(from: date)
+        if calendar.isDate(date, equalTo: now, toGranularity: .year) {
+            return thisYearFormatter.string(from: date)
+        }
+        return olderFormatter.string(from: date)
     }
 
     /// A trimmed-empty field draws as `fallback`, so a row never

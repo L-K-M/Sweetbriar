@@ -1293,6 +1293,219 @@ fn seed_source(engine: &Engine, body: Option<&[u8]>) {
     .unwrap();
 }
 
+/// An imported source (spec/09): its header values exist only in its
+/// acquisition's `d_message_summary`, because nothing but sync writes
+/// `message_headers` (spec/02 "Headers before bodies"). The summary
+/// carries the same values `seed_source` stores as headers.
+fn seed_imported_source(engine: &Engine, body: &[u8]) {
+    let object = engine.resources().publish_object(body.to_vec()).unwrap();
+    let (hash, size) = (object.id().sha256_hex(), object.id().byte_length());
+    let batch = format!(
+        "INSERT INTO acquisitions (acquisition_id, content_sha256, byte_length, object_state, first_acquired_at) VALUES (1, '{hash}', {size}, 'published', 0); \
+         UPDATE logical_messages SET acquisition_id = 1 WHERE message_id = 9;"
+    );
+    block_on(engine.resources().write(WritePriority::User, move |tx| {
+        tx.execute_batch(&batch)
+            .map_err(|e| StoreError::internal(e.to_string()))?;
+        Ok(())
+    }))
+    .unwrap();
+    insert_summary(
+        engine,
+        "hello",
+        "[{\"address\":\"other@example.test\",\"name\":null},{\"address\":\"me@example.test\",\"name\":null}]",
+    );
+}
+
+/// Acquisition 1's summary: `subject`, a From of Sender, `to_json`, a
+/// Cc of Third and other, and the Date `seed_source` stores. Version 2
+/// is the current summary parser's; a reply reads any version.
+fn insert_summary(engine: &Engine, subject: &str, to_json: &str) {
+    let sql = format!(
+        "INSERT INTO d_message_summary (acquisition_id, parser_version, parse_state,
+             header_message_id, subject, from_addr, from_name, reply_to_json, to_json, cc_json,
+             date_header, delivered_to_json, has_attachments, snippet)
+         VALUES (1, 2, 'ok', '<9@example.test>', '{subject}', 'sender@example.test', 'Sender', NULL,
+             '{to_json}',
+             '[{{\"address\":\"third@example.test\",\"name\":\"Third\"}},{{\"address\":\"other@example.test\",\"name\":null}}]',
+             1700000000000, NULL, 0, 'original line one')"
+    );
+    block_on(engine.resources().write(WritePriority::User, move |tx| {
+        tx.execute_batch(&sql)
+            .map_err(|e| StoreError::internal(e.to_string()))?;
+        Ok(())
+    }))
+    .unwrap();
+}
+
+const IMPORTED_BODY: &[u8] = b"From: Sender <sender@example.test>\nSubject: hello\nContent-Type: text/plain; charset=utf-8\n\noriginal line one\n";
+
+/// A reply to an imported message takes its subject, Date and From
+/// from the summary when the message has no `message_headers` row, as
+/// list rows do (spec/02 "field by field"), instead of opening with no
+/// recipient, a bare `Re:` and `On ,  wrote:`.
+#[test]
+fn a_reply_to_an_imported_message_reads_its_summary() {
+    let (_scratch, engine) = scratch_engine("engine-draft-reply-imported");
+    seed(&engine);
+    seed_imported_source(&engine, IMPORTED_BODY);
+    let created = create(&engine, DraftSource::Reply { occurrence_id: 11 });
+    let revision = block_on(engine.draft(created.draft_id()))
+        .unwrap()
+        .revision
+        .unwrap();
+    assert_eq!(revision.subject, "Re: hello");
+    assert_eq!(
+        revision.to,
+        vec![DraftRecipient {
+            address: "sender@example.test".to_owned(),
+            name: Some("Sender".to_owned()),
+        }]
+    );
+    assert!(revision.cc.is_empty());
+    assert_eq!(
+        revision.body_source,
+        "\n\nOn Tue, 14 Nov 2023 22:13:20 +0000, Sender <sender@example.test> wrote:\n\
+         > original line one"
+    );
+    block_on(engine.shutdown()).unwrap();
+}
+
+/// Reply All and Forward read the imported message's To and Cc from
+/// the summary too.
+#[test]
+fn reply_all_and_forward_to_an_imported_message_read_its_summary() {
+    let (_scratch, engine) = scratch_engine("engine-draft-reply-all-imported");
+    seed(&engine);
+    seed_imported_source(&engine, IMPORTED_BODY);
+    let all = create(&engine, DraftSource::ReplyAll { occurrence_id: 11 });
+    let revision = block_on(engine.draft(all.draft_id()))
+        .unwrap()
+        .revision
+        .unwrap();
+    assert_eq!(revision.subject, "Re: hello");
+    assert_eq!(
+        revision.to,
+        vec![
+            DraftRecipient {
+                address: "sender@example.test".to_owned(),
+                name: Some("Sender".to_owned()),
+            },
+            DraftRecipient {
+                address: "other@example.test".to_owned(),
+                name: None,
+            },
+        ]
+    );
+    assert_eq!(
+        revision.cc,
+        vec![DraftRecipient {
+            address: "third@example.test".to_owned(),
+            name: Some("Third".to_owned()),
+        }]
+    );
+    let forward = create(&engine, DraftSource::Forward { occurrence_id: 11 });
+    let revision = block_on(engine.draft(forward.draft_id()))
+        .unwrap()
+        .revision
+        .unwrap();
+    assert_eq!(revision.subject, "Fwd: hello");
+    assert_eq!(
+        revision.body_source,
+        "\n\n---------- Forwarded message ----------\n\
+         From: Sender <sender@example.test>\n\
+         Date: Tue, 14 Nov 2023 22:13:20 +0000\n\
+         Subject: hello\n\
+         To: other@example.test, me@example.test\n\
+         Cc: Third <third@example.test>, other@example.test\n\
+         \n\
+         original line one"
+    );
+    block_on(engine.shutdown()).unwrap();
+}
+
+/// The reply identity is the one the imported message was addressed
+/// to, found in the summary's To, not the account's default (spec/05
+/// "Default identity for a new draft", 3).
+#[test]
+fn a_reply_to_an_imported_message_answers_from_the_identity_it_reached() {
+    let (_scratch, engine) = scratch_engine("engine-draft-reply-imported-identity");
+    seed(&engine);
+    block_on(engine.resources().write(WritePriority::User, |tx| {
+        tx.execute_batch(
+            "INSERT INTO identities (identity_id, account_id, email, display_name, is_default, sendable)
+             VALUES ('ident-2', 'acct-1', 'alias@example.test', 'Alias', 0, 'validated');",
+        )
+        .map_err(|e| StoreError::internal(e.to_string()))?;
+        Ok(())
+    }))
+    .unwrap();
+    let object = engine
+        .resources()
+        .publish_object(IMPORTED_BODY.to_vec())
+        .unwrap();
+    let (hash, size) = (object.id().sha256_hex(), object.id().byte_length());
+    let batch = format!(
+        "INSERT INTO acquisitions (acquisition_id, content_sha256, byte_length, object_state, first_acquired_at) VALUES (1, '{hash}', {size}, 'published', 0); \
+         UPDATE logical_messages SET acquisition_id = 1 WHERE message_id = 9;"
+    );
+    block_on(engine.resources().write(WritePriority::User, move |tx| {
+        tx.execute_batch(&batch)
+            .map_err(|e| StoreError::internal(e.to_string()))?;
+        Ok(())
+    }))
+    .unwrap();
+    insert_summary(
+        &engine,
+        "hello",
+        "[{\"address\":\"alias@example.test\",\"name\":null}]",
+    );
+    let created = create(&engine, DraftSource::ReplyAll { occurrence_id: 11 });
+    let revision = block_on(engine.draft(created.draft_id()))
+        .unwrap()
+        .revision
+        .unwrap();
+    assert_eq!(revision.identity_id.as_deref(), Some("ident-2"));
+    // The chosen identity's own address is left out of Reply All.
+    assert_eq!(
+        revision.to,
+        vec![DraftRecipient {
+            address: "sender@example.test".to_owned(),
+            name: Some("Sender".to_owned()),
+        }]
+    );
+    block_on(engine.shutdown()).unwrap();
+}
+
+/// Where both exist, the synced `message_headers` values win over the
+/// summary's, field by field, as in list rows (spec/02).
+#[test]
+fn stored_headers_win_over_the_summary_in_a_reply() {
+    let (_scratch, engine) = scratch_engine("engine-draft-reply-headers-win");
+    seed(&engine);
+    seed_source(&engine, Some(IMPORTED_BODY));
+    insert_summary(
+        &engine,
+        "summary subject",
+        "[{\"address\":\"summary@example.test\",\"name\":null}]",
+    );
+    let created = create(&engine, DraftSource::ReplyAll { occurrence_id: 11 });
+    let revision = block_on(engine.draft(created.draft_id()))
+        .unwrap()
+        .revision
+        .unwrap();
+    assert_eq!(revision.subject, "Re: hello");
+    assert!(
+        revision
+            .to
+            .iter()
+            .all(|recipient| recipient.address != "summary@example.test"),
+        "{:?}",
+        revision.to
+    );
+    block_on(engine.shutdown()).unwrap();
+}
+
 /// A reply draft opens on its first revision: the resolved identity,
 /// the From recipient, the prefixed subject and the quoted body
 /// (spec/05 "Reply and forward drafts").
