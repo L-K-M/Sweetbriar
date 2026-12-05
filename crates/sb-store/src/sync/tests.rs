@@ -1671,3 +1671,274 @@ fn an_inventory_of_another_epoch_is_refused() {
         "{refused:?}"
     );
 }
+
+// Epoch changes and the identity re-check (spec/04 "Epoch changes" and
+// step 7).
+
+/// A header batch in another epoch than the tests' default.
+fn commit_in(
+    store: &Store,
+    mailbox: i64,
+    epoch: u32,
+    expected: Option<u32>,
+    next: u32,
+    headers: Vec<SyncedHeader>,
+) -> Result<HeaderBatchStats, StoreError> {
+    sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        commit_header_batch(
+            tx,
+            &HeaderBatch {
+                account_id: "a",
+                mailbox_id: mailbox,
+                uidvalidity: epoch,
+                expected_uidnext: expected,
+                next_uidnext: next,
+                caught_up: true,
+                headers: &headers,
+            },
+            Timestamp::from_millis(NOW_MS + 4),
+        )
+    }))
+}
+
+/// EXAMINE reporting `epoch` for a mailbox: the epoch check's answer.
+fn examine(store: &Store, mailbox: i64, epoch: u32) -> EpochCheck {
+    writing(store, move |tx| check_epoch(tx, "a", mailbox, epoch))
+}
+
+fn resolve_epoch(store: &Store, mailbox: i64, epoch: u32) -> EpochChangeStats {
+    sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        resolve_epoch_change(tx, "a", mailbox, epoch, Timestamp::from_millis(NOW_MS + 5))
+    }))
+    .unwrap()
+}
+
+fn identity_check(
+    store: &Store,
+    mailbox: i64,
+    rows: Vec<(u32, Option<String>)>,
+) -> IdentityCheckStats {
+    sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        apply_identity_check(
+            tx,
+            "a",
+            mailbox,
+            EPOCH,
+            &rows,
+            Timestamp::from_millis(NOW_MS + 6),
+        )
+    }))
+    .unwrap()
+}
+
+/// `(logical messages, header rows)` of account `a`.
+fn message_counts(store: &Store) -> (i64, i64) {
+    writing(store, |tx| {
+        Ok((
+            tx.query_row(
+                "SELECT COUNT(*) FROM logical_messages WHERE account_id = 'a'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap(),
+            tx.query_row(
+                "SELECT COUNT(*) FROM message_headers mh
+                 JOIN logical_messages lm ON lm.message_id = mh.message_id
+                 WHERE lm.account_id = 'a'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap(),
+        ))
+    })
+}
+
+/// `(state, quarantine_reason)` of the account's intents, by id.
+fn intents(store: &Store) -> Vec<(String, String, Option<String>)> {
+    writing(store, |tx| {
+        let mut statement = tx
+            .prepare("SELECT intent_id, state, quarantine_reason FROM intents ORDER BY intent_id")
+            .unwrap();
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        Ok(rows)
+    })
+}
+
+#[test]
+fn an_epoch_change_stales_the_old_occurrences_and_quarantines_their_intents() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, Some("pm-1"), "A"), header(2, Some("pm-2"), "B")],
+    )
+    .unwrap();
+    done_move(&store, occurrence_id(&store, inbox, 1));
+    // A live intent, planned against the old epoch.
+    let pending = occurrence_id(&store, inbox, 2);
+    writing(&store, move |tx| {
+        tx.execute(
+            "INSERT INTO intents (intent_id, account_id, config_generation, op, target_json,
+             args_json, preconditions_json, state, attempts, idempotency_key, origin,
+             created_at, updated_at)
+             VALUES ('pending-move', 'a', 1, 'move', ?1, '{\"v\":1}', '{\"v\":1}', 'pending', 0,
+             'pending-move', 'user', ?2, ?2)",
+            params![
+                format!("{{\"v\":1,\"occurrence_ids\":[{pending}]}}"),
+                NOW_MS
+            ],
+        )
+        .unwrap();
+        Ok(())
+    });
+
+    assert_eq!(examine(&store, inbox, EPOCH + 1), EpochCheck::Changed);
+    let stats = resolve_epoch(&store, inbox, EPOCH + 1);
+
+    assert_eq!(
+        stats,
+        EpochChangeStats {
+            stale: 2,
+            quarantined: 1
+        }
+    );
+    assert_eq!(
+        states(&store, inbox),
+        vec![(1, "epoch_stale".to_owned()), (2, "epoch_stale".to_owned())]
+    );
+    let rows = intents(&store);
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter().any(|(id, state, reason)| id == "pending-move"
+            && state == "quarantined"
+            && reason.as_deref() == Some("epoch_change")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|(_, state, reason)| state == "done" && reason.is_none()),
+        "a done intent is left alone: {rows:?}"
+    );
+    // The mailbox adopts the new epoch with no checkpoint.
+    let cursor = writing(&store, move |tx| mailbox_cursor(tx, "a", inbox, EPOCH + 1));
+    assert_eq!(cursor.uidnext, None);
+    assert!(cursor.current_uids.is_empty());
+}
+
+#[test]
+fn a_resync_under_the_new_epoch_groups_onto_the_same_logical_messages() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(&store, inbox, None, 3, vec![header(1, Some("pm-1"), "A")]).unwrap();
+    assert_eq!(message_counts(&store), (1, 1));
+    examine(&store, inbox, EPOCH + 1);
+    resolve_epoch(&store, inbox, EPOCH + 1);
+
+    // The same provider message at a new UID under the new epoch.
+    let stats = commit_in(
+        &store,
+        inbox,
+        EPOCH + 1,
+        None,
+        5,
+        vec![header(4, Some("pm-1"), "A")],
+    )
+    .unwrap();
+
+    assert_eq!(stats.new_messages, 0, "the logical message is the same");
+    assert_eq!(message_counts(&store), (1, 1));
+    assert_eq!(
+        states(&store, inbox),
+        vec![(1, "epoch_stale".to_owned()), (4, "present".to_owned())]
+    );
+}
+
+#[test]
+fn a_uid_reused_below_the_checkpoint_is_superseded_and_its_intents_quarantined() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, Some("pm-1"), "A"), header(2, Some("pm-2"), "B")],
+    )
+    .unwrap();
+    let target = occurrence_id(&store, inbox, 1);
+    writing(&store, move |tx| {
+        tx.execute(
+            "INSERT INTO intents (intent_id, account_id, config_generation, op, target_json,
+             args_json, preconditions_json, state, attempts, idempotency_key, origin,
+             created_at, updated_at)
+             VALUES ('pending-move', 'a', 1, 'move', ?1, '{\"v\":1}', '{\"v\":1}', 'pending', 0,
+             'pending-move', 'user', ?2, ?2)",
+            params![format!("{{\"v\":1,\"occurrence_ids\":[{target}]}}"), NOW_MS],
+        )
+        .unwrap();
+        Ok(())
+    });
+
+    // The same id at UID 1: nothing changes.
+    let same = identity_check(&store, inbox, vec![(1, Some("pm-1".to_owned()))]);
+    assert_eq!(same, IdentityCheckStats::default());
+
+    // Another provider message at UID 1: the old binding is superseded.
+    let reused = identity_check(&store, inbox, vec![(1, Some("pm-9".to_owned()))]);
+
+    assert_eq!(
+        reused,
+        IdentityCheckStats {
+            mismatched: 1,
+            superseded: 1,
+            quarantined: 1
+        }
+    );
+    assert_eq!(states(&store, inbox)[0].1, "superseded");
+    assert_eq!(
+        intents(&store),
+        vec![(
+            "pending-move".to_owned(),
+            "quarantined".to_owned(),
+            Some("ambiguous_match".to_owned())
+        )]
+    );
+}
+
+#[test]
+fn an_epoch_change_on_more_than_one_mailbox_opens_one_event() {
+    let (_scratch, store) = scratch();
+    let (inbox, all) = syncing(&store);
+
+    let one = sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        open_epoch_change_event(tx, "a", &[inbox], Timestamp::from_millis(NOW_MS))
+    }))
+    .unwrap();
+    assert_eq!(one, None, "one mailbox opens no event");
+
+    let two = sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        open_epoch_change_event(tx, "a", &[inbox, all], Timestamp::from_millis(NOW_MS))
+    }))
+    .unwrap();
+
+    assert!(two.is_some());
+    let kinds: Vec<String> = writing(&store, |tx| {
+        let mut statement = tx
+            .prepare("SELECT kind FROM breaker_events WHERE account_id = 'a'")
+            .unwrap();
+        let rows = statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        Ok(rows)
+    });
+    assert_eq!(kinds, vec!["epoch_change".to_owned()]);
+}
