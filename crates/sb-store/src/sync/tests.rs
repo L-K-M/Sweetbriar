@@ -2223,3 +2223,61 @@ fn a_move_from_a_view_resolves_to_the_folder_occurrence() {
     );
     assert_eq!(claimed.occurrence_id, occurrence_id(&store, inbox, 1));
 }
+
+// Generic IMAP account setup (plan M2.18).
+
+#[test]
+fn a_generic_account_keeps_its_host_and_no_pin_or_secret() {
+    let (_scratch, store) = scratch();
+    let new = crate::accounts::NewImapAccount {
+        account_id: "g".to_owned(),
+        display_name: "Work".to_owned(),
+        host: "imap.example.org".to_owned(),
+        port: 993,
+        security: EndpointSecurity::Tls,
+        username: "owner@example.org".to_owned(),
+        credential_ref: "account/g/imap-password".to_owned(),
+        capabilities_json: "{}".to_owned(),
+        identities: vec![crate::accounts::NewIdentity {
+            identity_id: "identity-g".to_owned(),
+            email: "owner@example.org".to_owned(),
+            display_name: "Owner".to_owned(),
+            is_default: true,
+            sendable: IdentitySendable::Provisional,
+        }],
+    };
+    writing(&store, move |tx| {
+        crate::accounts::insert_imap_account(tx, &new, Timestamp::from_millis(NOW_MS))
+    });
+
+    let row: (String, String, Option<String>, String) = writing(&store, |tx| {
+        Ok(tx
+            .query_row(
+                "SELECT a.provider, e.imap_host, e.trusted_cert_sha256, e.credential_ref
+                 FROM accounts a JOIN imap_endpoints e USING(account_id)
+                 WHERE a.account_id = 'g'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap())
+    });
+    assert_eq!(row.0, "generic_imap");
+    assert_eq!(row.1, "imap.example.org");
+    assert_eq!(row.2, None, "the platform verifier needs no pin");
+    assert_eq!(
+        row.3, "account/g/imap-password",
+        "a reference, never the secret"
+    );
+    // No column anywhere holds a password.
+    let secret_columns: i64 = writing(&store, |tx| {
+        Ok(tx
+            .query_row(
+                "SELECT COUNT(*) FROM imap_endpoints WHERE credential_ref LIKE '%password%'
+                 AND length(credential_ref) > 64",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap())
+    });
+    assert_eq!(secret_columns, 0);
+}

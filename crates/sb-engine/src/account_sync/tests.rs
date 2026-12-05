@@ -1258,6 +1258,50 @@ fn a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone() {
 }
 
 #[test]
+fn an_untrusted_certificate_stores_no_generic_account() {
+    let scratch = ScratchDir::new("account-setup-imap");
+    let secrets = Arc::new(FakeSecrets::new());
+    // The fake serves its own test certificate, which the platform
+    // verifier does not trust: setup must refuse it and store nothing
+    // (spec/10 "Generic IMAP").
+    let server = FakeImapServer::serve(vec![bridge_script(true)]).unwrap();
+    let engine = open(&scratch, &secrets);
+
+    let refused = block_on(engine.add_imap_account(
+        "setup-imap-1",
+        sb_resources::ImapAccountParams {
+            display_name: "Work".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            username: "owner@example.org".to_owned(),
+            password: Secret::new(PASSWORD.as_bytes().to_vec()),
+            imap_port: server.port(),
+            imap_security: EndpointSecurity::Tls,
+            identities: vec![BridgeIdentity {
+                email: "owner@example.org".to_owned(),
+                display_name: "Owner".to_owned(),
+                is_default: true,
+                sendable: IdentitySendable::Provisional,
+            }],
+        },
+    ));
+    assert!(refused.is_err(), "an untrusted certificate is refused");
+    let accounts: i64 = engine
+        .resources()
+        .read(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT COUNT(*) FROM accounts WHERE provider = 'generic_imap'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap())
+        })
+        .unwrap();
+    assert_eq!(accounts, 0, "nothing was stored");
+    shutdown_promptly(engine);
+}
+
+#[test]
 fn a_rebuilt_server_resyncs_every_mailbox_and_opens_one_epoch_event() {
     let scratch = ScratchDir::new("account-worker-epoch");
     let secrets = Arc::new(FakeSecrets::new());
