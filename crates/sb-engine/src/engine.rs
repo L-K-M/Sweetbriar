@@ -98,6 +98,8 @@ pub struct Engine {
     /// The provider keys the user opened, per Proton account, most
     /// recent first (spec/04 "Acquire bodies"). In memory only.
     pub(crate) proton_opened: Arc<crate::proton_sync::ProtonOpened>,
+    /// The IMAP messages the user opened, for the body queue.
+    pub(crate) imap_opened: Arc<crate::account_sync::ImapOpened>,
     /// The human-verification challenge and answer held per Proton
     /// account (spec/04 "Human verification during sync"). In memory
     /// only (spec/10).
@@ -672,6 +674,7 @@ impl Engine {
                         proton_sessions: Arc::default(),
                         proton_restore_done: Arc::new(tokio::sync::Notify::new()),
                         proton_opened: Arc::default(),
+                        imap_opened: Arc::default(),
                         proton_verifications: Arc::default(),
                         send_evidence: Arc::default(),
                         leases: Arc::default(),
@@ -743,6 +746,10 @@ impl Engine {
     /// the body queue and the reader's open.
     pub(crate) fn proton_opened(&self) -> &Arc<crate::proton_sync::ProtonOpened> {
         &self.proton_opened
+    }
+
+    pub(crate) fn imap_opened(&self) -> &Arc<crate::account_sync::ImapOpened> {
+        &self.imap_opened
     }
 
     /// The import job registry; crate-visible for the `import` module.
