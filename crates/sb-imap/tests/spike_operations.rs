@@ -482,8 +482,32 @@ fn bridge_profile_operation_sequence() {
         ),
         profile.list_step(),
         profile.examine_step("INBOX"),
-        profile.fetch_headers_step("INBOX"),
-        profile.fetch_flags_step("INBOX"),
+        // The spike asks for two header fields and the flags alone, so
+        // it answers its own steps rather than the sync profile's,
+        // which answer the engine's exact requests.
+        Step::on(
+            Expect::command(
+                "UID FETCH 1:* (UID FLAGS INTERNALDATE RFC822.SIZE \
+                 BODY.PEEK[HEADER.FIELDS (SUBJECT X-PM-INTERNAL-ID)])",
+            ),
+            vec![
+                Reply::UntaggedLiteral {
+                    head: "1 FETCH (UID 7 BODY[HEADER.FIELDS (SUBJECT X-PM-INTERNAL-ID)]"
+                        .to_owned(),
+                    bytes: b"Subject: Re: boarding pass\r\nX-Pm-Internal-Id: pm-7f3a9c21\r\n\r\n"
+                        .to_vec(),
+                    tail: ")".to_owned(),
+                },
+                Reply::ok("UID FETCH completed"),
+            ],
+        ),
+        Step::on(
+            Expect::command("UID FETCH 1:*"),
+            vec![
+                Reply::untagged("1 FETCH (FLAGS (\\Seen))"),
+                Reply::ok("UID FETCH completed"),
+            ],
+        ),
         Step::on(
             Expect::command("IDLE"),
             vec![
