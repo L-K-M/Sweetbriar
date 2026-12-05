@@ -109,6 +109,25 @@ pub fn record_inventory(
     for event_id in &touched_events {
         clear_event(tx, event_id, now)?;
     }
+    // Coverage (spec/04): the UIDs this complete inventory reported
+    // below the checkpoint, which the next one compares with what is
+    // stored.
+    let uidnext: Option<i64> = tx
+        .query_row(
+            "SELECT uidnext FROM mailboxes WHERE mailbox_id = ?1",
+            params![mailbox_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| classify(e, "read a mailbox's checkpoint"))?;
+    let listed = server
+        .iter()
+        .filter(|uid| uidnext.is_none_or(|next| i64::from(**uid) < next))
+        .count();
+    tx.execute(
+        "UPDATE mailboxes SET listed_uids = ?2 WHERE mailbox_id = ?1",
+        params![mailbox_id, i64::try_from(listed).unwrap_or(i64::MAX)],
+    )
+    .map_err(|e| classify(e, "record a mailbox's listed UIDs"))?;
 
     if undecided.is_empty() || paused(tx, account_id)? {
         return Ok(stats);

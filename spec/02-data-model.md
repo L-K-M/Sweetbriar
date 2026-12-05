@@ -506,6 +506,7 @@ CREATE TABLE mailboxes (
   revision       INTEGER NOT NULL DEFAULT 1,
   provider_key TEXT,                                -- Proton label id, NULL elsewhere
   remote_total INTEGER CHECK (remote_total >= 0),   -- Proton's total at the last finished listing (migration 29)
+  listed_uids INTEGER CHECK (listed_uids IS NULL OR listed_uids >= 0), -- IMAP UIDs below uidnext at the last complete inventory (migration 40)
   UNIQUE (account_id, remote_name),
   UNIQUE (mailbox_id, account_id)
 ) STRICT;
@@ -1926,6 +1927,10 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
   ("Readiness"); it rewrites no data, so it takes no snapshot.
 - **Migration 39 (plan M2.5b)** adds `imap_disappearances` ("IMAP
   disappearances"); it only adds a table, so it takes no snapshot.
+- **Migration 40 (plan M2.6)** adds `mailboxes.listed_uids` ("Mailboxes,
+  occurrences and logical messages"), the UID count of an IMAP
+  mailbox's last complete inventory, which coverage compares with the
+  occurrences stored; it only adds a column, so it takes no snapshot.
 - **Before any migration that rewrites or drops data,** the engine takes a
   `VACUUM INTO` snapshot, keeping the last two. Migration 28 is the first;
   migration 1 has none. A new store migrating from version 0 holds

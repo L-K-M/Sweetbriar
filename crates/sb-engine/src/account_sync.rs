@@ -16,6 +16,7 @@ use std::io::ErrorKind;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use sb_resources::imap_bodies::{ImapCoverage, MAX_PENDING_BODIES, imap_coverage};
 use sb_resources::{
     CertificatePin, ConnectAttempt, Connection, ConnectionPause, Connector, CredentialPause,
     ImapEndpoint, ImapError, ImapProvider, Password, ReconnectError, ReconnectWait, Reconnector,
@@ -24,12 +25,13 @@ use sb_resources::{
 };
 use tokio::sync::{Notify, watch};
 
-use crate::Engine;
 use crate::account_health::{LiveCondition, LiveStatus};
 use crate::engine::{Spawn, Worker};
 use crate::policy::Policy;
 use crate::threads::{ThreadRebuilds, schedule_threads};
+use crate::{Engine, EngineError};
 
+mod bodies;
 mod idle;
 mod pass;
 
@@ -270,11 +272,21 @@ impl AccountJobs {
 }
 
 impl Engine {
+    /// One IMAP account's coverage (spec/04 "Coverage"): each mailbox's
+    /// header completeness and how many of its messages have bodies.
+    /// `InvalidInput` for an account that is not an IMAP one.
+    pub async fn imap_coverage(&self, account_id: &str) -> Result<ImapCoverage, EngineError> {
+        let id = account_id.to_owned();
+        self.read_through(move |resources| resources.read(|tx| imap_coverage(tx, &id)))
+            .await
+    }
+
     /// Start a worker for every syncable account (spec/04), off the
     /// caller's thread.
     pub(crate) fn schedule_accounts(&self) {
         let jobs = Arc::clone(self.account_jobs());
         let threads = Arc::clone(self.imports().threads());
+        let opened = Arc::clone(self.imap_opened());
         let _ = self.spawn_worker(move |worker| async move {
             let accounts = worker
                 .blocking(|resources| resources.read(syncable_accounts))
@@ -283,7 +295,7 @@ impl Engine {
                 return;
             };
             for account_id in accounts {
-                start_account(&worker, &jobs, &threads, account_id);
+                start_account(&worker, &jobs, &threads, &opened, account_id);
             }
         });
     }
@@ -295,6 +307,7 @@ impl Engine {
             self,
             self.account_jobs(),
             self.imports().threads(),
+            self.imap_opened(),
             account_id,
         );
     }
@@ -304,6 +317,7 @@ pub(crate) fn start_account(
     spawner: &impl Spawn,
     jobs: &Arc<AccountJobs>,
     threads: &Arc<ThreadRebuilds>,
+    opened: &Arc<ImapOpened>,
     account_id: String,
 ) {
     let Some(stop) = jobs.claim(&account_id) else {
@@ -311,9 +325,10 @@ pub(crate) fn start_account(
     };
     let owner = Arc::clone(jobs);
     let threads = Arc::clone(threads);
+    let opened = Arc::clone(opened);
     let id = account_id.clone();
     let spawned = spawner.spawn_worker(move |worker| async move {
-        run_account(&worker, &id, stop, &threads).await;
+        run_account(&worker, &id, stop, &threads, opened).await;
         // A stopped or refused account has no live status (plan M2.7b2).
         worker.statuses().clear(&id);
         owner.release(&id);
@@ -388,6 +403,7 @@ async fn run_account(
     account_id: &str,
     stop: watch::Receiver<bool>,
     threads: &Arc<ThreadRebuilds>,
+    opened: Arc<ImapOpened>,
 ) {
     // However the worker was asked for (a replayed setup, a pause that
     // raced the start), an account that no longer syncs gets no session.
@@ -439,6 +455,7 @@ async fn run_account(
     let mut carried = Carried {
         refusals: pass::Refusals::default(),
         identity: pass::IdentityChecks::default(),
+        opened,
         idle: None,
         start_idle: &start_idle,
         threads,
@@ -601,6 +618,22 @@ async fn serve(
             ) => result,
             () = stopped(stop.clone()) => return Served::Stopped,
         };
+        // Bodies next (spec/04 step 4): a session that ended on a
+        // transport failure fetches none, and the next session's pass
+        // brings the queue back.
+        if passed.is_ok() {
+            let opened = carried.opened.ids(account_id);
+            let bodies = tokio::select! {
+                result = bodies::drain(worker, account_id, policy, connection, &opened) => result,
+                () = stopped(stop.clone()) => return Served::Stopped,
+            };
+            if let Err(error) = bodies {
+                return Served::Failed {
+                    error,
+                    completed_a_pass,
+                };
+            }
+        }
         // The pass has ended, however it ended: messages it stored get
         // their threads now (spec/02 "Threads"), not at the next open.
         // The rebuild does nothing when no batch stored a new message,
@@ -649,6 +682,35 @@ async fn serve(
     }
 }
 
+/// The message ids the user opened, per IMAP account, most recent
+/// first and bounded (spec/04 "Acquire bodies": opened first, then
+/// newest). In memory only.
+#[derive(Default)]
+pub(crate) struct ImapOpened {
+    state: Mutex<HashMap<String, Vec<i64>>>,
+}
+
+impl ImapOpened {
+    /// Note an open, making `message_id` the account's most recent.
+    pub(crate) fn note(&self, account_id: &str, message_id: i64) {
+        let mut state = self.state.lock().expect("the opened-body lock poisoned");
+        let opened = state.entry(account_id.to_owned()).or_default();
+        opened.retain(|id| *id != message_id);
+        opened.insert(0, message_id);
+        opened.truncate(MAX_PENDING_BODIES);
+    }
+
+    /// The account's opened message ids, most recent first.
+    pub(crate) fn ids(&self, account_id: &str) -> Vec<i64> {
+        self.state
+            .lock()
+            .expect("the opened-body lock poisoned")
+            .get(account_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
 /// What outlives one session of an account's worker: the refused
 /// mailboxes' cooldowns, and the IDLE watcher, started once after the
 /// first pass.
@@ -656,6 +718,9 @@ struct Carried<'a> {
     refusals: pass::Refusals,
     /// When each mailbox's identity re-check last ran (spec/04 step 7).
     identity: pass::IdentityChecks,
+    /// The opened message ids the body queue fetches first (spec/04
+    /// step 4), most recent first.
+    opened: Arc<ImapOpened>,
     idle: Option<watch::Receiver<IdleState>>,
     start_idle: &'a (dyn Fn() -> watch::Receiver<IdleState> + Sync),
     /// The engine's thread rebuilds, asked for after each pass.

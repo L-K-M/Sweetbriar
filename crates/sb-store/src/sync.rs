@@ -16,13 +16,18 @@
 //!   resolves it (plan M2.5) and sync skips the mailbox until then;
 //! - `gone`: absent from the last LIST; its occurrences are kept.
 
+mod bodies;
 mod epoch;
 mod flags;
 mod headers;
 mod inventory;
+pub use bodies::{
+    ImapBody, ImapBodyCommit, ImapCoverage, ImapMailboxCoverage, MAX_PENDING_BODIES,
+    PendingImapBody, commit_imap_body, imap_coverage, imap_open_state, pending_imap_bodies,
+};
 pub use epoch::{
     EpochChangeStats, IdentityCheckStats, apply_identity_check, open_epoch_change_event,
-    resolve_epoch_change,
+    quarantine_occurrence_intents, resolve_epoch_change,
 };
 pub use flags::{
     FlagSweepStats, MAX_FLAG_SWEEP_BYTES, MAX_FLAG_SWEEP_ROWS, SweptFlags, apply_flag_sweep,
