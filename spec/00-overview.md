@@ -17,6 +17,10 @@ mail client for Proton Mail.
   third-party clients, so this access is best effort: Sweetbriar
   identifies itself honestly, paces its traffic like a standard client,
   and shows any refusal (research/proton-api).
+- **Generic IMAP accounts** (owner decision, 2026-12-04;
+  04-sync-imap): read, search, flag and file over IMAP with the
+  `generic_imap` policy, Dovecot included. Sending stays Proton-only:
+  no SMTP submission is in this revision.
 - **Search:** exact local full-text search (FTS5) with field queries and
   visible coverage.
 - **Reader:** sanitized sender layout for HTML and literal plain text.
@@ -73,7 +77,7 @@ These rule every decision the spec leaves open.
 
 | Term | Meaning |
 |---|---|
-| **Account** | A configured mail source in Sweetbriar (the local archive, a Proton account). It has a stable UUID that never depends on credentials or remote ids |
+| **Account** | A configured mail source in Sweetbriar (the local archive, a Proton account, a generic IMAP account). It has a stable UUID that never depends on credentials or remote ids |
 | **Identity** | An address the user can send as, belonging to an account (the primary address, aliases) |
 | **Acquisition** | Immutable bytes of one message as acquired from one source, stored once per content hash, with provenance |
 | **Occurrence** | One remote copy of a message: (account, mailbox, UIDVALIDITY, UID) for IMAP, or (account, label, message id) for Proton. It carries its own flags. The same message in two labels is two occurrences |
