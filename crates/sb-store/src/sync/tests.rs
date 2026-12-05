@@ -12,6 +12,7 @@ use crate::accounts::{
     EndpointSecurity, IdentitySendable, NewBridgeAccount, NewIdentity, NewImapEndpoint,
     insert_bridge_account,
 };
+use crate::intents::{FlagChange, IntentFlag, IntentOrigin};
 use crate::objects::ObjectStore;
 use crate::testing::{reading, scratch_paths, test_seams, writing};
 use crate::{BreakerResolution, Classified, Store, Timestamp, open};
@@ -2084,4 +2085,46 @@ fn coverage_counts_bodies_and_header_completeness() {
     assert_eq!(after.mailboxes[0].messages, 2);
     assert_eq!(after.mailboxes[0].with_bodies, 1);
     assert_eq!((after.messages, after.with_bodies), (2, 1));
+}
+
+#[test]
+fn a_planned_imap_flag_intent_is_claimed_once() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(&store, inbox, None, 2, vec![header(1, Some("pm-1"), "A")]).unwrap();
+    let occurrence = occurrence_id(&store, inbox, 1);
+    let mut ids = vec!["intent-1".to_owned()].into_iter();
+    let planned = writing(&store, move |tx| {
+        plan_imap_flag_intents(
+            tx,
+            "a",
+            &[occurrence],
+            FlagChange {
+                flag: IntentFlag::Seen,
+                set: true,
+            },
+            IntentOrigin::User,
+            NOW_MS,
+            &mut || ids.next().expect("one id"),
+        )
+    });
+    assert_eq!(planned.len(), 1);
+
+    let claimed = writing(&store, |tx| claim_next_imap_intent(tx, "a", NOW_MS))
+        .expect("the intent is claimable");
+
+    assert_eq!(claimed.intent_id, "intent-1");
+    assert_eq!(
+        claimed.action,
+        ImapIntentAction::Flags(FlagChange {
+            flag: IntentFlag::Seen,
+            set: true
+        })
+    );
+    assert!(
+        writing(&store, |tx| claim_next_imap_intent(tx, "a", NOW_MS)).is_none(),
+        "an in-flight intent is not claimed again"
+    );
+    // The local effect stands.
+    assert!(flags(&store, inbox)[0].1);
 }

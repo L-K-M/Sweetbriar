@@ -20,6 +20,7 @@ mod bodies;
 mod epoch;
 mod flags;
 mod headers;
+mod intents;
 mod inventory;
 pub use bodies::{
     ImapBody, ImapBodyCommit, ImapCoverage, ImapMailboxCoverage, MAX_PENDING_BODIES,
@@ -35,6 +36,11 @@ pub use flags::{
 pub use headers::{
     HeaderBatch, HeaderBatchStats, HeaderColumns, MAX_HEADER_BATCH, MAX_HEADER_BATCH_BYTES,
     SyncedFlags, SyncedHeader, commit_header_batch,
+};
+pub use intents::{
+    ClaimedImapIntent, ImapIntentAction, ImapIntentTarget, claim_next_imap_intent, imap_account,
+    imap_account_generation, imap_intent_target, plan_imap_flag_intents,
+    quarantine_imap_occurrence,
 };
 pub use inventory::{InventoryStats, record_inventory, resolve_imap_breaker_event};
 

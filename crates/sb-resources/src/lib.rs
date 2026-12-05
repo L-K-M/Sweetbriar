@@ -31,8 +31,8 @@ pub use sb_imap::CertificatePin;
 pub use sb_imap::{
     BodyUnavailableReason, BodyValue, ConnectAttempt, Connection, Connector, FetchedBody,
     FlagCoverage, FlagSweep, HeaderBytes, HeaderFetchMode, HeaderRequest, HeaderRow, IdleEvent,
-    ImapError, MailboxNotice, Password, ReconnectError, ReconnectWait, Reconnector, UidFlags,
-    UidInventory,
+    ImapError, MailboxNotice, Password, ReconnectError, ReconnectWait, Reconnector, SystemFlag,
+    UidFlags, UidInventory,
 };
 pub use sb_platform::{Secret, SecretError, SecretStore};
 pub use sb_store::accounts::{
