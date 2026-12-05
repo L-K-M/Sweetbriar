@@ -447,6 +447,21 @@ the provider policies (`proton_bridge`, `generic_imap`) live in
     supersedes A and inserts B, with no mutation or body fetch;
   - an epoch change quarantines targeting intents (inserted directly in
     the test).
+- **Split (2026-12-04):** the step is estimated at about 2,500 changed
+  lines (tests included), so it lands as three PRs, each keeping its
+  own acceptance checks:
+  - M2.5a (measured about 800): the worker's policy from the account's
+    provider, and the flag sweep (step 5) with the flag-conflict rule.
+    Acceptance: a later pass converges the flags the server changed,
+    and a pending local intent keeps its flag;
+  - M2.5b (about 900): the inventory (step 6) with `vanish_pending`
+    and `vanished`, and the breaker with `breaker_events`. Acceptance:
+    an occurrence never vanishes on an incomplete observation, and the
+    breaker opens on the default thresholds;
+  - M2.5c (measured about 1,100): epoch changes with quarantine, the
+    identity re-check (step 7) and the proptest model over the whole
+    step. Acceptance: the UID-reuse and epoch-quarantine checks above,
+    and the model converging.
 
 ### M2.6 Body acquisition and coverage — M, linux
 

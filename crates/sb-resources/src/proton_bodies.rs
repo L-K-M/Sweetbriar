@@ -157,7 +157,7 @@ pub fn acquire_proton_body(
 
 /// The message's header section: everything before the first blank
 /// line (CRLF or LF). A message without one is all header.
-fn header_block(message: &[u8]) -> &[u8] {
+pub(crate) fn header_block(message: &[u8]) -> &[u8] {
     let crlf = message.windows(4).position(|window| window == b"\r\n\r\n");
     let lf = message.windows(2).position(|window| window == b"\n\n");
     match (crlf, lf) {
