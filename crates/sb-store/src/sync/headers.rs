@@ -443,7 +443,7 @@ fn refresh_occurrence(
 }
 
 /// `occurrences.keywords`: a canonical JSON array, sorted (spec/02).
-fn keywords_json(keywords: &[String]) -> String {
+pub(super) fn keywords_json(keywords: &[String]) -> String {
     let canonical: BTreeSet<&str> = keywords.iter().map(String::as_str).collect();
     serde_json::Value::from(canonical.into_iter().collect::<Vec<_>>()).to_string()
 }
