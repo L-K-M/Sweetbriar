@@ -26,11 +26,11 @@ use std::time::{Duration, Instant};
 use sb_resources::sync::{
     EpochCheck, HeaderBatch, MAX_FLAG_SWEEP_ROWS, MAX_HEADER_BATCH, ObservedMailbox, SweptFlags,
     SyncTarget, SyncedFlags, SyncedHeader, apply_flag_sweep, check_epoch, commit_header_batch,
-    header_columns, mailbox_cursor, reconcile_mailboxes, sync_targets,
+    header_columns, mailbox_cursor, reconcile_mailboxes, record_inventory, sync_targets,
 };
 use sb_resources::{
-    Connection, HeaderBytes, HeaderFetchMode, HeaderRequest, HeaderRow, ImapError, StoreError,
-    Timestamp, UidFlags, WritePriority,
+    Connection, FlagCoverage, HeaderBytes, HeaderFetchMode, HeaderRequest, HeaderRow, ImapError,
+    StoreError, Timestamp, UidFlags, WritePriority,
 };
 
 use super::idle::{Scope, is_inbox};
@@ -224,6 +224,22 @@ async fn sync_mailbox(
         &sweep.rows,
     )
     .await;
+    // Step 6: only a complete sweep is evidence that a message is
+    // gone; an incomplete one decides nothing (spec/04 "The breaker").
+    // A store failure only skips the inventory: the next pass reads
+    // the UID list again.
+    if sweep.coverage == FlagCoverage::Complete {
+        let uids: Vec<u32> = inventory.uids.iter().map(|uid| uid.get()).collect();
+        let id = account_id.to_owned();
+        let mailbox_id = target.mailbox_id;
+        let now = worker.resources().now();
+        let _ = worker
+            .resources()
+            .write(WritePriority::Sync, move |tx| {
+                record_inventory(tx, &id, mailbox_id, uidvalidity, &uids, now)
+            })
+            .await;
+    }
     let known: HashSet<u32> = cursor.current_uids.into_iter().collect();
     // A UID of u32::MAX has no checkpoint above it to commit with; it
     // stays unfetched and the mailbox `backfilling`.

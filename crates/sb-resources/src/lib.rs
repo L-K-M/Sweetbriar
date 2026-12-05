@@ -40,6 +40,7 @@ pub use sb_store::accounts::{
     clear_imap_cursors, imap_endpoint, pause_account, pause_for_connection, pause_for_credential,
     resume_account, syncable_accounts, update_account,
 };
+pub use sb_store::breaker::resolve_account_breaker_event;
 mod bodies;
 pub use bodies::{AttachmentLease, BodyKind, BodyLease, PublishedAttachment, PublishedBody};
 pub use sb_mime::{RenderWarning, RenderWarningCode};

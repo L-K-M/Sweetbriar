@@ -1078,7 +1078,7 @@ fn stored_failure(
 }
 
 mod bodies;
-mod breaker;
+pub(crate) mod breaker;
 mod events;
 mod listing;
 mod refresh;

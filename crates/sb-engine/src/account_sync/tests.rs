@@ -678,6 +678,214 @@ fn a_later_pass_converges_the_flags_the_server_changed() {
     shutdown_promptly(engine);
 }
 
+/// A resumed session whose INBOX lists no UID any more: another
+/// client expunged the shared message there.
+fn inbox_emptied_script() -> Script {
+    let profile = Profile::bridge();
+    let mut steps = login_steps(&profile, true);
+    steps.push(profile.list_step());
+    for (index, mailbox) in SYNC_ORDER.into_iter().enumerate() {
+        if index > 0 {
+            steps.push(Step::on(
+                Expect::command("UNSELECT"),
+                vec![Reply::ok("UNSELECT completed")],
+            ));
+        }
+        if mailbox == "INBOX" {
+            steps.extend([
+                Step::on(
+                    Expect::command("EXAMINE INBOX"),
+                    vec![
+                        Reply::untagged("FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)"),
+                        Reply::untagged("0 EXISTS"),
+                        Reply::untagged("0 RECENT"),
+                        Reply::untagged("OK [UIDVALIDITY 4100] UIDs valid"),
+                        Reply::untagged("OK [UIDNEXT 8] Predicted next UID"),
+                        Reply::ok("[READ-ONLY] EXAMINE completed"),
+                    ],
+                ),
+                Step::on(
+                    Expect::command("UID SEARCH ALL"),
+                    vec![Reply::untagged("SEARCH"), Reply::ok("UID SEARCH completed")],
+                ),
+                Step::on(
+                    Expect::command("UID FETCH"),
+                    vec![Reply::ok("UID FETCH completed")],
+                ),
+            ]);
+            continue;
+        }
+        steps.push(profile.examine_step(mailbox));
+        steps.push(profile.uid_search_step(mailbox));
+        steps.push(profile.fetch_flags_step(mailbox));
+    }
+    steps.push(Step::on(
+        Expect::command("IDLE"),
+        vec![Reply::Continuation("idling".to_owned())],
+    ));
+    Script::new(steps).implicit_tls()
+}
+
+/// A resumed session whose INBOX search is empty and whose flag rows
+/// carry no UID: an incomplete observation (spec/04 "The breaker").
+fn inbox_partial_sweep_script() -> Script {
+    let profile = Profile::bridge();
+    let mut steps = login_steps(&profile, true);
+    steps.push(profile.list_step());
+    for (index, mailbox) in SYNC_ORDER.into_iter().enumerate() {
+        if index > 0 {
+            steps.push(Step::on(
+                Expect::command("UNSELECT"),
+                vec![Reply::ok("UNSELECT completed")],
+            ));
+        }
+        if mailbox == "INBOX" {
+            steps.extend([
+                Step::on(
+                    Expect::command("EXAMINE INBOX"),
+                    vec![
+                        Reply::untagged("FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)"),
+                        Reply::untagged("1 EXISTS"),
+                        Reply::untagged("0 RECENT"),
+                        Reply::untagged("OK [UIDVALIDITY 4100] UIDs valid"),
+                        Reply::untagged("OK [UIDNEXT 8] Predicted next UID"),
+                        Reply::ok("[READ-ONLY] EXAMINE completed"),
+                    ],
+                ),
+                Step::on(
+                    Expect::command("UID SEARCH ALL"),
+                    vec![Reply::untagged("SEARCH"), Reply::ok("UID SEARCH completed")],
+                ),
+                // A row without its UID: no row, and the sweep's
+                // coverage stays incomplete.
+                Step::on(
+                    Expect::command("UID FETCH"),
+                    vec![
+                        Reply::untagged("1 FETCH (FLAGS (\\Seen))"),
+                        Reply::ok("UID FETCH completed"),
+                    ],
+                ),
+            ]);
+            continue;
+        }
+        steps.push(profile.examine_step(mailbox));
+        steps.push(profile.uid_search_step(mailbox));
+        steps.push(profile.fetch_flags_step(mailbox));
+    }
+    steps.push(Step::on(
+        Expect::command("IDLE"),
+        vec![Reply::Continuation("idling".to_owned())],
+    ));
+    Script::new(steps).implicit_tls()
+}
+
+/// `(event_id, state)` of the account's breaker events.
+fn breaker_events(engine: &Engine, account: &str) -> Vec<(String, String)> {
+    let account = account.to_owned();
+    engine
+        .resources()
+        .read(move |tx| {
+            let mut statement = tx
+                .prepare(
+                    "SELECT event_id, state FROM breaker_events
+                     WHERE account_id = ?1 ORDER BY event_id",
+                )
+                .unwrap();
+            let rows = statement
+                .query_map([account], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            Ok(rows)
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_message_that_left_inbox_is_withheld_then_applied_as_a_move() {
+    let scratch = ScratchDir::new("account-worker-inventory");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        inbox_emptied_script(),
+        inbox_emptied_script(),
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    // One complete inventory without the UID only withholds it.
+    let engine = open(&scratch, &secrets);
+    eventually("INBOX's occurrence is withheld", || {
+        occurrences(&engine, &account)
+            .iter()
+            .all(|(mailbox, ..)| mailbox != "INBOX")
+    });
+    assert!(breaker_events(&engine, &account).is_empty());
+    shutdown_promptly(engine);
+
+    // The second one decides it: the message is still present in the
+    // other mailboxes, so it left INBOX rather than disappeared
+    // (spec/04's single-folder move), and no event opens.
+    let engine = open(&scratch, &secrets);
+    eventually("INBOX's occurrence is gone for good", || {
+        !engine
+            .resources()
+            .read(|tx| {
+                Ok(tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM occurrences o
+                         JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                         WHERE o.account_id = ?1 AND m.remote_name = 'INBOX'
+                           AND o.state <> 'vanished'",
+                        [account.as_str()],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .unwrap_or(1))
+            })
+            .unwrap()
+            .eq(&0)
+    });
+    assert!(breaker_events(&engine, &account).is_empty());
+    assert_eq!(occurrences(&engine, &account).len(), MEMBERS.len() - 1);
+    assert_eq!(messages(&engine, &account), (1, 1));
+    shutdown_promptly(engine);
+}
+
+#[test]
+fn an_incomplete_sweep_never_decides_that_a_message_is_gone() {
+    let scratch = ScratchDir::new("account-worker-partial-sweep");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        inbox_partial_sweep_script(),
+        inbox_partial_sweep_script(),
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    for round in 1..=2 {
+        let engine = open(&scratch, &secrets);
+        eventually("the pass runs", || {
+            commands(&server, "UID SEARCH") >= (round + 1) * SYNC_ORDER.len()
+        });
+        assert_eq!(
+            occurrences(&engine, &account).len(),
+            MEMBERS.len(),
+            "round {round}: nothing was decided"
+        );
+        assert!(breaker_events(&engine, &account).is_empty());
+        shutdown_promptly(engine);
+    }
+}
+
 #[test]
 fn a_message_bridge_materialized_late_is_backfilled_below_the_checkpoint() {
     let scratch = ScratchDir::new("account-worker-backfill");
