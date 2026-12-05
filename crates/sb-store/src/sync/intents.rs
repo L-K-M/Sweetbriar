@@ -20,6 +20,30 @@ use crate::{StoreError, Timestamp};
 pub enum ImapIntentAction {
     /// One flag delta on the target occurrence.
     Flags(FlagChange),
+    /// Move the occurrence to `destination` (a `delete_to_trash` is a
+    /// move to the account's Trash).
+    Move { source: i64, destination: i64 },
+    /// Copy the occurrence into `destination`, keeping the source.
+    Copy { source: i64, destination: i64 },
+}
+
+/// The filing operation a command plans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImapFilingOp {
+    Move,
+    Copy,
+    DeleteToTrash,
+}
+
+impl ImapFilingOp {
+    /// The `intents.op` it writes.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Move => "move",
+            Self::Copy => "copy",
+            Self::DeleteToTrash => "delete_to_trash",
+        }
+    }
 }
 
 /// One claimed intent, with what the worker needs to run it.
@@ -32,6 +56,9 @@ pub struct ClaimedImapIntent {
     pub occurrence_id: i64,
     pub action: ImapIntentAction,
     pub attempts: i64,
+    /// The phases already proven on the server (`intents.evidence_json`),
+    /// which a retry resumes from (spec/04 "Reconcile before retry").
+    pub evidence: Option<String>,
 }
 
 /// The occurrence an intent targets, as the worker acts on it.
@@ -142,6 +169,217 @@ pub fn plan_imap_flag_intents(
     Ok(planned)
 }
 
+/// Plan one filing intent per occurrence, with the policy's checks, in
+/// the caller's transaction (spec/04 "Intents and the mutation
+/// matrix": Generic IMAP policy). A source that is a virtual mailbox
+/// resolves to the message's folder occurrence; a message with none is
+/// `InvalidInput`, as is a destination that is not a selectable folder
+/// of the account, a source equal to the destination, or an occurrence
+/// that is not `present`. `delete_to_trash` files to the account's
+/// Trash role and is `InvalidInput` when the server names none.
+///
+/// The local effect is the intent alone: the destination's UID is
+/// unknown until the server answers, so the next sync inserts that
+/// occurrence and the breaker's Explained class covers the source's
+/// disappearance.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_imap_filing(
+    tx: &Transaction,
+    account_id: &str,
+    occurrence_ids: &[i64],
+    destination: Option<i64>,
+    op: ImapFilingOp,
+    origin: IntentOrigin,
+    now: i64,
+    new_id: &mut dyn FnMut() -> String,
+) -> Result<Vec<String>, StoreError> {
+    require_imap_account(tx, account_id)?;
+    let err = |e| classify(e, "plan an IMAP filing intent");
+    let generation = account_generation(tx, account_id)?;
+    let destination = match (op, destination) {
+        (ImapFilingOp::DeleteToTrash, _) => trash_mailbox(tx, account_id)?,
+        (_, Some(destination)) => destination,
+        (_, None) => {
+            return Err(StoreError::InvalidInput {
+                message: "a filing action names its destination mailbox".to_owned(),
+            });
+        }
+    };
+    let (dest_name, dest_kind, dest_state): (String, String, String) = tx
+        .query_row(
+            "SELECT remote_name, kind, sync_state FROM mailboxes
+             WHERE mailbox_id = ?1 AND account_id = ?2",
+            params![destination, account_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(err)?
+        .ok_or_else(|| StoreError::not_found(format!("mailbox {destination}")))?;
+    if dest_kind != "folder" || dest_state == "gone" {
+        return Err(StoreError::InvalidInput {
+            message: format!("{dest_name} is not a folder a message can be filed into"),
+        });
+    }
+
+    let mut planned = Vec::new();
+    for &occurrence_id in occurrence_ids {
+        let (message_id, mailbox_id, kind, state): (i64, i64, String, String) = tx
+            .query_row(
+                "SELECT o.message_id, o.mailbox_id, m.kind, o.state
+                 FROM occurrences o JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                 WHERE o.occurrence_id = ?1 AND o.account_id = ?2",
+                params![occurrence_id, account_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(err)?
+            .ok_or_else(|| StoreError::not_found(format!("occurrence {occurrence_id}")))?;
+        if state != "present" {
+            return Err(StoreError::InvalidInput {
+                message: format!("occurrence {occurrence_id} is {state}, not present"),
+            });
+        }
+        // A virtual or label mailbox holds a view, not a location: the
+        // action resolves to the message's folder occurrence, and the
+        // intent targets that occurrence.
+        let (source_occurrence, source) = if kind == "folder" {
+            (occurrence_id, mailbox_id)
+        } else {
+            tx.query_row(
+                "SELECT o.occurrence_id, o.mailbox_id FROM occurrences o
+                 JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                 WHERE o.message_id = ?1 AND o.account_id = ?2 AND o.state = 'present'
+                   AND m.kind = 'folder'
+                 ORDER BY o.occurrence_id LIMIT 1",
+                params![message_id, account_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()
+            .map_err(err)?
+            .ok_or_else(|| StoreError::InvalidInput {
+                message: "the message has no folder occurrence to file".to_owned(),
+            })?
+        };
+        if source == destination {
+            return Err(StoreError::InvalidInput {
+                message: format!("the message is already in {dest_name}"),
+            });
+        }
+        let intent_id = new_id();
+        tx.execute(
+            "INSERT INTO intents (intent_id, account_id, config_generation, op, target_json,
+             args_json, preconditions_json, state, attempts, idempotency_key, origin,
+             created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '{\"v\":1}', 'pending', 0, ?1, ?7, ?8, ?8)",
+            params![
+                intent_id,
+                account_id,
+                generation,
+                op.as_str(),
+                target_json(source_occurrence),
+                filing_args(source, destination),
+                origin.as_str(),
+                now
+            ],
+        )
+        .map_err(err)?;
+        planned.push(intent_id);
+    }
+    Ok(planned)
+}
+
+/// A filing intent's destination mailbox: its decoded IMAP name and
+/// stored epoch, or `None` when it is not the account's mailbox.
+pub fn imap_destination(
+    tx: &Transaction,
+    account_id: &str,
+    mailbox_id: i64,
+) -> Result<Option<(String, Option<i64>)>, StoreError> {
+    tx.query_row(
+        "SELECT m.remote_name, m.uidvalidity FROM mailboxes m
+         WHERE m.mailbox_id = ?1 AND m.account_id = ?2",
+        params![mailbox_id, account_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .map_err(|e| classify(e, "read a filing destination"))
+}
+
+/// The phases an intent has recorded so far (`intents.evidence_json`).
+pub fn imap_intent_evidence(
+    tx: &Transaction,
+    intent_id: &str,
+) -> Result<Option<String>, StoreError> {
+    tx.query_row(
+        "SELECT evidence_json FROM intents WHERE intent_id = ?1",
+        params![intent_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(Option::flatten)
+    .map_err(|e| classify(e, "read an intent's evidence"))
+}
+
+/// Record the phases a filing intent has proven on the server
+/// (`intents.evidence_json`), so a retry resumes from the last one
+/// (spec/04 "Reconcile before retry").
+pub fn record_imap_evidence(
+    tx: &Transaction,
+    intent_id: &str,
+    evidence: &str,
+    now: i64,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE intents SET evidence_json = ?2, updated_at = ?3
+         WHERE intent_id = ?1 AND state = 'in_flight'",
+        params![intent_id, evidence, now],
+    )
+    .map_err(|e| classify(e, "record an IMAP intent's evidence"))?;
+    Ok(())
+}
+
+/// The account's Trash mailbox, or `InvalidInput` when the server names
+/// none (`delete_to_trash` has nowhere to file).
+fn trash_mailbox(tx: &Transaction, account_id: &str) -> Result<i64, StoreError> {
+    tx.query_row(
+        "SELECT mailbox_id FROM mailboxes
+         WHERE account_id = ?1 AND role = 'trash' AND selectable = 1 AND sync_state <> 'gone'
+         ORDER BY mailbox_id LIMIT 1",
+        params![account_id],
+        |row| row.get::<_, i64>(0),
+    )
+    .optional()
+    .map_err(|e| classify(e, "find the account's Trash mailbox"))?
+    .ok_or_else(|| StoreError::InvalidInput {
+        message: "the account names no Trash mailbox to file into".to_owned(),
+    })
+}
+
+/// `args_json` for a filing intent (spec/02's Payloads).
+fn filing_args(source: i64, destination: i64) -> String {
+    serde_json::json!({
+        "v": 1,
+        "source_mailbox_id": source,
+        "destination_mailbox_id": destination,
+    })
+    .to_string()
+}
+
+/// The `(source, destination)` a filing intent's `args_json` names.
+fn parse_filing_args(args: &str) -> Result<(i64, i64), StoreError> {
+    let value: serde_json::Value = serde_json::from_str(args)
+        .map_err(|_| StoreError::corrupt("an IMAP filing intent's args_json is malformed"))?;
+    let read = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_i64)
+            .ok_or_else(|| {
+                StoreError::corrupt(format!("an IMAP filing intent's args_json has no {key}"))
+            })
+    };
+    Ok((read("source_mailbox_id")?, read("destination_mailbox_id")?))
+}
+
 /// Claim the account's oldest runnable IMAP intent, marking it
 /// `in_flight` (spec/04 "Order" and "Claim"): intents for one
 /// occurrence run in order, so a candidate whose occurrence has an
@@ -155,9 +393,11 @@ pub fn claim_next_imap_intent(
     let err = |e| classify(e, "claim an IMAP intent");
     let mut statement = tx
         .prepare(
-            "SELECT rowid, intent_id, config_generation, target_json, op, args_json, attempts
+            "SELECT rowid, intent_id, config_generation, target_json, op, args_json, attempts,
+                    evidence_json
              FROM intents
-             WHERE account_id = ?1 AND state = 'pending' AND op = 'set_flags'
+             WHERE account_id = ?1 AND state = 'pending'
+               AND op IN ('set_flags', 'move', 'copy', 'delete_to_trash')
                AND (wait_reason IS NULL OR wait_reason = 'dependency')
                AND (next_attempt_at IS NULL OR next_attempt_at <= ?2)
              ORDER BY rowid",
@@ -173,6 +413,7 @@ pub fn claim_next_imap_intent(
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
                 row.get::<_, i64>(6)?,
+                row.get::<_, Option<String>>(7)?,
             ))
         })
         .map_err(err)?
@@ -181,7 +422,9 @@ pub fn claim_next_imap_intent(
     drop(statement);
 
     let mut claimed = None;
-    for (rowid, intent_id, config_generation, target_json, op, args_json, attempts) in candidates {
+    for (rowid, intent_id, config_generation, target_json, op, args_json, attempts, evidence) in
+        candidates
+    {
         let occurrence_id = parse_target(&target_json)?;
         if earlier_live_intent(tx, account_id, occurrence_id, rowid)? {
             tx.execute(
@@ -197,6 +440,20 @@ pub fn claim_next_imap_intent(
         }
         let action = match op.as_str() {
             "set_flags" => ImapIntentAction::Flags(parse_flag_change(&args_json)?),
+            "move" | "delete_to_trash" => {
+                let (source, destination) = parse_filing_args(&args_json)?;
+                ImapIntentAction::Move {
+                    source,
+                    destination,
+                }
+            }
+            "copy" => {
+                let (source, destination) = parse_filing_args(&args_json)?;
+                ImapIntentAction::Copy {
+                    source,
+                    destination,
+                }
+            }
             other => {
                 return Err(StoreError::corrupt(format!(
                     "an IMAP intent has operation {other}"
@@ -220,6 +477,7 @@ pub fn claim_next_imap_intent(
                 occurrence_id,
                 action,
                 attempts,
+                evidence,
             });
         }
     }

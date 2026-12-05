@@ -385,7 +385,8 @@ impl Profile {
             .map(|&(_, uid, _)| uid)
             .expect("the mailbox lists the shared message");
         Step::on(
-            Expect::command(format!("UID FETCH {uid} (UID)")),
+            // One item: the client sends it without parentheses.
+            Expect::command(format!("UID FETCH {uid} UID")),
             vec![
                 Reply::untagged(format!("1 FETCH (UID {uid})")),
                 Reply::ok("UID FETCH completed"),

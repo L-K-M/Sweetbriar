@@ -7,7 +7,7 @@ mod headers;
 mod idle;
 pub use idle::IdleEvent;
 mod mutations;
-pub use mutations::SystemFlag;
+pub use mutations::{CopyReceipt, SystemFlag};
 mod uids;
 
 use std::collections::BTreeSet;
@@ -80,6 +80,9 @@ enum ReadKind {
     UidFlags,
     UidExists,
     FlagStore,
+    UidCopy,
+    UidMove,
+    UidExpunge,
     SelectedCapability,
     Idle,
 }
@@ -98,6 +101,9 @@ impl ReadKind {
             Self::UidFlags => "UID FETCH",
             Self::UidExists => "UID FETCH",
             Self::FlagStore => "UID STORE",
+            Self::UidCopy => "UID COPY",
+            Self::UidMove => "UID MOVE",
+            Self::UidExpunge => "UID EXPUNGE",
             Self::SelectedCapability => "CAPABILITY",
             Self::Idle => "IDLE",
         }
@@ -113,6 +119,9 @@ impl ReadKind {
                 | Self::UidFlags
                 | Self::UidExists
                 | Self::FlagStore
+                | Self::UidCopy
+                | Self::UidMove
+                | Self::UidExpunge
                 | Self::SelectedCapability
                 | Self::Idle
         )
