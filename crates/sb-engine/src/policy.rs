@@ -10,6 +10,8 @@ mod generic_imap;
 pub(crate) mod proton_api;
 mod proton_bridge;
 
+use sb_resources::ImapProvider;
+
 use crate::{MailboxKind, MailboxRole};
 
 /// RFC 6154's special-use attributes and the `mailboxes.role` each
@@ -68,6 +70,15 @@ pub(crate) enum Policy {
 }
 
 impl Policy {
+    /// The policy an IMAP endpoint's provider selects (spec/04
+    /// "Structure"): the account's dialect, never the worker's guess.
+    pub(crate) fn for_provider(provider: ImapProvider) -> Self {
+        match provider {
+            ImapProvider::ProtonBridge => Self::ProtonBridge,
+            ImapProvider::GenericImap => Self::GenericImap,
+        }
+    }
+
     /// Map one listed mailbox to its `mailboxes` shape. `selectable`
     /// is a protocol rule shared by every policy; `kind` and `role`
     /// are the policy's own.
@@ -231,6 +242,18 @@ mod tests {
     fn header_field_values_skips_malformed_lines() {
         let literal = b"no colon here\n X-Test: fold of nothing\nX-Test: v\r\n";
         assert_eq!(header_field_values(literal, "X-Test"), vec![b" v".to_vec()]);
+    }
+
+    #[test]
+    fn a_providers_policy_is_its_own_dialect() {
+        assert_eq!(
+            Policy::for_provider(ImapProvider::ProtonBridge),
+            Policy::ProtonBridge
+        );
+        assert_eq!(
+            Policy::for_provider(ImapProvider::GenericImap),
+            Policy::GenericImap
+        );
     }
 
     #[test]
