@@ -83,6 +83,9 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
     var onChooseDrafts: (@MainActor () -> Void)?
     /// Choosing Out Box (spec/08 "Out Box").
     var onChooseOutBox: (@MainActor () -> Void)?
+    /// The chosen entry's presentation changed in place (a rename), so
+    /// the window's title and subtitle follow the new name.
+    var onChoiceRenamed: (@MainActor () -> Void)?
     /// Clicking an account's health row (spec/08 "Activity / account
     /// health").
     var onOpenActivity: (@MainActor () -> Void)?
@@ -272,6 +275,7 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
                     try await self.model.renameView(id: id, to: name)
                     self.reloadSections()
                     self.select(entryID: SidebarModel.savedViewEntryID(id))
+                    self.onChoiceRenamed?()
                 } catch {
                     self.report(error)
                 }

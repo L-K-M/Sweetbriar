@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use crate::engine::Detached;
 use crate::{Engine, EngineError};
 use sb_resources::RenditionFiles;
+use sb_resources::imap_bodies::imap_open_state;
 use sb_resources::proton_bodies::proton_open_state;
 
 /// The reason `publish_body` gives a message with no acquisition
@@ -122,7 +123,14 @@ impl Engine {
             // queue and wakes the worker; one whose body couldn't be
             // decrypted is distinguished from one not fetched yet.
             Err(EngineError::Unavailable { reason }) if reason == NOT_ACQUIRED => {
-                return self.proton_open(message_id).await;
+                return match self.proton_open(message_id).await {
+                    // Not a Proton message: an IMAP one joins its
+                    // account's queue instead.
+                    Err(EngineError::Unavailable { reason }) if reason == NOT_ACQUIRED => {
+                        self.imap_open(message_id).await
+                    }
+                    other => other,
+                };
             }
             Err(error) => return Err(error),
         };
@@ -146,6 +154,20 @@ impl Engine {
         }
         if let Some(provider_key) = state.provider_key {
             self.proton_opened().note(&state.account_id, provider_key);
+            self.account_jobs().wake();
+        }
+        Err(EngineError::unavailable(NOT_ACQUIRED))
+    }
+
+    /// Note an opened IMAP message and answer its open (spec/04
+    /// "Acquire bodies"): the message joins its account's body queue
+    /// and the worker is woken; the not-acquired answer is unchanged.
+    async fn imap_open(&self, message_id: i64) -> Result<BodyLease, EngineError> {
+        let account = self
+            .read_through(move |resources| resources.read(|tx| imap_open_state(tx, message_id)))
+            .await?;
+        if let Some(account_id) = account {
+            self.imap_opened().note(&account_id, message_id);
             self.account_jobs().wake();
         }
         Err(EngineError::unavailable(NOT_ACQUIRED))

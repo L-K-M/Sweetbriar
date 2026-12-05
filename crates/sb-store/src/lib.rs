@@ -8,6 +8,7 @@ pub mod activation;
 mod address_keys;
 pub mod appearance;
 mod backups;
+pub mod breaker;
 mod changes;
 pub mod compose;
 mod corpus_tracking;
