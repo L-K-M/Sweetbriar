@@ -16,11 +16,34 @@
 //!   resolves it (plan M2.5) and sync skips the mailbox until then;
 //! - `gone`: absent from the last LIST; its occurrences are kept.
 
+mod bodies;
+mod epoch;
+mod flags;
 mod headers;
+mod intents;
+mod inventory;
+pub use bodies::{
+    ImapBody, ImapBodyCommit, ImapCoverage, ImapMailboxCoverage, MAX_PENDING_BODIES,
+    PendingImapBody, commit_imap_body, imap_coverage, imap_open_state, pending_imap_bodies,
+};
+pub use epoch::{
+    EpochChangeStats, IdentityCheckStats, apply_identity_check, open_epoch_change_event,
+    quarantine_occurrence_intents, resolve_epoch_change,
+};
+pub use flags::{
+    FlagSweepStats, MAX_FLAG_SWEEP_BYTES, MAX_FLAG_SWEEP_ROWS, SweptFlags, apply_flag_sweep,
+};
 pub use headers::{
     HeaderBatch, HeaderBatchStats, HeaderColumns, MAX_HEADER_BATCH, MAX_HEADER_BATCH_BYTES,
     SyncedFlags, SyncedHeader, commit_header_batch,
 };
+pub use intents::{
+    ClaimedImapIntent, ImapFilingOp, ImapIntentAction, ImapIntentTarget, claim_next_imap_intent,
+    imap_account, imap_account_generation, imap_destination, imap_intent_evidence,
+    imap_intent_target, plan_imap_filing, plan_imap_flag_intents, quarantine_imap_occurrence,
+    record_imap_evidence,
+};
+pub use inventory::{InventoryStats, record_inventory, resolve_imap_breaker_event};
 
 use std::collections::BTreeMap;
 
@@ -500,5 +523,7 @@ fn has_current_occurrences(tx: &Transaction, mailbox_id: i64) -> Result<bool, St
     .map_err(|e| classify(e, "check a mailbox's occurrences"))
 }
 
+#[cfg(test)]
+mod model_tests;
 #[cfg(test)]
 mod tests;

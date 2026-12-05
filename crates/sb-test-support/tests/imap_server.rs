@@ -339,6 +339,7 @@ fn expunge_and_move_arrive_behind_the_clients_back() {
     let script = Script::new(vec![
         profile.examine_step("All Mail"),
         profile.fetch_headers_step("All Mail"),
+        profile.fetch_headers_raw_step("All Mail"),
         Step::on(
             Expect::command("IDLE"),
             vec![Reply::Continuation("idling".into())],
@@ -357,6 +358,7 @@ fn expunge_and_move_arrive_behind_the_clients_back() {
         ),
         profile.examine_step("Labels/Receipts"),
         profile.fetch_headers_step("Labels/Receipts"),
+        profile.fetch_headers_raw_step("Labels/Receipts"),
     ]);
     let (server, mut client) = started(vec![script]);
 
@@ -461,8 +463,10 @@ fn the_bridge_profile_answers_a_sync_conversation() {
         profile.examine_step("All Mail"),
         profile.fetch_flags_step("All Mail"),
         profile.fetch_headers_step("All Mail"),
+        profile.fetch_headers_raw_step("All Mail"),
         profile.examine_step("Labels/Receipts"),
         profile.fetch_headers_step("Labels/Receipts"),
+        profile.fetch_headers_raw_step("Labels/Receipts"),
         Step::on(
             Expect::command("COPY"),
             vec![Reply::ok(profile.copyuid("7", "5"))],

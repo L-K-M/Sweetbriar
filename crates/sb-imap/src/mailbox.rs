@@ -125,9 +125,26 @@ impl ExamineBuilder {
         Ok(())
     }
 
+    /// Finish a read-only selection (EXAMINE); the tests' shorthand for
+    /// [`Self::finish_with`].
+    #[cfg(test)]
     pub(crate) fn finish(self, mailbox: String) -> Result<MailboxSelection, ImapError> {
-        if !self.read_only {
-            return Err(invalid("missing READ-ONLY completion"));
+        self.finish_with(mailbox, true)
+    }
+
+    /// Finish a selection whose completion must be read-only (EXAMINE)
+    /// or read-write (SELECT, for a mailbox a mutation is planned in).
+    pub(crate) fn finish_with(
+        self,
+        mailbox: String,
+        read_only: bool,
+    ) -> Result<MailboxSelection, ImapError> {
+        if self.read_only != read_only {
+            return Err(invalid(if read_only {
+                "missing READ-ONLY completion"
+            } else {
+                "missing READ-WRITE completion"
+            }));
         }
         Ok(MailboxSelection {
             mailbox,
