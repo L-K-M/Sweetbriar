@@ -17,6 +17,7 @@ use sb_imap::{
     BodyUnavailableReason, BodyValue, CertificatePin, ConnectOptions, Connection, HostPolicy,
     ImapError, MailboxNotice, Password,
 };
+use sb_imap::{Host, Trust};
 use sb_test_support::{Expect, FakeImapServer, Profile, Reply, Script, Step, cert_der};
 use tokio::io::AsyncWrite;
 
@@ -38,10 +39,10 @@ async fn connected(mut steps: Vec<Step>) -> (FakeImapServer, Connection) {
     setup.append(&mut steps);
     let server = FakeImapServer::serve(vec![Script::new(setup).implicit_tls()]).unwrap();
     let client = Connection::connect(ConnectOptions {
-        host: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        host: Host::Ip(IpAddr::V4(Ipv4Addr::LOCALHOST)),
         port: server.port(),
         host_policy: HostPolicy::LoopbackOnly,
-        pin: CertificatePin::of_der(cert_der().as_ref()),
+        trust: Trust::Pinned(CertificatePin::of_der(cert_der().as_ref())),
         user: "synthetic-user".into(),
         password: Password::new("synthetic-password"),
     })

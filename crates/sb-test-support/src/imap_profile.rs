@@ -36,6 +36,17 @@ const UIDVALIDITY: u32 = 4100;
 /// The header fields spec/04's sync loop fetches.
 const HEADER_FIELDS: &str = "DATE FROM REPLY-TO TO CC SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES LIST-ID DELIVERED-TO X-ORIGINAL-TO X-PM-INTERNAL-ID";
 
+/// The fields as the client sends them in a command: uppercased and
+/// sorted, so a step's expectation matches the wire.
+fn requested_fields() -> String {
+    let mut fields: Vec<String> = HEADER_FIELDS
+        .split(' ')
+        .map(|field| field.to_ascii_uppercase())
+        .collect();
+    fields.sort();
+    fields.join(" ")
+}
+
 /// The headers Bridge reconstructs for the shared message: every
 /// membership's header FETCH returns these same bytes.
 const HEADERS: &str = concat!(
@@ -48,6 +59,26 @@ const HEADERS: &str = concat!(
     "In-Reply-To: <thread-7@example.org>\r\n",
     "X-Pm-Internal-Id: pm-7f3a9c21\r\n",
     "\r\n",
+);
+
+/// The header fields the identity re-check fetches (spec/04 step 7).
+const IDENTITY_FIELDS: &str = "X-PM-INTERNAL-ID";
+
+/// What the identity re-check's header FETCH returns: the shared
+/// message's provider id and nothing else.
+const IDENTITY_HEADERS: &str = "X-Pm-Internal-Id: pm-7f3a9c21\r\n\r\n";
+
+/// The shared message's full bytes, as a body fetch returns them
+/// (spec/04 step 4): the same headers, then a body.
+const BODY: &str = concat!(
+    "Date: Mon, 02 Nov 2026 09:15:00 +0000\r\n",
+    "From: tickets@example.org\r\n",
+    "To: owner@example.org\r\n",
+    "Subject: Re: boarding pass\r\n",
+    "Message-ID: <msg-7@example.org>\r\n",
+    "X-Pm-Internal-Id: pm-7f3a9c21\r\n",
+    "\r\n",
+    "Your boarding pass is attached.\r\n",
 );
 
 /// The shared message's INTERNALDATE and RFC822.SIZE.
@@ -166,6 +197,11 @@ impl Profile {
     /// memberships: the same reconstructed header bytes everywhere.
     pub fn fetch_headers_step(&self, mailbox: &str) -> Step {
         let mut sends: Vec<Reply> = Vec::new();
+        let uids = memberships(mailbox)
+            .iter()
+            .map(|&(_, uid, _)| uid.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
         for (seq, uid, _) in memberships(mailbox) {
             sends.push(Reply::UntaggedLiteral {
                 head: format!("{seq} FETCH (UID {uid} BODY[HEADER.FIELDS ({HEADER_FIELDS})]"),
@@ -174,7 +210,66 @@ impl Profile {
             });
         }
         sends.push(Reply::ok("UID FETCH completed"));
-        Step::on(Expect::command("UID FETCH"), sends)
+        Step::on(
+            Expect::command(format!(
+                "UID FETCH {uids} (UID FLAGS INTERNALDATE RFC822.SIZE \
+                 BODY.PEEK[HEADER.FIELDS ({})])",
+                requested_fields()
+            )),
+            sends,
+        )
+    }
+
+    /// `UID FETCH <uid> (BODY.PEEK[HEADER.FIELDS (…)]` as a raw client
+    /// asks it for the mailbox's first membership, with whatever fields
+    /// it names: the same header bytes.
+    pub fn fetch_headers_raw_step(&self, mailbox: &str) -> Step {
+        let (seq, uid, _) = memberships(mailbox)
+            .into_iter()
+            .next()
+            .expect("the mailbox lists the shared message");
+        Step::on(
+            Expect::command(format!("UID FETCH {uid} (BODY.PEEK[HEADER.FIELDS")),
+            vec![
+                Reply::UntaggedLiteral {
+                    head: format!("{seq} FETCH (UID {uid} BODY[HEADER.FIELDS ({HEADER_FIELDS})]"),
+                    bytes: HEADERS.as_bytes().to_vec(),
+                    tail: ")".to_string(),
+                },
+                Reply::ok("UID FETCH completed"),
+            ],
+        )
+    }
+
+    /// `UID FETCH <uid> (UID FLAGS INTERNALDATE RFC822.SIZE
+    /// BODY.PEEK[HEADER.FIELDS (X-PM-INTERNAL-ID)])` for each
+    /// membership: the identity re-check's rows (spec/04 step 7), and
+    /// the live target check's. The expectation names the UID, so no
+    /// other fetch matches it.
+    pub fn identity_steps(&self, mailbox: &str) -> Vec<Step> {
+        memberships(mailbox)
+            .into_iter()
+            .map(|(seq, uid, flags)| {
+                Step::on(
+                    Expect::command(format!(
+                        "UID FETCH {uid} (UID FLAGS INTERNALDATE RFC822.SIZE \
+                         BODY.PEEK[HEADER.FIELDS ({IDENTITY_FIELDS})])"
+                    )),
+                    vec![
+                        Reply::UntaggedLiteral {
+                            head: format!(
+                                "{seq} FETCH (UID {uid} FLAGS ({flags}) INTERNALDATE \
+                                 \"{INTERNALDATE}\" RFC822.SIZE {RFC822_SIZE} \
+                                 BODY[HEADER.FIELDS ({IDENTITY_FIELDS})]"
+                            ),
+                            bytes: IDENTITY_HEADERS.as_bytes().to_vec(),
+                            tail: ")".to_string(),
+                        },
+                        Reply::ok("UID FETCH completed"),
+                    ],
+                )
+            })
+            .collect()
     }
 
     /// `UID FETCH … (UID FLAGS INTERNALDATE RFC822.SIZE
@@ -183,6 +278,11 @@ impl Profile {
     /// its flags and the same reconstructed header bytes.
     pub fn header_rows_step(&self, mailbox: &str) -> Step {
         let mut sends: Vec<Reply> = Vec::new();
+        let uids = memberships(mailbox)
+            .iter()
+            .map(|&(_, uid, _)| uid.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
         for (seq, uid, flags) in memberships(mailbox) {
             sends.push(Reply::UntaggedLiteral {
                 head: format!(
@@ -194,7 +294,104 @@ impl Profile {
             });
         }
         sends.push(Reply::ok("UID FETCH completed"));
-        Step::on(Expect::command("UID FETCH"), sends)
+        Step::on(
+            Expect::command(format!(
+                "UID FETCH {uids} (UID FLAGS INTERNALDATE RFC822.SIZE \
+                 BODY.PEEK[HEADER.FIELDS ({})])",
+                requested_fields()
+            )),
+            sends,
+        )
+    }
+
+    /// `UID FETCH <uid> (UID BODY.PEEK[])` for each membership: the
+    /// shared message's bytes (spec/04 "Sync loop" step 4). The
+    /// expectation names the UID, so no other fetch matches it.
+    pub fn body_steps(&self, mailbox: &str) -> Vec<Step> {
+        memberships(mailbox)
+            .into_iter()
+            .map(|(seq, uid, _)| {
+                Step::on(
+                    Expect::command(format!("UID FETCH {uid} (UID BODY.PEEK[])")),
+                    vec![
+                        Reply::UntaggedLiteral {
+                            head: format!("{seq} FETCH (UID {uid} BODY[]"),
+                            bytes: BODY.as_bytes().to_vec(),
+                            tail: ")".to_string(),
+                        },
+                        Reply::ok("UID FETCH completed"),
+                    ],
+                )
+            })
+            .collect()
+    }
+
+    /// `SELECT <mailbox>`: the read-write selection a mutation needs
+    /// (spec/04 "Mailbox state").
+    pub fn select_step(&self, mailbox: &str) -> Step {
+        let members = memberships(mailbox);
+        let uidnext = members
+            .iter()
+            .map(|&(_, uid, _)| uid + 1)
+            .max()
+            .unwrap_or(1);
+        Step::on(
+            Expect::command(format!("SELECT {mailbox}")),
+            vec![
+                Reply::untagged("FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)"),
+                Reply::untagged(format!("{} EXISTS", members.len())),
+                Reply::untagged("0 RECENT"),
+                Reply::untagged(format!("OK [UIDVALIDITY {UIDVALIDITY}] UIDs valid")),
+                Reply::untagged(format!("OK [UIDNEXT {uidnext}] Predicted next UID")),
+                Reply::ok("[READ-WRITE] SELECT completed"),
+            ],
+        )
+    }
+
+    /// `UID STORE <uid> +FLAGS.SILENT (\Seen)` or `-FLAGS.SILENT (…)`:
+    /// the flag delta one intent sends (spec/04 "Act").
+    pub fn store_flag_step(&self, mailbox: &str, flag: &str, add: bool) -> Step {
+        let uid = memberships(mailbox)
+            .first()
+            .map(|&(_, uid, _)| uid)
+            .expect("the mailbox lists the shared message");
+        let sign = if add { "+" } else { "-" };
+        Step::on(
+            Expect::command(format!("UID STORE {uid} {sign}FLAGS.SILENT ({flag})")),
+            vec![Reply::ok("UID STORE completed")],
+        )
+    }
+
+    /// `UID FETCH <uid> (UID FLAGS)`: the read that confirms a store,
+    /// answering `flags` as the server now holds them.
+    pub fn confirm_flags_step(&self, mailbox: &str, flags: &str) -> Step {
+        let uid = memberships(mailbox)
+            .first()
+            .map(|&(_, uid, _)| uid)
+            .expect("the mailbox lists the shared message");
+        Step::on(
+            Expect::command(format!("UID FETCH {uid} (UID FLAGS)")),
+            vec![
+                Reply::untagged(format!("1 FETCH (UID {uid} FLAGS ({flags}))")),
+                Reply::ok("UID FETCH completed"),
+            ],
+        )
+    }
+
+    /// `UID FETCH <uid> (UID)`: the `generic_imap` live target check.
+    pub fn uid_exists_step(&self, mailbox: &str) -> Step {
+        let uid = memberships(mailbox)
+            .first()
+            .map(|&(_, uid, _)| uid)
+            .expect("the mailbox lists the shared message");
+        Step::on(
+            // One item: the client sends it without parentheses.
+            Expect::command(format!("UID FETCH {uid} UID")),
+            vec![
+                Reply::untagged(format!("1 FETCH (UID {uid})")),
+                Reply::ok("UID FETCH completed"),
+            ],
+        )
     }
 
     /// The UIDPLUS `APPENDUID` receipt for an APPEND's tagged OK.
