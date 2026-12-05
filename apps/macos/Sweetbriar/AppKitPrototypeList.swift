@@ -621,6 +621,10 @@ final class MessageRowCellView: NSTableCellView {
     /// `configure`; layout decides which of them fit.
     private var shownTagCount = 0
     private let placeholderFill = NSView()
+    /// The size `layoutSubviews` last framed for. A resize can call both
+    /// `layout()` and `resizeSubviews`, and a reused cell is configured
+    /// before its new content lays out, which invalidates it.
+    private var lastLayoutSize: NSSize?
 
     /// The row's account color, kept so the layer colors can be
     /// resolved again when the appearance changes.
@@ -797,6 +801,7 @@ final class MessageRowCellView: NSTableCellView {
         setAccessibilityElement(true)
         let label = showsAccountMarker && account != nil ? ", account \(accountLabel ?? "")" : ""
         setAccessibilityLabel(content.accessibilityLabel + content.accessibilityOverflowSuffix + label)
+        lastLayoutSize = nil
         needsLayout = true
     }
 
@@ -848,6 +853,9 @@ final class MessageRowCellView: NSTableCellView {
     /// Frame every subview by hand — the row is `pitch` tall in three
     /// text zones: sender + markers + date, subject, snippet + chips.
     private func layoutSubviews() {
+        let size = bounds.size
+        guard size != lastLayoutSize else { return }
+        lastLayoutSize = size
         let width = bounds.width
         let metrics = MessageRowMetrics.self
 
@@ -1135,21 +1143,23 @@ final class HoverRowView: NSTableRowView {
 /// A drawn capsule with centered text — one shape serving the unread
 /// dot (empty title), the account monogram and the tag chips.
 private final class BadgeView: NSView {
-    var outlineColor: NSColor? { didSet { needsDisplay = true } }
+    var outlineColor: NSColor? {
+        didSet { if outlineColor != oldValue { needsDisplay = true } }
+    }
     var title = "" {
-        didSet { needsDisplay = true }
+        didSet { if title != oldValue { needsDisplay = true } }
     }
     /// Match the cell's top-down coordinates so the centered-title
     /// math means the same thing in both.
     override var isFlipped: Bool { true }
     var fillColor: NSColor = .quaternaryLabelColor {
-        didSet { needsDisplay = true }
+        didSet { if fillColor != oldValue { needsDisplay = true } }
     }
     var titleColor: NSColor = .secondaryLabelColor {
-        didSet { needsDisplay = true }
+        didSet { if titleColor != oldValue { needsDisplay = true } }
     }
     var font = NSFont.systemFont(ofSize: 10) {
-        didSet { needsDisplay = true }
+        didSet { if font != oldValue { needsDisplay = true } }
     }
 
     /// The width the capsule needs for its title plus padding.
