@@ -12,6 +12,7 @@ pub use reads::{
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
 
 use io_imap::types::command::CommandBody;
 use io_imap::types::response::{Capability, Code};
@@ -25,6 +26,7 @@ use crate::error::ImapError;
 use crate::exchange::{self, Authentication, Reply};
 use crate::gate::Gate;
 use crate::secret::Password;
+pub use crate::tls::Trust;
 use crate::tls::{CertificatePin, observing_client_config, pinned_client_config};
 
 /// Which peer addresses a connection may open.
@@ -38,18 +40,38 @@ pub enum HostPolicy {
     Any,
 }
 
+/// The peer a connection opens to: an address, or a name a generic
+/// server is reached by (spec/10 "Generic IMAP").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Host {
+    /// An IP address; the Bridge preset passes `127.0.0.1`.
+    Ip(IpAddr),
+    /// A DNS name, checked against the certificate by the platform
+    /// verifier.
+    Name(String),
+}
+
+impl fmt::Display for Host {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ip(address) => write!(f, "{address}"),
+            Self::Name(name) => write!(f, "{name}"),
+        }
+    }
+}
+
 /// Everything [`Connection::connect`] needs. The password is held by
 /// [`Password`], which never prints or clones it.
 #[derive(Debug)]
 pub struct ConnectOptions {
-    /// The peer address. The Bridge preset passes `127.0.0.1`.
-    pub host: IpAddr,
+    /// The peer. The Bridge preset passes `127.0.0.1`.
+    pub host: Host,
     /// The peer port.
     pub port: u16,
     /// The address policy, checked before any socket opens.
     pub host_policy: HostPolicy,
-    /// The SHA-256 pin of the leaf certificate's DER.
-    pub pin: CertificatePin,
+    /// How the server's certificate is trusted (spec/10).
+    pub trust: Trust,
     /// The account's IMAP user name.
     pub user: String,
     /// The account's IMAP password.
@@ -66,7 +88,7 @@ impl fmt::Display for ConnectOptions {
 /// `connect` returns; [`Connection::capability`] and later read
 /// operations run over the same strict gate.
 pub struct Connection {
-    host: IpAddr,
+    host: Host,
     port: u16,
     wire: Option<Wire>,
     gate: Gate,
@@ -98,10 +120,10 @@ impl Connection {
     /// Opens the connection, checks the host policy, and runs the
     /// setup. The host policy is checked before any socket opens.
     pub async fn connect(options: ConnectOptions) -> Result<Self, ImapError> {
-        let tcp = open_socket(options.host, options.port, options.host_policy).await?;
-        let wire = connect_tls(tcp, options.pin, options.host).await?;
+        let tcp = open_socket(&options.host, options.port, options.host_policy).await?;
+        let wire = connect_tls(tcp, options.trust, &options.host).await?;
         let mut connection = Self {
-            host: options.host,
+            host: options.host.clone(),
             port: options.port,
             wire: Some(wire),
             gate: Gate::new(),
@@ -123,13 +145,13 @@ impl Connection {
         // The plain socket is owned by this future: an error or a
         // cancel at any await drops it, so no half-open peer is left
         // holding a command.
-        let mut tcp = open_socket(options.host, options.port, options.host_policy).await?;
+        let mut tcp = open_socket(&options.host, options.port, options.host_policy).await?;
         let mut gate = Gate::new();
         starttls_prelude(&mut gate, &mut tcp).await?;
 
-        let wire = connect_tls(tcp, options.pin, options.host).await?;
+        let wire = connect_tls(tcp, options.trust, &options.host).await?;
         let mut connection = Self {
-            host: options.host,
+            host: options.host.clone(),
             port: options.port,
             wire: Some(wire),
             gate,
@@ -294,7 +316,7 @@ pub(crate) async fn write_command(
 /// socket opens. The pin is for the user to confirm, never to trust on
 /// its own.
 pub async fn presented_certificate(
-    host: IpAddr,
+    host: &Host,
     port: u16,
     host_policy: HostPolicy,
 ) -> Result<CertificatePin, ImapError> {
@@ -307,7 +329,7 @@ pub async fn presented_certificate(
 /// [`Connection::connect_starttls`] (a missing STARTTLS, a refusal and
 /// injected plaintext all fail), then the refused handshake.
 pub async fn presented_certificate_starttls(
-    host: IpAddr,
+    host: &Host,
     port: u16,
     host_policy: HostPolicy,
 ) -> Result<CertificatePin, ImapError> {
@@ -320,15 +342,16 @@ pub async fn presented_certificate_starttls(
 /// Check the host policy, then open the plain socket under the connect
 /// deadline. No socket opens for a refused address.
 async fn open_socket(
-    host: IpAddr,
+    host: &Host,
     port: u16,
     host_policy: HostPolicy,
 ) -> Result<TcpStream, ImapError> {
-    if host_policy == HostPolicy::LoopbackOnly && host != IpAddr::V4(Ipv4Addr::LOCALHOST) {
+    if host_policy == HostPolicy::LoopbackOnly && *host != Host::Ip(IpAddr::V4(Ipv4Addr::LOCALHOST))
+    {
         return Err(ImapError::NotLoopback);
     }
     crate::timeout::command("connect", async {
-        TcpStream::connect((host, port))
+        TcpStream::connect((host.to_string(), port))
             .await
             .map_err(ImapError::from_io)
     })
@@ -385,8 +408,15 @@ fn advertises(
     capabilities.iter().any(wanted)
 }
 
-async fn connect_tls(tcp: TcpStream, pin: CertificatePin, host: IpAddr) -> Result<Wire, ImapError> {
-    let (config, presented) = pinned_client_config(pin);
+async fn connect_tls(tcp: TcpStream, trust: Trust, host: &Host) -> Result<Wire, ImapError> {
+    let (config, presented) = match trust {
+        Trust::Pinned(pin) => pinned_client_config(pin),
+        Trust::Observe => observing_client_config(),
+        Trust::Platform => (
+            crate::tls::platform_client_config(),
+            Arc::new(std::sync::Mutex::new(None)),
+        ),
+    };
     let server = ServerName::try_from(host.to_string())
         .map_err(|_| ImapError::command("TLS", "invalid server name"))?;
     crate::timeout::command("TLS", async {
@@ -408,7 +438,7 @@ async fn connect_tls(tcp: TcpStream, pin: CertificatePin, host: IpAddr) -> Resul
 /// A handshake the observing verifier always refuses: its recorded pin
 /// is the answer. A handshake that fails before a certificate arrives
 /// is the transport's error.
-async fn observe_tls(tcp: TcpStream, host: IpAddr) -> Result<CertificatePin, ImapError> {
+async fn observe_tls(tcp: TcpStream, host: &Host) -> Result<CertificatePin, ImapError> {
     let (config, presented) = observing_client_config();
     let server = ServerName::try_from(host.to_string())
         .map_err(|_| ImapError::command("TLS", "invalid server name"))?;

@@ -1,5 +1,6 @@
 //! A constructor must not return a connection already closed by setup.
 use sb_imap::{CertificatePin, ConnectOptions, Connection, HostPolicy, Password};
+use sb_imap::{Host, Trust};
 use sb_test_support::{Expect, FakeImapServer, Profile, Reply, Script, Step, cert_der};
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -23,10 +24,10 @@ async fn a_terminal_response_after_id_cannot_return_a_live_connection() {
         .implicit_tls();
         let server = FakeImapServer::serve(vec![script]).unwrap();
         let result = Connection::connect(ConnectOptions {
-            host: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            host: Host::Ip(IpAddr::V4(Ipv4Addr::LOCALHOST)),
             port: server.port(),
             host_policy: HostPolicy::LoopbackOnly,
-            pin: CertificatePin::of_der(cert_der().as_ref()),
+            trust: Trust::Pinned(CertificatePin::of_der(cert_der().as_ref())),
             user: "synthetic-user".into(),
             password: Password::new("synthetic-password"),
         })

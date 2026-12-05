@@ -421,27 +421,29 @@ async fn run_account(
     let Ok(Ok(endpoint)) = endpoint else {
         return;
     };
-    // A generic endpoint connects through the platform verifier with
-    // its own host (plan M2.18); until that lands only the Bridge
-    // preset opens a session.
-    if endpoint.provider != ImapProvider::ProtonBridge {
-        return;
-    }
     let policy = Policy::for_provider(endpoint.provider);
-    // Without a usable pin there is nothing to trust: the re-trust
-    // flow (spec/10) gives the account one.
-    let Some(pin) = endpoint
-        .trusted_cert_sha256
-        .as_deref()
-        .and_then(CertificatePin::from_hex)
-    else {
-        record(
-            worker,
-            account_id,
-            Transition::Connection(ConnectionPause::CertificateChanged),
-        )
-        .await;
-        return;
+    // A Bridge account is trusted by its pin alone: without a usable
+    // one there is nothing to trust, and the re-trust flow (spec/10)
+    // gives it one. A generic account is trusted by the platform
+    // verifier and needs no pin.
+    let pin = match endpoint.provider {
+        ImapProvider::ProtonBridge => match endpoint
+            .trusted_cert_sha256
+            .as_deref()
+            .and_then(CertificatePin::from_hex)
+        {
+            Some(pin) => Some(pin),
+            None => {
+                record(
+                    worker,
+                    account_id,
+                    Transition::Connection(ConnectionPause::CertificateChanged),
+                )
+                .await;
+                return;
+            }
+        },
+        ImapProvider::GenericImap => None,
     };
     let mut connector = AccountConnector {
         worker: worker.clone(),
@@ -540,7 +542,7 @@ async fn run_account(
 fn start_watcher(
     worker: &Worker,
     endpoint: &ImapEndpoint,
-    pin: CertificatePin,
+    pin: Option<CertificatePin>,
     stop: &watch::Receiver<bool>,
 ) -> watch::Receiver<IdleState> {
     let (state, idle) = watch::channel(IdleState::default());
@@ -907,7 +909,7 @@ async fn stopped(mut stop: watch::Receiver<bool>) {
 struct AccountConnector {
     worker: Worker,
     endpoint: ImapEndpoint,
-    pin: CertificatePin,
+    pin: Option<CertificatePin>,
     setup_failure: Option<SetupFailure>,
 }
 
