@@ -4,9 +4,11 @@
 through Sweetbriar's own Proton API client: a move labels the message
 with its destination folder and unlabels its previous one if it had one, and labels are added and removed with
 `label` and `unlabel` (spec/04-sync-proton "Intents and the mutation
-matrix"). No M5 step had merged before this revision. The generic IMAP
-policy's filing (`UID MOVE`, copy-and-delete with UIDPLUS, Dovecot) is
-deferred with generic accounts (*later*, like M2.5 and M2.6).
+matrix"). No M5 step had merged before this revision.
+
+**Revised 2026-12-04 (owner decision):** the generic IMAP policy's
+filing (`UID MOVE`, copy-and-delete with UIDPLUS, Dovecot) is
+un-deferred as M5.3, with its flags in M3.3.
 
 **Outcome:** archive, move to folder, move to Trash and add label, with
 undo for moves (adding and removing a label have none in the pilot;
@@ -134,6 +136,54 @@ verified before it completes.
     toast and the explanation, with the XCUITest;
   - M5.2c (~1,000): drag to the sidebar, the list's context menu and
     the arrow keys after filing.
+
+### M5.3 Generic IMAP filing — L, linux
+
+- **Goal:** archive, move to folder and move to Trash on a generic IMAP
+  account, with undo, through durable intents executed on its worker.
+- **Spec:** 04-sync-imap (Intents and the mutation matrix: Generic IMAP
+  policy, execution, Undo), 02 (`intents`), 07 (Messages commands).
+- **Depends on:** M2.5, M2.6 and M3.3.
+- **Deliverables:**
+  - policy checks for a `generic_imap` account: source and destination
+    are selectable folders, source ≠ destination, a virtual mailbox
+    (`\All`, `\Flagged`) resolves to a real folder occurrence or the
+    action is refused with an explanation, and `delete_to_trash` runs
+    as a move to the account's Trash role (refused when the server
+    names none);
+  - `add_label` as `UID COPY` to the destination mailbox, which adds
+    membership and keeps the source; no `remove_label`, which would
+    need an EXPUNGE;
+  - pre-acquisition: the body is published before any move (M2.6);
+  - execution: the live target check, `UID MOVE` when the server
+    advertises `MOVE`, otherwise `UID COPY` (checking `COPYUID`), `UID
+    STORE +FLAGS.SILENT (\Deleted)` and `UID EXPUNGE <uid>` (UIDPLUS
+    required; without it no automatic expunge), never a bare `EXPUNGE`
+    and never `CLOSE`;
+  - `done` rules: a copy needs `COPYUID` with the destination's
+    UIDVALIDITY and a `UID FETCH <uid> (UID)` that finds it; a move
+    also needs the source UID gone;
+  - reconcile before retry: each phase (copied, flagged, expunged) in
+    `intents.evidence_json`, resumed from the last proven phase under
+    the live target check;
+  - undo as the inverse intent, refused with "Moved elsewhere since"
+    when another client moved the message;
+  - the breaker's Explained class covers this client's moves (M2.5).
+- **Acceptance:**
+  - the fake server and the Dovecot suite show one `UID MOVE` per
+    action when `MOVE` is advertised, and the copy-and-delete phases
+    when it isn't, with no bare `EXPUNGE` in any trace;
+  - a drop after the copy but before the expunge resumes from the
+    recorded phase and never copies twice (mutation counter);
+  - a move whose destination the server does not confirm stays pending
+    for reconciliation rather than `done`;
+  - a message without an acquired body is fetched before it moves;
+  - a virtual-mailbox source resolves to its folder occurrence, and an
+    unresolvable one is refused with an explanation and sends nothing;
+  - same-folder filing is refused with an explanation and sends
+    nothing;
+  - crash cuts across the phases never lose or duplicate a message
+    (fake server state check).
 
 ### M5.Q Qualification
 

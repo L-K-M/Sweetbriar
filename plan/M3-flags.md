@@ -7,6 +7,9 @@ spec/04-sync-proton "Intents and the mutation matrix" says; the
 execution rules of spec/04-sync-imap still apply where that section
 defers to them. No M3 step had merged before this revision.
 
+**Revised 2026-12-04 (owner decision):** the generic IMAP policy's
+flags are un-deferred as M3.3, on the IMAP account worker.
+
 **Outcome:** marking read and unread, and starring, syncs to Proton
 through durable intents. This is the first remote effect, and it builds
 the intent framework every later mutation uses.
@@ -127,6 +130,36 @@ the intent framework every later mutation uses.
   - M3.2d (~600): the flag suite in the `go-proton-api` lane.
   M3.2a and M3.2b need M3.1c and run in parallel; M3.2c and M3.2d need
   M3.2b.
+
+### M3.3 Generic IMAP flags — M, linux
+
+- **Goal:** read/unread and star on a generic IMAP account, through
+  durable intents executed on its worker.
+- **Spec:** 04-sync-imap (Intents and the mutation matrix: execution,
+  Flag conflicts), 02 (`intents`), 07 (`set_flags`).
+- **Depends on:** M2.5 and M3.1.
+- **Deliverables:**
+  - `set_flags` planning for an IMAP account: the local effect and the
+    intent in one transaction, targeting the occurrence acted on;
+  - execution on the IMAP worker: the live target check
+    (`generic_imap`: the live UIDVALIDITY equals the occurrence's epoch
+    and the UID still exists; `proton_bridge`: the provider id), `UID
+    STORE <uid> +FLAGS.SILENT (\Seen)` or `-FLAGS.SILENT`, then a
+    confirming `UID FETCH <uid> (FLAGS)` before `done`;
+  - reconcile before retry after a drop: re-read the flags and re-issue
+    only when the delta is provably absent;
+  - the sweep's flag-conflict rule: a pending or in-flight local flag
+    intent keeps the sweep from overwriting that flag (M2.5);
+  - no undo token: a flag change is its own inverse.
+- **Acceptance:**
+  - the command trace shows one `UID STORE` per action, and reading
+    never sets `\Seen` (M2.6's trace);
+  - a drop after the server applied the store reconciles without a
+    second store (the fake server's mutation counter);
+  - a UID that no longer exists, or an epoch that moved, quarantines
+    the intent (`ambiguous_match` or `epoch_change`) and sends nothing;
+  - the sweep preserves another client's later change once the intent
+    is `done`.
 
 ### M3.Q Qualification
 
