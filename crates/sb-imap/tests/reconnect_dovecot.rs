@@ -15,6 +15,7 @@ use sb_imap::{
     BodyValue, CertificatePin, ConnectAttempt, ConnectOptions, Connection, Connector, FlagCoverage,
     HostPolicy, ImapError, Password, ReconnectWait, Reconnector,
 };
+use sb_imap::{Host, Trust};
 use sb_test_support::cert_der;
 use tokio::io::AsyncWrite;
 
@@ -51,10 +52,10 @@ impl Connector for FreshConnector {
             self.lookups.fetch_add(1, Ordering::SeqCst);
             // Retrieve fresh synthetic container credentials per attempt.
             Connection::connect_starttls(ConnectOptions {
-                host: self.host,
+                host: Host::Ip(self.host),
                 port: self.port,
                 host_policy: HostPolicy::LoopbackOnly,
-                pin: CertificatePin::of_der(cert_der().as_ref()),
+                trust: Trust::Pinned(CertificatePin::of_der(cert_der().as_ref())),
                 user: std::env::var("SB_IMAP_DOVECOT_USER").unwrap(),
                 password: Password::new(std::env::var("SB_IMAP_DOVECOT_PASSWORD").unwrap()),
             })
@@ -71,10 +72,10 @@ async fn dovecot_retry_after_timeout_preserves_unseen() {
     };
     let (host, port) = address.split_once(':').expect("Dovecot host:port");
     let options = || ConnectOptions {
-        host: host.parse().unwrap(),
+        host: Host::Ip(host.parse().unwrap()),
         port: port.parse().unwrap(),
         host_policy: HostPolicy::LoopbackOnly,
-        pin: CertificatePin::of_der(cert_der().as_ref()),
+        trust: Trust::Pinned(CertificatePin::of_der(cert_der().as_ref())),
         user: std::env::var("SB_IMAP_DOVECOT_USER").unwrap(),
         password: Password::new(std::env::var("SB_IMAP_DOVECOT_PASSWORD").unwrap()),
     };

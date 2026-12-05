@@ -19,8 +19,9 @@ mod uid_observations;
 
 pub use body_observations::{BodyUnavailableReason, BodyValue, FetchedBody};
 pub use connection::{
-    ConnectOptions, Connection, HostPolicy, IdleEvent, MailboxContext, MailboxNotice,
-    ReadObservation, presented_certificate, presented_certificate_starttls,
+    ConnectOptions, Connection, CopyReceipt, Host, HostPolicy, IdleEvent, MailboxContext,
+    MailboxNotice, ReadObservation, SystemFlag, Trust, presented_certificate,
+    presented_certificate_starttls,
 };
 pub use error::ImapError;
 
