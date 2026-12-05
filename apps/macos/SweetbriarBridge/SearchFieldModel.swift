@@ -84,6 +84,14 @@ public final class SearchFieldModel {
 
     public func updateText(_ value: String, composition: SearchComposition = .committed) {
         guard !closed else { return }
+        // Editing a clause or pressing Return re-sends the committed text.
+        // Nothing about the query changed, so keep the current request and
+        // results rather than re-parsing and rebuilding the list. A marked
+        // composition must still commit: the same text after a marked
+        // edit is the IME finishing, not a no-op.
+        if composition == .committed, value.utf8.elementsEqual(text.utf8), !marked {
+            return
+        }
         let ticket = invalidate()
         text = value
         marked = composition == .marked

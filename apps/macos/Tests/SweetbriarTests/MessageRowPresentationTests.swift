@@ -133,4 +133,27 @@ struct MessageRowPresentationTests {
         #expect(fitting.hiddenTagCount == 0)
         #expect(fitting.accessibilityOverflowSuffix.isEmpty)
     }
+
+    @Test("the date rule is stable across alternating buckets")
+    func dateRuleIsStableAcrossBuckets() {
+        let formatter = MessageRowFormatter()
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        func date(_ milliseconds: Int64) -> String {
+            formatter.present(
+                sender: "Ada", subject: "Hi", snippet: "",
+                dateMilliseconds: milliseconds,
+                unread: false, flagged: false, hasAttachments: false,
+                tags: [], accountID: "synthetic-a", now: now
+            ).date
+        }
+        let today = date(1_760_000_000_000)
+        let thisYear = date(1_740_000_000_000)
+        let older = date(1_500_000_000_000)
+        #expect(today != thisYear && thisYear != older)
+        for _ in 0..<10 {
+            #expect(date(1_760_000_000_000) == today)
+            #expect(date(1_740_000_000_000) == thisYear)
+            #expect(date(1_500_000_000_000) == older)
+        }
+    }
 }

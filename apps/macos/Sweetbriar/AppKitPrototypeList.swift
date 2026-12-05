@@ -253,12 +253,25 @@ final class AppKitPrototypeList: NSView {
     /// off screen for responsive scrolling, which would otherwise keep
     /// their placeholders when they scroll in.
     private func pagesDidLand(_ pages: [Int]) {
+        // Only rows the table can show need reloading. A page delivered
+        // while the user has scrolled elsewhere would reconfigure cells
+        // AppKit prepared just off screen, synchronously for nothing. One
+        // screen of margin covers the rows it prepares beyond the clip.
+        let clip = scrollView.contentView.bounds
+        let margin = Int(ceil(clip.height / MessageRowMetrics.pitch)) + 1
+        let visible = visibleRanks
+        let prepared = max(0, visible.lowerBound - margin)
+            ..< min(model.count, visible.upperBound + margin)
+        guard prepared.lowerBound < prepared.upperBound else { return }
         var indexes = IndexSet()
         for page in pages {
             let start = page * ListWindowModel.pageSize
             let end = min(start + ListWindowModel.pageSize, model.count)
             guard start < end else { continue }
-            indexes.insert(integersIn: start ..< end)
+            let overlap = max(start, prepared.lowerBound)
+                ..< min(end, prepared.upperBound)
+            guard overlap.lowerBound < overlap.upperBound else { continue }
+            indexes.insert(integersIn: overlap)
         }
         guard !indexes.isEmpty else { return }
         tableView.reloadData(

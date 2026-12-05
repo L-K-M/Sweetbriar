@@ -134,26 +134,28 @@ struct MessageRowContent: Equatable {
 /// formatter so a fast-scrolling list never re-creates them.
 @MainActor
 final class MessageRowFormatter {
-    /// The one cached formatter; its format string is swapped per
-    /// bucket — `DateFormatter` must not be re-created per row.
-    private let dateFormatter = DateFormatter()
-
-    /// The bucket format strings, resolved once through the locale's
-    /// templates so they order fields the way the locale expects.
-    private let todayFormat: String
-    private let thisYearFormat: String
-    private let olderFormat: String
+    /// One formatter per bucket. Swapping a `DateFormatter`'s format string
+    /// makes Foundation re-parse it and rebuild the ICU formatter, so a row
+    /// that alternates buckets would pay that on every pass.
+    private let todayFormatter = DateFormatter()
+    private let thisYearFormatter = DateFormatter()
+    private let olderFormatter = DateFormatter()
+    /// The calendar for the day and year comparisons.
+    /// `autoupdatingCurrent` follows a system calendar change without a
+    /// per-row lookup.
+    private let calendar = Calendar.autoupdatingCurrent
 
     init() {
-        todayFormat = DateFormatter.dateFormat(
-            fromTemplate: "jmm", options: 0, locale: .current
-        ) ?? "HH:mm"
-        thisYearFormat = DateFormatter.dateFormat(
-            fromTemplate: "dMMM", options: 0, locale: .current
-        ) ?? "d MMM"
-        olderFormat = DateFormatter.dateFormat(
-            fromTemplate: "yMd", options: 0, locale: .current
-        ) ?? "yyyy-MM-dd"
+        let locale = Locale.current
+        todayFormatter.locale = locale
+        todayFormatter.dateFormat = DateFormatter.dateFormat(
+            fromTemplate: "jmm", options: 0, locale: locale) ?? "HH:mm"
+        thisYearFormatter.locale = locale
+        thisYearFormatter.dateFormat = DateFormatter.dateFormat(
+            fromTemplate: "dMMM", options: 0, locale: locale) ?? "d MMM"
+        olderFormatter.locale = locale
+        olderFormatter.dateFormat = DateFormatter.dateFormat(
+            fromTemplate: "yMd", options: 0, locale: locale) ?? "yyyy-MM-dd"
     }
 
     /// One row's presentable content. `sortDate` is epoch milliseconds
@@ -236,15 +238,13 @@ final class MessageRowFormatter {
     /// else a short date (plan M0.10).
     private func dateString(_ milliseconds: Int64, now: Date) -> String {
         let date = Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1_000)
-        let calendar = Calendar.current
         if calendar.isDate(date, inSameDayAs: now) {
-            dateFormatter.dateFormat = todayFormat
-        } else if calendar.isDate(date, equalTo: now, toGranularity: .year) {
-            dateFormatter.dateFormat = thisYearFormat
-        } else {
-            dateFormatter.dateFormat = olderFormat
+            return todayFormatter.string(from: date)
         }
-        return dateFormatter.string(from: date)
+        if calendar.isDate(date, equalTo: now, toGranularity: .year) {
+            return thisYearFormatter.string(from: date)
+        }
+        return olderFormatter.string(from: date)
     }
 
     /// A trimmed-empty field draws as `fallback`, so a row never
