@@ -227,7 +227,10 @@ impl Compiled {
     ) -> Result<T, StoreError> {
         let relay = register(tx)?;
         let result = (|| {
-            let mut statement = tx.prepare(sql)?;
+            // The page and count statements have stable shapes, so the
+            // connection's prepared-statement cache serves them; preparing
+            // them again recompiled multi-kilobyte CTEs on every page.
+            let mut statement = tx.prepare_cached(sql)?;
             if extra.is_empty() {
                 return read(&mut statement, &self.values);
             }
