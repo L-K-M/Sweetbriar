@@ -66,6 +66,12 @@ is unchanged.
 - **Right-size steps; run lanes in parallel.** See "Sizing" and
   "Lanes" below.
 
+**Owner decision, 2026-12-04:** generic IMAP accounts are in scope
+again. The deferred IMAP steps M2.5 and M2.6 are un-deferred, with the
+generic policy's flags (M3.3), its filing (M5.3) and its account setup
+(M2.18). Sending stays Proton-only. Their qualification is separate
+from the Proton checklists and needs an IMAP account the owner names.
+
 A second model on a Mac can run automated checks. Push commit-pinned
 requests on `bench/requests`: benchmarks under `bench-requests/`, general
 tests under `test-requests/`. Benchmark requests require `REF`, `LABEL`,
