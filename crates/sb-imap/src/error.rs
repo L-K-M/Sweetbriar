@@ -88,7 +88,7 @@ pub enum ImapError {
 }
 
 impl ImapError {
-    pub(crate) fn command(operation: &'static str, message: impl fmt::Display) -> Self {
+    pub fn command(operation: &'static str, message: impl fmt::Display) -> Self {
         Self::Command {
             operation,
             message: message.to_string(),
