@@ -616,6 +616,26 @@ fn build_headers(
     })
 }
 
+/// A message's From as a draft reads it: the synced header list when
+/// `message_headers` has one, else the summary's first From mailbox, the
+/// only one a summary keeps (spec/02: header fields win over the
+/// summary's, field by field). An empty summary name is no name, as in
+/// list rows.
+pub(crate) fn from_or_summary(
+    header: Option<String>,
+    name: Option<String>,
+    address: Option<String>,
+) -> Result<Vec<ReaderAddress>, StoreError> {
+    if header.is_some() {
+        return addresses(header);
+    }
+    let name = name.filter(|name| !name.is_empty());
+    if name.is_none() && address.is_none() {
+        return Ok(Vec::new());
+    }
+    Ok(vec![ReaderAddress { name, address }])
+}
+
 // Predicate reads share the reader's stored-shape and Corrupt policy.
 pub(crate) fn addresses(json: Option<String>) -> Result<Vec<ReaderAddress>, StoreError> {
     let Some(json) = json else {

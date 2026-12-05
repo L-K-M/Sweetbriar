@@ -383,6 +383,28 @@ func canonicallyEquivalentEditsKeepDistinctCommandIntent() async {
 
 @MainActor
 @Test
+func aLocalWriteRefusalIsNotRecordedAsAmbiguous() async {
+    let store = FakeDraftStore(draft(revision: revision("r1")))
+    await store.setSaveFailure(CoreFailure.localRefusal(reason: "writes unavailable"))
+    let model = DraftModel(source: store, draftId: "d1")
+    await model.load()
+    var edited = DraftContent.empty()
+    edited.subject = "first"
+    model.update(edited)
+    await model.save()
+    #expect(model.failure as? CoreFailure == .localRefusal(reason: "writes unavailable"))
+    // A later save is a fresh intent, not a replay of the refused one.
+    edited.subject = "second"
+    model.update(edited)
+    await store.setSaveFailure(nil)
+    await model.save()
+    let saves = await store.saves
+    #expect(saves.count == 2 && saves[0].key != saves[1].key)
+    #expect(saves[1].content.subject == "second" && !model.isDirty)
+}
+
+@MainActor
+@Test
 func reloadFollowsCleanAndPreservesDirty() async {
     let store = FakeDraftStore(draft(revision: revision("r1")))
     let model = DraftModel(source: store, draftId: "d1")

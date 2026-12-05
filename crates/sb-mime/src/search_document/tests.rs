@@ -247,6 +247,33 @@ fn attributes_on_ignored_tags_are_still_charged() {
 }
 
 #[test]
+fn an_inline_image_token_keeps_the_body_in_the_index() {
+    // One long quoted `data:` value: a single token past the pending
+    // byte bound with almost nowhere an attribute can start. The body
+    // text around it must still be indexed.
+    let image = format!("data:image/png;base64,{}", "A".repeat(20_000));
+    let body = format!(r#"<p>before</p><img src="{image}" alt="logo"><p>after</p>"#);
+    let doc = html(&body);
+    assert_eq!(doc.state(), SearchState::Indexed);
+    assert!(doc.body_authored().contains("before"));
+    assert!(doc.body_authored().contains("after"));
+}
+
+#[test]
+fn a_long_token_with_many_separators_is_still_refused() {
+    // The mirror case: a long value that does hold many places an
+    // attribute can start is still a hostile token.
+    let value = "a ".repeat(10_000);
+    let body = format!(r#"<p alt="{value}">kept</p>"#);
+    let doc = html(&body);
+    assert_eq!(doc.state(), SearchState::Partial);
+    assert_eq!(
+        doc.truncated_fields(),
+        ["body_authored", "body_quoted", "body_signature"]
+    );
+}
+
+#[test]
 fn an_html_work_limit_keeps_headers_names_and_other_body_candidates() {
     let hostile = format!(
         "Content-Type: text/html\r\n\r\n<table>{}</table>",
