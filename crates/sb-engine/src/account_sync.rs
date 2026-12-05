@@ -404,11 +404,13 @@ async fn run_account(
     let Ok(Ok(endpoint)) = endpoint else {
         return;
     };
-    // The pilot sets up Bridge accounts only (spec/04).
+    // A generic endpoint connects through the platform verifier with
+    // its own host (plan M2.18); until that lands only the Bridge
+    // preset opens a session.
     if endpoint.provider != ImapProvider::ProtonBridge {
         return;
     }
-    let policy = Policy::ProtonBridge;
+    let policy = Policy::for_provider(endpoint.provider);
     // Without a usable pin there is nothing to trust: the re-trust
     // flow (spec/10) gives the account one.
     let Some(pin) = endpoint

@@ -1078,3 +1078,278 @@ fn the_cursor_is_scoped_to_the_account_and_a_real_epoch() {
         "{stale:?}"
     );
 }
+
+// Flag sweeps (spec/04 step 5).
+
+/// One sweep batch over account `a`'s mailbox in its epoch.
+fn sweep(store: &Store, mailbox: i64, rows: Vec<SweptFlags>) -> Result<FlagSweepStats, StoreError> {
+    sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+        apply_flag_sweep(
+            tx,
+            "a",
+            mailbox,
+            EPOCH,
+            &rows,
+            Timestamp::from_millis(NOW_MS + 1),
+        )
+    }))
+}
+
+/// `(uid, f_seen, f_flagged, f_answered, f_draft, f_deleted, keywords)`
+/// of a mailbox's occurrences, by UID.
+#[allow(clippy::type_complexity)]
+fn flags(store: &Store, mailbox: i64) -> Vec<(u32, bool, bool, bool, bool, bool, String)> {
+    writing(store, move |tx| {
+        let mut statement = tx
+            .prepare(
+                "SELECT uid, f_seen, f_flagged, f_answered, f_draft, f_deleted, keywords
+                 FROM occurrences WHERE mailbox_id = ?1 ORDER BY uid",
+            )
+            .unwrap();
+        let rows = statement
+            .query_map(params![mailbox], |row| {
+                Ok((
+                    row.get::<_, i64>(0)? as u32,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        Ok(rows)
+    })
+}
+
+fn occurrence_id(store: &Store, mailbox: i64, uid: u32) -> i64 {
+    writing(store, move |tx| {
+        Ok(tx
+            .query_row(
+                "SELECT occurrence_id FROM occurrences
+                 WHERE mailbox_id = ?1 AND uidvalidity = ?2 AND uid = ?3",
+                params![mailbox, i64::from(EPOCH), i64::from(uid)],
+                |row| row.get(0),
+            )
+            .unwrap())
+    })
+}
+
+/// The local effect of a read intent: the occurrence is read already.
+fn mark_read(store: &Store, occurrence: i64) {
+    writing(store, move |tx| {
+        tx.execute(
+            "UPDATE occurrences SET f_seen = 1 WHERE occurrence_id = ?1",
+            params![occurrence],
+        )
+        .unwrap();
+        Ok(())
+    });
+}
+
+/// A `set_flags` intent adding `\Seen`, in `state`, targeting one
+/// occurrence (spec/02's Payloads).
+fn flag_intent(store: &Store, occurrence: i64, state: &str) {
+    let (state, target, args, intent_id) = (
+        state.to_owned(),
+        format!("{{\"v\":1,\"occurrence_ids\":[{occurrence}]}}"),
+        "{\"v\":1,\"add\":[\"\\\\Seen\"],\"remove\":[]}".to_owned(),
+        format!("intent-{occurrence}-{state}"),
+    );
+    writing(store, move |tx| {
+        tx.execute(
+            "INSERT INTO intents (intent_id, account_id, config_generation, op, target_json,
+             args_json, preconditions_json, state, attempts, idempotency_key, origin,
+             created_at, updated_at)
+             VALUES (?1, 'a', 1, 'set_flags', ?2, ?3, '{\"v\":1}', ?4, 0, ?1, 'user', ?5, ?5)",
+            params![intent_id, target, args, state, NOW_MS],
+        )
+        .unwrap();
+        Ok(())
+    });
+}
+
+#[test]
+fn a_sweep_updates_changed_flags_and_counts_the_rest() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, Some("pm-1"), "A"), header(2, Some("pm-2"), "B")],
+    )
+    .unwrap();
+    let before = generation(&store);
+
+    let stats = sweep(
+        &store,
+        inbox,
+        vec![
+            SweptFlags {
+                uid: 1,
+                flags: SyncedFlags {
+                    seen: true,
+                    keywords: vec!["NonJunk".to_owned(), "$Label1".to_owned()],
+                    ..SyncedFlags::default()
+                },
+            },
+            SweptFlags {
+                uid: 2,
+                flags: SyncedFlags::default(),
+            },
+            // A UID whose headers step 3 has not fetched yet.
+            SweptFlags {
+                uid: 9,
+                flags: SyncedFlags::default(),
+            },
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(
+        stats,
+        FlagSweepStats {
+            updated: 1,
+            unchanged: 1,
+            unknown: 1,
+            held: 0
+        }
+    );
+    assert_eq!(
+        flags(&store, inbox),
+        vec![
+            (
+                1,
+                true,
+                false,
+                false,
+                false,
+                false,
+                r#"["$Label1","NonJunk"]"#.to_owned()
+            ),
+            (2, false, false, false, false, false, "[]".to_owned()),
+        ]
+    );
+    assert_eq!(generation(&store), before + 1, "the list re-reads once");
+}
+
+#[test]
+fn a_pending_flag_intent_holds_its_flag_and_a_done_one_does_not() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, Some("pm-1"), "A"), header(2, Some("pm-2"), "B")],
+    )
+    .unwrap();
+    let (pending, done) = (
+        occurrence_id(&store, inbox, 1),
+        occurrence_id(&store, inbox, 2),
+    );
+    mark_read(&store, pending);
+    mark_read(&store, done);
+    flag_intent(&store, pending, "pending");
+    flag_intent(&store, done, "done");
+
+    // Another client unread both: the pending intent's flag is held.
+    let stats = sweep(
+        &store,
+        inbox,
+        vec![
+            SweptFlags {
+                uid: 1,
+                flags: SyncedFlags::default(),
+            },
+            SweptFlags {
+                uid: 2,
+                flags: SyncedFlags::default(),
+            },
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(
+        stats,
+        FlagSweepStats {
+            updated: 1,
+            unchanged: 1,
+            unknown: 0,
+            held: 1
+        }
+    );
+    assert!(flags(&store, inbox)[0].1, "the pending intent wins");
+    assert!(!flags(&store, inbox)[1].1, "the done intent does not");
+}
+
+#[test]
+fn a_sweep_of_another_epoch_account_or_mailbox_is_refused() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    reconcile(&store, "b", bridge_listing());
+    let other_inbox = mailbox_id(&store, "b", "INBOX");
+
+    let refused = |account: &'static str, mailbox: i64, epoch: u32| {
+        sb_test_support::block_on(store.write(crate::WritePriority::Sync, move |tx| {
+            apply_flag_sweep(
+                tx,
+                account,
+                mailbox,
+                epoch,
+                &[],
+                Timestamp::from_millis(NOW_MS),
+            )
+        }))
+    };
+
+    let epoch = refused("a", inbox, EPOCH + 1);
+    assert!(
+        matches!(epoch, Err(StoreError::Conflict { .. })),
+        "{epoch:?}"
+    );
+    let account = refused("b", inbox, EPOCH);
+    assert!(
+        matches!(account, Err(StoreError::NotFound { .. })),
+        "{account:?}"
+    );
+    // A mailbox that never adopted an epoch has nothing to sweep.
+    let new = refused("b", other_inbox, EPOCH);
+    assert!(matches!(new, Err(StoreError::Conflict { .. })), "{new:?}");
+}
+
+#[test]
+fn a_sweep_rejects_a_zero_or_repeated_uid_and_an_oversized_batch() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    let row = |uid: u32| SweptFlags {
+        uid,
+        flags: SyncedFlags::default(),
+    };
+
+    let zero = sweep(&store, inbox, vec![row(0)]);
+    assert!(
+        matches!(zero, Err(StoreError::InvalidInput { .. })),
+        "{zero:?}"
+    );
+    let repeated = sweep(&store, inbox, vec![row(1), row(1)]);
+    assert!(
+        matches!(repeated, Err(StoreError::InvalidInput { .. })),
+        "{repeated:?}"
+    );
+    let oversized = sweep(
+        &store,
+        inbox,
+        (1..=MAX_FLAG_SWEEP_ROWS as u32 + 1).map(row).collect(),
+    );
+    assert!(
+        matches!(oversized, Err(StoreError::InvalidInput { .. })),
+        "{oversized:?}"
+    );
+}

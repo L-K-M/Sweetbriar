@@ -29,8 +29,9 @@ pub use accounts::{
 // the engine applies the observations through the store.
 pub use sb_imap::CertificatePin;
 pub use sb_imap::{
-    ConnectAttempt, Connection, Connector, HeaderBytes, HeaderFetchMode, HeaderRequest, HeaderRow,
-    IdleEvent, ImapError, MailboxNotice, Password, ReconnectError, ReconnectWait, Reconnector,
+    ConnectAttempt, Connection, Connector, FlagCoverage, FlagSweep, HeaderBytes, HeaderFetchMode,
+    HeaderRequest, HeaderRow, IdleEvent, ImapError, MailboxNotice, Password, ReconnectError,
+    ReconnectWait, Reconnector, UidFlags, UidInventory,
 };
 pub use sb_platform::{Secret, SecretError, SecretStore};
 pub use sb_store::accounts::{

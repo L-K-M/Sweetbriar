@@ -6,10 +6,10 @@
 
 use sb_mime::{Limits, MailboxAddress};
 pub use sb_store::sync::{
-    EpochCheck, HeaderBatch, HeaderBatchStats, HeaderColumns, MAX_HEADER_BATCH,
-    MAX_HEADER_BATCH_BYTES, MailboxCursor, ObservedMailbox, Reconciled, SyncTarget, SyncedFlags,
-    SyncedHeader, check_epoch, commit_header_batch, mailbox_cursor, reconcile_mailboxes,
-    sync_targets,
+    EpochCheck, FlagSweepStats, HeaderBatch, HeaderBatchStats, HeaderColumns, MAX_FLAG_SWEEP_ROWS,
+    MAX_HEADER_BATCH, MAX_HEADER_BATCH_BYTES, MailboxCursor, ObservedMailbox, Reconciled,
+    SweptFlags, SyncTarget, SyncedFlags, SyncedHeader, apply_flag_sweep, check_epoch,
+    commit_header_batch, mailbox_cursor, reconcile_mailboxes, sync_targets,
 };
 
 use crate::acquire::{addresses, strings};

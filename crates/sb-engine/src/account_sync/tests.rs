@@ -159,6 +159,14 @@ fn oversized_inbox(profile: &Profile) -> Vec<Step> {
                 Reply::ok("UID SEARCH completed"),
             ],
         ),
+        Step::on(
+            Expect::command("UID FETCH"),
+            vec![
+                Reply::untagged("1 FETCH (UID 7 FLAGS (\\Seen))"),
+                Reply::untagged("2 FETCH (UID 8 FLAGS ())"),
+                Reply::ok("UID FETCH completed"),
+            ],
+        ),
         rows,
     ]
 }
@@ -202,9 +210,14 @@ fn refusing_script(inbox: Inbox, refused: Option<&str>) -> Script {
                 Expect::command("UID SEARCH ALL"),
                 vec![Reply::untagged("SEARCH"), Reply::ok("UID SEARCH completed")],
             ));
+            steps.push(Step::on(
+                Expect::command("UID FETCH"),
+                vec![Reply::ok("UID FETCH completed")],
+            ));
             continue;
         }
         steps.push(profile.uid_search_step(mailbox));
+        steps.push(profile.fetch_flags_step(mailbox));
         if MEMBERS.iter().any(|member| member.0 == mailbox) {
             let mut rows = profile.header_rows_step(mailbox);
             if mailbox == "INBOX" && inbox == Inbox::Stalled {
@@ -263,6 +276,14 @@ fn hinting_script() -> Script {
             vec![
                 Reply::untagged("SEARCH 7 8"),
                 Reply::ok("UID SEARCH completed"),
+            ],
+        ),
+        Step::on(
+            Expect::command("UID FETCH"),
+            vec![
+                Reply::untagged("1 FETCH (UID 7 FLAGS (\\Seen))"),
+                Reply::untagged("2 FETCH (UID 8 FLAGS ())"),
+                Reply::ok("UID FETCH completed"),
             ],
         ),
         Step::on(
@@ -380,6 +401,16 @@ fn commands(server: &FakeImapServer, prefix: &str) -> usize {
                 .split_once(' ')
                 .is_some_and(|(_, rest)| rest.starts_with(prefix))
         })
+        .count()
+}
+
+/// The header-rows fetches (spec/04 step 3), as opposed to the flag
+/// sweeps (step 5), which fetch `1:* (UID FLAGS)`.
+fn header_fetches(server: &FakeImapServer) -> usize {
+    server
+        .received()
+        .iter()
+        .filter(|command| command.line.contains("HEADER.FIELDS"))
         .count()
 }
 
@@ -567,12 +598,84 @@ fn a_restarted_worker_resumes_from_its_checkpoints_without_duplicates() {
     });
     // Nothing new: no second copy of anything, and (counted once the
     // worker is gone, so no later pass races the count) no header
-    // fetch.
+    // fetch: the second pass only swept flags.
     assert_eq!(occurrences(&engine, &account).len(), MEMBERS.len());
     assert_eq!(messages(&engine, &account), (1, 1));
     assert!(all_synced(&engine, &account));
     shutdown_promptly(engine);
-    assert_eq!(commands(&server, "UID FETCH"), MEMBERS.len());
+    assert_eq!(header_fetches(&server), MEMBERS.len());
+}
+
+/// A resumed session whose INBOX flags changed: UID 7 is unread
+/// again, every other mailbox as the profile has it.
+fn flags_changed_script() -> Script {
+    let profile = Profile::bridge();
+    let mut steps = login_steps(&profile, true);
+    steps.push(profile.list_step());
+    for (index, mailbox) in SYNC_ORDER.into_iter().enumerate() {
+        if index > 0 {
+            steps.push(Step::on(
+                Expect::command("UNSELECT"),
+                vec![Reply::ok("UNSELECT completed")],
+            ));
+        }
+        steps.push(profile.examine_step(mailbox));
+        steps.push(profile.uid_search_step(mailbox));
+        if mailbox == "INBOX" {
+            steps.push(Step::on(
+                Expect::command("UID FETCH"),
+                vec![
+                    Reply::untagged("1 FETCH (UID 7 FLAGS ())"),
+                    Reply::ok("UID FETCH completed"),
+                ],
+            ));
+        } else {
+            steps.push(profile.fetch_flags_step(mailbox));
+        }
+    }
+    steps.push(Step::on(
+        Expect::command("IDLE"),
+        vec![Reply::Continuation("idling".to_owned())],
+    ));
+    Script::new(steps).implicit_tls()
+}
+
+#[test]
+fn a_later_pass_converges_the_flags_the_server_changed() {
+    let scratch = ScratchDir::new("account-worker-flags");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        flags_changed_script(),
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    let engine = open(&scratch, &secrets);
+    eventually("the sweep applies INBOX's flags", || {
+        occurrences(&engine, &account)
+            .into_iter()
+            .any(|(mailbox, uid, seen, _, _)| mailbox == "INBOX" && uid == 7 && !seen)
+    });
+    // The sweep reads flags only: the other occurrences keep theirs,
+    // and nothing was fetched twice.
+    let others: Vec<(String, bool, bool)> = occurrences(&engine, &account)
+        .into_iter()
+        .filter(|(mailbox, ..)| mailbox != "INBOX")
+        .map(|(mailbox, _, seen, flagged, _)| (mailbox, seen, flagged))
+        .collect();
+    let expected: Vec<(String, bool, bool)> = MEMBERS
+        .iter()
+        .filter(|(mailbox, ..)| *mailbox != "INBOX")
+        .map(|(mailbox, _, seen, flagged)| (mailbox.to_string(), *seen, *flagged))
+        .collect();
+    assert_eq!(others, expected);
+    assert_eq!(messages(&engine, &account), (1, 1));
+    shutdown_promptly(engine);
 }
 
 #[test]
