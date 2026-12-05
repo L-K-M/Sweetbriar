@@ -198,6 +198,11 @@ public final class ListWindowModel {
     /// the same page and sees it turn into a placeholder.
     @ObservationIgnored
     private var pages: [Int: Page] = [:]
+    /// How many `pages` entries hold rows. `pages` grows to one entry
+    /// per page a row view has asked about and nothing removes entries,
+    /// so the loaded count is kept beside it to avoid scanning the
+    /// whole dictionary on every delivered frame.
+    private var loadedPageCount = 0
 
     /// Live page reads, page number → (request serial, task). A
     /// cancelled read stays counted until its task finishes, so the
@@ -923,6 +928,7 @@ public final class ListWindowModel {
         for page in pages.values where page.rows != nil {
             page.rows = nil
         }
+        loadedPageCount = 0
         rowsGeneration = [:]
         partialPages = []
     }
@@ -942,6 +948,7 @@ public final class ListWindowModel {
                 && rows.map(\.occurrenceId).elementsEqual(ids[s ..< s + held])
             if !matches {
                 page.rows = nil
+                loadedPageCount -= 1
                 rowsGeneration[k] = nil
                 partialPages.remove(k)
             }
@@ -1201,6 +1208,7 @@ public final class ListWindowModel {
                 }
                 let page = pages[completion.page] ?? Page(index: completion.page)
                 pages[completion.page] = page
+                if page.rows == nil { loadedPageCount += 1 }
                 page.rows = window.rows
                 rowsGeneration[completion.page] = completion.generation
                 if partial {
@@ -1265,8 +1273,7 @@ public final class ListWindowModel {
     /// pinned). Eviction clears `rows` and keeps the `Page` object,
     /// so a view holding it sees a placeholder, not a stale row.
     private func evictOverflow() {
-        var excess = pages.values.reduce(0) { $0 + ($1.rows == nil ? 0 : 1) }
-            - Self.cachedPageLimit
+        var excess = loadedPageCount - Self.cachedPageLimit
         guard excess > 0 else { return }
         let evictable = pages.keys
             .filter { !wanted.contains($0) && pages[$0]?.rows != nil }
@@ -1274,6 +1281,7 @@ public final class ListWindowModel {
         for k in evictable {
             guard excess > 0 else { return }
             pages[k]?.rows = nil
+            loadedPageCount -= 1
             rowsGeneration[k] = nil
             partialPages.remove(k)
             lruStamp[k] = nil
