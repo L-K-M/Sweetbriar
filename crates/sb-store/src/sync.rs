@@ -38,9 +38,10 @@ pub use headers::{
     SyncedFlags, SyncedHeader, commit_header_batch,
 };
 pub use intents::{
-    ClaimedImapIntent, ImapIntentAction, ImapIntentTarget, claim_next_imap_intent, imap_account,
-    imap_account_generation, imap_intent_target, plan_imap_flag_intents,
-    quarantine_imap_occurrence,
+    ClaimedImapIntent, ImapFilingOp, ImapIntentAction, ImapIntentTarget, claim_next_imap_intent,
+    imap_account, imap_account_generation, imap_destination, imap_intent_evidence,
+    imap_intent_target, plan_imap_filing, plan_imap_flag_intents, quarantine_imap_occurrence,
+    record_imap_evidence,
 };
 pub use inventory::{InventoryStats, record_inventory, resolve_imap_breaker_event};
 

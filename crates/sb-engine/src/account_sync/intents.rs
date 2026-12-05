@@ -10,10 +10,11 @@ use std::num::NonZeroU32;
 
 use sb_resources::sync::{
     ClaimedImapIntent, ImapIntentAction, ImapIntentTarget, claim_next_imap_intent,
-    imap_account_generation, imap_intent_target,
+    imap_account_generation, imap_destination, imap_intent_evidence, imap_intent_target,
+    record_imap_evidence,
 };
 use sb_resources::{
-    Connection, HeaderBytes, HeaderFetchMode, HeaderRequest, ImapError, IntentFlag,
+    Connection, CopyReceipt, HeaderBytes, HeaderFetchMode, HeaderRequest, ImapError, IntentFlag,
     QuarantineReason, SystemFlag, WritePriority, finish_intent_done, park_intent,
     quarantine_intent_because, return_intent_to_pending,
 };
@@ -109,6 +110,34 @@ async fn run_one(
     }
 
     match claimed.action {
+        ImapIntentAction::Move { destination, .. } => {
+            file(
+                worker,
+                account_id,
+                connection,
+                &intent_id,
+                &target,
+                uid,
+                destination,
+                true,
+                claimed.evidence.as_deref(),
+            )
+            .await?
+        }
+        ImapIntentAction::Copy { destination, .. } => {
+            file(
+                worker,
+                account_id,
+                connection,
+                &intent_id,
+                &target,
+                uid,
+                destination,
+                false,
+                claimed.evidence.as_deref(),
+            )
+            .await?
+        }
         ImapIntentAction::Flags(change) => {
             let flag = match change.flag {
                 IntentFlag::Seen => SystemFlag::Seen,
@@ -141,6 +170,191 @@ async fn run_one(
         }
     }
     Ok(())
+}
+
+/// One filing intent (spec/04 "Generic IMAP policy"): `UID MOVE` when
+/// the server advertises `MOVE`, otherwise `UID COPY` (checking
+/// `COPYUID`), `UID STORE +FLAGS.SILENT (\Deleted)` and `UID EXPUNGE
+/// <uid>`; a copy stops after the `COPYUID`. Each proven phase is
+/// recorded in `intents.evidence_json`, so a retry resumes from the
+/// last one and never copies twice.
+#[allow(clippy::too_many_arguments)]
+async fn file(
+    worker: &Worker,
+    account_id: &str,
+    connection: &mut Connection,
+    intent_id: &str,
+    target: &ImapIntentTarget,
+    uid: NonZeroU32,
+    destination: i64,
+    removes_source: bool,
+    evidence: Option<&str>,
+) -> Result<(), ImapError> {
+    let dest_name = {
+        let id = account_id.to_owned();
+        let read = worker
+            .blocking(move |resources| resources.read(|tx| imap_destination(tx, &id, destination)))
+            .await;
+        match read {
+            Ok(Ok(Some((name, _epoch)))) => name,
+            _ => {
+                quarantine(worker, intent_id, QuarantineReason::AmbiguousMatch).await;
+                return Ok(());
+            }
+        }
+    };
+    let phases = phases(evidence);
+    let moves = connection
+        .capabilities()
+        .iter()
+        .any(|cap| cap.to_string().eq_ignore_ascii_case("MOVE"));
+
+    // Phase 1: the destination copy.
+    let receipt = if phases.copied.is_some() {
+        phases.copied
+    } else {
+        let receipt = if removes_source && moves {
+            connection.move_uid(uid, &dest_name).await?.observation
+        } else {
+            connection.copy_uid(uid, &dest_name).await?.observation
+        };
+        let Some(receipt) = receipt else {
+            // Without COPYUID nothing proves the destination, and the
+            // engine never goes on to a delete (spec/04 step 4).
+            reconcile(worker, intent_id).await;
+            return Ok(());
+        };
+        record(worker, intent_id, Phase::Copied(receipt)).await;
+        Some(receipt)
+    };
+    let Some(receipt) = receipt else {
+        reconcile(worker, intent_id).await;
+        return Ok(());
+    };
+
+    // A copy is done once the destination holds the new UID.
+    if !removes_source {
+        if destination_holds(connection, &dest_name, receipt, uid).await? {
+            finish(worker, intent_id).await;
+        } else {
+            reconcile(worker, intent_id).await;
+        }
+        return Ok(());
+    }
+
+    // Phase 2 and 3: the source goes only after the destination is
+    // proven, and only through the recorded phases.
+    if !moves {
+        if !phases.flagged {
+            connection
+                .store_flag(uid, SystemFlag::Deleted, true)
+                .await?;
+            record(worker, intent_id, Phase::Flagged).await;
+        }
+        if !phases.expunged {
+            connection.expunge_uid(uid).await?;
+            record(worker, intent_id, Phase::Expunged).await;
+        }
+    }
+    // The move is done when the source UID is gone (spec/04
+    // "Completion"); the destination arrives with the next sync.
+    if connection
+        .selection()
+        .map(|selection| selection.name.as_str())
+        != Some(target.remote_name.as_str())
+    {
+        connection.select(&target.remote_name).await?;
+    }
+    let gone = !connection.uid_exists(uid).await?.observation;
+    if gone {
+        finish(worker, intent_id).await;
+    } else {
+        reconcile(worker, intent_id).await;
+    }
+    Ok(())
+}
+
+/// The phases a filing intent has proven on the server.
+#[derive(Debug, Default, Clone, Copy)]
+struct Phases {
+    copied: Option<CopyReceipt>,
+    flagged: bool,
+    expunged: bool,
+}
+
+/// One phase as `intents.evidence_json` records it.
+#[derive(Debug, Clone, Copy)]
+enum Phase {
+    Copied(CopyReceipt),
+    Flagged,
+    Expunged,
+}
+
+fn phases(evidence: Option<&str>) -> Phases {
+    let Some(evidence) = evidence else {
+        return Phases::default();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(evidence) else {
+        return Phases::default();
+    };
+    let copied = value.get("copied").and_then(|copied| {
+        Some(CopyReceipt {
+            uid_validity: NonZeroU32::new(copied.get("uid_validity")?.as_u64()? as u32)?,
+            destination_uid: copied.get("destination_uid")?.as_u64()? as u32,
+        })
+    });
+    Phases {
+        copied,
+        flagged: value.get("flagged").and_then(serde_json::Value::as_bool) == Some(true),
+        expunged: value.get("expunged").and_then(serde_json::Value::as_bool) == Some(true),
+    }
+}
+
+/// Record one proven phase.
+async fn record(worker: &Worker, intent_id: &str, phase: Phase) {
+    let intent = intent_id.to_owned();
+    let now = worker.resources().now().as_millis();
+    let _ = worker
+        .resources()
+        .write(WritePriority::Sync, move |tx| {
+            let stored = imap_intent_evidence(tx, &intent).ok().flatten();
+            let mut evidence = phases(stored.as_deref());
+            match phase {
+                Phase::Copied(receipt) => evidence.copied = Some(receipt),
+                Phase::Flagged => evidence.flagged = true,
+                Phase::Expunged => evidence.expunged = true,
+            }
+            let json = serde_json::json!({
+                "v": 1,
+                "copied": evidence.copied.map(|receipt| serde_json::json!({
+                    "uid_validity": receipt.uid_validity.get(),
+                    "destination_uid": receipt.destination_uid,
+                })),
+                "flagged": evidence.flagged,
+                "expunged": evidence.expunged,
+            })
+            .to_string();
+            record_imap_evidence(tx, &intent, &json, now)
+        })
+        .await;
+}
+
+/// Whether the destination mailbox holds the copied UID at the
+/// destination's own epoch (spec/04 "Completion").
+async fn destination_holds(
+    connection: &mut Connection,
+    destination: &str,
+    receipt: CopyReceipt,
+    _source_uid: NonZeroU32,
+) -> Result<bool, ImapError> {
+    let selection = connection.examine(destination).await?.observation;
+    if selection.uid_validity.get() != receipt.uid_validity.get() {
+        return Ok(false);
+    }
+    let Some(uid) = NonZeroU32::new(receipt.destination_uid) else {
+        return Ok(false);
+    };
+    Ok(connection.uid_exists(uid).await?.observation)
 }
 
 /// The policy's live target check (spec/04 "Intents and the mutation

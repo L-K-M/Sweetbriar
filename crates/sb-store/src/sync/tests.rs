@@ -16,6 +16,7 @@ use crate::intents::{FlagChange, IntentFlag, IntentOrigin};
 use crate::objects::ObjectStore;
 use crate::testing::{reading, scratch_paths, test_seams, writing};
 use crate::{BreakerResolution, Classified, Store, Timestamp, open};
+use std::collections::VecDeque;
 
 const NOW_MS: i64 = 1_735_689_600_000;
 
@@ -2127,4 +2128,98 @@ fn a_planned_imap_flag_intent_is_claimed_once() {
     );
     // The local effect stands.
     assert!(flags(&store, inbox)[0].1);
+}
+
+// Filing (spec/04 "Intents and the mutation matrix": Generic IMAP
+// policy).
+
+fn plan_filing(
+    store: &Store,
+    occurrences: Vec<i64>,
+    destination: Option<i64>,
+    op: ImapFilingOp,
+) -> Result<Vec<String>, StoreError> {
+    let mut ids = (0..occurrences.len())
+        .map(|index| format!("filing-{index}"))
+        .collect::<VecDeque<String>>();
+    sb_test_support::block_on(store.write(crate::WritePriority::User, move |tx| {
+        plan_imap_filing(
+            tx,
+            "a",
+            &occurrences,
+            destination,
+            op,
+            IntentOrigin::User,
+            NOW_MS,
+            &mut || ids.pop_front().expect("one id per occurrence"),
+        )
+    }))
+}
+
+#[test]
+fn filing_refuses_a_virtual_destination_and_a_same_folder_move() {
+    let (_scratch, store) = scratch();
+    let (inbox, all) = syncing(&store);
+    commit(&store, inbox, None, 2, vec![header(1, Some("pm-1"), "A")]).unwrap();
+    commit(&store, all, None, 10, vec![header(9, Some("pm-1"), "A")]).unwrap();
+    let inbox_occurrence = occurrence_id(&store, inbox, 1);
+
+    // All Mail is a view, not a folder a message can be filed into.
+    let virtual_destination = plan_filing(
+        &store,
+        vec![inbox_occurrence],
+        Some(all),
+        ImapFilingOp::Move,
+    );
+    assert!(
+        matches!(virtual_destination, Err(StoreError::InvalidInput { .. })),
+        "{virtual_destination:?}"
+    );
+    // Already there.
+    let same = plan_filing(
+        &store,
+        vec![inbox_occurrence],
+        Some(inbox),
+        ImapFilingOp::Move,
+    );
+    assert!(
+        matches!(same, Err(StoreError::InvalidInput { .. })),
+        "{same:?}"
+    );
+    // No Trash role in this listing.
+    let trash = plan_filing(
+        &store,
+        vec![inbox_occurrence],
+        None,
+        ImapFilingOp::DeleteToTrash,
+    );
+    assert!(
+        matches!(trash, Err(StoreError::InvalidInput { .. })),
+        "{trash:?}"
+    );
+}
+
+#[test]
+fn a_move_from_a_view_resolves_to_the_folder_occurrence() {
+    let (_scratch, store) = scratch();
+    let (inbox, all) = syncing(&store);
+    let archive = mailbox_id(&store, "a", "Sent");
+    commit(&store, inbox, None, 2, vec![header(1, Some("pm-1"), "A")]).unwrap();
+    commit(&store, all, None, 10, vec![header(9, Some("pm-1"), "A")]).unwrap();
+    let view = occurrence_id(&store, all, 9);
+
+    // The user acts in All Mail; the intent files INBOX's occurrence.
+    let planned = plan_filing(&store, vec![view], Some(archive), ImapFilingOp::Move).unwrap();
+
+    assert_eq!(planned.len(), 1);
+    let claimed = writing(&store, |tx| claim_next_imap_intent(tx, "a", NOW_MS))
+        .expect("the move is claimable");
+    assert_eq!(
+        claimed.action,
+        ImapIntentAction::Move {
+            source: inbox,
+            destination: archive
+        }
+    );
+    assert_eq!(claimed.occurrence_id, occurrence_id(&store, inbox, 1));
 }
