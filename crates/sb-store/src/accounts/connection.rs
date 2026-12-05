@@ -61,6 +61,9 @@ pub enum ImapProvider {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImapEndpoint {
     pub provider: ImapProvider,
+    /// The host to connect to: `127.0.0.1` for Bridge, the server's
+    /// own name or address for a generic account.
+    pub host: String,
     pub port: u16,
     pub security: EndpointSecurity,
     pub username: String,
@@ -74,10 +77,11 @@ pub struct ImapEndpoint {
 /// local archive, or none); `Corrupt` for a stored value outside its
 /// range.
 pub fn imap_endpoint(tx: &Transaction, account_id: &str) -> Result<ImapEndpoint, StoreError> {
-    let row: Option<(String, i64, String, String, String, Option<String>)> = tx
+    #[allow(clippy::type_complexity)]
+    let row: Option<(String, String, i64, String, String, String, Option<String>)> = tx
         .query_row(
-            "SELECT a.provider, e.imap_port, e.imap_security, e.username, e.credential_ref,
-                    e.trusted_cert_sha256
+            "SELECT a.provider, e.imap_host, e.imap_port, e.imap_security, e.username,
+                    e.credential_ref, e.trusted_cert_sha256
              FROM imap_endpoints e JOIN accounts a ON a.account_id = e.account_id
              WHERE e.account_id = ?1",
             params![account_id],
@@ -89,12 +93,13 @@ pub fn imap_endpoint(tx: &Transaction, account_id: &str) -> Result<ImapEndpoint,
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
                 ))
             },
         )
         .optional()
         .map_err(|e| classify(e, "read an IMAP endpoint"))?;
-    let Some((provider, port, security, username, credential_ref, pin)) = row else {
+    let Some((provider, host, port, security, username, credential_ref, pin)) = row else {
         return Err(StoreError::not_found(format!(
             "the IMAP endpoint of account {account_id}"
         )));
@@ -119,6 +124,7 @@ pub fn imap_endpoint(tx: &Transaction, account_id: &str) -> Result<ImapEndpoint,
     };
     Ok(ImapEndpoint {
         provider,
+        host,
         port,
         security,
         username,
