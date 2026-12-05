@@ -5,6 +5,7 @@ use sb_imap::{
     BodyValue, CertificatePin, ConnectOptions, Connection, FlagCoverage, HostPolicy, IdleEvent,
     ImapError, Password,
 };
+use sb_imap::{Host, Trust};
 use sb_test_support::cert_der;
 use std::future::Future;
 use std::pin::Pin;
@@ -36,10 +37,10 @@ async fn dovecot_idle_renews_stops_and_keeps_the_message_unseen() {
     };
     let (host, port) = address.split_once(':').expect("Dovecot host:port");
     let mut client = Connection::connect_starttls(ConnectOptions {
-        host: host.parse().unwrap(),
+        host: Host::Ip(host.parse().unwrap()),
         port: port.parse().unwrap(),
         host_policy: HostPolicy::LoopbackOnly,
-        pin: CertificatePin::of_der(cert_der().as_ref()),
+        trust: Trust::Pinned(CertificatePin::of_der(cert_der().as_ref())),
         user: std::env::var("SB_IMAP_DOVECOT_USER").unwrap(),
         password: Password::new(std::env::var("SB_IMAP_DOVECOT_PASSWORD").unwrap()),
     })
