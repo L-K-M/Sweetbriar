@@ -30,6 +30,30 @@ struct ListAppearanceTests {
         #expect(!WindowSpec.mailbox(1).showsAccountMarker)
     }
 
+    /// The reserved date width fits the label, not just its glyphs: an
+    /// `NSTextField` label insets its text by a few points, so a field
+    /// sized to the string's own width truncated every date ("14:…" for
+    /// 14:00, "30 N…" for 30 Nov). AppKit's expansion frame, the one its
+    /// expansion tooltips use, is empty exactly when the text fits.
+    /// Twelve- and 24-hour times, day-month in either order and numeric
+    /// dates must all draw whole.
+    @Test func theTrailingDateDrawsWithoutTruncation() throws {
+        for date in ["14:00", "2:34 PM", "30 Nov", "Nov 30", "26.11.2024", "11/26/2024"] {
+            var row = content
+            row.date = date
+            let cell = MessageRowCellView(showsAccountMarker: false)
+            cell.frame = NSRect(x: 0, y: 0, width: 320, height: 56)
+            cell.configure(content: row, account: nil, accountLabel: nil, usesAppearance: false)
+            cell.layoutSubtreeIfNeeded()
+            let field = try #require(
+                cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == date })
+            let expansion = try #require(field.cell).expansionFrame(withFrame: field.bounds, in: field)
+            #expect(expansion == .zero, "\(date) needs \(expansion.width) pt, has \(field.frame.width)")
+            // The column stays as narrow as before for short dates.
+            #expect(field.frame.width <= 84, "\(date)")
+        }
+    }
+
     @Test func swipeActionsOfferTheContextMenuCommandsForTheClickTarget() async throws {
         let model = ListWindowModel(
             source: OneRowSource(), spec: .debugSynthetic, clock: ImmediateClock())

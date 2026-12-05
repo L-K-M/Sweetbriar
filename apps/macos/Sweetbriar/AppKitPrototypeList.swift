@@ -584,13 +584,29 @@ final class MessageRowCellView: NSTableCellView {
         (NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
          NSWorkspace.shared.accessibilityDisplayShouldDifferentiateWithoutColor)
     }
-    /// The trailing date's reserved width: measured from the formatted
-    /// string, clamped so a time-only date does not waste the text
-    /// column while a long date never takes more than before.
+    /// The trailing date's reserved width: the formatted string's width
+    /// plus the label cell's own text insets, clamped so a time-only date
+    /// does not waste the text column while a long date never takes more
+    /// than before. The glyphs alone left every date a few points short,
+    /// so AppKit truncated it ("14:…").
     static func dateColumnWidth(for date: String, font: NSFont) -> CGFloat {
         let text = (date as NSString).size(withAttributes: [.font: font])
-        return min(84, max(32, ceil(text.width) + 2))
+        return min(84, max(32, ceil(text.width + labelTextInsets)))
     }
+
+    /// How much wider than its glyphs a label must be to draw them whole:
+    /// its cell's horizontal text insets. Read once from the expansion
+    /// frame AppKit computes for a truncated label, since the insets are
+    /// AppKit's detail; 5 pt is what it reports on macOS 26 and 27.
+    private static let labelTextInsets: CGFloat = {
+        let probe = NSTextField(labelWithString: "0")
+        probe.font = .systemFont(ofSize: 12)
+        let glyphs = ("0" as NSString).size(withAttributes: [.font: probe.font as Any]).width
+        let needed = probe.cell?.expansionFrame(
+            withFrame: NSRect(x: 0, y: 0, width: 1, height: 16), in: probe
+        ).width ?? 0
+        return needed > glyphs ? needed - glyphs : 5
+    }()
 
     /// This row's reserved date width, set from its formatted date.
     private var reservedDateWidth: CGFloat = 84
