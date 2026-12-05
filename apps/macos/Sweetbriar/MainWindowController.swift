@@ -404,6 +404,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             outBox?.reload()
             self.updateTitle()
         }
+        sidebar.onChoiceRenamed = { [weak self] in self?.updateTitle() }
         messageList.onCountChange = { [weak self] count in
             guard let self, contentSerial == serial else { return }
             shownCount = count
