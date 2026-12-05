@@ -63,6 +63,9 @@ private final class MutableReaderSource: ReaderSource, @unchecked Sendable {
     private var selections: [MessageSelection] = []
     var addError: (any Error)?
     var noteError: (any Error)?
+    /// A delay before `setNote` answers, so a test can change the
+    /// selection while a save is in flight.
+    var noteDelay: Duration?
 
     var addedCommands: [String] { lock.withLock { added } }
     var removedCommands: [String] { lock.withLock { removed } }
@@ -126,6 +129,7 @@ private final class MutableReaderSource: ReaderSource, @unchecked Sendable {
     }
 
     func setNote(idempotencyKey: String, messageId: Int64, text: String) async throws -> Receipt {
+        if let noteDelay { try? await Task.sleep(for: noteDelay) }
         let outcome: Result<Receipt, any Error> = lock.withLock {
             if let error = noteError { return .failure(error) }
             notes.append(text)
@@ -395,5 +399,39 @@ struct SavedViewUITests {
         #expect(source.noteCommands.last == "c note" && editor.text.isEmpty)
         #expect(window.makeFirstResponder(sink))
         #expect(source.noteTargets == [7, 7, 7, 7])
+    }
+
+    /// A failed note save for a message the reader has left does not
+    /// show its error over the new selection.
+    @Test func aFailedNoteSaveDoesNotShowOverTheNextMessage() async throws {
+        let file = try readerFile()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let source = MutableReaderSource(path: file.path)
+        source.noteDelay = .milliseconds(200)
+        source.noteError = CoreFailure.unavailable(reason: "offline")
+        let controller = ReaderViewController(model: ReaderModel(source: source))
+        await controller.show(selection: [42])
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = controller.view
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        let editor = controller.noteEditor
+        let sink = FocusSink()
+        sink.translatesAutoresizingMaskIntoConstraints = false
+        window.contentView?.addSubview(sink)
+
+        #expect(window.makeFirstResponder(editor.textView))
+        #expect(await waitUntil { editor.isEditing })
+        editor.textView.string = "a note"
+        #expect(window.makeFirstResponder(sink))
+        // The save is in flight; leave the message before it fails.
+        await controller.show(selection: [1, 2])
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(controller.status.isHidden)
+        #expect(controller.placeholder.stringValue == "2 messages selected")
     }
 }
