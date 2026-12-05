@@ -7,6 +7,7 @@
 
 use std::collections::VecDeque;
 
+use sb_resources::sync::{imap_account, plan_imap_flag_intents};
 use sb_resources::{
     FlagChange, IntentFlag, IntentOrigin, LocalMove, SelectionFlags, StoreError, WritePriority,
     flag_selection_account, intent_for_undo, move_for_undo, plan_flag_intents, plan_move_undo,
@@ -196,6 +197,7 @@ impl Engine {
     ) -> Result<Option<UndoToken>, EngineError> {
         validate_idempotency_key(idempotency_key)?;
         let changes = flag_changes(&add, &remove)?;
+        let occurrences = self.selection_occurrences(&selection).await?;
         let messages = self.selection_messages(&selection).await?;
         if messages.is_empty() {
             return Err(EngineError::invalid_input(
@@ -221,27 +223,49 @@ impl Engine {
                                     message: "a flag change needs at least one message".to_owned(),
                                 });
                             };
-                            if proton_account(tx, &account)?.is_none() {
-                                return Err(StoreError::InvalidInput {
-                                    message: "flag changes need a Proton account".to_owned(),
-                                });
+                            if proton_account(tx, &account)?.is_some() {
+                                let mut planned = Vec::new();
+                                for &change in &changes {
+                                    planned.extend(plan_flag_intents(
+                                        tx,
+                                        &account,
+                                        &messages,
+                                        change,
+                                        IntentOrigin::User,
+                                        now.as_millis(),
+                                        &mut || {
+                                            ids.pop_front()
+                                                .expect("one intent id was minted per change")
+                                        },
+                                    )?);
+                                }
+                                return Ok(encode_receipt(&account, &planned));
                             }
-                            let mut planned = Vec::new();
-                            for &change in &changes {
-                                planned.extend(plan_flag_intents(
-                                    tx,
-                                    &account,
-                                    &messages,
-                                    change,
-                                    IntentOrigin::User,
-                                    now.as_millis(),
-                                    &mut || {
-                                        ids.pop_front()
-                                            .expect("one intent id was minted per change")
-                                    },
-                                )?);
+                            // An IMAP account's flag lives on the
+                            // occurrence acted on (spec/04 "Intents and
+                            // the mutation matrix"), and a flag change is
+                            // its own inverse: no undo token.
+                            if imap_account(tx, &account)? {
+                                let mut planned = Vec::new();
+                                for &change in &changes {
+                                    planned.extend(plan_imap_flag_intents(
+                                        tx,
+                                        &account,
+                                        &occurrences,
+                                        change,
+                                        IntentOrigin::User,
+                                        now.as_millis(),
+                                        &mut || {
+                                            ids.pop_front()
+                                                .expect("one intent id was minted per change")
+                                        },
+                                    )?);
+                                }
+                                return Ok(encode_planned_receipt(&account, planned.len()));
                             }
-                            Ok(encode_receipt(&account, &planned))
+                            Err(StoreError::InvalidInput {
+                                message: "flag changes need a Proton or IMAP account".to_owned(),
+                            })
                         })
                     })
                     .await
@@ -437,20 +461,30 @@ pub(crate) fn encode_local_receipt(account_id: &str, moves: &[LocalMove]) -> Str
 /// The token a stored receipt names, or `None` when the command planned
 /// or moved nothing.
 pub(crate) fn token_from_receipt(result_json: &str) -> Result<Option<UndoToken>, EngineError> {
-    let empty = serde_json::from_str::<serde_json::Value>(result_json)
+    let items = serde_json::from_str::<serde_json::Value>(result_json)
         .ok()
         .and_then(|value| {
             value
                 .get("intents")
                 .or_else(|| value.get("moves"))
                 .and_then(serde_json::Value::as_array)
-                .map(|items| items.is_empty())
-        })
-        .unwrap_or(false);
-    if empty {
+                .cloned()
+        });
+    // A receipt that names nothing to undo (a flag change on an IMAP
+    // account, which is its own inverse) answers no token.
+    let Some(items) = items else {
+        return Ok(None);
+    };
+    if items.is_empty() {
         return Ok(None);
     }
     UndoToken::from_string(result_json).map(Some)
+}
+
+/// The receipt body of a command that plans no undo: how many intents
+/// it planned, for the record.
+pub(crate) fn encode_planned_receipt(account_id: &str, planned: usize) -> String {
+    serde_json::json!({ "v": 1, "account_id": account_id, "planned": planned }).to_string()
 }
 
 #[cfg(test)]

@@ -637,7 +637,7 @@ fn find_or_create_message(
 /// Store one message's header literal and its parsed columns, replacing
 /// any earlier row (spec/02 "Headers before bodies"): listed metadata
 /// over listed metadata, and a body's stored header block last.
-pub(super) fn store_headers(
+pub(crate) fn store_headers(
     tx: &Transaction,
     message_id: i64,
     raw_fields: &[u8],
@@ -681,7 +681,7 @@ pub(super) fn store_headers(
 
 /// The message's current occurrences, oldest first, so a duplicate the
 /// invariant forbids is the later one.
-pub(super) fn current_occurrences(
+pub(crate) fn current_occurrences(
     tx: &Transaction,
     message_id: i64,
 ) -> Result<Vec<(i64, i64)>, StoreError> {

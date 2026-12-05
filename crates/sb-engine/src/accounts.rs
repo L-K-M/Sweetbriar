@@ -8,9 +8,9 @@
 
 use sb_resources::{
     AccountKind, AccountState, AddedAccount, BridgeAccountError, BridgeAccountParams,
-    CertificatePin, EndpointSecurity, HUMAN_VERIFICATION_REASON, Receipt, Secret, SecretError,
-    WritePriority, accounts, activate_after_verification, certificate_pin_from_pem, pause_account,
-    replay, resume_account, run_once, update_account,
+    CertificatePin, EndpointSecurity, HUMAN_VERIFICATION_REASON, ImapAccountParams, Receipt,
+    Secret, SecretError, WritePriority, accounts, activate_after_verification,
+    certificate_pin_from_pem, pause_account, replay, resume_account, run_once, update_account,
 };
 
 use std::sync::Arc;
@@ -79,6 +79,42 @@ impl Engine {
         self.worker_statuses().rows_changed();
         Ok(added)
     }
+
+    /// `add_imap_account(params)` (spec/07; plan M2.18) under
+    /// `idempotency_key`, for a generic IMAP server. A repeated key
+    /// answers the stored receipt and does nothing else. An untrusted
+    /// certificate or a refused login stores nothing; the endpoint keeps
+    /// no pin, since the platform verifier trusts the server's chain
+    /// (spec/10 "Generic IMAP").
+    pub async fn add_imap_account(
+        &self,
+        idempotency_key: &str,
+        params: ImapAccountParams,
+    ) -> Result<AddedAccount, EngineError> {
+        validate_idempotency_key(idempotency_key)?;
+        let key = idempotency_key.to_owned();
+        let added = self
+            .command(move |worker| async move {
+                let setter = worker.clone();
+                let store_secret = move |credential_ref: String, secret: Secret| async move {
+                    setter
+                        .blocking(move |resources| resources.set_secret(&credential_ref, &secret))
+                        .await
+                        .unwrap_or(Err(SecretError::Unavailable))
+                };
+                worker
+                    .resources()
+                    .add_imap_account(&key, params, store_secret)
+                    .await
+                    .map_err(EngineError::from)
+            })
+            .await?;
+        if added.needs_attention.is_none() {
+            self.start_account(added.account_id.clone());
+        }
+        self.worker_statuses().rows_changed();
+        Ok(added)
+    }
 }
 
 impl Engine {
@@ -126,6 +162,7 @@ impl Engine {
         let jobs = Arc::clone(self.account_jobs());
         let sessions = Arc::clone(&self.proton_sessions);
         let opened = Arc::clone(self.proton_opened());
+        let imap_opened = Arc::clone(self.imap_opened());
         let evidence = Arc::clone(&self.send_evidence);
         let verifications = Arc::clone(&self.proton_verifications);
         let threads = Arc::clone(self.imports().threads());
@@ -186,6 +223,7 @@ impl Engine {
                     &jobs,
                     &sessions,
                     &opened,
+                    &imap_opened,
                     &evidence,
                     &verifications,
                     &threads,
@@ -221,6 +259,7 @@ impl Engine {
         let jobs = Arc::clone(self.account_jobs());
         let sessions = Arc::clone(&self.proton_sessions);
         let opened = Arc::clone(self.proton_opened());
+        let imap_opened = Arc::clone(self.imap_opened());
         let evidence = Arc::clone(&self.send_evidence);
         let verifications = Arc::clone(&self.proton_verifications);
         let threads = Arc::clone(self.imports().threads());
@@ -278,6 +317,7 @@ impl Engine {
                 &jobs,
                 &sessions,
                 &opened,
+                &imap_opened,
                 &evidence,
                 &verifications,
                 &threads,
@@ -360,6 +400,7 @@ impl Engine {
         let jobs = Arc::clone(self.account_jobs());
         let sessions = Arc::clone(&self.proton_sessions);
         let opened = Arc::clone(self.proton_opened());
+        let imap_opened = Arc::clone(self.imap_opened());
         let evidence = Arc::clone(&self.send_evidence);
         let verifications = Arc::clone(&self.proton_verifications);
         let threads = Arc::clone(self.imports().threads());
@@ -423,6 +464,7 @@ impl Engine {
                 &jobs,
                 &sessions,
                 &opened,
+                &imap_opened,
                 &evidence,
                 &verifications,
                 &threads,
@@ -459,6 +501,7 @@ async fn start_worker(
     jobs: &Arc<AccountJobs>,
     sessions: &Arc<Sessions>,
     opened: &Arc<ProtonOpened>,
+    imap_opened: &Arc<crate::account_sync::ImapOpened>,
     evidence: &Arc<crate::proton_send::SendEvidence>,
     verifications: &Arc<crate::proton_verification::ProtonVerifications>,
     threads: &Arc<ThreadRebuilds>,
@@ -473,7 +516,9 @@ async fn start_worker(
             }
             crate::proton_sync::start(worker, jobs, sessions, opened, evidence, verifications, id);
         }
-        AccountKind::Imap => crate::account_sync::start_account(worker, jobs, threads, id),
+        AccountKind::Imap => {
+            crate::account_sync::start_account(worker, jobs, threads, imap_opened, id)
+        }
         AccountKind::Local => {}
     }
 }
