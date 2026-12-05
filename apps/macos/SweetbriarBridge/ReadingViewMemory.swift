@@ -24,6 +24,32 @@ extension CoreBridge: ReadingViewMemorySource {
 /// A full list refuses another sender (spec/08).
 public enum ReadingViewRefusal: Sendable, Equatable { case listFull }
 
+/// Serializes the memory's read-modify-write operations. A background
+/// `reload()` that lands after a user's toggle must not replace the list
+/// the user just wrote, and an OFF click that lands while an ON write is
+/// in flight must not be dropped.
+@MainActor
+private final class SerialExecutor {
+    private var tail: Task<Void, Never>?
+
+    @discardableResult
+    func add(_ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = tail
+        let next = Task { @MainActor in
+            if let previous { await previous.value }
+            await operation()
+        }
+        tail = next
+        return next
+    }
+}
+
+/// A main-actor box for a serialized operation's result.
+@MainActor
+private final class Box<T> {
+    var value: T?
+}
+
 /// One shared owner of the per-sender Reading view memory. A failed read
 /// or write leaves the previous list.
 @MainActor @Observable
@@ -33,6 +59,7 @@ public final class ReadingViewMemory {
 
     public private(set) var senders: [String] = []
     private let source: any ReadingViewMemorySource
+    private let executor = SerialExecutor()
 
     public init(source: any ReadingViewMemorySource) {
         self.source = source
@@ -51,7 +78,11 @@ public final class ReadingViewMemory {
     }
 
     public func reload() async {
-        if let loaded = try? await source.readingViewSenders() { senders = loaded }
+        let task = executor.add { [weak self] in
+            guard let self else { return }
+            if let loaded = try? await self.source.readingViewSenders() { self.senders = loaded }
+        }
+        await task.value
     }
 
     public func opensReadingView(from address: String?) -> Bool {
@@ -62,16 +93,45 @@ public final class ReadingViewMemory {
     @discardableResult
     public func addSender(_ address: String) async throws -> ReadingViewRefusal? {
         let address = address.lowercased()
-        guard !senders.contains(address) else { return nil }
-        guard senders.count < Self.limit else { return .listFull }
-        try await write(senders + [address])
-        return nil
+        let box = Box<Result<ReadingViewRefusal?, any Error>>()
+        let task = executor.add { [weak self] in
+            guard let self else {
+                box.value = .failure(CoreFailure.unavailable(reason: "The memory was released."))
+                return
+            }
+            guard !self.senders.contains(address) else { box.value = .success(nil); return }
+            guard self.senders.count < Self.limit else { box.value = .success(.listFull); return }
+            do {
+                try await self.write(self.senders + [address])
+                box.value = .success(nil)
+            } catch {
+                box.value = .failure(error)
+            }
+        }
+        await task.value
+        guard let result = box.value else { return nil }
+        return try result.get()
     }
 
     public func removeSender(_ address: String) async throws {
         let address = address.lowercased()
-        guard senders.contains(address) else { return }
-        try await write(senders.filter { $0 != address })
+        let box = Box<Result<Void, any Error>>()
+        let task = executor.add { [weak self] in
+            guard let self else {
+                box.value = .failure(CoreFailure.unavailable(reason: "The memory was released."))
+                return
+            }
+            guard self.senders.contains(address) else { box.value = .success(()); return }
+            do {
+                try await self.write(self.senders.filter { $0 != address })
+                box.value = .success(())
+            } catch {
+                box.value = .failure(error)
+            }
+        }
+        await task.value
+        guard let result = box.value else { return }
+        try result.get()
     }
 
     private func write(_ list: [String]) async throws {
