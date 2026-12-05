@@ -700,6 +700,36 @@ struct ListAppearanceTests {
         #expect(wideChips > narrowChips, "widening restores the collapsed count")
     }
 
+    @Test func aNarrowRowKeepsASenderFloorBeforeTheAccountLabel() {
+        let narrow = MessageRowFormatter().present(
+            sender: "A long sender name", subject: "Subject", snippet: "Snippet",
+            dateMilliseconds: 0, unread: true, flagged: true,
+            hasAttachments: true, tags: ["one", "two", "three"],
+            accountID: "one"
+        )
+        let cell = MessageRowCellView(showsAccountMarker: true)
+        cell.frame = NSRect(x: 0, y: 0, width: 200, height: MessageRowMetrics.pitch)
+        cell.configure(content: narrow, account: account, accountLabel: "1 · One", usesAppearance: true)
+        cell.layoutSubtreeIfNeeded()
+
+        func field(_ value: String) -> NSTextField? {
+            cell.subviews.compactMap { $0 as? NSTextField }.first {
+                !$0.isHidden && $0.stringValue == value
+            }
+        }
+        let narrowWidth = field(narrow.sender)?.frame.width ?? 0
+        #expect(narrowWidth > 0)
+        // The account label gave up its room rather than leave the row
+        // with no sender at all.
+        #expect(field("1 · One") == nil)
+
+        // A wider row brings the label back and gives the sender more.
+        cell.setFrameSize(NSSize(width: 480, height: MessageRowMetrics.pitch))
+        cell.layoutSubtreeIfNeeded()
+        #expect(field("1 · One") != nil)
+        #expect((field(narrow.sender)?.frame.width ?? 0) > narrowWidth)
+    }
+
     private func renderSRGB(_ view: NSView) throws -> NSBitmapImageRep {
         // A window-backed default cache uses the display profile. Its cached
         // bytes are not sRGB-tagged; use an explicit sRGB target before
