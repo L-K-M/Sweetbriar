@@ -192,6 +192,58 @@ fn parse_sha256_hex(text: &str) -> Result<[u8; 32], CoreError> {
     Ok(pin)
 }
 
+/// `add_imap_account`'s parameters for a generic IMAP server (plan
+/// M2.18). Deliberately not `Clone`: a copy would be an unzeroized
+/// password.
+pub struct ImapAccountParams {
+    pub display_name: String,
+    pub host: String,
+    pub username: String,
+    /// The account's IMAP password, moved into the core's zeroizing
+    /// secret on submission.
+    pub password: Vec<u8>,
+    pub imap_port: u16,
+    pub imap_security: EndpointSecurity,
+    /// At least one; at most one `is_default` (the first becomes it
+    /// when none is marked).
+    pub identities: Vec<BridgeIdentity>,
+}
+
+impl fmt::Debug for ImapAccountParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImapAccountParams")
+            .field("display_name", &self.display_name)
+            .field("host", &self.host)
+            .field("username", &self.username)
+            .field("password", &"[redacted]")
+            .field("imap_port", &self.imap_port)
+            .field("imap_security", &self.imap_security)
+            .field("identities", &self.identities)
+            .finish()
+    }
+}
+
+impl ImapAccountParams {
+    fn into_engine(self) -> sb_engine::ImapAccountParams {
+        // Into the zeroizing secret first, so nothing else can drop the
+        // password unwiped.
+        let password = sb_engine::Secret::new(self.password);
+        sb_engine::ImapAccountParams {
+            display_name: self.display_name,
+            host: self.host,
+            username: self.username,
+            password,
+            imap_port: self.imap_port,
+            imap_security: self.imap_security.into_engine(),
+            identities: self
+                .identities
+                .into_iter()
+                .map(BridgeIdentity::into_engine)
+                .collect(),
+        }
+    }
+}
+
 /// The answer to `add_bridge_account`, first run or replay alike.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BridgeAccountAdded {
@@ -223,6 +275,26 @@ impl Core {
         let added = self
             .engine()
             .add_bridge_account(idempotency_key, params.into_engine()?)
+            .await?;
+        Ok(BridgeAccountAdded {
+            receipt: Receipt::from_engine(&added.receipt),
+            account_id: added.account_id,
+            needs_attention: added.needs_attention.map(CredentialPause::from_engine),
+        })
+    }
+
+    /// `add_imap_account(params)` (spec/07; plan M2.18) under
+    /// `idempotency_key`, for a generic IMAP server. An untrusted
+    /// certificate or a refused login stores nothing; the endpoint
+    /// keeps no pin (spec/10 "Generic IMAP").
+    pub async fn add_imap_account(
+        &self,
+        idempotency_key: &str,
+        params: ImapAccountParams,
+    ) -> Result<BridgeAccountAdded, CoreError> {
+        let added = self
+            .engine()
+            .add_imap_account(idempotency_key, params.into_engine())
             .await?;
         Ok(BridgeAccountAdded {
             receipt: Receipt::from_engine(&added.receipt),
