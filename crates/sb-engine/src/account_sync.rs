@@ -16,6 +16,7 @@ use std::io::ErrorKind;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use sb_resources::imap_bodies::{ImapCoverage, MAX_PENDING_BODIES, imap_coverage};
 use sb_resources::{
     CertificatePin, ConnectAttempt, Connection, ConnectionPause, Connector, CredentialPause,
     ImapEndpoint, ImapError, ImapProvider, Password, ReconnectError, ReconnectWait, Reconnector,
@@ -24,13 +25,15 @@ use sb_resources::{
 };
 use tokio::sync::{Notify, watch};
 
-use crate::Engine;
 use crate::account_health::{LiveCondition, LiveStatus};
 use crate::engine::{Spawn, Worker};
 use crate::policy::Policy;
 use crate::threads::{ThreadRebuilds, schedule_threads};
+use crate::{Engine, EngineError};
 
+mod bodies;
 mod idle;
+mod intents;
 mod pass;
 
 use idle::{IdleState, Schedule};
@@ -270,11 +273,21 @@ impl AccountJobs {
 }
 
 impl Engine {
+    /// One IMAP account's coverage (spec/04 "Coverage"): each mailbox's
+    /// header completeness and how many of its messages have bodies.
+    /// `InvalidInput` for an account that is not an IMAP one.
+    pub async fn imap_coverage(&self, account_id: &str) -> Result<ImapCoverage, EngineError> {
+        let id = account_id.to_owned();
+        self.read_through(move |resources| resources.read(|tx| imap_coverage(tx, &id)))
+            .await
+    }
+
     /// Start a worker for every syncable account (spec/04), off the
     /// caller's thread.
     pub(crate) fn schedule_accounts(&self) {
         let jobs = Arc::clone(self.account_jobs());
         let threads = Arc::clone(self.imports().threads());
+        let opened = Arc::clone(self.imap_opened());
         let _ = self.spawn_worker(move |worker| async move {
             let accounts = worker
                 .blocking(|resources| resources.read(syncable_accounts))
@@ -283,7 +296,7 @@ impl Engine {
                 return;
             };
             for account_id in accounts {
-                start_account(&worker, &jobs, &threads, account_id);
+                start_account(&worker, &jobs, &threads, &opened, account_id);
             }
         });
     }
@@ -295,6 +308,7 @@ impl Engine {
             self,
             self.account_jobs(),
             self.imports().threads(),
+            self.imap_opened(),
             account_id,
         );
     }
@@ -304,6 +318,7 @@ pub(crate) fn start_account(
     spawner: &impl Spawn,
     jobs: &Arc<AccountJobs>,
     threads: &Arc<ThreadRebuilds>,
+    opened: &Arc<ImapOpened>,
     account_id: String,
 ) {
     let Some(stop) = jobs.claim(&account_id) else {
@@ -311,9 +326,10 @@ pub(crate) fn start_account(
     };
     let owner = Arc::clone(jobs);
     let threads = Arc::clone(threads);
+    let opened = Arc::clone(opened);
     let id = account_id.clone();
     let spawned = spawner.spawn_worker(move |worker| async move {
-        run_account(&worker, &id, stop, &threads).await;
+        run_account(&worker, &id, stop, &threads, opened).await;
         // A stopped or refused account has no live status (plan M2.7b2).
         worker.statuses().clear(&id);
         owner.release(&id);
@@ -388,6 +404,7 @@ async fn run_account(
     account_id: &str,
     stop: watch::Receiver<bool>,
     threads: &Arc<ThreadRebuilds>,
+    opened: Arc<ImapOpened>,
 ) {
     // However the worker was asked for (a replayed setup, a pause that
     // raced the start), an account that no longer syncs gets no session.
@@ -404,25 +421,29 @@ async fn run_account(
     let Ok(Ok(endpoint)) = endpoint else {
         return;
     };
-    // The pilot sets up Bridge accounts only (spec/04).
-    if endpoint.provider != ImapProvider::ProtonBridge {
-        return;
-    }
-    let policy = Policy::ProtonBridge;
-    // Without a usable pin there is nothing to trust: the re-trust
-    // flow (spec/10) gives the account one.
-    let Some(pin) = endpoint
-        .trusted_cert_sha256
-        .as_deref()
-        .and_then(CertificatePin::from_hex)
-    else {
-        record(
-            worker,
-            account_id,
-            Transition::Connection(ConnectionPause::CertificateChanged),
-        )
-        .await;
-        return;
+    let policy = Policy::for_provider(endpoint.provider);
+    // A Bridge account is trusted by its pin alone: without a usable
+    // one there is nothing to trust, and the re-trust flow (spec/10)
+    // gives it one. A generic account is trusted by the platform
+    // verifier and needs no pin.
+    let pin = match endpoint.provider {
+        ImapProvider::ProtonBridge => match endpoint
+            .trusted_cert_sha256
+            .as_deref()
+            .and_then(CertificatePin::from_hex)
+        {
+            Some(pin) => Some(pin),
+            None => {
+                record(
+                    worker,
+                    account_id,
+                    Transition::Connection(ConnectionPause::CertificateChanged),
+                )
+                .await;
+                return;
+            }
+        },
+        ImapProvider::GenericImap => None,
     };
     let mut connector = AccountConnector {
         worker: worker.clone(),
@@ -436,6 +457,8 @@ async fn run_account(
     let start_idle = move || start_watcher(worker, &watched_endpoint, pin, &watcher_stop);
     let mut carried = Carried {
         refusals: pass::Refusals::default(),
+        identity: pass::IdentityChecks::default(),
+        opened,
         idle: None,
         start_idle: &start_idle,
         threads,
@@ -519,7 +542,7 @@ async fn run_account(
 fn start_watcher(
     worker: &Worker,
     endpoint: &ImapEndpoint,
-    pin: CertificatePin,
+    pin: Option<CertificatePin>,
     stop: &watch::Receiver<bool>,
 ) -> watch::Receiver<IdleState> {
     let (state, idle) = watch::channel(IdleState::default());
@@ -570,6 +593,9 @@ async fn serve(
     carried: &mut Carried<'_>,
 ) -> Served {
     let mut schedule = Schedule::new(Instant::now());
+    // A new session is the pass after a reconnect: every mailbox's
+    // identity is due again (spec/04 step 7).
+    carried.identity.reset();
     // The watcher may be gone (no IDLE, or it could not start); then
     // its last state says nothing and the worker polls.
     let mut watching = true;
@@ -584,9 +610,48 @@ async fn serve(
             .map_or_else(IdleState::default, |idle| *idle.borrow_and_update());
         let scope = schedule.scope(Instant::now(), seen);
         let passed = tokio::select! {
-            result = pass::run(worker, account_id, policy, connection, scope, &mut carried.refusals) => result,
+            result = pass::run(
+                worker,
+                account_id,
+                policy,
+                connection,
+                scope,
+                &mut carried.refusals,
+                &mut carried.identity,
+            ) => result,
             () = stopped(stop.clone()) => return Served::Stopped,
         };
+        // Intents next (spec/04 "Intents and the mutation matrix"):
+        // a planned flag change reaches the server as soon as the
+        // pass that stored its occurrence has run.
+        if passed.is_ok() {
+            let ran = tokio::select! {
+                result = intents::drain(worker, account_id, policy, connection) => result,
+                () = stopped(stop.clone()) => return Served::Stopped,
+            };
+            if let Err(error) = ran {
+                return Served::Failed {
+                    error,
+                    completed_a_pass,
+                };
+            }
+        }
+        // Bodies next (spec/04 step 4): a session that ended on a
+        // transport failure fetches none, and the next session's pass
+        // brings the queue back.
+        if passed.is_ok() {
+            let opened = carried.opened.ids(account_id);
+            let bodies = tokio::select! {
+                result = bodies::drain(worker, account_id, policy, connection, &opened) => result,
+                () = stopped(stop.clone()) => return Served::Stopped,
+            };
+            if let Err(error) = bodies {
+                return Served::Failed {
+                    error,
+                    completed_a_pass,
+                };
+            }
+        }
         // The pass has ended, however it ended: messages it stored get
         // their threads now (spec/02 "Threads"), not at the next open.
         // The rebuild does nothing when no batch stored a new message,
@@ -635,11 +700,45 @@ async fn serve(
     }
 }
 
+/// The message ids the user opened, per IMAP account, most recent
+/// first and bounded (spec/04 "Acquire bodies": opened first, then
+/// newest). In memory only.
+#[derive(Default)]
+pub(crate) struct ImapOpened {
+    state: Mutex<HashMap<String, Vec<i64>>>,
+}
+
+impl ImapOpened {
+    /// Note an open, making `message_id` the account's most recent.
+    pub(crate) fn note(&self, account_id: &str, message_id: i64) {
+        let mut state = self.state.lock().expect("the opened-body lock poisoned");
+        let opened = state.entry(account_id.to_owned()).or_default();
+        opened.retain(|id| *id != message_id);
+        opened.insert(0, message_id);
+        opened.truncate(MAX_PENDING_BODIES);
+    }
+
+    /// The account's opened message ids, most recent first.
+    pub(crate) fn ids(&self, account_id: &str) -> Vec<i64> {
+        self.state
+            .lock()
+            .expect("the opened-body lock poisoned")
+            .get(account_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
 /// What outlives one session of an account's worker: the refused
 /// mailboxes' cooldowns, and the IDLE watcher, started once after the
 /// first pass.
 struct Carried<'a> {
     refusals: pass::Refusals,
+    /// When each mailbox's identity re-check last ran (spec/04 step 7).
+    identity: pass::IdentityChecks,
+    /// The opened message ids the body queue fetches first (spec/04
+    /// step 4), most recent first.
+    opened: Arc<ImapOpened>,
     idle: Option<watch::Receiver<IdleState>>,
     start_idle: &'a (dyn Fn() -> watch::Receiver<IdleState> + Sync),
     /// The engine's thread rebuilds, asked for after each pass.
@@ -810,7 +909,7 @@ async fn stopped(mut stop: watch::Receiver<bool>) {
 struct AccountConnector {
     worker: Worker,
     endpoint: ImapEndpoint,
-    pin: CertificatePin,
+    pin: Option<CertificatePin>,
     setup_failure: Option<SetupFailure>,
 }
 

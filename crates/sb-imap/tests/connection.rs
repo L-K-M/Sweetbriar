@@ -6,7 +6,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use io_imap::types::response::Capability;
-use sb_imap::{CertificatePin, ConnectOptions, Connection, HostPolicy, ImapError, Password};
+use sb_imap::{
+    CertificatePin, ConnectOptions, Connection, Host, HostPolicy, ImapError, Password, Trust,
+};
 use sb_test_support::{
     Expect, FakeImapServer, Profile, RAW_UTF8_ENVELOPE, Reply, Script, Step, cert_der,
 };
@@ -21,10 +23,10 @@ fn localhost() -> IpAddr {
 
 fn options(host: IpAddr, port: u16) -> ConnectOptions {
     ConnectOptions {
-        host,
+        host: Host::Ip(host),
         port,
         host_policy: HostPolicy::LoopbackOnly,
-        pin: pin(),
+        trust: Trust::Pinned(pin()),
         user: "owner@example.org".to_string(),
         password: Password::new("bridge-password"),
     }
@@ -96,9 +98,12 @@ async fn wrong_pin_is_rejected_before_login() {
     let server = FakeImapServer::serve(vec![setup_script(&profile)]).expect("serve");
 
     let mut opts = options(localhost(), server.port());
-    let mut wrong = *opts.pin.as_bytes();
+    let Trust::Pinned(pin) = opts.trust else {
+        panic!("the pinned preset is expected");
+    };
+    let mut wrong = *pin.as_bytes();
     wrong[0] ^= 0xFF;
-    opts.pin = CertificatePin::from_bytes(wrong);
+    opts.trust = Trust::Pinned(CertificatePin::from_bytes(wrong));
 
     let err = Connection::connect(opts)
         .await
@@ -684,9 +689,12 @@ async fn starttls_wrong_pin_is_rejected_before_login() {
     let server = FakeImapServer::serve(vec![starttls_script(&profile)]).expect("serve");
 
     let mut opts = options(localhost(), server.port());
-    let mut wrong = *opts.pin.as_bytes();
+    let Trust::Pinned(pin) = opts.trust else {
+        panic!("the pinned preset is expected");
+    };
+    let mut wrong = *pin.as_bytes();
     wrong[0] ^= 0xFF;
-    opts.pin = CertificatePin::from_bytes(wrong);
+    opts.trust = Trust::Pinned(CertificatePin::from_bytes(wrong));
 
     let err = Connection::connect_starttls(opts)
         .await
@@ -889,9 +897,13 @@ async fn dovecot_starttls_setup_id_logout() {
 async fn the_presented_certificate_is_read_without_a_session() {
     let server =
         FakeImapServer::serve(vec![Script::new(Vec::new()).implicit_tls()]).expect("serve");
-    let pin = sb_imap::presented_certificate(localhost(), server.port(), HostPolicy::LoopbackOnly)
-        .await
-        .expect("the presented leaf");
+    let pin = sb_imap::presented_certificate(
+        &Host::Ip(localhost()),
+        server.port(),
+        HostPolicy::LoopbackOnly,
+    )
+    .await
+    .expect("the presented leaf");
 
     assert_eq!(pin, CertificatePin::of_der(cert_der().as_ref()));
     assert!(
@@ -912,7 +924,7 @@ async fn the_presented_certificate_is_read_after_starttls() {
     ]);
     let server = FakeImapServer::serve(vec![script]).expect("serve");
     let pin = sb_imap::presented_certificate_starttls(
-        localhost(),
+        &Host::Ip(localhost()),
         server.port(),
         HostPolicy::LoopbackOnly,
     )
@@ -934,7 +946,7 @@ async fn the_starttls_probe_keeps_the_connect_checks() {
             .expect("serve");
     assert!(matches!(
         sb_imap::presented_certificate_starttls(
-            localhost(),
+            &Host::Ip(localhost()),
             server.port(),
             HostPolicy::LoopbackOnly
         )
@@ -943,8 +955,12 @@ async fn the_starttls_probe_keeps_the_connect_checks() {
     ));
 
     assert!(matches!(
-        sb_imap::presented_certificate("10.0.0.1".parse().unwrap(), 143, HostPolicy::LoopbackOnly)
-            .await,
+        sb_imap::presented_certificate(
+            &Host::Ip("10.0.0.1".parse().unwrap()),
+            143,
+            HostPolicy::LoopbackOnly
+        )
+        .await,
         Err(ImapError::NotLoopback)
     ));
 }

@@ -89,9 +89,9 @@ mod windows;
 #[cfg(feature = "test-seams")]
 pub use sb_resources::Clock;
 pub use sb_resources::{
-    ADD_BRIDGE_ACCOUNT, AddedAccount, AddressMode, BridgeAccountParams, BridgeIdentity,
-    CertificatePin, CredentialPause, EndpointSecurity, Identity, IdentitySendable,
-    ProtonSignInParams, Secret, SecretError, SecretStore,
+    ADD_BRIDGE_ACCOUNT, ADD_IMAP_ACCOUNT, AddedAccount, AddressMode, BridgeAccountParams,
+    BridgeIdentity, CertificatePin, CredentialPause, EndpointSecurity, Identity, IdentitySendable,
+    ImapAccountParams, ProtonSignInParams, Secret, SecretError, SecretStore,
 };
 pub use sb_resources::{
     AccountColor, AccountKind, AccountState, AppearanceAssignment, ExportSelection, FlagChange,

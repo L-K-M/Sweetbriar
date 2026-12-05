@@ -6,16 +6,17 @@ use sb_imap::{
     CertificatePin, ConnectOptions, Connection, FlagCoverage, HostPolicy, ImapError, MailboxNotice,
     Password,
 };
+use sb_imap::{Host, Trust};
 use sb_test_support::{
     Expect, FakeImapServer, Profile, RAW_UTF8_ENVELOPE, Reply, Script, Step, cert_der,
 };
 
 fn options(port: u16) -> ConnectOptions {
     ConnectOptions {
-        host: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        host: Host::Ip(IpAddr::V4(Ipv4Addr::LOCALHOST)),
         port,
         host_policy: HostPolicy::LoopbackOnly,
-        pin: CertificatePin::of_der(cert_der().as_ref()),
+        trust: Trust::Pinned(CertificatePin::of_der(cert_der().as_ref())),
         user: "synthetic-user".into(),
         password: Password::new("synthetic-password"),
     }
@@ -556,7 +557,7 @@ async fn dovecot() -> Option<Connection> {
     let address = std::env::var("SB_IMAP_DOVECOT").ok()?;
     let (host, port) = address.split_once(':').unwrap();
     let mut opts = options(port.parse().unwrap());
-    opts.host = host.parse().unwrap();
+    opts.host = Host::Ip(host.parse().unwrap());
     opts.user = std::env::var("SB_IMAP_DOVECOT_USER").unwrap();
     opts.password = Password::new(std::env::var("SB_IMAP_DOVECOT_PASSWORD").unwrap());
     Some(Connection::connect_starttls(opts).await.unwrap())
