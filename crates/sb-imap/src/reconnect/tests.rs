@@ -5,6 +5,7 @@
 //! manual poll/advance; real TLS cases let the OS and TLS stack reach
 //! their stall point before any pause, and resume before awaiting the
 //! next round trip. No real sleep is used for policy timing.
+use crate::{Host, Trust};
 
 use std::collections::VecDeque;
 use std::future::{Future, pending, poll_fn};
@@ -40,10 +41,10 @@ const TEST_PASSWORD: &str = "synthetic-password";
 
 fn test_options(port: u16) -> ConnectOptions {
     ConnectOptions {
-        host: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        host: Host::Ip(IpAddr::V4(Ipv4Addr::LOCALHOST)),
         port,
         host_policy: HostPolicy::LoopbackOnly,
-        pin: CertificatePin::of_der(cert_der().as_ref()),
+        trust: Trust::Pinned(CertificatePin::of_der(cert_der().as_ref())),
         user: TEST_USER.into(),
         password: Password::new(TEST_PASSWORD),
     }
@@ -292,10 +293,10 @@ impl Connector for StallingConnector {
                 releases: releases.clone(),
             };
             let options = ConnectOptions {
-                host: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                host: Host::Ip(IpAddr::V4(Ipv4Addr::LOCALHOST)),
                 port,
                 host_policy: HostPolicy::LoopbackOnly,
-                pin: CertificatePin::of_der(cert_der().as_ref()),
+                trust: Trust::Pinned(CertificatePin::of_der(cert_der().as_ref())),
                 user: TEST_USER.into(),
                 password: Password::new(TEST_PASSWORD),
             };

@@ -1,10 +1,15 @@
-//! One sync pass over a live session (spec/04 "Sync loop" steps 1–3):
-//! LIST reconciles the account's mailboxes through its policy; then,
-//! for every selectable mailbox, EXAMINE checks the epoch, the
-//! complete UID list names the UIDs without a current occurrence (new
-//! ones above the checkpoint, and ones Bridge materialized late below
-//! it), and their headers arrive in batches of at most 250 UIDs, each
-//! committed with its `uidnext` checkpoint in one transaction.
+//! One sync pass over a live session (spec/04 "Sync loop" steps 1–3,
+//! 5–7 and "Epoch changes"): LIST reconciles the account's mailboxes
+//! through its policy; then, for every selectable mailbox, EXAMINE
+//! checks the epoch (an epoch change is resolved and the mailbox
+//! resyncs), the flag sweep's complete UID list names the UIDs without
+//! a current occurrence (new ones above the checkpoint, and ones
+//! Bridge materialized late below it), and their headers arrive in
+//! batches of at most 250 UIDs, each committed with its `uidnext`
+//! checkpoint in one transaction. The sweep's flags reach the
+//! occurrences the pass already knows (step 5), its inventory decides
+//! what disappeared (step 6), and the identity re-check finds a UID
+//! reused below `uidnext` (step 7).
 //!
 //! The transport's failures end the pass for the caller's reconnect
 //! path. A command the server refuses for one mailbox (a tagged NO or
@@ -21,13 +26,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sb_resources::sync::{
-    EpochCheck, HeaderBatch, MAX_HEADER_BATCH, ObservedMailbox, SyncTarget, SyncedFlags,
-    SyncedHeader, check_epoch, commit_header_batch, header_columns, mailbox_cursor,
-    reconcile_mailboxes, sync_targets,
+    EpochCheck, HeaderBatch, MAX_FLAG_SWEEP_ROWS, MAX_HEADER_BATCH, ObservedMailbox, SweptFlags,
+    SyncTarget, SyncedFlags, SyncedHeader, apply_flag_sweep, apply_identity_check, check_epoch,
+    commit_header_batch, header_columns, mailbox_cursor, open_epoch_change_event,
+    reconcile_mailboxes, record_inventory, resolve_epoch_change, sync_targets,
 };
 use sb_resources::{
-    Connection, HeaderBytes, HeaderFetchMode, HeaderRequest, HeaderRow, ImapError, StoreError,
-    Timestamp, WritePriority,
+    Connection, FlagCoverage, HeaderBytes, HeaderFetchMode, HeaderRequest, HeaderRow, ImapError,
+    StoreError, Timestamp, UidFlags, WritePriority,
 };
 
 use super::idle::{Scope, is_inbox};
@@ -89,6 +95,34 @@ impl Refusals {
     }
 }
 
+/// How often a mailbox's identity re-check runs (spec/04 step 7).
+const IDENTITY_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// When each mailbox's identity re-check last ran: every
+/// [`IDENTITY_INTERVAL`], and on the first pass of every session, which
+/// is the pass after a reconnect.
+#[derive(Debug, Default)]
+pub(super) struct IdentityChecks {
+    last: HashMap<i64, Instant>,
+}
+
+impl IdentityChecks {
+    /// A new session: every mailbox is due again.
+    pub(super) fn reset(&mut self) {
+        self.last.clear();
+    }
+
+    fn due(&self, mailbox_id: i64, now: Instant) -> bool {
+        self.last
+            .get(&mailbox_id)
+            .is_none_or(|at| now.duration_since(*at) >= IDENTITY_INTERVAL)
+    }
+
+    fn mark(&mut self, mailbox_id: i64, now: Instant) {
+        self.last.insert(mailbox_id, now);
+    }
+}
+
 /// Run one pass over `scope`, leaving out the mailboxes in `refusals`.
 pub(super) async fn run(
     worker: &Worker,
@@ -97,6 +131,7 @@ pub(super) async fn run(
     connection: &mut Connection,
     scope: Scope,
     refusals: &mut Refusals,
+    identity: &mut IdentityChecks,
 ) -> Result<(), PassError> {
     let targets = match scope {
         Scope::All => discover(worker, account_id, policy, connection).await?,
@@ -114,18 +149,40 @@ pub(super) async fn run(
                 .collect()
         }
     };
+    let mut epoch_changes: Vec<i64> = Vec::new();
     for target in targets {
         if refusals.skips(target.mailbox_id, Instant::now()) {
             continue;
         }
-        sync_mailbox(worker, account_id, policy, connection, &target)
-            .await
-            .map_err(|error| match error {
-                ImapError::Command { .. } => PassError::Refused {
-                    mailbox_id: target.mailbox_id,
-                },
-                error => PassError::Session(error),
-            })?;
+        sync_mailbox(
+            worker,
+            account_id,
+            policy,
+            connection,
+            &target,
+            &mut epoch_changes,
+            identity,
+        )
+        .await
+        .map_err(|error| match error {
+            ImapError::Command { .. } => PassError::Refused {
+                mailbox_id: target.mailbox_id,
+            },
+            error => PassError::Session(error),
+        })?;
+    }
+    // An epoch change on more than one mailbox at once is a rebuild of
+    // the server's mailboxes: one event tells the user (spec/04 "Epoch
+    // changes" step 5).
+    if epoch_changes.len() > 1 {
+        let id = account_id.to_owned();
+        let now = worker.resources().now();
+        let _ = worker
+            .resources()
+            .write(WritePriority::Sync, move |tx| {
+                open_epoch_change_event(tx, &id, &epoch_changes, now)
+            })
+            .await;
     }
     Ok(())
 }
@@ -171,44 +228,105 @@ async fn discover(
     Ok(targets.unwrap_or_default())
 }
 
-/// Steps 2 and 3 for one mailbox.
+/// Steps 2, 3 and 5 to 7 for one mailbox.
 async fn sync_mailbox(
     worker: &Worker,
     account_id: &str,
     policy: Policy,
     connection: &mut Connection,
     target: &SyncTarget,
+    epoch_changes: &mut Vec<i64>,
+    identity: &mut IdentityChecks,
 ) -> Result<(), ImapError> {
     // Switching selections takes UNSELECT, which Bridge advertises; a
     // server without it ends the pass (`FreshConnectionRequired`), so
     // the generic policy will need a session per mailbox.
     let selection = connection.examine(&target.remote_name).await?.observation;
     let uidvalidity = selection.uid_validity.get();
-    let id = account_id.to_owned();
     let mailbox_id = target.mailbox_id;
-    let cursor = worker
+    // Step 2: an epoch change is resolved here and the mailbox resyncs
+    // from UID 1 (spec/04 "Epoch changes"); a store failure leaves the
+    // mailbox as it was and the next pass plans it afresh.
+    let id = account_id.to_owned();
+    let now = worker.resources().now();
+    let epoch = worker
         .resources()
         .write(WritePriority::Sync, move |tx| {
             match check_epoch(tx, &id, mailbox_id, uidvalidity)? {
-                // The epoch-change step (plan M2.5) resolves it; until
-                // then the mailbox is skipped.
-                EpochCheck::Changed => Ok(None),
-                EpochCheck::Adopted | EpochCheck::Unchanged => {
-                    mailbox_cursor(tx, &id, mailbox_id, uidvalidity).map(Some)
+                EpochCheck::Changed => {
+                    resolve_epoch_change(tx, &id, mailbox_id, uidvalidity, now)?;
+                    Ok(true)
                 }
+                EpochCheck::Adopted | EpochCheck::Unchanged => Ok(false),
             }
         })
         .await;
+    match epoch {
+        Ok(true) => epoch_changes.push(mailbox_id),
+        Ok(false) => {}
+        Err(_) => return Ok(()),
+    }
+
+    let sweep = connection.flag_sweep().await?.observation;
+    let inventory = sweep.inventory;
+    // Step 5: the flags of the occurrences this pass already knows.
+    // A store failure only skips the sweep: the next pass reads them
+    // again, and the rows fetched below carry their own flags.
+    apply_sweep(
+        worker,
+        account_id,
+        target.mailbox_id,
+        uidvalidity,
+        &sweep.rows,
+    )
+    .await;
+    // Step 6: only a complete sweep is evidence that a message is
+    // gone; an incomplete one decides nothing (spec/04 "The breaker").
+    // A store failure only skips the inventory: the next pass reads
+    // the UID list again.
+    if sweep.coverage == FlagCoverage::Complete {
+        let uids: Vec<u32> = inventory.uids.iter().map(|uid| uid.get()).collect();
+        let id = account_id.to_owned();
+        let mailbox_id = target.mailbox_id;
+        let now = worker.resources().now();
+        let _ = worker
+            .resources()
+            .write(WritePriority::Sync, move |tx| {
+                record_inventory(tx, &id, mailbox_id, uidvalidity, &uids, now)
+            })
+            .await;
+    }
+    // Step 7: the identity re-check, on the policy's own schedule. A
+    // reused UID is superseded there and refetched below, as a UID the
+    // cursor no longer knows.
+    if policy.identity_header().is_some() && identity.due(mailbox_id, Instant::now()) {
+        identity_check(
+            worker,
+            account_id,
+            policy,
+            connection,
+            mailbox_id,
+            uidvalidity,
+            &inventory.uids,
+        )
+        .await?;
+        identity.mark(mailbox_id, Instant::now());
+    }
+
+    // Step 3's plan: read after the steps that change what is current.
+    let id = account_id.to_owned();
+    let cursor = worker
+        .resources()
+        .write(WritePriority::Sync, move |tx| {
+            mailbox_cursor(tx, &id, mailbox_id, uidvalidity)
+        })
+        .await;
     let cursor = match cursor {
-        Ok(Some(cursor)) => cursor,
-        // A changed epoch waits for the epoch-change step.
-        Ok(None) => return Ok(()),
+        Ok(cursor) => cursor,
         // The store failed: the mailbox keeps its stored checkpoint and
         // the next pass plans it afresh. The session stays healthy.
         Err(_) => return Ok(()),
     };
-
-    let inventory = connection.uid_inventory().await?.observation;
     let known: HashSet<u32> = cursor.current_uids.into_iter().collect();
     // A UID of u32::MAX has no checkpoint above it to commit with; it
     // stays unfetched and the mailbox `backfilling`.
@@ -281,6 +399,85 @@ async fn sync_mailbox(
         }
     }
     Ok(())
+}
+
+/// Step 7 for one mailbox: read each UID's provider id and compare it
+/// with the occurrence stored at that locator. A mismatch supersedes
+/// the occurrence and quarantines its intents; the pass's next fetch
+/// brings the new message in. Reading uses `BODY.PEEK`, so it never
+/// sets `\Seen`.
+async fn identity_check(
+    worker: &Worker,
+    account_id: &str,
+    policy: Policy,
+    connection: &mut Connection,
+    mailbox_id: i64,
+    uidvalidity: u32,
+    uids: &[NonZeroU32],
+) -> Result<(), ImapError> {
+    let Some(field) = policy.identity_header() else {
+        return Ok(());
+    };
+    for chunk in uids.chunks(HeaderRequest::MAX_UIDS) {
+        let request = HeaderRequest::new(
+            chunk.to_vec(),
+            vec![field.to_owned()],
+            HeaderFetchMode::Full,
+        )
+        .expect("an identity request is a valid header request");
+        let fetched = connection.fetch_headers(&request).await?.observation;
+        let rows: Vec<(u32, Option<String>)> = fetched
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let HeaderBytes::Full(raw_fields) = &row.headers else {
+                    return None;
+                };
+                Some((row.uid.get(), policy.grouping_key(raw_fields)))
+            })
+            .collect();
+        let id = account_id.to_owned();
+        let now = worker.resources().now();
+        let _ = worker
+            .resources()
+            .write(WritePriority::Sync, move |tx| {
+                apply_identity_check(tx, &id, mailbox_id, uidvalidity, &rows, now)
+            })
+            .await;
+    }
+    Ok(())
+}
+
+/// Step 5 for one mailbox: apply the sweep's flag rows in batches of
+/// at most [`MAX_FLAG_SWEEP_ROWS`]. Nothing here decides that a
+/// message is gone; that is the inventory's (step 6).
+async fn apply_sweep(
+    worker: &Worker,
+    account_id: &str,
+    mailbox_id: i64,
+    uidvalidity: u32,
+    rows: &[UidFlags],
+) {
+    for chunk in rows.chunks(MAX_FLAG_SWEEP_ROWS) {
+        let swept: Vec<SweptFlags> = chunk
+            .iter()
+            .map(|row| SweptFlags {
+                uid: row.uid.get(),
+                flags: synced_flags(&row.flags),
+            })
+            .collect();
+        let id = account_id.to_owned();
+        let now = worker.resources().now();
+        let written = worker
+            .resources()
+            .write(WritePriority::Sync, move |tx| {
+                apply_flag_sweep(tx, &id, mailbox_id, uidvalidity, &swept, now)
+            })
+            .await;
+        if written.is_err() {
+            return;
+        }
+    }
 }
 
 /// Commit one fetched chunk. A part the store refuses as invalid (in

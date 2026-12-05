@@ -5,6 +5,7 @@ use sb_imap::{
     CertificatePin, ConnectOptions, Connection, FlagCoverage, HeaderBytes, HeaderCoverage,
     HeaderFetchMode, HeaderRequest, HostPolicy, MailboxNotice, Password,
 };
+use sb_imap::{Host, Trust};
 use sb_test_support::cert_der;
 
 // The spike's synthetic APPEND fixture, including its body. This independent
@@ -20,10 +21,10 @@ async fn dovecot_header_peek_keeps_an_unseen_message_unseen() {
     };
     let (host, port) = address.split_once(':').expect("Dovecot host:port");
     let options = || ConnectOptions {
-        host: host.parse().unwrap(),
+        host: Host::Ip(host.parse().unwrap()),
         port: port.parse().unwrap(),
         host_policy: HostPolicy::LoopbackOnly,
-        pin: CertificatePin::of_der(cert_der().as_ref()),
+        trust: Trust::Pinned(CertificatePin::of_der(cert_der().as_ref())),
         user: std::env::var("SB_IMAP_DOVECOT_USER").unwrap(),
         password: Password::new(std::env::var("SB_IMAP_DOVECOT_PASSWORD").unwrap()),
     };

@@ -27,10 +27,13 @@ pub use accounts::{
 };
 // The transport items an account's sync worker drives (spec/01 rule 3):
 // the engine applies the observations through the store.
+pub use crate::accounts::{ADD_IMAP_ACCOUNT, ImapAccountParams};
 pub use sb_imap::CertificatePin;
 pub use sb_imap::{
-    ConnectAttempt, Connection, Connector, HeaderBytes, HeaderFetchMode, HeaderRequest, HeaderRow,
-    IdleEvent, ImapError, MailboxNotice, Password, ReconnectError, ReconnectWait, Reconnector,
+    BodyUnavailableReason, BodyValue, ConnectAttempt, Connection, Connector, CopyReceipt,
+    FetchedBody, FlagCoverage, FlagSweep, HeaderBytes, HeaderFetchMode, HeaderRequest, HeaderRow,
+    Host as ImapHost, IdleEvent, ImapError, MailboxNotice, Password, ReconnectError, ReconnectWait,
+    Reconnector, SystemFlag, Trust as ImapTrust, UidFlags, UidInventory,
 };
 pub use sb_platform::{Secret, SecretError, SecretStore};
 pub use sb_store::accounts::{
@@ -39,6 +42,8 @@ pub use sb_store::accounts::{
     clear_imap_cursors, imap_endpoint, pause_account, pause_for_connection, pause_for_credential,
     resume_account, syncable_accounts, update_account,
 };
+pub use sb_store::breaker::resolve_account_breaker_event;
+pub use sb_store::sync::ImapFilingOp;
 mod bodies;
 pub use bodies::{AttachmentLease, BodyKind, BodyLease, PublishedAttachment, PublishedBody};
 pub use sb_mime::{RenderWarning, RenderWarningCode};
@@ -46,6 +51,7 @@ mod acquire;
 mod activation;
 mod catchup;
 mod drafts;
+pub mod imap_bodies;
 pub mod proton_bodies;
 mod proton_send;
 pub mod proton_sync;
