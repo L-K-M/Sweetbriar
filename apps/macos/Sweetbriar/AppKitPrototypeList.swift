@@ -287,11 +287,26 @@ final class AppKitPrototypeList: NSView {
         let restoring = restoringSelection
         restoringSelection = true
         defer { restoringSelection = restoring }
+        let ranks = model.ranks(of: selectedOccurrenceIDs)
         var indexes = IndexSet()
+        var mapped: Set<Int64> = []
         for id in selectedOccurrenceIDs {
-            if let rank = model.index(of: id) {
+            if let rank = ranks[id] {
                 indexes.insert(rank)
+                mapped.insert(id)
             }
+        }
+        // The command path reads this property, so an id the new index
+        // lacks must not stay selectable (spec/08).
+        if mapped != selectedOccurrenceIDs {
+            // The model's own change notification is what normally arms
+            // the resume rank; when the index change already dropped the
+            // whole selection, arm it here so the next arrow still
+            // continues from the first filed row.
+            if mapped.isEmpty && !selectedOccurrenceIDs.isEmpty {
+                resumeRank = selectionRank
+            }
+            selectedOccurrenceIDs = mapped
         }
         if let first = indexes.first { selectionRank = first }
         tableView.selectRowIndexes(indexes, byExtendingSelection: false)

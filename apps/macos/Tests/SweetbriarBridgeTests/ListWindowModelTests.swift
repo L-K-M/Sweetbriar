@@ -591,6 +591,56 @@ func theIdIndexDrivesSelectionAndPlaceholders() async throws {
     await model.close()
 }
 
+/// `ranks(of:)` answers a whole selection at once, so a caller does not
+/// look each id up individually.
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func ranksOfASelectionAnswerEveryId() async throws {
+    let n = 1_000
+    let fake = FakeListWindowSource()
+    _ = await fake.fill(n)
+    let clock = ManualFrameClock()
+    let model = try await openModel(over: fake, clock: clock)
+
+    let requested: Set<Int64> = [
+        syntheticId(0, n), syntheticId(150, n), syntheticId(999, n),
+    ]
+    let ranks = model.ranks(of: requested)
+    #expect(ranks[syntheticId(0, n)] == 0)
+    #expect(ranks[syntheticId(150, n)] == 150)
+    #expect(ranks[syntheticId(999, n)] == 999)
+    #expect(model.ranks(of: []).isEmpty)
+    #expect(model.ranks(of: [4_096]).isEmpty)
+
+    await model.close()
+}
+
+/// A hidden Search list keeps its handle but stops reading; reopening
+/// resumes at the visible range.
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func aPausedWindowStopsReadsAndResumes() async throws {
+    let n = 10_000
+    let fake = FakeListWindowSource()
+    _ = await fake.fill(n)
+    let clock = ManualFrameClock()
+    let model = try await openModel(over: fake, clock: clock)
+    model.setVisible(0 ..< 50)
+    try #require(await settle(clock) { model.row(at: 5) != nil })
+    let readsAfterOpen = await fake.reads.count
+
+    model.setPaused(true)
+    model.setVisible(4_000 ..< 4_050)
+    await clock.tick()
+    #expect(await fake.reads.count == readsAfterOpen)
+
+    model.setPaused(false)
+    try #require(await settle(clock) { model.row(at: 4_005) != nil })
+    #expect(await fake.reads.count > readsAfterOpen)
+
+    await model.close()
+}
+
 // MARK: - Observation
 
 /// A row observer watches only its own page (spec/08: a landing page
