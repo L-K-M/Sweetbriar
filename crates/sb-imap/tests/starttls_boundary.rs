@@ -1,15 +1,16 @@
 //! Regression proof for replies consumed at the STARTTLS parser boundary.
 use sb_imap::{CertificatePin, ConnectOptions, Connection, HostPolicy, ImapError, Password};
+use sb_imap::{Host, Trust};
 use sb_test_support::{Expect, FakeImapServer, Profile, Reply, Script, Step, cert_der};
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 fn options(port: u16) -> ConnectOptions {
     ConnectOptions {
-        host: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        host: Host::Ip(IpAddr::V4(Ipv4Addr::LOCALHOST)),
         port,
         host_policy: HostPolicy::LoopbackOnly,
-        pin: CertificatePin::of_der(cert_der().as_ref()),
+        trust: Trust::Pinned(CertificatePin::of_der(cert_der().as_ref())),
         user: "synthetic-user".into(),
         password: Password::new("synthetic-password"),
     }
@@ -159,7 +160,7 @@ async fn starttls_checks_host_policy_before_opening_a_socket() {
     let listener = std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let mut opts = options(listener.local_addr().unwrap().port());
-    opts.host = IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
+    opts.host = Host::Ip(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST));
     assert!(matches!(
         Connection::connect_starttls(opts).await,
         Err(ImapError::NotLoopback)
