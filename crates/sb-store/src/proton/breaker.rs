@@ -286,7 +286,10 @@ pub(super) fn classify_deletes(
 /// The occurrences the account's `done` `move` and `delete_to_trash`
 /// intents name in their `target_json` (spec/02). An id that isn't a
 /// JSON integer names no occurrence.
-fn explaining_occurrences(tx: &Transaction, account_id: &str) -> Result<HashSet<i64>, StoreError> {
+pub(crate) fn explaining_occurrences(
+    tx: &Transaction,
+    account_id: &str,
+) -> Result<HashSet<i64>, StoreError> {
     let read = |e| classify(e, "read the account's done filing intents");
     let mut statement = tx
         .prepare_cached(
@@ -348,7 +351,7 @@ fn is_explained(
 /// the mailbox before the pass, so they belong in its count, but they
 /// never count as disappearances (spec/04-sync-proton "Running an
 /// intent": Explained).
-pub(super) fn breach(
+pub(crate) fn breach(
     tx: &Transaction,
     mailbox_id: Option<i64>,
     disappeared: usize,
