@@ -153,12 +153,16 @@ fn hex(bytes: &[u8]) -> String {
 
 /// What the verifier does with the presented leaf.
 #[derive(Clone, Copy, Debug)]
-enum Trust {
+pub enum Trust {
     /// Accept only the pinned leaf, whose validity is still checked.
     Pinned(CertificatePin),
     /// Setup's fingerprint fallback (spec/10): record the presented
     /// leaf and refuse, so no session is ever established.
     Observe,
+    /// The platform verifier (spec/10 "Generic IMAP"): the system trust
+    /// store, with the server name checked. A certificate error is
+    /// never accepted silently.
+    Platform,
 }
 
 /// The verifier plus the cell it records the presented leaf's pin into
@@ -190,6 +194,9 @@ impl ServerCertVerifier for CertPinVerifier {
         let pinned = match self.trust {
             Trust::Pinned(pin) => pin == presented,
             Trust::Observe => false,
+            // The platform mode never builds this verifier: it uses the
+            // platform's own.
+            Trust::Platform => false,
         };
         if !pinned {
             *self
@@ -258,6 +265,23 @@ pub(crate) fn observing_client_config() -> (Arc<ClientConfig>, Arc<Mutex<Option<
 
 fn client_config(trust: Trust) -> (Arc<ClientConfig>, Arc<Mutex<Option<CertificatePin>>>) {
     let presented = Arc::new(Mutex::new(None));
+    if let Trust::Platform = trust {
+        // The platform verifier checks the chain against the system
+        // trust store and the name against the certificate.
+        use rustls_platform_verifier::BuilderVerifierExt;
+        let config = ClientConfig::builder()
+            .with_platform_verifier()
+            .map(|builder| builder.with_no_client_auth());
+        return match config {
+            Ok(config) => (Arc::new(config), presented),
+            // A platform without a usable verifier is a fault, never a
+            // silent fallback to an unverified session.
+            Err(error) => {
+                let _ = error;
+                (Arc::new(fail_closed_config()), presented)
+            }
+        };
+    }
     let verifier = CertPinVerifier {
         trust,
         algs: rustls::crypto::ring::default_provider().signature_verification_algorithms,
@@ -268,6 +292,27 @@ fn client_config(trust: Trust) -> (Arc<ClientConfig>, Arc<Mutex<Option<Certifica
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
     (Arc::new(config), presented)
+}
+
+/// A client config trusting the platform's certificate verifier
+/// (spec/10 "Generic IMAP").
+pub(crate) fn platform_client_config() -> Arc<ClientConfig> {
+    client_config(Trust::Platform).0
+}
+
+/// A config that refuses every certificate, for a platform whose
+/// verifier cannot be built: the handshake then fails and nothing is
+/// ever trusted by accident.
+fn fail_closed_config() -> ClientConfig {
+    let verifier = CertPinVerifier {
+        trust: Trust::Observe,
+        algs: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        presented: Arc::new(Mutex::new(None)),
+    };
+    ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth()
 }
 
 #[cfg(test)]
