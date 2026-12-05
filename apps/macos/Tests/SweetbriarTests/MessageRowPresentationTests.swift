@@ -133,4 +133,24 @@ struct MessageRowPresentationTests {
         #expect(fitting.hiddenTagCount == 0)
         #expect(fitting.accessibilityOverflowSuffix.isEmpty)
     }
+
+    @Test("the date rule keeps three buckets without swapping a formatter")
+    func dateBuckets() {
+        let formatter = MessageRowFormatter()
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        func content(_ seconds: TimeInterval) -> MessageRowContent {
+            formatter.present(
+                sender: "Ada", subject: "Hi", snippet: "",
+                dateMilliseconds: Int64(seconds * 1_000),
+                unread: false, flagged: false, hasAttachments: false,
+                tags: [], accountID: "synthetic-a", now: now
+            )
+        }
+        let today = content(1_760_000_000)
+        let thisYear = content(1_750_000_000)
+        let older = content(1_700_000_000)
+        #expect(today.date != thisYear.date)
+        #expect(thisYear.date != older.date)
+        #expect(today.date != older.date)
+    }
 }
