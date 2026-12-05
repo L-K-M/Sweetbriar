@@ -133,10 +133,17 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
     private var bodyURL: URL?
     private var initialNavigationPending = false
     private var navigation: WKNavigation?
+    /// The rendition the web view currently holds, so an appearance
+    /// change can re-load it with the re-resolved canvas color.
+    private var currentRendition: HTMLRendition?
     private let compileRules: @MainActor () async throws -> WKContentRuleList
     /// How many rule lists were installed. The rules never change, so a
     /// web view installs them once; tests assert it.
     private(set) var rulesAddedCount = 0
+    /// How many renditions were loaded. A tag or note write re-renders
+    /// the same message over the same rendition and keeps the pane, so
+    /// tests assert this does not grow.
+    private(set) var showCount = 0
 
     var linkActivated: ((URL) -> Void)?
     var ruleListUnavailable: ((UInt64) -> Void)?
@@ -162,6 +169,11 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = false
+        // The rendition is a body fragment, so a message that sets no
+        // background would paint WebKit's default white canvas. The
+        // under-page color carries the window's surface into the overscroll
+        // area; the loaded style carries it behind the body itself.
+        webView.underPageBackgroundColor = NSColor.windowBackgroundColor
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.isHidden = true
         addSubview(webView)
@@ -175,6 +187,19 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     required init?(coder: NSCoder) { fatalError("HTMLReaderView is built in code") }
 
+    /// Re-resolve the canvas when Dark Mode or Increase Contrast changes.
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            webView.underPageBackgroundColor = NSColor.windowBackgroundColor
+        }
+        // The loaded style has the old color baked in; re-load the body.
+        let rendition = currentRendition
+        let ticket = ticket
+        guard let rendition, ticket == currentTicket() else { return }
+        Task { @MainActor in await self.show(rendition, ticket: ticket) }
+    }
+
     func clear(ticket: UInt64) {
         guard ticket == currentTicket() else { return }
         self.ticket = ticket
@@ -182,6 +207,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         bodyURL = nil
         navigation = nil
         initialNavigationPending = false
+        currentRendition = nil
         webView.isHidden = true
         webView.stopLoading()
         cidHandler.replace(with: nil, ticket: ticket)
@@ -189,6 +215,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     func show(_ rendition: HTMLRendition, ticket: UInt64) async {
         guard ticket == currentTicket() else { return }
+        showCount += 1
         clear(ticket: ticket)
         let preparation = self.preparation
         let rules: WKContentRuleList
@@ -205,6 +232,8 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
                 String(decoding: try Data(contentsOf: rendition.htmlFile), as: UTF8.self)
             }.value
             guard isPreparing(preparation, ticket: ticket) else { return }
+            currentRendition = rendition
+            let styled = Self.canvasStyle(effectiveAppearance) + html
             // Substitute data needs no file: exemption or WebKit file access.
             // The base is unique per selection; the body is supplied directly.
             var base = URLComponents()
@@ -219,7 +248,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
             cidHandler.replace(with: rendition, ticket: ticket)
             bodyURL = url
             initialNavigationPending = true
-            navigation = webView.loadHTMLString(html, baseURL: url)
+            navigation = webView.loadHTMLString(styled, baseURL: url)
         } catch {
             guard isPreparing(preparation, ticket: ticket) else { return }
             loadFailed?(ticket, error)
@@ -228,6 +257,25 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     private func isPreparing(_ preparation: UInt64, ticket: UInt64) -> Bool {
         self.preparation == preparation && ticket == currentTicket()
+    }
+
+    /// A short style that paints the canvas the window's own surface. It
+    /// precedes the rendition, so a message's own `background` — inline or
+    /// later in the document — still wins.
+    static func canvasStyle(_ appearance: NSAppearance) -> String {
+        var hex = "#ffffff"
+        appearance.performAsCurrentDrawingAppearance {
+            let color = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? .white
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+            color.getRed(&red, green: &green, blue: &blue, alpha: nil)
+            hex = String(
+                format: "#%02x%02x%02x",
+                Int((red * 255).rounded()),
+                Int((green * 255).rounded()),
+                Int((blue * 255).rounded())
+            )
+        }
+        return "<style>html,body{background:\(hex)}</style>"
     }
 
     /// Shared by the delegate and tests. Admit the exact initial body once;
