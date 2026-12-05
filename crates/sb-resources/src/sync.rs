@@ -6,9 +6,17 @@
 
 use sb_mime::{Limits, MailboxAddress};
 pub use sb_store::sync::{
-    EpochCheck, HeaderBatch, HeaderBatchStats, HeaderColumns, MAX_HEADER_BATCH,
-    MAX_HEADER_BATCH_BYTES, MailboxCursor, ObservedMailbox, Reconciled, SyncTarget, SyncedFlags,
-    SyncedHeader, check_epoch, commit_header_batch, mailbox_cursor, reconcile_mailboxes,
+    ClaimedImapIntent, EpochChangeStats, EpochCheck, FlagSweepStats, HeaderBatch, HeaderBatchStats,
+    HeaderColumns, IdentityCheckStats, ImapBody, ImapBodyCommit, ImapCoverage, ImapFilingOp,
+    ImapIntentAction, ImapIntentTarget, ImapMailboxCoverage, InventoryStats, MAX_FLAG_SWEEP_ROWS,
+    MAX_HEADER_BATCH, MAX_HEADER_BATCH_BYTES, MAX_PENDING_BODIES, MailboxCursor, ObservedMailbox,
+    PendingImapBody, Reconciled, SweptFlags, SyncTarget, SyncedFlags, SyncedHeader,
+    apply_flag_sweep, apply_identity_check, check_epoch, claim_next_imap_intent,
+    commit_header_batch, commit_imap_body, imap_account, imap_account_generation, imap_coverage,
+    imap_destination, imap_intent_evidence, imap_intent_target, mailbox_cursor,
+    open_epoch_change_event, pending_imap_bodies, plan_imap_filing, plan_imap_flag_intents,
+    quarantine_imap_occurrence, quarantine_occurrence_intents, reconcile_mailboxes,
+    record_imap_evidence, record_inventory, resolve_epoch_change, resolve_imap_breaker_event,
     sync_targets,
 };
 
@@ -58,3 +66,25 @@ fn with_blank_line(raw_fields: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests;
+
+/// The `X-Pm-Internal-Id` a header literal carries, as the engine's
+/// `proton_bridge` policy reads it (spec/04 step 4's identity check).
+pub fn provider_key_of(raw_fields: &[u8]) -> Option<String> {
+    raw_fields.split(|&byte| byte == b'\n').find_map(|line| {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let (name, value) = split_header(line)?;
+        if name.eq_ignore_ascii_case(b"x-pm-internal-id") {
+            Some(String::from_utf8_lossy(value).trim().to_owned())
+        } else {
+            None
+        }
+    })
+}
+
+/// One header line as `(name, value)`, with the name lowercased by
+/// the caller's comparison and the value's leading space removed.
+fn split_header(line: &[u8]) -> Option<(&[u8], &[u8])> {
+    let colon = line.iter().position(|&byte| byte == b':')?;
+    let (name, value) = line.split_at(colon);
+    Some((name, value[1..].strip_prefix(b" ").unwrap_or(&value[1..])))
+}
