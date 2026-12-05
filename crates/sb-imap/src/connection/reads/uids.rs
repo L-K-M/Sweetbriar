@@ -10,6 +10,12 @@ use crate::uid_observations::{FlagBuilder, SearchBuilder};
 use crate::{FlagCoverage, FlagSweep, ImapError, UidInventory};
 
 impl Connection {
+    /// The selection the next UID command acts in, if one is
+    /// established.
+    pub fn selection(&self) -> Option<&MailboxContext> {
+        self.selection.as_ref()
+    }
+
     /// Read the selected mailbox's complete UID SEARCH ALL result. The
     /// required SEARCH frame distinguishes an empty set from absent data.
     /// Notices require reconciliation; this is never deletion authority.
