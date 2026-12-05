@@ -4,6 +4,13 @@
 API itself and doesn't depend on Proton Mail Bridge (spec/04-sync-proton,
 research/proton-api).
 
+**Revised 2026-12-04 (owner decision):** generic IMAP accounts are in
+scope again. M2.5 and M2.6 are un-deferred and run as a core lane on
+top of M2.4's merged code; M3.3 adds the generic policy's flags and
+M5.3 its filing; M2.18 adds the account setup that reaches them from
+the app. Until M2.18 lands the lane is exercised against the fake
+server and the Dovecot suite. Sending stays Proton-only.
+
 - **Merged and kept as tested code:** M2.1 and M2.2 (the generic IMAP
   transport), M2.3 (secret store seam, Bridge account setup and sheet)
   and M2.4a–d (provider policy, discovery, header columns, account
@@ -11,8 +18,8 @@ research/proton-api).
   and the pass framework carry over to Proton accounts; the Bridge
   policy and sheet are no longer reached by new accounts (M2.14 removes
   the sheet from the app).
-- **Deferred to generic IMAP accounts (*later*):** M2.5 and M2.6, which
-  are IMAP-specific. Their Proton counterparts are M2.15 and M2.16.
+- **Un-deferred 2026-12-04:** M2.5 and M2.6, which are IMAP-specific.
+  Their Proton counterparts are M2.15 and M2.16.
 - **Cancelled:** M2.8, the real-Bridge CI lane; M2.17 replaces it with
   Proton's own MIT-licensed development server.
 - **New:** M2.11–M2.17 below, then M2.7 (adapted) and M2.Q (revised).
@@ -414,15 +421,18 @@ the provider policies (`proton_bridge`, `generic_imap`) live in
   - schema-level cross-account rejection: inserting an occurrence whose
     message belongs to another account fails.
 
-### M2.5 Flag sweep, inventory, breaker and epochs — L, linux (deferred: generic IMAP)
+### M2.5 Flag sweep, inventory, breaker and epochs — L, linux
 
 - **Goal:** flags converge, disappearances are confirmed safely, and
   epoch changes and mass disappearances stop for review.
 - **Spec:** 04 (Sync loop steps 5–7, Epoch changes, The breaker).
 - **Depends on:** M2.4.
 - **Deliverables:**
+  - the worker takes its policy from the account's provider
+    (`proton_bridge` or `generic_imap`), so a generic account syncs
+    under its own dialect;
   - the flag sweep; inventory with `vanish_pending` and `vanished`;
-  - the Proton identity re-check (step 7);
+  - the Proton identity re-check (step 7, `proton_bridge` only);
   - the breaker with `breaker_events`;
   - epoch-change handling with quarantine.
 - **Acceptance:**
@@ -437,8 +447,23 @@ the provider policies (`proton_bridge`, `generic_imap`) live in
     supersedes A and inserts B, with no mutation or body fetch;
   - an epoch change quarantines targeting intents (inserted directly in
     the test).
+- **Split (2026-12-04):** the step is estimated at about 2,500 changed
+  lines (tests included), so it lands as three PRs, each keeping its
+  own acceptance checks:
+  - M2.5a (measured about 800): the worker's policy from the account's
+    provider, and the flag sweep (step 5) with the flag-conflict rule.
+    Acceptance: a later pass converges the flags the server changed,
+    and a pending local intent keeps its flag;
+  - M2.5b (about 900): the inventory (step 6) with `vanish_pending`
+    and `vanished`, and the breaker with `breaker_events`. Acceptance:
+    an occurrence never vanishes on an incomplete observation, and the
+    breaker opens on the default thresholds;
+  - M2.5c (measured about 1,100): epoch changes with quarantine, the
+    identity re-check (step 7) and the proptest model over the whole
+    step. Acceptance: the UID-reuse and epoch-quarantine checks above,
+    and the model converging.
 
-### M2.6 Body acquisition and coverage — M, linux (deferred: generic IMAP)
+### M2.6 Body acquisition and coverage — M, linux
 
 - **Goal:** bodies download once per logical message, and coverage and
   recovery are queryable.
@@ -662,6 +687,34 @@ the provider policies (`proton_bridge`, `generic_imap`) live in
   commit and a small Go driver (MIT) that seeds users and messages; the
   nightly job; the documented differences from production.
 - **Acceptance:** the lane runs green and records a dated artifact.
+
+### M2.18 Generic IMAP account setup — M, linux + macos-ci
+
+- **Goal:** add a generic IMAP account from the app, with its
+  credential in the platform secret store and the platform verifier for
+  TLS (spec/10 "Generic IMAP").
+- **Spec:** 02 (`accounts`, `imap_endpoints`), 07 (`add_imap_account`),
+  10 (Credentials, TLS and the Bridge certificate), 04 (Connections,
+  Compatibility ledger).
+- **Depends on:** M2.4, M2.5.
+- **Deliverables:**
+  - `add_imap_account`: host, port, security (`tls` or `starttls`),
+    username and password; the password goes to the secret store by
+    reference, and no secret reaches SQLite (schema test plus log
+    scan);
+  - the connection path of a `generic_imap` endpoint: the stored host,
+    `HostPolicy::Any` and the platform verifier instead of a pin; a
+    certificate error is never accepted silently;
+  - the compatibility ledger's first baseline (capabilities and mailbox
+    roles) recorded at setup;
+  - the macOS sheet: host, port, security, username, password and a
+    test connection.
+- **Acceptance:**
+  - against the fake server and Dovecot, setup succeeds and the account
+    syncs under `generic_imap`; a wrong password or an untrusted
+    certificate ends setup with an explanation and stores no secret;
+  - a Bridge account keeps its pin and its loopback-only policy;
+  - the log-scan test shows no credential in formatted output.
 
 ### M2.7 Account health and the Activity window — L, linux + macos-ci
 

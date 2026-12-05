@@ -23,13 +23,17 @@ use sb_imap::{
 };
 use sb_platform::{Secret, SecretError, valid_credential_ref};
 use sb_store::accounts::{
-    AddressMode, CredentialPause, EndpointSecurity, IdentitySendable, ImapEndpoint,
-    NewBridgeAccount, NewIdentity, NewImapEndpoint, credential_pause, credential_ref,
-    insert_bridge_account, pause_for_credential, reactivate_after_credential,
+    AddressMode, CredentialPause, EndpointSecurity, IdentitySendable, ImapEndpoint, ImapProvider,
+    NewBridgeAccount, NewIdentity, NewImapAccount, NewImapEndpoint, credential_pause,
+    credential_ref, insert_bridge_account, insert_imap_account, pause_for_credential,
+    reactivate_after_credential,
 };
 use sb_store::{Receipt, StoreError, Transaction, WritePriority, replay, run_once};
 
-use crate::Resources;
+use crate::{ImapHost, ImapTrust, Resources};
+
+/// The command name `add_imap_account` receipts are stored under.
+pub const ADD_IMAP_ACCOUNT: &str = "add_imap_account";
 
 /// The command name `add_bridge_account` receipts are stored under.
 pub const ADD_BRIDGE_ACCOUNT: &str = "add_bridge_account";
@@ -71,6 +75,22 @@ pub struct BridgeIdentity {
     /// User-provisioned at setup, so `Provisional` unless the caller
     /// has backend confirmation.
     pub sendable: IdentitySendable,
+}
+
+/// Everything an onboarding sheet hands `add_imap_account` for a
+/// generic IMAP server (plan M2.18). `password` is moved in once and
+/// never copied out; no certificate is pinned: the platform verifier
+/// trusts the server's own chain (spec/10 "Generic IMAP").
+pub struct ImapAccountParams {
+    pub display_name: String,
+    pub host: String,
+    pub username: String,
+    pub password: Secret,
+    pub imap_port: u16,
+    pub imap_security: EndpointSecurity,
+    /// The from-addresses. At least one; at most one `is_default`
+    /// (the first becomes it when none is marked).
+    pub identities: Vec<BridgeIdentity>,
 }
 
 /// The outcome of [`Resources::add_bridge_account`], first run or
@@ -288,10 +308,10 @@ async fn probe_bridge(
     password: Password,
 ) -> Result<String, ImapError> {
     let options = ConnectOptions {
-        host: BRIDGE_HOST,
+        host: ImapHost::Ip(BRIDGE_HOST),
         port: params.imap_port,
         host_policy: HostPolicy::LoopbackOnly,
-        pin: params.pin,
+        trust: ImapTrust::Pinned(params.pin),
         user: params.username.clone(),
         password,
     };
@@ -315,6 +335,44 @@ async fn probe_bridge(
     .to_string())
 }
 
+/// Probe a generic server: connect, log in, and read the capabilities
+/// and mailbox roles spec/04's compatibility ledger wants.
+async fn probe_imap(params: &ImapAccountParams, password: Password) -> Result<String, ImapError> {
+    let options = ConnectOptions {
+        host: host_of(&params.host),
+        port: params.imap_port,
+        host_policy: HostPolicy::Any,
+        trust: ImapTrust::Platform,
+        user: params.username.clone(),
+        password,
+    };
+    let mut connection = match params.imap_security {
+        EndpointSecurity::Tls => Connection::connect(options).await?,
+        EndpointSecurity::StartTls => Connection::connect_starttls(options).await?,
+    };
+    let capabilities = connection.capability().await?;
+    let mailboxes: Vec<MailboxSummary> = connection.list_mailboxes().await?.observation;
+    let _ = connection.logout().await;
+    Ok(serde_json::json!({
+        "capabilities": capabilities.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "id": null,
+        "mailboxes": mailboxes.iter().map(|row| serde_json::json!({
+            "name": row.name,
+            "delimiter": row.delimiter,
+            "attributes": row.attributes,
+        })).collect::<Vec<_>>(),
+    })
+    .to_string())
+}
+
+/// A stored host as the transport's peer: an address when it parses as
+/// one, else a name the platform verifier checks.
+pub fn host_of(host: &str) -> ImapHost {
+    host.parse::<IpAddr>()
+        .map(ImapHost::Ip)
+        .unwrap_or_else(|_| ImapHost::Name(host.to_owned()))
+}
+
 /// The pin of the one certificate in Bridge's exported `cert.pem`
 /// (spec/10's preferred path); anything else — `key.pem`, several
 /// certificates, a damaged file — is `InvalidInput` on `certificate`.
@@ -335,14 +393,31 @@ pub fn certificate_pin_from_pem(pem: &[u8]) -> Result<CertificatePin, BridgeAcco
 /// provider.
 pub async fn connect_account(
     endpoint: &ImapEndpoint,
-    pin: CertificatePin,
+    pin: Option<CertificatePin>,
     password: Password,
 ) -> Result<Connection, ImapError> {
+    let (host, host_policy, trust) = match endpoint.provider {
+        ImapProvider::ProtonBridge => {
+            let pin = pin.ok_or_else(|| ImapError::command("TLS", "the account has no pin"))?;
+            (
+                ImapHost::Ip(BRIDGE_HOST),
+                HostPolicy::LoopbackOnly,
+                ImapTrust::Pinned(pin),
+            )
+        }
+        // A generic server is reached at its own host and trusted
+        // through the platform verifier (spec/10 "Generic IMAP").
+        ImapProvider::GenericImap => (
+            host_of(&endpoint.host),
+            HostPolicy::Any,
+            ImapTrust::Platform,
+        ),
+    };
     let options = ConnectOptions {
-        host: BRIDGE_HOST,
+        host,
         port: endpoint.port,
-        host_policy: HostPolicy::LoopbackOnly,
-        pin,
+        host_policy,
+        trust,
         user: endpoint.username.clone(),
         password,
     };
@@ -369,13 +444,160 @@ impl Resources {
         }
         let presented = match security {
             EndpointSecurity::Tls => {
-                presented_certificate(BRIDGE_HOST, port, HostPolicy::LoopbackOnly).await
+                presented_certificate(&ImapHost::Ip(BRIDGE_HOST), port, HostPolicy::LoopbackOnly)
+                    .await
             }
             EndpointSecurity::StartTls => {
-                presented_certificate_starttls(BRIDGE_HOST, port, HostPolicy::LoopbackOnly).await
+                presented_certificate_starttls(
+                    &ImapHost::Ip(BRIDGE_HOST),
+                    port,
+                    HostPolicy::LoopbackOnly,
+                )
+                .await
             }
         };
         presented.map_err(classify_probe)
+    }
+
+    /// spec/07's `add_imap_account` for a generic IMAP server (plan
+    /// M2.18), under `idempotency_key`. Order as
+    /// [`Self::add_bridge_account`]: a replayed key answers its stored
+    /// receipt; otherwise the probe — an untrusted certificate or a
+    /// refused login stores nothing — then the durable rows with the
+    /// receipt, then the credential under the rows' `credential_ref`.
+    /// The endpoint keeps no pin: the platform verifier trusts the
+    /// server's chain, and a certificate error is never accepted
+    /// silently (spec/10 "Generic IMAP").
+    pub async fn add_imap_account<S, F>(
+        &self,
+        idempotency_key: &str,
+        params: ImapAccountParams,
+        store_secret: S,
+    ) -> Result<AddedAccount, BridgeAccountError>
+    where
+        S: FnOnce(String, Secret) -> F,
+        F: Future<Output = Result<(), SecretError>>,
+    {
+        let key = idempotency_key.to_owned();
+        let earlier = self
+            .write(WritePriority::User, move |tx| {
+                replay(tx, &key, ADD_IMAP_ACCOUNT)?
+                    .map(|receipt| replayed(tx, receipt))
+                    .transpose()
+            })
+            .await
+            .map_err(BridgeAccountError::Store)?;
+        if let Some(added) = earlier {
+            return Ok(added);
+        }
+
+        if params.host.trim().is_empty() {
+            return Err(invalid("host", "the IMAP host must not be empty"));
+        }
+        if params.identities.is_empty() {
+            return Err(invalid(
+                "identities",
+                "an account needs at least one identity",
+            ));
+        }
+        let password = Password::from_secret(&params.password).map_err(|_| {
+            invalid(
+                "password",
+                "the IMAP password must be non-empty UTF-8 without CR, LF or NUL",
+            )
+        })?;
+        let capabilities_json = probe_imap(&params, password)
+            .await
+            .map_err(classify_probe)?;
+
+        let account_id = self.new_uuid_string();
+        let credential_ref = format!("account/{account_id}/imap-password");
+        debug_assert!(valid_credential_ref(&credential_ref));
+        let identities: Vec<NewIdentity> = params
+            .identities
+            .iter()
+            .enumerate()
+            .map(|(index, identity)| NewIdentity {
+                identity_id: self.new_uuid_string(),
+                email: identity.email.trim().to_owned(),
+                display_name: identity.display_name.clone(),
+                is_default: identity.is_default
+                    || (index == 0 && !params.identities.iter().any(|i| i.is_default)),
+                sendable: identity.sendable,
+            })
+            .collect();
+        let new = NewImapAccount {
+            account_id: account_id.clone(),
+            display_name: params.display_name,
+            host: params.host.trim().to_owned(),
+            port: i64::from(params.imap_port),
+            security: params.imap_security,
+            username: params.username,
+            credential_ref: credential_ref.clone(),
+            capabilities_json,
+            identities,
+        };
+        let now = self.now();
+        let key = idempotency_key.to_owned();
+        let minted = account_id.clone();
+        let committed = self
+            .write(WritePriority::User, move |tx| {
+                let mut receipt_json = serde_json::Map::new();
+                receipt_json.insert(RECEIPT_ACCOUNT_ID.to_owned(), minted.clone().into());
+                let receipt = run_once(tx, &key, ADD_IMAP_ACCOUNT, now, |tx| {
+                    insert_imap_account(tx, &new, now)?;
+                    Ok(serde_json::Value::Object(receipt_json).to_string())
+                })?;
+                if receipt_account_id(&receipt)? != minted {
+                    return replayed(tx, receipt).map(Err);
+                }
+                Ok(Ok(receipt))
+            })
+            .await
+            .map_err(BridgeAccountError::Store)?;
+        let receipt = match committed {
+            Ok(receipt) => receipt,
+            Err(added) => return Ok(added),
+        };
+        let needs_attention = match store_secret(credential_ref, params.password).await {
+            Ok(()) => {
+                let activated_id = account_id.clone();
+                match self
+                    .write(WritePriority::User, move |tx| {
+                        reactivate_after_credential(tx, &activated_id)
+                    })
+                    .await
+                {
+                    Ok(()) => None,
+                    Err(_) => {
+                        let paused_id = account_id.clone();
+                        self.write(WritePriority::User, move |tx| {
+                            credential_pause(tx, &paused_id)
+                        })
+                        .await
+                        .unwrap_or(Some(CredentialPause::NotStored))
+                    }
+                }
+            }
+            Err(error) => {
+                let pause = pause_for(error);
+                let paused_id = account_id.clone();
+                match self
+                    .write(WritePriority::User, move |tx| {
+                        pause_for_credential(tx, &paused_id, pause)
+                    })
+                    .await
+                {
+                    Ok(()) => Some(pause),
+                    Err(_) => Some(CredentialPause::NotStored),
+                }
+            }
+        };
+        Ok(AddedAccount {
+            account_id,
+            receipt,
+            needs_attention,
+        })
     }
 
     /// spec/07's `add_bridge_account` for the Proton Bridge preset,
