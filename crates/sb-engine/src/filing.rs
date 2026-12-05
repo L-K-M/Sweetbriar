@@ -10,9 +10,10 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use sb_resources::sync::{imap_account, plan_imap_filing};
 use sb_resources::{
-    Filed, Filing, IntentOrigin, StoreError, WritePriority, filing_account, filing_target,
-    plan_filing, run_once,
+    Filed, Filing, ImapFilingOp, IntentOrigin, StoreError, WritePriority, filing_account,
+    filing_target, plan_filing, run_once,
 };
 
 use crate::engine::validate_idempotency_key;
@@ -118,6 +119,7 @@ impl Engine {
         target_field: &'static str,
     ) -> Result<Option<UndoToken>, EngineError> {
         validate_idempotency_key(idempotency_key)?;
+        let occurrences = self.selection_occurrences(&selection).await?;
         let messages = self.selection_messages(&selection).await?;
         if messages.is_empty() {
             return Err(EngineError::invalid_input(
@@ -145,6 +147,41 @@ impl Engine {
                                     message: "filing needs at least one message".to_owned(),
                                 });
                             };
+                            // An IMAP account files the occurrences the
+                            // user acted on (spec/04's generic policy);
+                            // Proton and the local archive keep their own
+                            // planning.
+                            if imap_account(tx, &account)? {
+                                let (op, destination) = match filing {
+                                    Filing::Move { to_mailbox_id } => {
+                                        (ImapFilingOp::Move, Some(to_mailbox_id))
+                                    }
+                                    Filing::DeleteToTrash => (ImapFilingOp::DeleteToTrash, None),
+                                    Filing::AddLabel { label_mailbox_id } => {
+                                        (ImapFilingOp::Copy, Some(label_mailbox_id))
+                                    }
+                                    Filing::RemoveLabel { .. } => {
+                                        return Err(StoreError::InvalidInput {
+                                            message: "an IMAP account cannot remove a label"
+                                                .to_owned(),
+                                        });
+                                    }
+                                };
+                                let planned = plan_imap_filing(
+                                    tx,
+                                    &account,
+                                    &occurrences,
+                                    destination,
+                                    op,
+                                    IntentOrigin::User,
+                                    now.as_millis(),
+                                    &mut || {
+                                        ids.pop_front()
+                                            .expect("one intent id was minted per message")
+                                    },
+                                )?;
+                                return Ok(encode_receipt(&account, &planned));
+                            }
                             filing_target(tx, &account, filing).inspect_err(|_| {
                                 refused.store(true, Ordering::Relaxed);
                             })?;
