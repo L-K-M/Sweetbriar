@@ -7151,7 +7151,7 @@ Used by:
 - `num_enum 0.7.6` — <https://github.com/illicitonion/num_enum>
 - `num_enum_derive 0.7.6` — <https://github.com/illicitonion/num_enum>
 - `once_cell 1.21.4` — <https://github.com/matklad/once_cell>
-- `pin-project-lite 0.2.17` — <https://github.com/taiki-e/pin-project-lite>
+- `pin-project-lite 0.2.19` — <https://github.com/taiki-e/pin-project-lite>
 - `portable-atomic-util 0.2.8` — <https://github.com/taiki-e/portable-atomic-util>
 - `portable-atomic 1.15.0` — <https://github.com/taiki-e/portable-atomic>
 - `prettyplease 0.2.37` — <https://github.com/dtolnay/prettyplease>
