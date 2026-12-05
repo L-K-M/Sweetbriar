@@ -243,6 +243,10 @@ final class ReaderViewController: NSViewController {
         tagPicker.onAdd = { [weak self] name in self?.setTag(name, applied: true) }
         tagPicker.onRemove = { [weak self] tag in self?.setTag(tag.name, applied: false) }
         noteEditor.onEndEditing = { [weak self] text in self?.saveNote(text) }
+        // Space pages the reader in a message window (spec/08); the
+        // backdrop is the responder when the body's text or web view
+        // does not consume it.
+        backdrop.onPage = { [weak self] in self?.page($0) }
     }
 
     /// Tint the header area for a message window, or return it to
