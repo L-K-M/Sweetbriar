@@ -559,6 +559,10 @@ public enum CoreFailure: Error, Sendable, Equatable {
     case newerStore(appVersion: String)
     case invalidInput(field: String, message: String)
     case conflict(detail: String)
+    /// A local gate refused the write before any command began, so it
+    /// cannot have committed. Distinct from a transport `unavailable`,
+    /// which may have.
+    case localRefusal(reason: String)
     case resetRequired(generation: UInt64)
     case internalError(detail: String)
     case searchParse(start: UInt32, end: UInt32, code: SearchParseCode)
@@ -584,6 +588,8 @@ extension CoreFailure: LocalizedError {
             return "Invalid \(field): \(message)"
         case .conflict(let detail):
             return "Conflict: \(detail)"
+        case .localRefusal(let reason):
+            return reason
         case .resetRequired(let generation):
             return "The account needs a reset (generation \(generation))."
         case .internalError(let detail):
