@@ -12,11 +12,9 @@ MIME-Version: 1.0
 Content-Type: multipart/mixed;
  boundary="----=_Sweetbriar_6aa2ede05dd76c82_mixed"
 
-
 ------=_Sweetbriar_6aa2ede05dd76c82_mixed
 Content-Type: multipart/alternative;
  boundary="----=_Sweetbriar_95551ef8f092dc7e_alternative"
-
 
 ------=_Sweetbriar_95551ef8f092dc7e_alternative
 Content-Type: text/plain; charset="utf-8"; format="flowed"
@@ -31,7 +29,6 @@ See the attached notes.
 ------=_Sweetbriar_95551ef8f092dc7e_alternative
 Content-Type: multipart/related;
  boundary="----=_Sweetbriar_4e4509fdd9b3379e_related"
-
 
 ------=_Sweetbriar_4e4509fdd9b3379e_related
 Content-Type: text/html; charset="utf-8"
