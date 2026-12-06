@@ -137,6 +137,9 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// How many rule lists were installed. The rules never change, so a
     /// web view installs them once; tests assert it.
     private(set) var rulesAddedCount = 0
+    /// How many renditions were shown; tests assert a metadata write
+    /// does not re-show an unchanged body.
+    private(set) var showCount = 0
 
     var linkActivated: ((URL) -> Void)?
     var ruleListUnavailable: ((UInt64) -> Void)?
@@ -220,6 +223,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
             bodyURL = url
             initialNavigationPending = true
             navigation = webView.loadHTMLString(html, baseURL: url)
+            showCount += 1
         } catch {
             guard isPreparing(preparation, ticket: ticket) else { return }
             loadFailed?(ticket, error)

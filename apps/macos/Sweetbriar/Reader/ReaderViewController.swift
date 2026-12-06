@@ -583,6 +583,22 @@ final class ReaderViewController: NSViewController {
         noteOpen(showingReading: false)
     }
 
+    /// Refresh the header, chip, tags, note and attachment list after a
+    /// metadata write. A tag or note write keeps the same body rendition,
+    /// so a full `render()` would clear and re-show the body, flicker,
+    /// reset its scroll offset and decode inline images again.
+    private func renderMetadataOnly() {
+        guard let message = model.currentMessage else { return }
+        renderHeader(message)
+        renderAccountChip(message)
+        sourceButton.title = model.isShowingSource ? "Sender Layout" : "View Source"
+        let blocked = model.currentLease?.remoteContentBlocked ?? 0
+        remoteContent.stringValue = Self.remoteContentText(blocked)
+        remoteContent.isHidden = blocked == 0
+        renderMetadata(message)
+        rebuildAttachments()
+    }
+
     /// spec/08 "Latency log": the body a selection opened is on screen,
     /// or this open won't show one. An open that waits for Proton to
     /// fetch the body isn't a cached open, so it isn't recorded.
@@ -751,7 +767,7 @@ final class ReaderViewController: NSViewController {
                     name, applied: applied, occurrenceID: occurrenceID, messageID: messageID
                 )
                 guard ticket == self.model.navigationTicket else { return }
-                await self.render()
+                self.renderMetadataOnly()
             } catch {
                 guard ticket == self.model.navigationTicket else { return }
                 self.showError(error)
@@ -774,7 +790,7 @@ final class ReaderViewController: NSViewController {
             do {
                 try await self.model.setNote(text, messageID: message.messageId)
                 guard ticket == self.model.navigationTicket else { return }
-                await self.render()
+                self.renderMetadataOnly()
             } catch {
                 if self.noteSent?.messageID == message.messageId, self.noteSent?.text == text {
                     self.noteSent = (message.messageId, previous)
