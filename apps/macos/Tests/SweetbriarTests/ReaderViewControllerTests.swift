@@ -443,6 +443,8 @@ func aFailedBodyLoadIsNotHiddenByAMetadataRefresh() async throws {
     await controller.render()
     #expect(!controller.status.isHidden)
 
+    }
+
 /// Space and Shift-Space page the reader from its backdrop, and the
 /// reader wires that up; a modified Space is left to the menus
 /// (spec/08 "Message window").
