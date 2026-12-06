@@ -587,6 +587,9 @@ final class MessageListViewController: NSViewController {
         standalone = true
         // Rows read before the reset are gone from the index.
         list?.isHidden = true
+        // The hidden list keeps its handle so Search can reopen, but its
+        // subscription and page reads stop until then.
+        model?.setPaused(true)
         coverage.disclose()
         if view.window != nil {
             indexControls.startPolling(scope: spec.scope)
