@@ -153,6 +153,20 @@ pub struct NewImapEndpoint {
     pub capabilities_json: String,
 }
 
+/// A generic IMAP account to create (plan M2.18).
+pub struct NewImapAccount {
+    pub account_id: String,
+    pub display_name: String,
+    pub host: String,
+    pub port: i64,
+    pub security: EndpointSecurity,
+    pub username: String,
+    pub credential_ref: String,
+    /// The probe's compatibility ledger (spec/04), already serialized.
+    pub capabilities_json: String,
+    pub identities: Vec<NewIdentity>,
+}
+
 pub struct NewIdentity {
     pub identity_id: String,
     pub email: String,
@@ -167,6 +181,67 @@ pub struct NewIdentity {
 /// secret is stored there is no safe active state, and a write that
 /// fails before activation leaves a recoverable pause rather than an
 /// active account with no credential (spec/10).
+/// Insert a generic IMAP account, its endpoint and its identities, in
+/// the caller's transaction. Like a Bridge account it lands
+/// `needs_attention` awaiting its credential (spec/10); the endpoint
+/// keeps no pin, since the platform verifier trusts the server's
+/// certificate (spec/10 "Generic IMAP").
+pub fn insert_imap_account(
+    tx: &Transaction,
+    new: &NewImapAccount,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO accounts
+         (account_id, kind, provider, display_name, state, state_reason, sort_order, created_at)
+         VALUES (?1, 'imap', 'generic_imap', ?2, 'needs_attention', ?5, ?3, ?4)",
+        params![
+            new.account_id,
+            new.display_name,
+            next_account_sort_order(tx)?,
+            now.as_millis(),
+            CredentialPause::NotStored.reason()
+        ],
+    )
+    .map_err(|e| classify(e, "create the account"))?;
+    tx.execute(
+        "INSERT INTO imap_endpoints
+         (account_id, imap_host, imap_port, imap_security,
+          smtp_host, smtp_port, smtp_security,
+          username, credential_ref, trusted_cert_sha256,
+          server_saves_sent, address_mode, capabilities_json)
+         VALUES (?1, ?2, ?3, ?4, ?2, 0, 'tls', ?5, ?6, NULL, 0, NULL, ?7)",
+        params![
+            new.account_id,
+            new.host,
+            new.port,
+            new.security.as_str(),
+            new.username,
+            new.credential_ref,
+            new.capabilities_json,
+        ],
+    )
+    .map_err(|e| classify(e, "create the endpoint"))?;
+    for identity in &new.identities {
+        tx.execute(
+            "INSERT INTO identities
+             (identity_id, account_id, email, display_name, is_default, sendable)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                identity.identity_id,
+                new.account_id,
+                identity.email,
+                identity.display_name,
+                identity.is_default,
+                identity.sendable.as_str(),
+            ],
+        )
+        .map_err(|e| classify(e, "create an identity"))?;
+    }
+    initialize_account_appearance(tx, &new.account_id)?;
+    Ok(())
+}
+
 pub fn insert_bridge_account(
     tx: &Transaction,
     new: &NewBridgeAccount,

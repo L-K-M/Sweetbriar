@@ -227,7 +227,10 @@ impl Compiled {
     ) -> Result<T, StoreError> {
         let relay = register(tx)?;
         let result = (|| {
-            let mut statement = tx.prepare(sql)?;
+            // The page and count statements have stable shapes, so the
+            // connection's prepared-statement cache serves them; preparing
+            // them again recompiled multi-kilobyte CTEs on every page.
+            let mut statement = tx.prepare_cached(sql)?;
             if extra.is_empty() {
                 return read(&mut statement, &self.values);
             }
@@ -502,8 +505,16 @@ fn address_value(
 }
 
 fn complete_fields(state: &str, mask: &str, needed: &str) -> Result<bool, StoreError> {
-    let fields: Vec<String> = serde_json::from_str(mask)
-        .map_err(|_| StoreError::corrupt("invalid stored truncation mask"))?;
+    // The overwhelmingly common stored mask is exactly `[]` (index.rs
+    // serialises an empty `truncated_fields` vec). This UDF runs for every
+    // candidate row and every FTS leaf, so parsing that two-byte string with
+    // serde each time is pure overhead; recognise it before decoding.
+    let fields: Vec<String> = if mask == "[]" {
+        Vec::new()
+    } else {
+        serde_json::from_str(mask)
+            .map_err(|_| StoreError::corrupt("invalid stored truncation mask"))?
+    };
     match (state, fields.is_empty()) {
         ("indexed", true) | ("partial", false) => {}
         _ => {
