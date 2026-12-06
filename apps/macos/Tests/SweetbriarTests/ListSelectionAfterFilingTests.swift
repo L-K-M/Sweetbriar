@@ -137,6 +137,21 @@ struct ListSelectionAfterFilingTests {
         await model.close()
     }
 
+    /// A selection whose id left the index must not stay in the property
+    /// the command path reads: Return would otherwise open a message that
+    /// is no longer listed, and filing would refuse with a spurious
+    /// "list changed".
+    @Test func aSelectionThatLeftTheIndexLeavesTheCommandPath() async throws {
+        try await withList { source, model, list, table in
+            table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            #expect(list.selectedIDs == [50])
+            await source.file([50])
+            try await model.rebuild()
+            #expect(list.selectedIDs.isEmpty)
+            #expect(table.selectedRowIndexes.isEmpty)
+        }
+    }
+
     private func arrow(_ key: Int) throws -> NSEvent {
         let function = key == kVK_DownArrow ? NSDownArrowFunctionKey : NSUpArrowFunctionKey
         let text = String(UnicodeScalar(UInt16(function))!)

@@ -7513,9 +7513,9 @@ THE SOFTWARE.
 
 Used by:
 - `byteorder 1.5.0` — <https://github.com/BurntSushi/byteorder>
-- `jiff-core 0.1.8` — <https://github.com/BurntSushi/jiff>
-- `jiff-tzdb 0.1.9` — <https://github.com/BurntSushi/jiff>
-- `jiff 0.2.43` — <https://github.com/BurntSushi/jiff>
+- `jiff-core 1.1.0` — <https://github.com/BurntSushi/jiff>
+- `jiff-tzdb 1.0.0` — <https://github.com/BurntSushi/jiff>
+- `jiff 1.0.3` — <https://github.com/BurntSushi/jiff>
 - `memchr 2.8.3` — <https://github.com/BurntSushi/memchr>
 - `walkdir 2.5.0` — <https://github.com/BurntSushi/walkdir>
 
