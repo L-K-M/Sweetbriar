@@ -214,7 +214,6 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     func show(_ rendition: HTMLRendition, ticket: UInt64) async {
         guard ticket == currentTicket() else { return }
-        showCount += 1
         clear(ticket: ticket)
         let preparation = self.preparation
         let rules: WKContentRuleList
@@ -247,7 +246,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
             cidHandler.replace(with: rendition, ticket: ticket)
             bodyURL = url
             initialNavigationPending = true
-            navigation = webView.loadHTMLString(html, baseURL: url)
+            navigation = webView.loadHTMLString(styled, baseURL: url)
             showCount += 1
         } catch {
             guard isPreparing(preparation, ticket: ticket) else { return }
