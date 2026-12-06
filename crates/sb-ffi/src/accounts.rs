@@ -116,6 +116,53 @@ impl BridgeAccountParams {
     }
 }
 
+/// `add_imap_account`'s parameters for a generic IMAP server (plan
+/// M2.18): the stored host, its port and security, and the account's
+/// own password. No pin: a generic endpoint is verified by the
+/// platform trust store, and a certificate error is never accepted
+/// silently (spec/10 "Generic IMAP"). No `Debug` or `Clone`: the
+/// password must neither print nor be copied.
+#[derive(uniffi::Record)]
+pub struct ImapAccountParams {
+    pub display_name: String,
+    pub host: String,
+    pub username: String,
+    /// The account's IMAP password as UTF-8 bytes.
+    pub password: Vec<u8>,
+    pub imap_port: u16,
+    pub imap_security: EndpointSecurity,
+    /// At least one; at most one `is_default` (the first becomes it
+    /// when none is marked).
+    pub identities: Vec<BridgeIdentity>,
+}
+
+impl ImapAccountParams {
+    fn into_service(self) -> sb_service::ImapAccountParams {
+        sb_service::ImapAccountParams {
+            display_name: self.display_name,
+            host: self.host,
+            username: self.username,
+            password: self.password,
+            imap_port: self.imap_port,
+            imap_security: self.imap_security.into_service(),
+            identities: self
+                .identities
+                .into_iter()
+                .map(|identity| sb_service::BridgeIdentity {
+                    email: identity.email,
+                    display_name: identity.display_name,
+                    is_default: identity.is_default,
+                    sendable: match identity.sendable {
+                        IdentitySendable::Validated => sb_service::IdentitySendable::Validated,
+                        IdentitySendable::Provisional => sb_service::IdentitySendable::Provisional,
+                        IdentitySendable::Unavailable => sb_service::IdentitySendable::Unavailable,
+                    },
+                })
+                .collect(),
+        }
+    }
+}
+
 /// The answer to `add_bridge_account`, first run or replay alike.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct BridgeAccountAdded {
@@ -157,6 +204,28 @@ impl Core {
         let added = self
             .command(&token, async |core| {
                 core.add_bridge_account(&idempotency_key, params).await
+            })
+            .await?;
+        Ok(BridgeAccountAdded::from_service(added))
+    }
+
+    /// `add_imap_account(params)` (spec/07; plan M2.18) for a generic
+    /// IMAP server, under an idempotency key the shell made. A command:
+    /// the token counts only until it holds the core; once begun it
+    /// runs to completion. An untrusted certificate or a refused login
+    /// ends setup with an explanation and stores nothing; the endpoint
+    /// keeps no pin and the password reaches only the platform secret
+    /// store, by reference (spec/10 "Generic IMAP").
+    pub async fn add_imap_account(
+        &self,
+        token: Arc<CancelToken>,
+        idempotency_key: String,
+        params: ImapAccountParams,
+    ) -> Result<BridgeAccountAdded, CoreError> {
+        let params = params.into_service();
+        let added = self
+            .command(&token, async |core| {
+                core.add_imap_account(&idempotency_key, params).await
             })
             .await?;
         Ok(BridgeAccountAdded::from_service(added))
@@ -949,6 +1018,44 @@ mod tests {
         );
 
         block_on(core.shutdown());
+    }
+
+    /// The generic-IMAP parameters cross whole: the stored host, port
+    /// and security, the password bytes, and every identity's fields
+    /// (plan M2.18). A dropped field here would reach the engine as a
+    /// different account than the sheet showed.
+    #[test]
+    fn imap_account_params_cross_whole() {
+        let params = ImapAccountParams {
+            display_name: "Work".to_owned(),
+            host: "imap.example.test".to_owned(),
+            username: "me@example.test".to_owned(),
+            password: b"hunter2".to_vec(),
+            imap_port: 993,
+            imap_security: EndpointSecurity::Tls,
+            identities: vec![BridgeIdentity {
+                email: "me@example.test".to_owned(),
+                display_name: "Me".to_owned(),
+                is_default: true,
+                sendable: IdentitySendable::Validated,
+            }],
+        }
+        .into_service();
+
+        assert_eq!(params.display_name, "Work");
+        assert_eq!(params.host, "imap.example.test");
+        assert_eq!(params.username, "me@example.test");
+        assert_eq!(params.password, b"hunter2");
+        assert_eq!(params.imap_port, 993);
+        assert_eq!(params.imap_security, sb_service::EndpointSecurity::Tls);
+        assert_eq!(params.identities.len(), 1);
+        assert_eq!(params.identities[0].email, "me@example.test");
+        assert_eq!(params.identities[0].display_name, "Me");
+        assert!(params.identities[0].is_default);
+        assert_eq!(
+            params.identities[0].sendable,
+            sb_service::IdentitySendable::Validated
+        );
     }
 
     /// The four refusal fields spec/07 names must survive the FFI
