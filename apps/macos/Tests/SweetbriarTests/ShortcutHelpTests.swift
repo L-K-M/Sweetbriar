@@ -49,5 +49,36 @@ struct ShortcutHelpTests {
         #expect(item.identifier == MainMenuBuilder.ItemID.showShortcuts)
         #expect(item.action == #selector(MainMenuBuilder.showShortcuts(_:)))
     }
+
+    /// Every item the menu bar gives a key to appears in the catalog,
+    /// so a new command cannot silently miss the reference. A few
+    /// titles are AppKit's own retitlings, mapped here.
+    @Test func everyKeyBearingMenuItemIsListed() throws {
+        let builder = MainMenuBuilder(
+            onFillSynthetic: {}, onShowPrototype: {}, onImplementationChanged: { _ in },
+            onRunBenchmark: {}, onRunStoreBenchmark: {}, onRunSearchBenchmark: {},
+            isBenchmarkEnabled: { false }, onShowComposerProbe: {}, onImport: {}
+        )
+        let menu = builder.makeMainMenu()
+        let listed = Set(ShortcutCatalog.sections.flatMap(\.rows).map(\.action))
+        let aliases = [
+            "Show Sidebar": "Show or Hide Sidebar",
+            "Make Plain Text": "Make Plain Text or Markdown",
+            "Mark as Read": "Mark as Read or Unread",
+            "Star": "Star or Unstar",
+        ]
+        func walk(_ menu: NSMenu) {
+            for item in menu.items {
+                if let submenu = item.submenu {
+                    walk(submenu)
+                    continue
+                }
+                guard !item.keyEquivalent.isEmpty else { continue }
+                let title = aliases[item.title] ?? item.title
+                #expect(listed.contains(title), "the catalog is missing \(item.title)")
+            }
+        }
+        walk(menu)
+    }
 }
 #endif

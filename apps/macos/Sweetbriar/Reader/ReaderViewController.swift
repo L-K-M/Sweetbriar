@@ -64,7 +64,9 @@ final class ReaderViewController: NSViewController {
     private let reads = ArchiveViewTasks()
     private let memory: ReadingViewMemory
     private let opener: @MainActor (URL) -> Bool
-    private let confirmer: @MainActor (URL, [String]) async -> Bool
+    /// Tests answer a warned link themselves; nil asks the user with a
+    /// sheet on this reader's window (`LinkWarningAlert`).
+    private let confirmer: (@MainActor (URL, [String]) async -> Bool)?
     /// spec/08's `open_message` span, from a single selection to its body.
     private let latency: LatencyRecorder
     private(set) var html: HTMLReaderView!
@@ -72,7 +74,7 @@ final class ReaderViewController: NSViewController {
     init(
         model: ReaderModel,
         opener: @escaping @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) },
-        confirmer: @escaping @MainActor (URL, [String]) async -> Bool = ReaderViewController.confirmLink,
+        confirmer: (@MainActor (URL, [String]) async -> Bool)? = nil,
         readResource: @escaping @Sendable (URL) async throws -> Data = { try Data(contentsOf: $0) },
         compileRules: @escaping @MainActor () async throws -> WKContentRuleList = { try await ReaderContentRules.compiled() },
         memory: ReadingViewMemory = ReadingViewMemory(
@@ -249,6 +251,10 @@ final class ReaderViewController: NSViewController {
         tagPicker.onAdd = { [weak self] name in self?.setTag(name, applied: true) }
         tagPicker.onRemove = { [weak self] tag in self?.setTag(tag.name, applied: false) }
         noteEditor.onEndEditing = { [weak self] text in self?.saveNote(text) }
+        // Space pages the reader in a message window (spec/08); the
+        // backdrop is the responder when the body's text or web view
+        // does not consume it.
+        backdrop.onPage = { [weak self] in self?.page($0) }
     }
 
     /// Tint the header area for a message window, or return it to
@@ -821,6 +827,9 @@ final class ReaderViewController: NSViewController {
                 // error must not surface over this message.
                 guard ticket == self.model.navigationTicket else { return }
                 if self.noteDraft?.messageId == message.messageId { self.noteEditor.text = previous }
+            // The shown message may have changed while the save ran;
+            // its error belongs to the old selection, not the new one.
+            guard ticket == self.model.navigationTicket else { return }
                 self.showError(error)
             }
         }
@@ -874,7 +883,12 @@ final class ReaderViewController: NSViewController {
         case .open(let destination):
             if !opener(destination) { showError(URLError(.badURL)) }
         case .confirm(let destination, let reasons):
-            guard await confirmer(destination, reasons), ticket == model.navigationTicket else { return }
+            let confirmed = if let confirmer {
+                await confirmer(destination, reasons)
+            } else {
+                await LinkWarningAlert.confirm(destination, reasons: reasons, in: view.window)
+            }
+            guard confirmed, ticket == model.navigationTicket else { return }
             if !opener(destination) { showError(URLError(.badURL)) }
         }
     }
@@ -889,16 +903,6 @@ final class ReaderViewController: NSViewController {
     private static let emptyManifest = try? RenditionManifest.parse(
         Data(#"{"v":1,"resources":[],"links":[],"attachments":[]}"#.utf8)
     )
-
-    static func confirmLink(_ url: URL, reasons: [String]) -> Bool {
-        let alert = NSAlert()
-        alert.messageText = "Open this link?"
-        alert.informativeText = ([url.absoluteString] + reasons).joined(separator: "\n\n")
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Open")
-        alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
-    }
 }
 
 /// The default for controllers built without the app's shared owner:

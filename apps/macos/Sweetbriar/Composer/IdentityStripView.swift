@@ -111,6 +111,12 @@ final class IdentityStripView: NSView {
 
     required init?(coder: NSCoder) { fatalError("IdentityStripView is built in code") }
 
+    /// The strip lives and dies with its compose window; a later
+    /// display options change must not post to a released view.
+    deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: height(for: bounds.width))
     }

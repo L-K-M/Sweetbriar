@@ -442,5 +442,40 @@ func aFailedBodyLoadIsNotHiddenByAMetadataRefresh() async throws {
     #expect(!controller.status.isHidden)
     await controller.render()
     #expect(!controller.status.isHidden)
+
+/// Space and Shift-Space page the reader from its backdrop, and the
+/// reader wires that up; a modified Space is left to the menus
+/// (spec/08 "Message window").
+@Test @MainActor
+func spacePagesTheReaderFromTheReaderBackdrop() throws {
+    let backdrop = ReaderBackdropView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+    var pages: [ReaderPage] = []
+    backdrop.onPage = { pages.append($0) }
+
+    func space(shift: Bool) -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown, location: .zero,
+            modifierFlags: shift ? [.shift] : [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: " ",
+            charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 0x31
+        )!
+    }
+    backdrop.keyDown(with: space(shift: false))
+    backdrop.keyDown(with: space(shift: true))
+    #expect(pages == [.down, .up])
+
+    pages.removeAll()
+    let commanded = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [.command],
+        timestamp: 0, windowNumber: 0, context: nil, characters: " ",
+        charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 0x31
+    )!
+    backdrop.keyDown(with: commanded)
+    #expect(pages.isEmpty)
+
+    let controller = ReaderViewController(
+        model: ReaderModel(source: try PresentationSource(), preferred: .sanitizedHtml))
+    _ = controller.view
+    #expect(controller.backdrop.onPage != nil)
     controller.close()
 }

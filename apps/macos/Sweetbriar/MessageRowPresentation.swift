@@ -43,6 +43,10 @@ enum MessageRowMetrics {
     /// The gap between two trailing markers.
     static let markerSpacing: CGFloat = 4
 
+    /// The sender's minimum width. The account label hides before the
+    /// sender collapses to nothing on a narrow column.
+    static let senderMinWidth: CGFloat = 72
+
     /// How many tag chips a row draws before it collapses the rest
     /// into a `+N` chip. Both lists share this through
     /// `MessageRowContent.visibleTags`.
@@ -134,24 +138,25 @@ struct MessageRowContent: Equatable {
 /// formatter so a fast-scrolling list never re-creates them.
 @MainActor
 final class MessageRowFormatter {
-    /// The one cached formatter; its format string is swapped per
-    /// bucket — `DateFormatter` must not be re-created per row.
-    private let dateFormatter = DateFormatter()
-
-    /// The bucket format strings, resolved once through the locale's
-    /// templates so they order fields the way the locale expects.
-    private let todayFormat: String
-    private let thisYearFormat: String
-    private let olderFormat: String
+    /// One preconfigured formatter per bucket. Swapping `dateFormat` on
+    /// a shared formatter makes Foundation re-parse the pattern and
+    /// rebuild the ICU formatter on every row, which is on the list's
+    /// hot path (spec/08 budgets a scroll update at under 5 ms).
+    private let todayFormatter = DateFormatter()
+    private let thisYearFormatter = DateFormatter()
+    private let olderFormatter = DateFormatter()
+    /// Autoupdating, so a calendar or time-zone change reaches the rows
+    /// without reading `Calendar.current` per row.
+    private let calendar = Calendar.autoupdatingCurrent
 
     init() {
-        todayFormat = DateFormatter.dateFormat(
+        todayFormatter.dateFormat = DateFormatter.dateFormat(
             fromTemplate: "jmm", options: 0, locale: .current
         ) ?? "HH:mm"
-        thisYearFormat = DateFormatter.dateFormat(
+        thisYearFormatter.dateFormat = DateFormatter.dateFormat(
             fromTemplate: "dMMM", options: 0, locale: .current
         ) ?? "d MMM"
-        olderFormat = DateFormatter.dateFormat(
+        olderFormatter.dateFormat = DateFormatter.dateFormat(
             fromTemplate: "yMd", options: 0, locale: .current
         ) ?? "yyyy-MM-dd"
     }
@@ -236,15 +241,13 @@ final class MessageRowFormatter {
     /// else a short date (plan M0.10).
     private func dateString(_ milliseconds: Int64, now: Date) -> String {
         let date = Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1_000)
-        let calendar = Calendar.current
         if calendar.isDate(date, inSameDayAs: now) {
-            dateFormatter.dateFormat = todayFormat
-        } else if calendar.isDate(date, equalTo: now, toGranularity: .year) {
-            dateFormatter.dateFormat = thisYearFormat
-        } else {
-            dateFormatter.dateFormat = olderFormat
+            return todayFormatter.string(from: date)
         }
-        return dateFormatter.string(from: date)
+        if calendar.isDate(date, equalTo: now, toGranularity: .year) {
+            return thisYearFormatter.string(from: date)
+        }
+        return olderFormatter.string(from: date)
     }
 
     /// A trimmed-empty field draws as `fallback`, so a row never

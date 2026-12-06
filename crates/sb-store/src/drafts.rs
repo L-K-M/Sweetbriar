@@ -9,6 +9,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use sb_types::time::Timestamp;
 
 use crate::StoreError;
+use crate::message_source::{self, HEADERS, MESSAGES, Source};
 use crate::messages::{self, ReaderAddress};
 use crate::objects::{ObjectId, PublishedObject, ReservationRelease, release_reservation};
 use crate::schema::classify;
@@ -291,18 +292,35 @@ pub struct ReplySource {
 }
 
 /// Read one source occurrence's stored header values (`NotFound` for
-/// an unknown occurrence, like `create_draft`'s own check). Header
-/// fields are left-joined: no header yet means empty lists.
+/// an unknown occurrence, like `create_draft`'s own check). Synced
+/// `message_headers` fields win over the acquisition's summary, field by
+/// field, as in list rows (spec/02): an imported message has no header
+/// row, so its values come from the summary. Neither means empty lists.
 pub fn reply_source(tx: &Transaction, occurrence_id: i64) -> Result<ReplySource, StoreError> {
     let err = |e| classify(e, "read a draft's source headers");
+    let source = Source::Stored;
+    let [subject, date, name, address, to, cc] = source.fields([
+        "subject",
+        "date_header",
+        "from_name",
+        "from_addr",
+        "to_json",
+        "cc_json",
+    ]);
+    let (summary, validity) = (source.joins(), source.validity());
     let row = tx
         .query_row(
-            "SELECT o.message_id, h.subject, h.date_header, h.from_json, h.to_json, h.cc_json
-             FROM occurrences o
-             LEFT JOIN message_headers h ON h.message_id = o.message_id
-             WHERE o.occurrence_id = ?1",
+            &format!(
+                "SELECT o.message_id, coalesce(h.subject, {subject}),
+                        coalesce(h.date_header, {date}), h.from_json, {name}, {address},
+                        coalesce(h.to_json, {to}), coalesce(h.cc_json, {cc}), {validity}
+                 FROM occurrences o JOIN {MESSAGES} ON lm.message_id = o.message_id
+                 LEFT JOIN {HEADERS} {summary}
+                 WHERE o.occurrence_id = ?1"
+            ),
             params![occurrence_id],
             |row| {
+                message_source::check(row, 8)?;
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, Option<String>>(1)?,
@@ -310,13 +328,15 @@ pub fn reply_source(tx: &Transaction, occurrence_id: i64) -> Result<ReplySource,
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, Option<String>>(4)?,
                     row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
                 ))
             },
         )
         .optional()
         .map_err(err)?
         .ok_or_else(|| StoreError::not_found(format!("occurrence {occurrence_id}")))?;
-    let (message_id, subject, date, from, to, cc) = row;
+    let (message_id, subject, date, from, name, address, to, cc) = row;
     Ok(ReplySource {
         message_id,
         subject,
@@ -324,7 +344,7 @@ pub fn reply_source(tx: &Transaction, occurrence_id: i64) -> Result<ReplySource,
             Some(millis) => Some(date_header_text(millis)?),
             None => None,
         },
-        from: messages::addresses(from)?,
+        from: messages::from_or_summary(from, name, address)?,
         to: messages::addresses(to)?,
         cc: messages::addresses(cc)?,
     })

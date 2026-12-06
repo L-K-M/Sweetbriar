@@ -422,6 +422,21 @@ struct IdentityStripViewTests {
         #expect(try render(view).tiffRepresentation == standard)
     }
 
+    @Test func aReleasedStripAndAccessoryIgnoreDisplayOptionsChanges() {
+        // The notification center does not retain its observers; if
+        // either object were still registered after release, posting
+        // would message a deallocated object.
+        var strip: IdentityStripView? = makeView()
+        #expect(strip != nil)
+        strip = nil
+        var accessory: IdentityStripAccessory? = IdentityStripAccessory()
+        #expect(accessory != nil)
+        accessory = nil
+        NSWorkspace.shared.notificationCenter.post(
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+    }
+
     private func render(_ view: NSView) throws -> NSBitmapImageRep {
         let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: bitmap)
