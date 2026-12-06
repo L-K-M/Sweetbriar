@@ -336,7 +336,7 @@ pub fn reply_source(tx: &Transaction, occurrence_id: i64) -> Result<ReplySource,
 fn date_header_text(millis: i64) -> Result<String, StoreError> {
     let timestamp = jiff::Timestamp::from_millisecond(millis)
         .map_err(|e| StoreError::corrupt(format!("invalid Date header: {e}")))?;
-    let zoned = timestamp.to_zoned(jiff::tz::TimeZone::UTC);
+    let zoned = timestamp.to_zoned_datetime(jiff::tz::TimeZone::UTC);
     jiff::fmt::rfc2822::to_string(&zoned)
         .map_err(|e| StoreError::corrupt(format!("unrenderable Date header: {e}")))
 }
