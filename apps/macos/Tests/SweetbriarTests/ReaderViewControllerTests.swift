@@ -409,6 +409,8 @@ func aTagWriteDoesNotReshowTheBody() async throws {
     #expect(controller.tagPicker.tagNames == ["Keep", "work"])
     // The rendition is unchanged, so it is not cleared and re-shown.
     #expect(controller.html.showCount == shows)
+}
+
 
 /// Space and Shift-Space page the reader from its backdrop, and the
 /// reader wires that up; a modified Space is left to the menus
