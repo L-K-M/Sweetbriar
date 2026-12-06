@@ -34,6 +34,12 @@ final class ReaderViewController: NSViewController {
     private var closingGeneration: UInt = 0
     /// The message the note editor was filled for, and its note then.
     private var noteDraft: (messageId: Int64, note: String?)?
+    /// The message and rendition token the HTML body pane currently
+    /// shows. A tag or note write re-renders the same message over the
+    /// same rendition; keeping the pane avoids a flicker, a scroll reset
+    /// and an inline-image re-decode.
+    private var shownMessageID: Int64?
+    private var shownRenditionToken: String?
     /// Loading and error notes, above the body.
     let status = NSTextField(wrappingLabelWithString: "")
     /// The pane without a message, centered as Mail's: none or several
@@ -529,17 +535,51 @@ final class ReaderViewController: NSViewController {
         await reads.waitForRetirement()
     }
 
-    private func render() async {
+    /// Rebuild the reader for the model's current state. Internal so the
+    /// app-hosted tests can drive a metadata refresh directly.
+    func render() async {
         if case .empty = model.state { return }
         _ = view
         let ticket = model.navigationTicket
+        let message = model.currentMessage
+        let unchangedHTML: Bool
+        switch model.state {
+        case .html(_, let rendition):
+            unchangedHTML = message?.messageId == shownMessageID
+                && rendition.token == shownRenditionToken
+                && !model.isShowingSource && !model.showsReadingView
+                // A failed load leaves the web view hidden; reusing it
+                // would show a blank pane and hide the error.
+                && !html.webView.isHidden
+        default:
+            unchangedHTML = false
+        }
+        if unchangedHTML {
+            status.isHidden = true
+            details.isHidden = false
+            if let message {
+                renderHeader(message)
+                renderAccountChip(message)
+                sourceButton.title = model.isShowingSource ? "Sender Layout" : "View Source"
+                let blocked = model.currentLease?.remoteContentBlocked ?? 0
+                remoteContent.stringValue = Self.remoteContentText(blocked)
+                remoteContent.isHidden = blocked == 0
+                renderMetadata(message)
+                rebuildAttachments()
+            }
+            html.isHidden = false
+            noteOpen(showingReading: false)
+            return
+        }
+        shownMessageID = nil
+        shownRenditionToken = nil
         html.clear(ticket: ticket)
         html.isHidden = true
         textScroll.isHidden = true
         readingScroll.isHidden = true
         status.isHidden = true
-        details.isHidden = model.currentMessage == nil
-        if let message = model.currentMessage {
+        details.isHidden = message == nil
+        if let message {
             renderHeader(message)
             renderAccountChip(message)
             sourceButton.title = model.isShowingSource ? "Sender Layout" : "View Source"
@@ -561,6 +601,8 @@ final class ReaderViewController: NSViewController {
         switch model.state {
         case .html(_, let rendition):
             html.isHidden = false
+            shownMessageID = message?.messageId
+            shownRenditionToken = rendition.token
             noteOpen(showingReading: false)
             // The navigation (or its replacement) owns the pane after this await.
             await html.show(rendition, ticket: ticket)
@@ -792,9 +834,14 @@ final class ReaderViewController: NSViewController {
                 guard ticket == self.model.navigationTicket else { return }
                 self.renderMetadataOnly()
             } catch {
+                // The attempted text was never stored, so a later save of the
+                // same message must not treat it as the confirmed note.
                 if self.noteSent?.messageID == message.messageId, self.noteSent?.text == text {
                     self.noteSent = (message.messageId, previous)
                 }
+                // A newer selection owns the status line and the editor; its
+                // error must not surface over this message.
+                guard ticket == self.model.navigationTicket else { return }
                 if self.noteDraft?.messageId == message.messageId { self.noteEditor.text = previous }
             // The shown message may have changed while the save ran;
             // its error belongs to the old selection, not the new one.

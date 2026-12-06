@@ -385,6 +385,83 @@ func readerCanReadAgainAfterWindowClearsItsLeases() async throws {
     controller.close()
 }
 
+/// A source whose occurrence 43 is a second message and whose note save
+/// fails only after a delay, so a test can navigate away mid-write.
+private struct DelayedNoteSource: ReaderSource {
+    let inner: PresentationSource
+    let other: ReaderMessage
+    func messageForOccurrence(occurrenceId: Int64) async throws -> Int64 { occurrenceId == 43 ? 8 : 7 }
+    func getMessage(messageId: Int64) async throws -> ReaderMessage { messageId == 8 ? other : inner.message }
+    func openBody(messageID: Int64, preferred: BodyKind) async throws -> BodyLease {
+        try await inner.openBody(messageID: messageID, preferred: preferred)
+    }
+    func openAttachment(messageID: Int64, partID: String) async throws -> AttachmentLease {
+        try await inner.openAttachment(messageID: messageID, partID: partID)
+    }
+    func releaseLease(_ leaseID: String) {}
+    func setNote(idempotencyKey: String, messageId: Int64, text: String) async throws -> Receipt {
+        try await Task.sleep(for: .milliseconds(200))
+        throw CoreFailure.unavailable(reason: "offline")
+    }
+}
+
+/// A note save that fails after the user moved to another message must not
+/// put its error over the new message.
+@Test @MainActor
+func aFailedNoteSaveDoesNotShowItsErrorOverTheNextMessage() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    var other = source.message
+    other.messageId = 8
+    let controller = ReaderViewController(
+        model: ReaderModel(source: DelayedNoteSource(inner: source, other: other), preferred: .sanitizedHtml))
+    await controller.show(selection: [42])
+    controller.noteEditor.text = "an edit"
+    controller.noteEditor.onEndEditing?("an edit")
+    await controller.show(selection: [43])
+    try? await Task.sleep(for: .milliseconds(500))
+    #expect(controller.status.isHidden)
+    controller.close()
+}
+
+/// A tag or note write re-renders the same message over the same
+/// rendition; the body pane must not be torn down and reloaded.
+@Test @MainActor
+func aMetadataRefreshKeepsTheShownBody() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    let controller = ReaderViewController(model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    await controller.show(selection: [42])
+    let shown = controller.html.showCount
+    #expect(shown == 1)
+    // The reuse rule requires the body to be on screen, so wait for the
+    // navigation to finish before the refresh.
+    let deadline = ContinuousClock.now + .seconds(5)
+    while controller.html.webView.isHidden, ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(!controller.html.webView.isHidden)
+    await controller.render()
+    #expect(controller.html.showCount == shown)
+    #expect(!controller.html.isHidden)
+    controller.close()
+}
+
+/// A body whose load failed must not be mistaken for a rendered one: a
+/// metadata refresh keeps the error visible and retries the load.
+@Test @MainActor
+func aFailedBodyLoadIsNotHiddenByAMetadataRefresh() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    try FileManager.default.removeItem(at: source.directory.appendingPathComponent("body.html"))
+    let controller = ReaderViewController(model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    await controller.show(selection: [42])
+    #expect(!controller.status.isHidden)
+    await controller.render()
+    #expect(!controller.status.isHidden)
+
+    }
+
 /// A tag write refreshes the header and chips without re-showing an
 /// unchanged body rendition.
 @Test @MainActor

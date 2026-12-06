@@ -315,3 +315,15 @@ func htmlReaderBodyReadErrorsAreReportedWithoutDisplayingHTML() async throws {
     #expect(pane.webView.isHidden)
     #expect(pane.webView.url == nil)
 }
+
+/// The rendition is a body fragment, so the canvas must carry the window's
+/// own surface rather than WebKit's default white.
+@Test @MainActor
+func htmlReaderCanvasMatchesTheWindowSurface() {
+    let pane = HTMLReaderView(currentTicket: { 1 })
+    // The under-page color is set, so the overscroll area is not white.
+    #expect(pane.webView.underPageBackgroundColor != nil)
+    let style = HTMLReaderView.canvasStyle(NSApp.effectiveAppearance)
+    #expect(style.hasPrefix("<style>html,body{background:#"))
+    #expect(style.hasSuffix("</style>"))
+}
