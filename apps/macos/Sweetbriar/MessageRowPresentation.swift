@@ -43,6 +43,10 @@ enum MessageRowMetrics {
     /// The gap between two trailing markers.
     static let markerSpacing: CGFloat = 4
 
+    /// The sender's minimum width. The account label hides before the
+    /// sender collapses to nothing on a narrow column.
+    static let senderMinWidth: CGFloat = 72
+
     /// How many tag chips a row draws before it collapses the rest
     /// into a `+N` chip. Both lists share this through
     /// `MessageRowContent.visibleTags`.
@@ -134,28 +138,27 @@ struct MessageRowContent: Equatable {
 /// formatter so a fast-scrolling list never re-creates them.
 @MainActor
 final class MessageRowFormatter {
-    /// One formatter per bucket. Swapping a `DateFormatter`'s format string
-    /// makes Foundation re-parse it and rebuild the ICU formatter, so a row
-    /// that alternates buckets would pay that on every pass.
+    /// One preconfigured formatter per bucket. Swapping `dateFormat` on
+    /// a shared formatter makes Foundation re-parse the pattern and
+    /// rebuild the ICU formatter on every row, which is on the list's
+    /// hot path (spec/08 budgets a scroll update at under 5 ms).
     private let todayFormatter = DateFormatter()
     private let thisYearFormatter = DateFormatter()
     private let olderFormatter = DateFormatter()
-    /// The calendar for the day and year comparisons.
-    /// `autoupdatingCurrent` follows a system calendar change without a
-    /// per-row lookup.
+    /// Autoupdating, so a calendar or time-zone change reaches the rows
+    /// without reading `Calendar.current` per row.
     private let calendar = Calendar.autoupdatingCurrent
 
     init() {
-        let locale = Locale.current
-        todayFormatter.locale = locale
         todayFormatter.dateFormat = DateFormatter.dateFormat(
-            fromTemplate: "jmm", options: 0, locale: locale) ?? "HH:mm"
-        thisYearFormatter.locale = locale
+            fromTemplate: "jmm", options: 0, locale: .current
+        ) ?? "HH:mm"
         thisYearFormatter.dateFormat = DateFormatter.dateFormat(
-            fromTemplate: "dMMM", options: 0, locale: locale) ?? "d MMM"
-        olderFormatter.locale = locale
+            fromTemplate: "dMMM", options: 0, locale: .current
+        ) ?? "d MMM"
         olderFormatter.dateFormat = DateFormatter.dateFormat(
-            fromTemplate: "yMd", options: 0, locale: locale) ?? "yyyy-MM-dd"
+            fromTemplate: "yMd", options: 0, locale: .current
+        ) ?? "yyyy-MM-dd"
     }
 
     /// One row's presentable content. `sortDate` is epoch milliseconds

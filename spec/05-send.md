@@ -40,7 +40,10 @@ and [raw/plan-proton-bridge/codex.md](../research/raw/plan-proton-bridge/codex.m
 - **Reply recipients** are resolved separately from the identity: Reply
   goes to the original's `Reply-To` if present, else its From; Reply All
   adds its To and Cc, minus the chosen identity's address. Offline, these
-  come from `message_headers` (02).
+  come from `message_headers` (02). Its fields win over the acquisition's
+  summary field by field, as in list rows. An imported message has no
+  `message_headers` row, so its values, and those a reply or forward
+  draft quotes, come from the summary.
 - **Reply and forward drafts** (M4.4d): `create_draft` for a reply,
   reply-all or forward writes the draft's first revision in the same
   transaction, so the window opens on it like any saved draft:
