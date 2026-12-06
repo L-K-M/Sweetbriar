@@ -136,6 +136,52 @@ private actor ComposeTestSource: ComposeSource {
     }
 }
 
+/// A send source whose queue call waits on a gate, so a test can hold
+/// the window in `.sending`.
+private actor HoldingSendSource: SendSource {
+    private var gate: ComposeGate?
+    func hold(_ gate: ComposeGate) { self.gate = gate }
+
+    func sendDraft(
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String]
+    ) async throws -> SendQueued {
+        if let gate { await gate.wait() }
+        return SendQueued(
+            receipt: Receipt(command: "send_draft", resultJson: "{}", createdAtMs: 0),
+            attemptId: "attempt-1")
+    }
+    func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        Receipt(command: "cancel_send", resultJson: "{}", createdAtMs: 0)
+    }
+    func resolveUnknownSend(
+        idempotencyKey: String, attemptId: String, resolution: UnknownResolution
+    ) async throws -> ResolvedUnknown {
+        fatalError("not part of this test")
+    }
+    func confirmSendRoute(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        fatalError("not part of this test")
+    }
+    func retryRejectedRecipients(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        fatalError("not part of this test")
+    }
+    func outBox() async throws -> OutBox {
+        fatalError("not part of this test")
+    }
+    func crossAccountNotice(draftId: String, revisionId: String) async throws -> CrossAccountNotice? {
+        nil
+    }
+}
+
+/// The send safety settings the hold reads.
+private actor StaticSendSettings: SendSafetySettingsSource {
+    func settings() async throws -> [Setting] {
+        [Setting(key: SendSafety.undoSecondsKey, value: "7", isDefault: true)]
+    }
+    func setSetting(key: String, value: String) async throws -> Receipt {
+        throw CoreFailure.unavailable(reason: "the test never writes send settings")
+    }
+}
+
 private struct ComposeClock: FrameClock { func nextFrame() async { await Task.yield() } }
 
 @MainActor
@@ -165,7 +211,9 @@ private final class ComposeFixture {
     }
     func makeWindow(
         id: String? = nil, canWrite: @escaping @MainActor () -> Bool = { true },
-        openCopy: ComposeWindowController.OpenCopy? = nil
+        openCopy: ComposeWindowController.OpenCopy? = nil,
+        sendSource: (any SendSource)? = nil,
+        settingsSource: (any SendSafetySettingsSource)? = nil
     ) async throws -> ComposeWindowController {
         let draftId: String
         if let id {
@@ -174,7 +222,8 @@ private final class ComposeFixture {
             draftId = try await bridge.createDraft(idempotencyKey: UUID().uuidString, source: .new).draftId
         }
         let controller = ComposeWindowController(
-            source: source, draftId: draftId, canWrite: canWrite, openCopy: openCopy)
+            source: source, draftId: draftId, canWrite: canWrite, openCopy: openCopy,
+            sendSource: sendSource, settingsSource: settingsSource)
         controllers.append(controller)
         try #require(
             await composeEventually { controller.model.content != nil && controller.textView.isEditable })
@@ -917,6 +966,37 @@ struct ComposeWindowTests {
                 revisionId = controller.model.baseRevisionId
                 #expect(revisionId != nil)
             })
+    }
+
+    @Test func aSendInFlightFreezesTheFromPopupAndAttach() async throws {
+        let gate = ComposeGate()
+        let sendSource = HoldingSendSource()
+        await sendSource.hold(gate)
+        try await withComposeFixture { f in
+            let controller = try await f.makeWindow(
+                sendSource: sendSource, settingsSource: StaticSendSettings())
+            // The identity catalog may still be loading when the draft
+            // first appears.
+            try #require(await composeEventually { controller.identityControls.popup.isEnabled })
+            #expect(controller.attachmentControls.attachButton.isEnabled)
+
+            let sending = Task { await controller.sendModel?.send() }
+            try #require(await composeEventually { controller.sendModel?.isBusy == true })
+            // The send freezes the editor, recipients and subject; the
+            // From popup and Attach… belong to the same fence.
+            #expect(!controller.identityControls.popup.isEnabled)
+            #expect(!controller.attachmentControls.attachButton.isEnabled)
+
+            await gate.open()
+            try #require(await composeEventually {
+                if case .held = controller.sendModel?.state { return true } else { return false }
+            })
+            #expect(await controller.sendModel?.undo() == true)
+            _ = await sending.value
+            try #require(await composeEventually { controller.sendModel?.isBusy == false })
+            try #require(await composeEventually { controller.identityControls.popup.isEnabled })
+            #expect(controller.attachmentControls.attachButton.isEnabled)
+        }
     }
 
     @Test func restoreRefusesAnOpenComposerAndSucceedsAfterItsReceiptAwareClose() async throws {
