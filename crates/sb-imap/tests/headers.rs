@@ -14,6 +14,7 @@ use sb_imap::{
     HeaderFetchMode, HeaderRequest, HeaderRequestError, HeaderRow, HostPolicy, ImapError,
     MailboxContext, MailboxNotice, Password, ReadObservation,
 };
+use sb_imap::{Host, Trust};
 use sb_test_support::{Expect, FakeImapServer, Profile, Reply, Script, Step, cert_der};
 
 /// One synthetic observed date: 2020-01-01 00:00:00 +0200 is
@@ -27,10 +28,10 @@ const EPOCH: u32 = 4100;
 
 fn options(port: u16) -> ConnectOptions {
     ConnectOptions {
-        host: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        host: Host::Ip(IpAddr::V4(Ipv4Addr::LOCALHOST)),
         port,
         host_policy: HostPolicy::LoopbackOnly,
-        pin: CertificatePin::of_der(cert_der().as_ref()),
+        trust: Trust::Pinned(CertificatePin::of_der(cert_der().as_ref())),
         user: "synthetic-user".into(),
         password: Password::new("synthetic-password"),
     }

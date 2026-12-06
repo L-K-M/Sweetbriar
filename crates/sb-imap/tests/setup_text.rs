@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use io_imap::types::response::Capability;
 use sb_imap::{CertificatePin, ConnectOptions, Connection, HostPolicy, ImapError, Password};
+use sb_imap::{Host, Trust};
 use sb_test_support::{Expect, FakeImapServer, Profile, Reply, Script, Step, cert_der};
 
 /// Legal text that a context-free fragmentizer would mistake for a
@@ -16,10 +17,10 @@ const BRACE: &str = "{1}";
 
 fn options(port: u16) -> ConnectOptions {
     ConnectOptions {
-        host: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        host: Host::Ip(IpAddr::V4(Ipv4Addr::LOCALHOST)),
         port,
         host_policy: HostPolicy::LoopbackOnly,
-        pin: CertificatePin::of_der(cert_der().as_ref()),
+        trust: Trust::Pinned(CertificatePin::of_der(cert_der().as_ref())),
         user: "synthetic-user".into(),
         password: Password::new("synthetic-password"),
     }

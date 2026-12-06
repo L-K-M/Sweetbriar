@@ -202,6 +202,13 @@ public final class DraftModel {
             // attachment references, without spending the handles again.
             await read(mode: .preserveIfDirty)
         } catch let error as CoreFailure {
+            if case .localRefusal = error {
+                // The local gate refused before any command began, so the
+                // outcome is known: no intent is recorded for a replay.
+                guard !isStopped, ticket == saveTicket else { return }
+                failure = error
+                return
+            }
             guard case .conflict(let detail) = error else {
                 guard !isStopped, ticket == saveTicket else { return }
                 if began { recordOutcome(of: error, key, version, base, sent) }
@@ -430,7 +437,7 @@ public final class DraftModel {
         case .unavailable, .internalError, .corrupt, .locked:
             return true
         case .notFound, .needsMigration, .newerStore, .invalidInput, .conflict, .resetRequired,
-            .searchParse:
+            .searchParse, .localRefusal:
             return false
         }
     }
