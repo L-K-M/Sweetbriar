@@ -1261,6 +1261,17 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func addBridgeAccount(token: CancelToken, idempotencyKey: String, params: BridgeAccountParams) async throws  -> BridgeAccountAdded
     
     /**
+     * `add_imap_account(params)` (spec/07; plan M2.18) for a generic
+     * IMAP server, under an idempotency key the shell made. A command:
+     * the token counts only until it holds the core; once begun it
+     * runs to completion. An untrusted certificate or a refused login
+     * ends setup with an explanation and stores nothing; the endpoint
+     * keeps no pin and the password reaches only the platform secret
+     * store, by reference (spec/10 "Generic IMAP").
+     */
+    func addImapAccount(token: CancelToken, idempotencyKey: String, params: ImapAccountParams) async throws  -> BridgeAccountAdded
+    
+    /**
      * `begin_proton_sign_in(params)` (spec/07) under an idempotency
      * key the shell made. A command: the token counts only until it
      * holds the core; once begun it runs to completion. A repeated key
@@ -2107,6 +2118,31 @@ open func addBridgeAccount(token: CancelToken, idempotencyKey: String, params: B
             rustFutureFunc: {
                 uniffi_sb_ffi_fn_method_core_add_bridge_account(
                         self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterTypeBridgeAccountParams_lower(params)
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeBridgeAccountAdded_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `add_imap_account(params)` (spec/07; plan M2.18) for a generic
+     * IMAP server, under an idempotency key the shell made. A command:
+     * the token counts only until it holds the core; once begun it
+     * runs to completion. An untrusted certificate or a refused login
+     * ends setup with an explanation and stores nothing; the endpoint
+     * keeps no pin and the password reaches only the platform secret
+     * store, by reference (spec/10 "Generic IMAP").
+     */
+open func addImapAccount(token: CancelToken, idempotencyKey: String, params: ImapAccountParams)async throws  -> BridgeAccountAdded  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_add_imap_account(
+                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterTypeImapAccountParams_lower(params)
                 )
             },
             pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
@@ -7480,6 +7516,102 @@ public func FfiConverterTypeIdentityAppearanceChange_lift(_ buf: RustBuffer) thr
 #endif
 public func FfiConverterTypeIdentityAppearanceChange_lower(_ value: IdentityAppearanceChange) -> RustBuffer {
     return FfiConverterTypeIdentityAppearanceChange.lower(value)
+}
+
+
+/**
+ * `add_imap_account`'s parameters for a generic IMAP server (plan
+ * M2.18): the stored host, its port and security, and the account's
+ * own password. No pin: a generic endpoint is verified by the
+ * platform trust store, and a certificate error is never accepted
+ * silently (spec/10 "Generic IMAP"). No `Debug` or `Clone`: the
+ * password must neither print nor be copied.
+ */
+public struct ImapAccountParams: Equatable, Hashable {
+    public var displayName: String
+    public var host: String
+    public var username: String
+    /**
+     * The account's IMAP password as UTF-8 bytes.
+     */
+    public var password: Data
+    public var imapPort: UInt16
+    public var imapSecurity: EndpointSecurity
+    /**
+     * At least one; at most one `is_default` (the first becomes it
+     * when none is marked).
+     */
+    public var identities: [BridgeIdentity]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(displayName: String, host: String, username: String, 
+        /**
+         * The account's IMAP password as UTF-8 bytes.
+         */password: Data, imapPort: UInt16, imapSecurity: EndpointSecurity, 
+        /**
+         * At least one; at most one `is_default` (the first becomes it
+         * when none is marked).
+         */identities: [BridgeIdentity]) {
+        self.displayName = displayName
+        self.host = host
+        self.username = username
+        self.password = password
+        self.imapPort = imapPort
+        self.imapSecurity = imapSecurity
+        self.identities = identities
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ImapAccountParams: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeImapAccountParams: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ImapAccountParams {
+        return
+            try ImapAccountParams(
+                displayName: FfiConverterString.read(from: &buf), 
+                host: FfiConverterString.read(from: &buf), 
+                username: FfiConverterString.read(from: &buf), 
+                password: FfiConverterData.read(from: &buf), 
+                imapPort: FfiConverterUInt16.read(from: &buf), 
+                imapSecurity: FfiConverterTypeEndpointSecurity.read(from: &buf), 
+                identities: FfiConverterSequenceTypeBridgeIdentity.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ImapAccountParams, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.displayName, into: &buf)
+        FfiConverterString.write(value.host, into: &buf)
+        FfiConverterString.write(value.username, into: &buf)
+        FfiConverterData.write(value.password, into: &buf)
+        FfiConverterUInt16.write(value.imapPort, into: &buf)
+        FfiConverterTypeEndpointSecurity.write(value.imapSecurity, into: &buf)
+        FfiConverterSequenceTypeBridgeIdentity.write(value.identities, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeImapAccountParams_lift(_ buf: RustBuffer) throws -> ImapAccountParams {
+    return try FfiConverterTypeImapAccountParams.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeImapAccountParams_lower(_ value: ImapAccountParams) -> RustBuffer {
+    return FfiConverterTypeImapAccountParams.lower(value)
 }
 
 
@@ -19355,6 +19487,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_add_bridge_account() != 847) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_sb_ffi_checksum_method_core_add_imap_account() != 48266) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_begin_proton_sign_in() != 12585) {

@@ -283,6 +283,11 @@ uint64_t uniffi_sb_ffi_fn_method_core_subscribe_account_health(uint64_t ptr, uin
 uint64_t uniffi_sb_ffi_fn_method_core_add_bridge_account(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer params
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_ADD_IMAP_ACCOUNT
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_ADD_IMAP_ACCOUNT
+uint64_t uniffi_sb_ffi_fn_method_core_add_imap_account(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer params
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_BEGIN_PROTON_SIGN_IN
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_BEGIN_PROTON_SIGN_IN
 uint64_t uniffi_sb_ffi_fn_method_core_begin_proton_sign_in(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer params
@@ -1196,6 +1201,12 @@ uint16_t uniffi_sb_ffi_checksum_method_core_subscribe_account_health(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_ADD_BRIDGE_ACCOUNT
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_ADD_BRIDGE_ACCOUNT
 uint16_t uniffi_sb_ffi_checksum_method_core_add_bridge_account(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_ADD_IMAP_ACCOUNT
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_ADD_IMAP_ACCOUNT
+uint16_t uniffi_sb_ffi_checksum_method_core_add_imap_account(void
     
 );
 #endif
