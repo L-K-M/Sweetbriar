@@ -156,6 +156,8 @@ struct MessageRowPresentationTests {
             #expect(date(1_500_000_000_000) == older)
         }
 
+    }
+
     @Test("the date rule keeps three buckets without swapping a formatter")
     func dateBuckets() {
         let formatter = MessageRowFormatter()
