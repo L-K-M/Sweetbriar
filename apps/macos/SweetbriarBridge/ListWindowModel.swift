@@ -220,12 +220,6 @@ public final class ListWindowModel {
     /// whole dictionary on every delivered frame.
     private var loadedPageCount = 0
 
-    /// How many pages currently hold rows. `pages` grows to one entry
-    /// per page ever touched, so the eviction cap keeps its own count
-    /// and skips its whole-map scan while it is within the limit.
-    @ObservationIgnored
-    private var loadedPageCount = 0
-
     /// Live page reads, page number → (request serial, task). A
     /// cancelled read stays counted until its task finishes, so the
     /// two-in-flight cap covers reads still unwinding too.
