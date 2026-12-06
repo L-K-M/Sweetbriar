@@ -260,18 +260,20 @@ final class AppKitPrototypeList: NSView {
         let clip = scrollView.contentView.bounds
         let margin = Int(ceil(clip.height / MessageRowMetrics.pitch)) + 1
         let visible = visibleRanks
-        let prepared = max(0, visible.lowerBound - margin)
-            ..< min(model.count, visible.upperBound + margin)
-        guard prepared.lowerBound < prepared.upperBound else { return }
+        // A `Range` traps when its lower bound is above its upper one, so
+        // each range is checked before it is built: the prepared window
+        // can sit entirely past the model's last row after a shrink.
+        let preparedLower = max(0, visible.lowerBound - margin)
+        let preparedUpper = min(model.count, visible.upperBound + margin)
+        guard preparedLower < preparedUpper else { return }
         var indexes = IndexSet()
         for page in pages {
             let start = page * ListWindowModel.pageSize
             let end = min(start + ListWindowModel.pageSize, model.count)
-            guard start < end else { continue }
-            let overlap = max(start, prepared.lowerBound)
-                ..< min(end, prepared.upperBound)
-            guard overlap.lowerBound < overlap.upperBound else { continue }
-            indexes.insert(integersIn: overlap)
+            let overlapLower = max(start, preparedLower)
+            let overlapUpper = min(end, preparedUpper)
+            guard overlapLower < overlapUpper else { continue }
+            indexes.insert(integersIn: overlapLower..<overlapUpper)
         }
         guard !indexes.isEmpty else { return }
         tableView.reloadData(
