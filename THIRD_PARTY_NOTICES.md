@@ -7140,13 +7140,14 @@ Used by:
 - `curve25519-dalek-derive 0.1.1` — <https://github.com/dalek-cryptography/curve25519-dalek>
 - `displaydoc 0.2.7` — <https://github.com/yaahc/displaydoc>
 - `dtoa 1.0.11` — <https://github.com/dtolnay/dtoa>
+- `encodify 1.0.3` — <https://github.com/stalwartlabs/encodify>
 - `fastrand 2.5.0` — <https://github.com/smol-rs/fastrand>
 - `group 0.13.0` — <https://github.com/zkcrypto/group>
 - `hashify 0.2.9` — <https://github.com/stalwartlabs/hashify>
 - `itoa 1.0.18` — <https://github.com/dtolnay/itoa>
 - `lazy_static 1.5.1` — <https://github.com/rust-lang-nursery/lazy-static.rs>
 - `linux-raw-sys 0.12.1` — <https://github.com/sunfishcode/linux-raw-sys>
-- `mail-builder 1.0.0` — <https://github.com/stalwartlabs/mail-builder>
+- `mail-builder 2.0.1` — <https://github.com/stalwartlabs/mail-builder>
 - `minimal-lexical 0.2.1` — <https://github.com/Alexhuszagh/minimal-lexical>
 - `num_enum 0.7.6` — <https://github.com/illicitonion/num_enum>
 - `num_enum_derive 0.7.6` — <https://github.com/illicitonion/num_enum>
