@@ -38,12 +38,14 @@ public enum HumanVerificationPolicy {
     /// allowed hosts and the page's own inline documents and data pass,
     /// so scripts, images and requests reach no other host either.
     /// WebKit's rule regexes have no alternation: one rule per prefix.
-    public static var contentRules: String {
+    /// Encoding fails only if a rule gains a value JSON can't hold; the
+    /// sheet then reports it like a failed compilation.
+    public static func contentRules() throws -> String {
         let passes = frameHosts.sorted().map { "^https://" + $0.replacingOccurrences(of: ".", with: "\\.") + "/" }
             + ["^about:", "^data:", "^blob:"]
         let rules: [[String: Any]] = [["trigger": ["url-filter": ".*"], "action": ["type": "block"]]]
             + passes.map { ["trigger": ["url-filter": $0], "action": ["type": "ignore-previous-rules"]] }
-        let data = try! JSONSerialization.data(withJSONObject: rules, options: [.sortedKeys])
+        let data = try JSONSerialization.data(withJSONObject: rules, options: [.sortedKeys])
         return String(decoding: data, as: UTF8.self)
     }
 

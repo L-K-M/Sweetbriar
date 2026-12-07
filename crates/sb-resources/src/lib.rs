@@ -30,10 +30,10 @@ pub use accounts::{
 pub use crate::accounts::{ADD_IMAP_ACCOUNT, ImapAccountParams};
 pub use sb_imap::CertificatePin;
 pub use sb_imap::{
-    BodyUnavailableReason, BodyValue, ConnectAttempt, Connection, Connector, CopyReceipt,
-    FetchedBody, FlagCoverage, FlagSweep, HeaderBytes, HeaderFetchMode, HeaderRequest, HeaderRow,
-    Host as ImapHost, IdleEvent, ImapError, MailboxNotice, Password, ReconnectError, ReconnectWait,
-    Reconnector, SystemFlag, Trust as ImapTrust, UidFlags, UidInventory,
+    BodyUnavailableReason, BodyValue, CertificateProblem, ConnectAttempt, Connection, Connector,
+    CopyReceipt, FetchedBody, FlagCoverage, FlagSweep, HeaderBytes, HeaderFetchMode, HeaderRequest,
+    HeaderRow, Host as ImapHost, IdleEvent, ImapError, MailboxNotice, Password, ReconnectError,
+    ReconnectWait, Reconnector, SystemFlag, Trust as ImapTrust, UidFlags, UidInventory,
 };
 pub use sb_platform::{Secret, SecretError, SecretStore};
 pub use sb_store::accounts::{

@@ -209,10 +209,15 @@ async fn file(
         .iter()
         .any(|cap| cap.to_string().eq_ignore_ascii_case("MOVE"));
 
-    // Phase 1: the destination copy.
+    // Phase 1: the destination copy. The command is marked sent first:
+    // once it may have reached the server, the intent is no longer one
+    // undo can cancel, even if no receipt comes back (spec/04 "Undo").
     let receipt = if phases.copied.is_some() {
         phases.copied
     } else {
+        if !phases.sent {
+            record(worker, intent_id, Phase::Sent).await;
+        }
         let receipt = if removes_source && moves {
             connection.move_uid(uid, &dest_name).await?.observation
         } else {
@@ -277,6 +282,8 @@ async fn file(
 /// The phases a filing intent has proven on the server.
 #[derive(Debug, Default, Clone, Copy)]
 struct Phases {
+    /// The copy or move command was sent; the server may have run it.
+    sent: bool,
     copied: Option<CopyReceipt>,
     flagged: bool,
     expunged: bool,
@@ -285,6 +292,7 @@ struct Phases {
 /// One phase as `intents.evidence_json` records it.
 #[derive(Debug, Clone, Copy)]
 enum Phase {
+    Sent,
     Copied(CopyReceipt),
     Flagged,
     Expunged,
@@ -304,6 +312,7 @@ fn phases(evidence: Option<&str>) -> Phases {
         })
     });
     Phases {
+        sent: value.get("sent").and_then(serde_json::Value::as_bool) == Some(true),
         copied,
         flagged: value.get("flagged").and_then(serde_json::Value::as_bool) == Some(true),
         expunged: value.get("expunged").and_then(serde_json::Value::as_bool) == Some(true),
@@ -320,12 +329,14 @@ async fn record(worker: &Worker, intent_id: &str, phase: Phase) {
             let stored = imap_intent_evidence(tx, &intent).ok().flatten();
             let mut evidence = phases(stored.as_deref());
             match phase {
+                Phase::Sent => evidence.sent = true,
                 Phase::Copied(receipt) => evidence.copied = Some(receipt),
                 Phase::Flagged => evidence.flagged = true,
                 Phase::Expunged => evidence.expunged = true,
             }
             let json = serde_json::json!({
                 "v": 1,
+                "sent": evidence.sent,
                 "copied": evidence.copied.map(|receipt| serde_json::json!({
                     "uid_validity": receipt.uid_validity.get(),
                     "destination_uid": receipt.destination_uid,

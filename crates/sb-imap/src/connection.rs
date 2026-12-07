@@ -11,7 +11,7 @@ pub use reads::{
 };
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use io_imap::types::command::CommandBody;
@@ -22,7 +22,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
-use crate::error::ImapError;
+use crate::error::{CertificateProblem, ImapError};
 use crate::exchange::{self, Authentication, Reply};
 use crate::gate::Gate;
 use crate::secret::Password;
@@ -243,11 +243,28 @@ impl Connection {
                     _ => Ok(Vec::new()),
                 }
             }
-            _ => Err(ImapError::LoginRefused),
+            // Only a tagged NO refuses the credentials. A BYE ends the
+            // session before LOGIN is answered (a busy or closing server)
+            // and BAD is a protocol fault: neither says the password is
+            // wrong, so neither may ask the user for another one.
+            Reply::Tagged(reply) if reply.body.kind == io_imap::types::response::StatusKind::No => {
+                Err(ImapError::LoginRefused)
+            }
+            Reply::Bye => Err(ImapError::Closed),
+            _ => Err(ImapError::command(
+                "LOGIN",
+                "the server did not accept the command",
+            )),
         }
     }
 
+    /// `ID` (RFC 2971, spec/04), sent only to a server that advertises
+    /// it. It only identifies the client, so a refusal keeps a session
+    /// that is still in step; a BYE or a broken exchange still ends it.
     async fn id(&mut self) -> Result<(), ImapError> {
+        if !advertises(&self.capabilities, |cap| matches!(cap, Capability::Id)) {
+            return Ok(());
+        }
         let parameters = vec![
             (
                 "name".try_into().expect("id atom"),
@@ -258,14 +275,20 @@ impl Connection {
                 env!("CARGO_PKG_VERSION").try_into().expect("id value"),
             ),
         ];
-        self.run_setup(
+        let mut wire = self.wire.take().ok_or(ImapError::Closed)?;
+        let outcome = exchange::run(
+            &mut self.gate,
+            &mut wire,
             CommandBody::Id {
                 parameters: Some(parameters),
             },
             "ID",
+            |_| Ok(()),
         )
-        .await?
-        .ok("ID")?;
+        .await?;
+        if outcome.reusable && matches!(outcome.result, Reply::Tagged(_)) {
+            self.wire = Some(wire);
+        }
         Ok(())
     }
 
@@ -351,7 +374,19 @@ async fn open_socket(
         return Err(ImapError::NotLoopback);
     }
     crate::timeout::command("connect", async {
-        TcpStream::connect((host.to_string(), port))
+        let addresses: Vec<SocketAddr> = match host {
+            Host::Ip(address) => vec![SocketAddr::new(*address, port)],
+            // Resolved apart from the connect, so a name that resolves
+            // to nothing is told from a server that does not answer.
+            Host::Name(name) => tokio::net::lookup_host((name.as_str(), port))
+                .await
+                .map_err(|_| ImapError::HostNotFound)?
+                .collect(),
+        };
+        if addresses.is_empty() {
+            return Err(ImapError::HostNotFound);
+        }
+        TcpStream::connect(addresses.as_slice())
             .await
             .map_err(ImapError::from_io)
     })
@@ -409,6 +444,10 @@ fn advertises(
 }
 
 async fn connect_tls(tcp: TcpStream, trust: Trust, host: &Host) -> Result<Wire, ImapError> {
+    let verifier = match trust {
+        Trust::Platform => Verifier::Platform,
+        Trust::Pinned(_) | Trust::Observe => Verifier::Pin,
+    };
     let (config, presented) = match trust {
         Trust::Pinned(pin) => pinned_client_config(pin),
         Trust::Observe => observing_client_config(),
@@ -423,16 +462,54 @@ async fn connect_tls(tcp: TcpStream, trust: Trust, host: &Host) -> Result<Wire, 
         match TlsConnector::from(config).connect(server, tcp).await {
             Ok(tls) => Ok(tls),
             Err(err) => {
-                if let Some(presented) = presented.lock().expect("verifier mutex").take() {
-                    return Err(ImapError::PinMismatch {
-                        presented_sha256: presented.hex(),
-                    });
-                }
-                Err(ImapError::from_io(err))
+                let presented = presented.lock().expect("verifier mutex").take();
+                Err(handshake_error(err, presented, verifier))
             }
         }
     })
     .await
+}
+
+/// Who verified the server's certificate in a handshake.
+#[derive(Clone, Copy)]
+enum Verifier {
+    /// The platform's trust store: a generic server (spec/10).
+    Platform,
+    /// A pin, or the observing verifier that records one.
+    Pin,
+}
+
+/// What a failed handshake means. A refused pin names the certificate
+/// presented. The platform verifier's refusal arrives wrapped in the
+/// I/O error, and setup has to tell it from a dropped connection to
+/// say what is wrong (spec/10). A pinned leaf that fails its own
+/// validity check (a wrong clock, say) is no platform verdict: the pin
+/// is that account's trust, so it stays the transport error the worker
+/// retries rather than a pause for an untrusted server.
+fn handshake_error(
+    err: std::io::Error,
+    presented: Option<CertificatePin>,
+    verifier: Verifier,
+) -> ImapError {
+    if let Some(presented) = presented {
+        return ImapError::PinMismatch {
+            presented_sha256: presented.hex(),
+        };
+    }
+    if let Verifier::Platform = verifier
+        && let Some(problem) = certificate_problem(&err)
+    {
+        return ImapError::CertificateRejected { problem };
+    }
+    ImapError::from_io(err)
+}
+
+/// The certificate refusal a failed handshake carries, if it is one.
+fn certificate_problem(err: &std::io::Error) -> Option<CertificateProblem> {
+    match err.get_ref()?.downcast_ref::<rustls::Error>()? {
+        rustls::Error::InvalidCertificate(error) => Some(CertificateProblem::of(error)),
+        _ => None,
+    }
 }
 
 /// A handshake the observing verifier always refuses: its recorded pin
@@ -464,6 +541,37 @@ async fn observe_tls(tcp: TcpStream, host: &Host) -> Result<CertificatePin, Imap
 mod tests {
     use super::*;
     use tokio::io::BufWriter;
+
+    fn invalid_certificate(error: rustls::CertificateError) -> std::io::Error {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            rustls::Error::InvalidCertificate(error),
+        )
+    }
+
+    /// Only the platform verifier's refusal is a certificate rejection;
+    /// a pinned leaf past its dates stays the retried transport error.
+    #[test]
+    fn only_the_platform_verifier_rejects_a_certificate() {
+        let expired = || invalid_certificate(rustls::CertificateError::Expired);
+        assert!(matches!(
+            handshake_error(expired(), None, Verifier::Platform),
+            ImapError::CertificateRejected {
+                problem: CertificateProblem::Expired
+            }
+        ));
+        let pinned = handshake_error(expired(), None, Verifier::Pin);
+        assert!(
+            !matches!(pinned, ImapError::CertificateRejected { .. }),
+            "{pinned:?}"
+        );
+        let wrong_pin = handshake_error(
+            invalid_certificate(rustls::CertificateError::UnknownIssuer),
+            Some(CertificatePin::from_bytes([7; 32])),
+            Verifier::Pin,
+        );
+        assert!(matches!(wrong_pin, ImapError::PinMismatch { .. }));
+    }
 
     #[tokio::test]
     async fn command_is_flushed_before_return() {

@@ -137,7 +137,9 @@ impl Reconnector {
 
 fn retryable(error: &ImapError) -> bool {
     match error {
-        ImapError::Closed | ImapError::TimedOut { .. } => true,
+        // A name that resolves to nothing is most often a network that
+        // is down; a mistyped name never got past setup.
+        ImapError::Closed | ImapError::TimedOut { .. } | ImapError::HostNotFound => true,
         ImapError::Io { kind, .. } => matches!(
             kind,
             ErrorKind::ConnectionRefused

@@ -20,7 +20,8 @@ final class AppearanceSettingsWindow: NSWindowController {
     init(
         session: CoreSession, shared: SharedAppearance, cues: SharedComposeCue,
         backups: SharedBackups,
-        onSignInAgain: @escaping @MainActor (Account) -> Void
+        onSignInAgain: @escaping @MainActor (Account) -> Void,
+        onAccountsChanged: @escaping @MainActor () -> Void = {}
     ) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 680),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -29,7 +30,8 @@ final class AppearanceSettingsWindow: NSWindowController {
         window.center()
         window.contentView = NSHostingView(rootView: AppearanceSettingsLoader(
             session: session, shared: shared, cues: cues, backups: backups,
-            selection: selection, editor: editor, onSignInAgain: onSignInAgain
+            selection: selection, editor: editor, onSignInAgain: onSignInAgain,
+            onAccountsChanged: onAccountsChanged
         ))
         super.init(window: window)
     }
@@ -56,6 +58,7 @@ private struct AppearanceSettingsLoader: View {
     @Bindable var selection: SettingsSelection
     let editor: ArchiveWriteTasks
     let onSignInAgain: @MainActor (Account) -> Void
+    let onAccountsChanged: @MainActor () -> Void
     @State private var bridge: CoreBridge?
     @State private var model: BackupsModel?
     @State private var accountsModel: AccountsSettingsModel?
@@ -157,7 +160,9 @@ private struct AppearanceSettingsLoader: View {
                 try Task.checkCancellation()
                 self.bridge = bridge
                 model = backups.model(source: bridge)
-                accountsModel = AccountsSettingsModel(source: bridge)
+                let accounts = AccountsSettingsModel(source: bridge)
+                accounts.onAccountsChanged = onAccountsChanged
+                accountsModel = accounts
                 diagnosticsModel = DiagnosticsModel(source: bridge)
                 sendingModel = SendSafetySettingsModel(source: bridge)
                 allowancesModel = RecipientAllowancesModel(
@@ -197,7 +202,7 @@ private struct AccountAppearanceSettings: View {
     @State private var addresses: [String: String] = [:]
 
     private var current: AccountAppearance? {
-        model.appearance.appearance?.accounts.first { $0.accountId == selected }
+        model.appearance.appearance?.accounts.first { sameStoredID($0.accountId, selected) }
     }
 
     var body: some View {
@@ -400,7 +405,7 @@ private struct AccountAppearanceSettings: View {
     /// (spec/08 "Addresses").
     @ViewBuilder
     private func addressControls(_ account: AccountAppearance) -> some View {
-        let identities = model.appearance.appearance?.identities.filter { $0.accountId == account.accountId } ?? []
+        let identities = model.appearance.appearance?.identities.filter { sameStoredID($0.accountId, account.accountId) } ?? []
         if !identities.isEmpty {
             Text("Addresses").font(.headline)
             ForEach(identities, id: \.identityId) { identity in
@@ -441,7 +446,7 @@ private struct AccountAppearanceSettings: View {
     }
 
     private var cuePreview: IdentityStripView.Content {
-        guard let current, let account = accounts.first(where: { $0.accountId == selected }) else {
+        guard let current, let account = accounts.first(where: { sameStoredID($0.accountId, selected) }) else {
             return ComposeCueSettingsView.noAccount
         }
         return .identity(
@@ -465,7 +470,7 @@ private struct AccountAppearanceSettings: View {
                 } else {
                     Text(account.monogram).bold().foregroundStyle(color(variant.foregroundSrgb))
                 }
-                Text("From: \(accounts.first { $0.accountId == selected }?.displayName ?? "Account")").foregroundStyle(color(variant.foregroundSrgb))
+                Text("From: \(accounts.first { sameStoredID($0.accountId, selected) }?.displayName ?? "Account")").foregroundStyle(color(variant.foregroundSrgb))
                 Spacer()
             }
             .padding(8)

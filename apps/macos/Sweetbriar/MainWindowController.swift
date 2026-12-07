@@ -78,6 +78,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var listPane: ListPaneController?
     private var imports: ImportCoordinator?
     private var signIn: ProtonSignInSheet?
+    private var imapSetup: ImapAccountSheet?
     private var reader: ReaderViewController?
     /// Marks a shown unread Proton message read (spec/08 "Reader").
     private var markRead: MarkReadTimer?
@@ -248,6 +249,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         self.reader = nil
         imports = nil
         signIn = nil
+        imapSetup = nil
         retireChrome()
         showArchiveStatus("Updating the archive…")
         let tasks = contentTasks
@@ -315,6 +317,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         imports = nil
         signIn?.retire()
         signIn = nil
+        imapSetup?.retire()
+        imapSetup = nil
         if let sheet = window?.attachedSheet {
             window?.endSheet(sheet)
             sheet.close()
@@ -327,6 +331,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard backups.canWrite else { return }
         configureWriters()
         signIn?.begin(signingInAgain: account)
+    }
+
+    /// File → Add IMAP Account…, once the core is up (spec/08 "IMAP
+    /// account setup").
+    func beginImapAccountSetup() {
+        guard backups.canWrite else { return }
+        configureWriters()
+        imapSetup?.begin()
     }
 
     /// The sidebar's health row asks for the Activity window (spec/08
@@ -573,6 +585,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
             signIn = owner
         }
+        if imapSetup == nil {
+            let policy = backups
+            let owner = ImapAccountSheet(window: window, source: bridge, writes: writes,
+                                         canWrite: { policy.canWrite })
+            owner.onAdded = { [weak self] in
+                guard let self, contentSerial == serial else { return }
+                reloadSidebar()
+            }
+            imapSetup = owner
+        }
     }
 
     /// A compose window opened or closed: the drafts list, if shown,
@@ -628,6 +650,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// A notification's account whose inbox is not open yet; a tap during
     /// a cold launch is served once `install` has built the sidebar.
     private var pendingAccountReveal: String?
+
+    /// Settings renamed, paused, resumed or disconnected an account:
+    /// re-read the sidebar, which also refreshes the window's title and
+    /// the rows' account chips.
+    func accountsChanged() {
+        reloadSidebar()
+    }
 
     /// Re-read the sidebar: an import changed what it lists.
     private func reloadSidebar() {

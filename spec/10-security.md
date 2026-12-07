@@ -97,8 +97,9 @@ and D24, D29.
   for example after a Bridge reinstall. Pins are never updated silently.
 - **Loopback only:** Bridge connections go to `127.0.0.1` only. `::1`
   isn't used: Bridge's certificate names only the IPv4 address.
-- **Generic IMAP** (*later*) uses the platform verifier. Certificate
-  errors are never accepted silently.
+- **Generic IMAP** (M2.18) uses the platform verifier, with the host's
+  name checked. Certificate errors are never accepted silently, and the
+  app offers no way to trust a certificate the platform rejects.
 
 ## Hostile content
 

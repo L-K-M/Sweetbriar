@@ -47,8 +47,10 @@ public struct ActivityPresentation: Sendable {
     /// An account's condition as spec/04's table tells it. `lastSync`
     /// only matters for a healthy account: "Last synced …" while the
     /// worker has synced once, "Not synced since launch" before that.
+    /// The local archive never syncs, so its healthy line says that
+    /// instead; `kind` is nil until the accounts have loaded.
     public func condition(
-        _ condition: AccountCondition, lastSync: Date?, now: Date
+        _ condition: AccountCondition, lastSync: Date?, now: Date, kind: AccountKind? = nil
     ) -> ActivityLine {
         switch condition {
         case .paused:
@@ -80,6 +82,9 @@ public struct ActivityPresentation: Sendable {
                 detail: "Until \(time(until))"
             )
         case .healthy:
+            if kind == .local {
+                return ActivityLine(title: "Doesn't sync: holds imported mail")
+            }
             guard let lastSync else {
                 return ActivityLine(title: "Not synced since launch")
             }

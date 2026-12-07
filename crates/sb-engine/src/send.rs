@@ -730,9 +730,9 @@ fn addresses(recipients: &[sb_resources::DraftRecipient]) -> Vec<ComposeAddress<
 
 /// Compose the revision's frozen MIME and publish it (spec/05): the
 /// Message-ID's domain is the identity's address domain, the headers
-/// carry no `Bcc`, and a reply or forward keeps its source's
-/// `In-Reply-To` and `References`. Blocking object reads run on the
-/// caller's blocking pool.
+/// carry no `Bcc`, and a reply or forward derives its `In-Reply-To`
+/// and `References` from its source per RFC 5322 3.6.4. Blocking
+/// object reads run on the caller's blocking pool.
 fn compose_and_publish(
     resources: &Resources,
     revision: &StoredRevision,
