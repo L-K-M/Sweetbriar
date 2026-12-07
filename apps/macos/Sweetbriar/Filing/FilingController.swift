@@ -178,7 +178,7 @@ final class FilingController: NSObject {
         let palette = FilingPalette(
             choice: choice, mailboxes: candidates, recent: model.recentMailboxIds,
             accountName: name,
-            account: appearance.appearance?.accounts.first { $0.accountId == accountId })
+            account: appearance.appearance?.accounts.first { sameStoredID($0.accountId, accountId) })
         self.palette = palette
         palette.begin(on: window) { [weak self] mailbox in
             guard let self else { return }

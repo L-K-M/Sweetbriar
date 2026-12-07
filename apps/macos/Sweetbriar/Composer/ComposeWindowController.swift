@@ -948,7 +948,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     /// The account's display name, as the identity catalog knows it;
     /// the id itself when no identity names it.
     private func accountDisplayName(_ accountId: String) -> String {
-        identityControls.model.catalog?.identities.first { $0.accountId == accountId }?
+        identityControls.model.catalog?.identities.first { sameStoredID($0.accountId, accountId) }?
             .accountName ?? accountId
     }
 

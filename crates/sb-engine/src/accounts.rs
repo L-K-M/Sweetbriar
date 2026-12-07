@@ -598,6 +598,8 @@ impl From<BridgeAccountError> for EngineError {
             // spec/07: Unavailable covers "Bridge not running".
             BridgeAccountError::Unreachable(_)
             | BridgeAccountError::Protocol(_)
+            | BridgeAccountError::ServerUnreachable(_)
+            | BridgeAccountError::ServerProtocol(_)
             | BridgeAccountError::SecretStore(_) => Self::unavailable(message),
             BridgeAccountError::Store(error) => error.into(),
         }

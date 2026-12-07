@@ -14,6 +14,7 @@ use crate::StoreError;
 use crate::accounts::IdentitySendable;
 use crate::drafts::{AttemptState, DraftRecipient, DraftState};
 use crate::identities::account_kind;
+use crate::message_source::{self, HEADERS, MESSAGES, Source};
 use crate::objects::{PublishedObject, ReservationRelease, release_reservation};
 use crate::query::AddressOperand;
 use crate::schema::classify;
@@ -207,9 +208,20 @@ fn final_reply(code: Option<i64>, message: &str) -> String {
     }
 }
 
+/// How many of a reply's References ids are kept: the last 64, the
+/// same cap threading reads a message's References with (spec/02).
+const MAX_REFERENCES: usize = 64;
+
 /// A reply's source occurrence message, or a forward's logical
-/// message, with its `In-Reply-To` and `References` (spec/05). A
-/// message fetched before any body still carries its headers.
+/// message, with the threading headers its frozen MIME carries
+/// (spec/05): `In-Reply-To` is the parent's Message-ID, and
+/// `References` the parent's References, or without them its
+/// single-id `In-Reply-To`, followed by the parent's Message-ID
+/// (RFC 5322 3.6.4), keeping the last 64 ids as threading caps
+/// References (spec/02). The parent's fields are read where
+/// `message_headers` holds them, else the summary's, as a reply's
+/// other quoted values are (spec/05); a message fetched before any
+/// body still carries its headers.
 pub fn reply_headers(
     tx: &Transaction,
     reply_to_occurrence_id: Option<i64>,
@@ -230,31 +242,56 @@ pub fn reply_headers(
     let Some(message_id) = source_message else {
         return Ok((None, Vec::new()));
     };
+    let source = Source::Stored;
+    let [id, references, reply] =
+        source.fields(["header_message_id", "references_json", "in_reply_to"]);
+    let (summary, validity) = (source.joins(), source.validity());
     let row = tx
         .query_row(
-            "SELECT in_reply_to, references_json FROM message_headers WHERE message_id = ?1",
+            &format!(
+                "SELECT COALESCE(h.header_message_id, {id}),
+                        COALESCE(h.references_json, {references}),
+                        COALESCE(h.in_reply_to, {reply}), {validity}
+                 FROM {MESSAGES} LEFT JOIN {HEADERS} {summary}
+                 WHERE lm.message_id = ?1"
+            ),
             params![message_id],
             |row| {
+                message_source::check(row, 3)?;
                 Ok((
                     row.get::<_, Option<String>>(0)?,
                     row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
                 ))
             },
         )
         .optional()
         .map_err(err)?;
-    match row {
-        Some((in_reply_to, references)) => {
-            let references = match references {
-                Some(json) => serde_json::from_str::<Vec<String>>(&json).map_err(|_| {
-                    StoreError::corrupt("a message's references are not a JSON array of ids")
-                })?,
-                None => Vec::new(),
-            };
-            Ok((in_reply_to, references))
-        }
-        None => Ok((None, Vec::new())),
+    let Some((header_id, references_json, in_reply_to)) = row else {
+        return Ok((None, Vec::new()));
+    };
+    let references = match references_json {
+        Some(json) => serde_json::from_str::<Vec<String>>(&json).map_err(|_| {
+            StoreError::corrupt("a message's references are not a JSON array of ids")
+        })?,
+        None => Vec::new(),
+    };
+    // The chain RFC 5322 3.6.4 builds: the parent's References, or
+    // its single-id In-Reply-To without them, then the parent's
+    // Message-ID. An empty id names no message, so it joins nothing.
+    let mut chain = references;
+    if chain.is_empty()
+        && let Some(reply_id) = in_reply_to.as_deref().filter(|id| !id.is_empty())
+    {
+        chain.push(reply_id.to_owned());
     }
+    let parent_id = header_id.filter(|id| !id.is_empty());
+    if let Some(id) = parent_id.as_deref() {
+        chain.push(id.to_owned());
+    }
+    let skip = chain.len().saturating_sub(MAX_REFERENCES);
+    chain.drain(..skip);
+    Ok((parent_id, chain))
 }
 
 /// `send_draft`'s one transaction (spec/05): re-check that the revision

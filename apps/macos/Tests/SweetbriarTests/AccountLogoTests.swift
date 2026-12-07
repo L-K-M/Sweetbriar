@@ -56,9 +56,9 @@ private func account(logo: Data?, revision: Int64? = 1, id: String = "work") -> 
         assignment: .paletteV1(slot: 0), revision: 3, logoPng: logo, logoRevision: logo == nil ? nil : revision)
 }
 
-private func identity(symbolOverride: String?) -> IdentityAppearance {
+private func identity(symbolOverride: String?, accountId: String = "work") -> IdentityAppearance {
     IdentityAppearance(
-        identityId: "work-1", accountId: "work", colorSrgb: "#0072b2", colorOverrideSrgb: nil, tokens: logoTokens,
+        identityId: "work-1", accountId: accountId, colorSrgb: "#0072b2", colorOverrideSrgb: nil, tokens: logoTokens,
         symbolOverride: symbolOverride, monogram: symbolOverride ?? "W", revision: nil)
 }
 
@@ -346,6 +346,16 @@ struct AccountLogoTests {
         let previous = IdentitySwatch.Key(tokens: logoTokens, monogram: "W", appearance: aqua, logo: cached)
         let current = IdentitySwatch.Key(tokens: logoTokens, monogram: "W", appearance: aqua, logo: decoded)
         #expect(previous != current)
+    }
+
+    /// An identity takes the logo of the account whose id has its bytes;
+    /// a canonically equivalent spelling names another account, as in
+    /// the chips and the sidebar.
+    @Test func anIdentityFindsItsAccountByTheIdsBytes() throws {
+        let composed = account(logo: try redLogo(), id: "caf\u{E9}")
+        let appearance = Appearance(generation: 1, accounts: [composed], identities: [])
+        #expect(AccountLogoImages.image(for: identity(symbolOverride: nil, accountId: "caf\u{E9}"), in: appearance) != nil)
+        #expect(AccountLogoImages.image(for: identity(symbolOverride: nil, accountId: "cafe\u{301}"), in: appearance) == nil)
     }
 
     /// A new logo revision decodes again; the same one comes from the cache.

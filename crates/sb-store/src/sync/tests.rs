@@ -12,7 +12,7 @@ use crate::accounts::{
     EndpointSecurity, IdentitySendable, NewBridgeAccount, NewIdentity, NewImapEndpoint,
     insert_bridge_account,
 };
-use crate::intents::{FlagChange, IntentFlag, IntentOrigin};
+use crate::intents::{FlagChange, IntentFlag, IntentOrigin, MOVED_ELSEWHERE};
 use crate::objects::ObjectStore;
 use crate::testing::{reading, scratch_paths, test_seams, writing};
 use crate::{BreakerResolution, Classified, Store, Timestamp, open};
@@ -2280,4 +2280,494 @@ fn a_generic_account_keeps_its_host_and_no_pin_or_secret() {
             .unwrap())
     });
     assert_eq!(secret_columns, 0);
+}
+
+// Undo (spec/04-sync-imap "Intents and the mutation matrix", Undo).
+
+/// Account `a` listed with INBOX and an Archive folder, both on `EPOCH`.
+fn filing_account(store: &Store) -> (i64, i64) {
+    reconcile(
+        store,
+        "a",
+        vec![
+            mailbox("INBOX", MailboxKind::Folder, Some(MailboxRole::Inbox)),
+            mailbox("Archive", MailboxKind::Folder, None),
+        ],
+    );
+    let inbox = mailbox_id(store, "a", "INBOX");
+    let archive = mailbox_id(store, "a", "Archive");
+    for mailbox in [inbox, archive] {
+        writing(store, move |tx| check_epoch(tx, "a", mailbox, EPOCH));
+    }
+    (inbox, archive)
+}
+
+fn set_occurrence_state(store: &Store, occurrence: i64, state: &str) {
+    let state = state.to_owned();
+    writing(store, move |tx| {
+        tx.execute(
+            "UPDATE occurrences SET state = ?2 WHERE occurrence_id = ?1",
+            params![occurrence, state],
+        )
+        .map_err(|e| classify(e, "set a test occurrence's state"))?;
+        Ok(())
+    })
+}
+
+fn set_intent_state(store: &Store, intent_id: &str, state: &str) {
+    let (intent_id, state) = (intent_id.to_owned(), state.to_owned());
+    writing(store, move |tx| {
+        tx.execute(
+            "UPDATE intents SET state = ?2 WHERE intent_id = ?1",
+            params![intent_id, state],
+        )
+        .map_err(|e| classify(e, "set a test intent's state"))?;
+        Ok(())
+    })
+}
+
+/// `(op, target_json, args_json, origin, state)` of one intent.
+fn intent(store: &Store, intent_id: &str) -> (String, String, String, String, String) {
+    let intent_id = intent_id.to_owned();
+    writing(store, move |tx| {
+        Ok(tx
+            .query_row(
+                "SELECT op, target_json, args_json, origin, state FROM intents
+                 WHERE intent_id = ?1",
+                params![intent_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .unwrap())
+    })
+}
+
+fn plan_undo(store: &Store, intent_id: &str) -> Result<Option<Vec<String>>, StoreError> {
+    let intent_id = intent_id.to_owned();
+    let mut ids = VecDeque::from([format!("undo-{intent_id}")]);
+    sb_test_support::block_on(store.write(crate::WritePriority::User, move |tx| {
+        plan_imap_move_undo(tx, "a", &intent_id, NOW_MS, &mut || {
+            ids.pop_front().expect("one id per undo")
+        })
+    }))
+}
+
+/// Record the evidence the account worker writes once COPYUID proves
+/// a filing intent's copy: `destination_uid` at `EPOCH`.
+fn set_copy_receipt(store: &Store, intent_id: &str, destination_uid: u32) {
+    let intent_id = intent_id.to_owned();
+    let evidence = serde_json::json!({
+        "v": 1,
+        "copied": { "uid_validity": EPOCH, "destination_uid": destination_uid },
+        "flagged": false,
+        "expunged": false,
+    })
+    .to_string();
+    writing(store, move |tx| {
+        tx.execute(
+            "UPDATE intents SET evidence_json = ?2 WHERE intent_id = ?1",
+            params![intent_id, evidence],
+        )
+        .map_err(|e| classify(e, "record a test copy receipt"))?;
+        Ok(())
+    })
+}
+
+/// A message filed from INBOX into Archive and finished there, as a
+/// generic IMAP server and the next sync leave it: the server answered
+/// COPYUID with UID 5, the sync found UID 5 in Archive with no
+/// provider key, so under a new logical message, the source occurrence
+/// is gone, and the intent is `done`. Answers `(source occurrence,
+/// destination occurrence)`.
+fn filed_move(store: &Store) -> (i64, i64) {
+    let (inbox, archive) = filing_account(store);
+    commit(store, inbox, None, 2, vec![header(1, None, "A")]).unwrap();
+    let source = occurrence_id(store, inbox, 1);
+    plan_filing(store, vec![source], Some(archive), ImapFilingOp::Move).unwrap();
+    set_copy_receipt(store, "filing-0", 5);
+    commit(store, archive, None, 6, vec![header(5, None, "A")]).unwrap();
+    set_occurrence_state(store, source, "vanished");
+    set_intent_state(store, "filing-0", "done");
+    (source, occurrence_id(store, archive, 5))
+}
+
+fn assert_conflict(refused: &Result<Option<Vec<String>>, StoreError>, words: &str) {
+    assert!(
+        matches!(refused, Err(StoreError::Conflict { detail }) if detail.contains(words)),
+        "expected a conflict naming {words:?}: {refused:?}"
+    );
+}
+
+#[test]
+fn imap_move_undo_plans_the_inverse_from_the_destination() {
+    let (_scratch, store) = scratch();
+    let (inbox, archive) = filing_account(&store);
+    let (_source, destination_occurrence) = filed_move(&store);
+
+    let planned = plan_undo(&store, "filing-0")
+        .unwrap()
+        .expect("an IMAP move intent");
+    assert_eq!(planned, vec!["undo-filing-0".to_owned()]);
+
+    let (op, target, args, origin, state) = intent(&store, "undo-filing-0");
+    assert_eq!(op, "move");
+    assert_eq!(origin, "undo");
+    assert_eq!(state, "pending");
+    assert_eq!(
+        target,
+        format!("{{\"v\":1,\"occurrence_ids\":[{destination_occurrence}]}}"),
+        "the inverse targets where the message is now"
+    );
+    let args: serde_json::Value = serde_json::from_str(&args).unwrap();
+    assert_eq!(args["source_mailbox_id"], archive);
+    assert_eq!(args["destination_mailbox_id"], inbox);
+}
+
+#[test]
+fn imap_move_undo_refuses_when_the_message_moved_on() {
+    let (_scratch, store) = scratch();
+    let (_source, destination_occurrence) = filed_move(&store);
+    // Another client moved it out of the destination.
+    set_occurrence_state(&store, destination_occurrence, "vanished");
+
+    let refused = plan_undo(&store, "filing-0");
+    assert!(
+        matches!(&refused, Err(StoreError::Conflict { detail }) if detail == MOVED_ELSEWHERE),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn imap_move_undo_refuses_before_the_destination_is_seen() {
+    let (_scratch, store) = scratch();
+    let (inbox, archive) = filing_account(&store);
+    commit(&store, inbox, None, 2, vec![header(1, None, "A")]).unwrap();
+    let source = occurrence_id(&store, inbox, 1);
+    plan_filing(&store, vec![source], Some(archive), ImapFilingOp::Move).unwrap();
+    set_copy_receipt(&store, "filing-0", 5);
+    set_intent_state(&store, "filing-0", "done");
+
+    assert_conflict(
+        &plan_undo(&store, "filing-0"),
+        "not been seen in its destination",
+    );
+}
+
+/// The undo moves back the copy this move made, named by its receipt,
+/// not another copy of the same message already in the destination.
+#[test]
+fn imap_move_undo_targets_the_copy_the_move_made() {
+    let (_scratch, store) = scratch();
+    let (inbox, archive) = filing_account(&store);
+    // Bridge-style keys group both copies under one logical message.
+    commit(&store, archive, None, 4, vec![header(3, Some("pm-1"), "A")]).unwrap();
+    commit(&store, inbox, None, 2, vec![header(1, Some("pm-1"), "A")]).unwrap();
+    let source = occurrence_id(&store, inbox, 1);
+    plan_filing(&store, vec![source], Some(archive), ImapFilingOp::Move).unwrap();
+    set_copy_receipt(&store, "filing-0", 5);
+    commit(
+        &store,
+        archive,
+        Some(4),
+        6,
+        vec![header(5, Some("pm-1"), "A")],
+    )
+    .unwrap();
+    set_intent_state(&store, "filing-0", "done");
+
+    plan_undo(&store, "filing-0").unwrap().unwrap();
+    let moved = occurrence_id(&store, archive, 5);
+    assert_eq!(
+        intent(&store, "undo-filing-0").1,
+        format!("{{\"v\":1,\"occurrence_ids\":[{moved}]}}"),
+        "the copy UID 5, not the copy already there at UID 3"
+    );
+}
+
+/// Two copies of one message filed together get one inverse each, and
+/// each moves back its own copy.
+#[test]
+fn imap_move_undo_moves_each_copy_back() {
+    let (_scratch, store) = scratch();
+    let (inbox, archive) = filing_account(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, Some("pm-1"), "A"), header(2, Some("pm-1"), "A")],
+    )
+    .unwrap();
+    let sources = vec![
+        occurrence_id(&store, inbox, 1),
+        occurrence_id(&store, inbox, 2),
+    ];
+    let filed = plan_filing(&store, sources, Some(archive), ImapFilingOp::Move).unwrap();
+    assert_eq!(filed, vec!["filing-0".to_owned(), "filing-1".to_owned()]);
+    set_copy_receipt(&store, "filing-0", 5);
+    set_copy_receipt(&store, "filing-1", 6);
+    commit(
+        &store,
+        archive,
+        None,
+        7,
+        vec![header(5, Some("pm-1"), "A"), header(6, Some("pm-1"), "A")],
+    )
+    .unwrap();
+    for id in &filed {
+        set_intent_state(&store, id, "done");
+        plan_undo(&store, id).unwrap().unwrap();
+    }
+
+    let targets = [
+        intent(&store, "undo-filing-0").1,
+        intent(&store, "undo-filing-1").1,
+    ];
+    let expected = [5, 6].map(|uid| {
+        format!(
+            "{{\"v\":1,\"occurrence_ids\":[{}]}}",
+            occurrence_id(&store, archive, uid)
+        )
+    });
+    assert_eq!(targets, expected);
+}
+
+#[test]
+fn imap_move_undo_refuses_a_move_with_no_receipt_or_a_renumbered_destination() {
+    let (_scratch, store) = scratch();
+    let (_inbox, archive) = filing_account(&store);
+    let (_source, _destination) = filed_move(&store);
+
+    writing(&store, move |tx| {
+        tx.execute(
+            "UPDATE mailboxes SET uidvalidity = ?2 WHERE mailbox_id = ?1",
+            params![archive, EPOCH + 1],
+        )
+        .map_err(|e| classify(e, "renumber the test destination"))?;
+        Ok(())
+    });
+    assert_conflict(&plan_undo(&store, "filing-0"), "renumbered");
+
+    writing(&store, |tx| {
+        tx.execute(
+            "UPDATE intents SET evidence_json = NULL WHERE intent_id = 'filing-0'",
+            [],
+        )
+        .map_err(|e| classify(e, "drop the test receipt"))?;
+        Ok(())
+    });
+    assert_conflict(&plan_undo(&store, "filing-0"), "nothing records");
+}
+
+/// The folder the message left has to still be one a message can be
+/// filed back into.
+#[test]
+fn imap_move_undo_refuses_when_the_source_is_no_longer_a_folder() {
+    let (_scratch, store) = scratch();
+    let (inbox, _archive) = filing_account(&store);
+    let (_source, _destination) = filed_move(&store);
+
+    writing(&store, move |tx| {
+        tx.execute(
+            "UPDATE mailboxes SET kind = 'label' WHERE mailbox_id = ?1",
+            params![inbox],
+        )
+        .map_err(|e| classify(e, "relabel the test source"))?;
+        Ok(())
+    });
+    assert_conflict(&plan_undo(&store, "filing-0"), "no longer a folder");
+
+    writing(&store, move |tx| {
+        tx.execute(
+            "UPDATE mailboxes SET kind = 'folder', sync_state = 'gone' WHERE mailbox_id = ?1",
+            params![inbox],
+        )
+        .map_err(|e| classify(e, "remove the test source"))?;
+        Ok(())
+    });
+    assert_conflict(&plan_undo(&store, "filing-0"), "no longer a folder");
+    assert!(
+        reading(&store, |tx| {
+            tx.query_row(
+                "SELECT count(*) FROM intents WHERE origin = 'undo'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|e| classify(e, "count undo intents"))
+        }) == 0,
+        "a refused undo plans nothing"
+    );
+}
+
+/// `delete_to_trash` is a move into Trash; its undo moves the message
+/// back out.
+#[test]
+fn imap_move_undo_takes_a_message_back_out_of_trash() {
+    let (_scratch, store) = scratch();
+    reconcile(
+        &store,
+        "a",
+        vec![
+            mailbox("INBOX", MailboxKind::Folder, Some(MailboxRole::Inbox)),
+            mailbox("Trash", MailboxKind::Folder, Some(MailboxRole::Trash)),
+        ],
+    );
+    let inbox = mailbox_id(&store, "a", "INBOX");
+    let trash = mailbox_id(&store, "a", "Trash");
+    for mailbox in [inbox, trash] {
+        writing(&store, move |tx| check_epoch(tx, "a", mailbox, EPOCH));
+    }
+    commit(&store, inbox, None, 2, vec![header(1, None, "A")]).unwrap();
+    let source = occurrence_id(&store, inbox, 1);
+    plan_filing(&store, vec![source], None, ImapFilingOp::DeleteToTrash).unwrap();
+    set_copy_receipt(&store, "filing-0", 9);
+    commit(&store, trash, None, 10, vec![header(9, None, "A")]).unwrap();
+    set_intent_state(&store, "filing-0", "done");
+
+    plan_undo(&store, "filing-0").unwrap().unwrap();
+    let (op, target, args, origin, _) = intent(&store, "undo-filing-0");
+    assert_eq!((op.as_str(), origin.as_str()), ("move", "undo"));
+    assert_eq!(
+        target,
+        format!(
+            "{{\"v\":1,\"occurrence_ids\":[{}]}}",
+            occurrence_id(&store, trash, 9)
+        )
+    );
+    let args: serde_json::Value = serde_json::from_str(&args).unwrap();
+    assert_eq!(args["source_mailbox_id"], trash);
+    assert_eq!(args["destination_mailbox_id"], inbox);
+}
+
+#[test]
+fn imap_move_undo_refuses_a_move_that_has_not_finished() {
+    let (_scratch, store) = scratch();
+    let (_source, _destination) = filed_move(&store);
+    for state in ["in_flight", "parked", "quarantined"] {
+        set_intent_state(&store, "filing-0", state);
+        let refused = plan_undo(&store, "filing-0");
+        assert!(
+            matches!(&refused, Err(StoreError::Conflict { detail }) if detail.contains("not finished")),
+            "{state}: {refused:?}"
+        );
+    }
+
+    // A pending move that already proved a phase on the server is part
+    // way through: cancelling it could strand the copy.
+    set_intent_state(&store, "filing-0", "pending");
+    writing(&store, |tx| {
+        tx.execute(
+            "UPDATE intents SET evidence_json = '{\"copied\":1}' WHERE intent_id = 'filing-0'",
+            [],
+        )
+        .map_err(|e| classify(e, "record test evidence"))?;
+        Ok(())
+    });
+    let refused = plan_undo(&store, "filing-0");
+    assert!(
+        matches!(&refused, Err(StoreError::Conflict { detail }) if detail.contains("not finished")),
+        "{refused:?}"
+    );
+    assert_eq!(intent(&store, "filing-0").4, "pending");
+
+    // The worker marks the command sent before it goes out. A move the
+    // server may have run but answered without a receipt returns to
+    // pending with only that mark, and is not cancelled either.
+    writing(&store, |tx| {
+        tx.execute(
+            "UPDATE intents SET evidence_json = '{\"v\":1,\"sent\":true}'
+             WHERE intent_id = 'filing-0'",
+            [],
+        )
+        .map_err(|e| classify(e, "record test evidence"))?;
+        Ok(())
+    });
+    assert_conflict(&plan_undo(&store, "filing-0"), "not finished");
+    assert_eq!(intent(&store, "filing-0").4, "pending");
+}
+
+/// Undoing the same move again, under another idempotency key, plans
+/// no second inverse while the first one stands.
+#[test]
+fn imap_move_undo_refuses_a_second_undo_of_the_same_move() {
+    let (_scratch, store) = scratch();
+    let (_source, _destination) = filed_move(&store);
+    plan_undo(&store, "filing-0").unwrap().unwrap();
+
+    for state in ["pending", "in_flight", "parked", "done"] {
+        set_intent_state(&store, "undo-filing-0", state);
+        assert_conflict(&plan_undo(&store, "filing-0"), "already undone");
+    }
+
+    // An inverse that could not run, and was dismissed, leaves the
+    // move undoable again.
+    set_intent_state(&store, "undo-filing-0", "cancelled");
+    let mut ids = VecDeque::from(["undo-again".to_owned()]);
+    let again = writing(&store, move |tx| {
+        plan_imap_move_undo(tx, "a", "filing-0", NOW_MS, &mut || {
+            ids.pop_front().unwrap()
+        })
+    });
+    assert_eq!(again, Some(vec!["undo-again".to_owned()]));
+}
+
+#[test]
+fn imap_move_undo_cancels_a_move_not_yet_started() {
+    let (_scratch, store) = scratch();
+    let (inbox, archive) = filing_account(&store);
+    commit(&store, inbox, None, 2, vec![header(1, Some("pm-1"), "A")]).unwrap();
+    let source = occurrence_id(&store, inbox, 1);
+    plan_filing(&store, vec![source], Some(archive), ImapFilingOp::Move).unwrap();
+
+    assert_eq!(plan_undo(&store, "filing-0").unwrap(), Some(Vec::new()));
+    assert_eq!(intent(&store, "filing-0").4, "cancelled");
+    let live: i64 = reading(&store, |tx| {
+        tx.query_row(
+            "SELECT count(*) FROM intents WHERE state != 'cancelled'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| classify(e, "count live intents"))
+    });
+    assert_eq!(live, 0, "cancelling plans no inverse");
+}
+
+#[test]
+fn imap_move_undo_plans_nothing_for_a_cancelled_move() {
+    let (_scratch, store) = scratch();
+    let (_source, _destination) = filed_move(&store);
+    set_intent_state(&store, "filing-0", "cancelled");
+
+    assert_eq!(
+        plan_undo(&store, "filing-0").unwrap(),
+        Some(Vec::new()),
+        "a cancelled move has nothing to undo"
+    );
+}
+
+#[test]
+fn imap_move_undo_ignores_a_copy_and_another_accounts_intent() {
+    let (_scratch, store) = scratch();
+    let (inbox, archive) = filing_account(&store);
+    commit(&store, inbox, None, 2, vec![header(1, Some("pm-1"), "A")]).unwrap();
+    let source = occurrence_id(&store, inbox, 1);
+    let copy = plan_filing(&store, vec![source], Some(archive), ImapFilingOp::Copy).unwrap();
+
+    assert!(
+        plan_undo(&store, &copy[0]).unwrap().is_none(),
+        "a copy has no inverse without an expunge"
+    );
+    let copy_id = copy[0].clone();
+    let other = writing(&store, move |tx| {
+        plan_imap_move_undo(tx, "b", &copy_id, NOW_MS, &mut || "undo".to_owned())
+    });
+    assert!(other.is_none(), "another account's intent");
+    assert!(plan_undo(&store, "missing").unwrap().is_none());
 }

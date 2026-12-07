@@ -131,6 +131,14 @@ pub enum BridgeAccountError {
     /// The endpoint answered but not as Bridge does: a protocol fault,
     /// a refused upgrade or an exceeded budget. Nothing was stored.
     Protocol(ImapError),
+    /// A generic server did not answer: nothing accepted the
+    /// connection, it timed out or it dropped (`add_imap_account`).
+    /// Nothing was stored.
+    ServerUnreachable(ImapError),
+    /// A generic server answered, but not as an IMAP server setup can
+    /// use: a protocol fault, a refused upgrade or an exceeded budget.
+    /// Nothing was stored.
+    ServerProtocol(ImapError),
     /// The credential store refused the retry's `set`, with any
     /// `SecretError` kind; the account keeps its credential pause
     /// (spec/10's kinds only).
@@ -158,6 +166,21 @@ impl fmt::Display for BridgeAccountError {
                     "the endpoint does not behave like Proton Bridge: {error}"
                 )
             }
+            Self::ServerUnreachable(error) => match error {
+                ImapError::Io {
+                    kind: std::io::ErrorKind::ConnectionRefused,
+                    ..
+                } => f.write_str("the server refused the connection on this port"),
+                ImapError::TimedOut { .. } => f.write_str("the server did not answer in time"),
+                ImapError::Closed => f.write_str("the server closed the connection"),
+                other => write!(f, "the server could not be reached: {other}"),
+            },
+            Self::ServerProtocol(ImapError::LoginDisabled) => {
+                f.write_str("the server does not accept a password sign-in, which Sweetbriar needs")
+            }
+            Self::ServerProtocol(error) => {
+                write!(f, "the server's replies were not usable IMAP: {error}")
+            }
             Self::SecretStore(error) => {
                 write!(
                     f,
@@ -173,7 +196,10 @@ impl fmt::Display for BridgeAccountError {
 impl std::error::Error for BridgeAccountError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Unreachable(error) | Self::Protocol(error) => Some(error),
+            Self::Unreachable(error)
+            | Self::Protocol(error)
+            | Self::ServerUnreachable(error)
+            | Self::ServerProtocol(error) => Some(error),
             Self::SecretStore(error) => Some(error),
             Self::Store(error) => Some(error),
             Self::InvalidInput { .. } | Self::PinMismatch { .. } | Self::LoginRefused => None,
@@ -196,6 +222,37 @@ fn classify_probe(error: ImapError) -> BridgeAccountError {
             BridgeAccountError::Unreachable(error)
         }
         other => BridgeAccountError::Protocol(other),
+    }
+}
+
+/// A generic server's probe failure, classified for the setup sheet
+/// (spec/07 "Generic IMAP account setup"): what the user can act on
+/// names its field, in words about this server rather than Bridge.
+fn classify_imap_probe(error: ImapError) -> BridgeAccountError {
+    match error {
+        ImapError::LoginRefused => {
+            invalid("password", "the server refused this username or password")
+        }
+        // LOGINDISABLED is read after TLS, so the server wants a sign-in
+        // other than a password; no field the user changes fixes that.
+        ImapError::LoginDisabled => BridgeAccountError::ServerProtocol(error),
+        ImapError::StartTlsMissing => invalid(
+            "imap_security",
+            "the server does not offer STARTTLS; choose SSL/TLS",
+        ),
+        ImapError::CertificateRejected { problem } => BridgeAccountError::InvalidInput {
+            field: "certificate",
+            message: format!("this Mac does not trust the server's certificate: {problem}"),
+        },
+        // A mistyped name and a resolver with no network fail alike.
+        ImapError::HostNotFound => invalid(
+            "host",
+            "no server by that name could be found; check the name and the network connection",
+        ),
+        ImapError::Io { .. } | ImapError::TimedOut { .. } | ImapError::Closed => {
+            BridgeAccountError::ServerUnreachable(error)
+        }
+        other => BridgeAccountError::ServerProtocol(other),
     }
 }
 
@@ -508,7 +565,7 @@ impl Resources {
         })?;
         let capabilities_json = probe_imap(&params, password)
             .await
-            .map_err(classify_probe)?;
+            .map_err(classify_imap_probe)?;
 
         let account_id = self.new_uuid_string();
         let credential_ref = format!("account/{account_id}/imap-password");
@@ -809,3 +866,6 @@ impl Resources {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

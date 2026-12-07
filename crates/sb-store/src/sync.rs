@@ -40,8 +40,8 @@ pub use headers::{
 pub use intents::{
     ClaimedImapIntent, ImapFilingOp, ImapIntentAction, ImapIntentTarget, claim_next_imap_intent,
     imap_account, imap_account_generation, imap_destination, imap_intent_evidence,
-    imap_intent_target, plan_imap_filing, plan_imap_flag_intents, quarantine_imap_occurrence,
-    record_imap_evidence,
+    imap_intent_target, plan_imap_filing, plan_imap_flag_intents, plan_imap_move_undo,
+    quarantine_imap_occurrence, record_imap_evidence,
 };
 pub use inventory::{InventoryStats, record_inventory, resolve_imap_breaker_event};
 

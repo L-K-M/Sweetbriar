@@ -75,16 +75,25 @@ struct DiagnosticsSheet: View {
         panel.allowedContentTypes = [.json]
         panel.message = "Save the diagnostics package."
         panel.begin { response in
-            guard response == .OK, let url = panel.url else { return }
+            let url = response == .OK ? panel.url : nil
             // Hop to the main actor rather than assume the panel's
             // completion queue: a wrong assumption would trap.
             Task { @MainActor in
-                do {
-                    try Data(text.utf8).write(to: url, options: .atomic)
-                } catch {
-                    saveError = error.localizedDescription
-                }
+                saveError = Self.saveOutcome(text, to: url, previous: saveError)
             }
+        }
+    }
+
+    /// The error line after a save: nil once the package is written,
+    /// the failure when it isn't, and the earlier line unchanged when
+    /// the panel was cancelled, since nothing was written then either.
+    static func saveOutcome(_ text: String, to url: URL?, previous: String?) -> String? {
+        guard let url else { return previous }
+        do {
+            try Data(text.utf8).write(to: url, options: .atomic)
+            return nil
+        } catch {
+            return "The diagnostics package was not saved. \(error.localizedDescription)"
         }
     }
 }

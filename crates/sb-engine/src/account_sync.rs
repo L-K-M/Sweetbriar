@@ -838,7 +838,7 @@ fn retrying_pause(cause: &ImapError) -> Option<ConnectionPause> {
 /// answering when the server answered but the exchange failed.
 fn reconnect_condition(cause: &ImapError, next_retry_ms: i64) -> LiveCondition {
     match cause {
-        ImapError::Io { .. } => LiveCondition::Offline { next_retry_ms },
+        ImapError::Io { .. } | ImapError::HostNotFound => LiveCondition::Offline { next_retry_ms },
         _ => LiveCondition::NotAnswering { next_retry_ms },
     }
 }
@@ -853,13 +853,18 @@ fn paused_transition(connector: &mut AccountConnector, cause: &ImapError) -> Opt
             SetupFailure::UnusableSecret => Transition::Connection(ConnectionPause::LoginRejected),
         });
     }
+    connection_pause(cause).map(Transition::Connection)
+}
+
+/// The pause a connection failure the transport will not retry shows
+/// (spec/04's table). A generic server's untrusted certificate pauses
+/// the account visibly rather than restarting it in silence; nothing in
+/// the app can trust it (spec/10).
+fn connection_pause(cause: &ImapError) -> Option<ConnectionPause> {
     match cause {
-        ImapError::LoginRefused | ImapError::LoginDisabled => {
-            Some(Transition::Connection(ConnectionPause::LoginRejected))
-        }
-        ImapError::PinMismatch { .. } => {
-            Some(Transition::Connection(ConnectionPause::CertificateChanged))
-        }
+        ImapError::LoginRefused | ImapError::LoginDisabled => Some(ConnectionPause::LoginRejected),
+        ImapError::PinMismatch { .. } => Some(ConnectionPause::CertificateChanged),
+        ImapError::CertificateRejected { .. } => Some(ConnectionPause::CertificateUntrusted),
         _ => None,
     }
 }

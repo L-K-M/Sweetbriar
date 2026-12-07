@@ -67,6 +67,25 @@ struct ActivityPresentationTests {
                 == ActivityLine(title: "Not synced since launch"))
     }
 
+    /// The local archive never syncs, so it never waits for a first
+    /// sync; an account that hasn't synced yet still says so.
+    @Test
+    func theLocalArchiveIsNotAnAccountWaitingToSync() {
+        let p = presentation
+        #expect(
+            p.condition(.healthy, lastSync: nil, now: now, kind: .local)
+                == ActivityLine(title: "Doesn't sync: holds imported mail"))
+        #expect(
+            p.condition(.healthy, lastSync: nil, now: now, kind: .proton)
+                == ActivityLine(title: "Not synced since launch"))
+        #expect(
+            p.condition(.healthy, lastSync: nil, now: now, kind: .imap)
+                == ActivityLine(title: "Not synced since launch"))
+        #expect(
+            p.condition(.paused, lastSync: nil, now: now, kind: .local)
+                == ActivityLine(title: "Paused"))
+    }
+
     @Test
     func aBreakerEventCountsMessages() {
         let p = presentation

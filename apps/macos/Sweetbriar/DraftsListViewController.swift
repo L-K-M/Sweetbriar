@@ -139,8 +139,12 @@ final class DraftsListViewController: NSViewController, NSTableViewDataSource, N
     /// opens the clicked row, so Return never reopens an earlier click.
     func openChosen() { open(row: tableView.selectedRow) }
 
+    /// A double-click opens the row it hit; one below the last row hits
+    /// none and opens nothing, whatever is selected.
     @objc private func openClicked() {
-        open(row: tableView.clickedRow >= 0 ? tableView.clickedRow : tableView.selectedRow)
+        let row = tableView.clickedRow
+        guard row >= 0 else { return }
+        open(row: row)
     }
 
     private func open(row: Int) {

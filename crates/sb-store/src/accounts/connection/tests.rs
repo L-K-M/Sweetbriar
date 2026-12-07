@@ -91,6 +91,10 @@ fn connection_reasons_are_frozen_and_distinct_from_credential_ones() {
             ConnectionPause::CertificateChanged,
             "Bridge's certificate changed",
         ),
+        (
+            ConnectionPause::CertificateUntrusted,
+            "The server's certificate isn't trusted",
+        ),
     ];
     assert_eq!(pinned.len(), ConnectionPause::ALL.len());
     for (pause, text) in pinned {
