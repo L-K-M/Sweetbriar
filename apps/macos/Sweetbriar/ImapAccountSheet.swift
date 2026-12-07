@@ -1,0 +1,224 @@
+// File → Add IMAP Account… (plan M2.18; spec/08 "IMAP account setup",
+// spec/10 "Generic IMAP"): a SwiftUI sheet over the main window
+// (spec/08: onboarding is a SwiftUI island). The user enters the server,
+// its security, the username and password; adding is the connection
+// test, since the core connects with the system's certificate checks
+// and logs in before it stores anything.
+
+import AppKit
+import SwiftUI
+import SweetbriarBridge
+
+/// Presents the setup sheet on `window` and reports an added account.
+@MainActor
+final class ImapAccountSheet {
+    /// Called after an account was added, so the sidebar can show it.
+    var onAdded: @MainActor () -> Void = {}
+
+    private weak var window: NSWindow?
+    private let source: any ImapAccountSetupSource
+    private var sheet: NSWindow?
+    private let writes: ArchiveWriteTasks
+    private let canWrite: @MainActor () -> Bool
+
+    init(window: NSWindow, source: any ImapAccountSetupSource, writes: ArchiveWriteTasks? = nil,
+         canWrite: @escaping @MainActor () -> Bool = { true }) {
+        self.window = window
+        self.source = source
+        self.writes = writes ?? ArchiveWriteTasks()
+        self.canWrite = canWrite
+    }
+
+    /// Show the sheet, or bring an open one forward.
+    func begin() {
+        guard canWrite() else { return }
+        if let sheet {
+            // A sheet still attached comes forward; one that somehow
+            // left its parent is dropped and rebuilt.
+            if sheet.sheetParent != nil {
+                sheet.makeKeyAndOrderFront(nil)
+                return
+            }
+            self.sheet = nil
+        }
+        guard let window else { return }
+        let model = ImapAccountSetupModel(source: source)
+        let view = ImapAccountSetupView(
+            model: model,
+            finish: { [weak self] added in self?.end(added: added) },
+            writes: writes, revision: writes.revision, canWrite: canWrite
+        )
+        let sheet = NSWindow(contentViewController: NSHostingController(rootView: view))
+        sheet.title = "Add IMAP Account"
+        // Only Cancel and Done end the sheet, so its bookkeeping and
+        // the sidebar refresh always run; no close box or Cmd-W.
+        sheet.styleMask.remove([.closable, .miniaturizable])
+        self.sheet = sheet
+        window.beginSheet(sheet)
+    }
+
+    /// End the sheet without reporting an account: the window's content
+    /// is being replaced (a restore, a closing archive).
+    func retire() {
+        onAdded = {}
+        end(added: false)
+    }
+
+    private func end(added: Bool) {
+        guard let sheet else { return }
+        window?.endSheet(sheet)
+        self.sheet = nil
+        if added { onAdded() }
+    }
+}
+
+/// The form. Refusals the core names a field for sit by that field; the
+/// rest show above the buttons.
+struct ImapAccountSetupView: View {
+    @Bindable var model: ImapAccountSetupModel
+    let finish: (_ added: Bool) -> Void
+    let writes: ArchiveWriteTasks
+    let revision: UInt64
+    let canWrite: @MainActor () -> Bool
+
+    /// Room for every form row without scrolling at the default size.
+    private static let formMinimumHeight: CGFloat = 400
+
+    var body: some View {
+        Group {
+            if case .added(_, let needsAttention) = model.phase {
+                added(needsAttention)
+            } else {
+                form
+            }
+        }
+        .padding(20)
+        .frame(width: 500)
+    }
+
+    private var form: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Sweetbriar reads and files mail on this account. Sending stays with your Proton accounts.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Form {
+                Section("Server") {
+                    TextField("Server", text: $model.host, prompt: Text("imap.example.com"))
+                        .autocorrectionDisabled()
+                    inline("host")
+                    LabeledContent("Port") {
+                        HStack {
+                            TextField("Port", value: $model.port, format: .number.grouping(.never))
+                                .labelsHidden()
+                                .multilineTextAlignment(.trailing)
+                                .frame(width: 70)
+                            Picker("Security", selection: $model.security) {
+                                Text("SSL/TLS").tag(EndpointSecurity.tls)
+                                Text("STARTTLS").tag(EndpointSecurity.startTls)
+                            }
+                            .labelsHidden()
+                            .fixedSize()
+                        }
+                    }
+                    inline("imap_port")
+                    inline("imap_security")
+                    inline("certificate")
+                }
+                Section("Sign-in") {
+                    TextField("Username", text: $model.username)
+                        .textContentType(.username)
+                        .autocorrectionDisabled()
+                    inline("username")
+                    SecureField("Password", text: $model.password)
+                        .textContentType(.password)
+                    inline("password")
+                }
+                Section("Account") {
+                    TextField(
+                        "Email address", text: $model.email,
+                        prompt: Text(model.username.contains("@") ? model.username : "you@example.com")
+                    )
+                    .autocorrectionDisabled()
+                    TextField("Your name", text: $model.senderName, prompt: Text("Optional"))
+                    inline("identities")
+                    TextField(
+                        "Account name", text: $model.displayName,
+                        prompt: Text(model.address.isEmpty ? "Shown in the sidebar" : model.address)
+                    )
+                    inline("display_name")
+                }
+            }
+            .formStyle(.grouped)
+            // A grouped Form scrolls, so its ideal height is tiny and a
+            // sheet sized to it collapses; give it room for every row.
+            .frame(minHeight: Self.formMinimumHeight)
+
+            if let failure = model.generalFailure {
+                Text(failure)
+                    .foregroundStyle(.red)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !model.missing.isEmpty {
+                Text("Still needed: \(model.missing.joined(separator: ", ")).")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack {
+                if model.phase == .submitting {
+                    ProgressView().controlSize(.small)
+                    Text("Connecting to \(model.host.trimmingCharacters(in: .whitespacesAndNewlines))…")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                // A begun command runs to completion (spec/07), so the
+                // sheet waits for its answer rather than dropping it.
+                Button("Cancel") { finish(false) }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(model.phase == .submitting)
+                Button("Add Account") {
+                    guard canWrite() else { return }
+                    writes.run(revision: revision) { await model.submit() }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!model.canSubmit || !canWrite())
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func inline(_ field: String) -> some View {
+        if let message = model.failure(for: field) {
+            Text(message)
+                .foregroundStyle(.red)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func added(_ needsAttention: CredentialPause?) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Account added").font(.title3)
+            if let needsAttention {
+                Text(BridgeAccountSetupModel.explain(needsAttention))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("It shows as needing attention until the password is stored.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Sweetbriar signed in to the server and stored the password in your Keychain. Its mailboxes appear in the sidebar as they sync.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Done") { finish(true) }.keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+}

@@ -198,6 +198,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 self?.mainWindow?.showWindow(nil)
                 self?.mainWindow?.beginProtonSignIn()
             },
+            onAddImapAccount: { [weak self] in
+                self?.mainWindow?.showWindow(nil)
+                self?.mainWindow?.beginImapAccountSetup()
+            },
             onSettings: { [weak self] in self?.showSettings() },
             onShowActivity: { [weak self] in self?.showActivity() },
             onShowShortcuts: { [weak self] in self?.showShortcutHelp() },
@@ -310,7 +314,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 session: session, shared: appearance, cues: composeCues, backups: backups,
                 onSignInAgain: { [weak self] account in
                     self?.mainWindow?.beginProtonSignIn(signingInAgain: account)
-                })
+                },
+                onAccountsChanged: { [weak self] in self?.mainWindow?.accountsChanged() })
         }
         if let tab { settingsWindow?.select(tab) }
         settingsWindow?.showWindow(nil)

@@ -32,20 +32,6 @@ failing every PR on RUSTSEC-2026-0620, is PR #635.
 
 ## Important
 
-### Sidebar account names go stale after a Settings rename, pause or disconnect
-
-Bugs — important
-
-`AccountsSettingsModel` re-reads accounts and notifies nobody, and the
-core bumps only the account revision on a rename, so the generation
-`mailboxes()` watches doesn't move. The sidebar heading, the window
-subtitle and the account chips keep the old value until an unrelated
-event or a restart.
-
-Fix: Wire an `onAccountsChanged` closure from the settings model to
-`reloadSidebar()`, and test rename, pause and disconnect with the main
-window open.
-
 ### Keep Both drops uncommitted recipient input and in-flight inline images
 
 Bugs — important
@@ -727,12 +713,14 @@ cancellation.
 General issues — nice-to-have
 
 The retained generic IMAP path has a whole-mailbox flag sweep that can
-exceed its metadata budget (no engine caller today); a refused ID
-command is fatal; and a BYE during LOGIN can be reported as a rejected
-password ([IMAP](crates/sb-imap/src), [contract](spec/04-sync-imap.md)).
+exceed its metadata budget (no engine caller today)
+([IMAP](crates/sb-imap/src), [contract](spec/04-sync-imap.md)). M2.18
+fixed the other two leads: `ID` is sent only when advertised and a
+refusal keeps the session, and only a tagged `NO` to `LOGIN` is a
+rejected password.
 
-Fix: Reproduce each against a synthetic server and check the contract
-first; keep it separate from Proton, which uses its direct API.
+Fix: Reproduce the sweep against a synthetic server and check the
+contract first; keep it separate from Proton, which uses its direct API.
 
 ### `xcodebuild test` fails on a Mac signed into a development team
 

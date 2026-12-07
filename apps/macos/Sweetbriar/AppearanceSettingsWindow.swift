@@ -20,7 +20,8 @@ final class AppearanceSettingsWindow: NSWindowController {
     init(
         session: CoreSession, shared: SharedAppearance, cues: SharedComposeCue,
         backups: SharedBackups,
-        onSignInAgain: @escaping @MainActor (Account) -> Void
+        onSignInAgain: @escaping @MainActor (Account) -> Void,
+        onAccountsChanged: @escaping @MainActor () -> Void = {}
     ) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 680),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -29,7 +30,8 @@ final class AppearanceSettingsWindow: NSWindowController {
         window.center()
         window.contentView = NSHostingView(rootView: AppearanceSettingsLoader(
             session: session, shared: shared, cues: cues, backups: backups,
-            selection: selection, editor: editor, onSignInAgain: onSignInAgain
+            selection: selection, editor: editor, onSignInAgain: onSignInAgain,
+            onAccountsChanged: onAccountsChanged
         ))
         super.init(window: window)
     }
@@ -56,6 +58,7 @@ private struct AppearanceSettingsLoader: View {
     @Bindable var selection: SettingsSelection
     let editor: ArchiveWriteTasks
     let onSignInAgain: @MainActor (Account) -> Void
+    let onAccountsChanged: @MainActor () -> Void
     @State private var bridge: CoreBridge?
     @State private var model: BackupsModel?
     @State private var accountsModel: AccountsSettingsModel?
@@ -157,7 +160,9 @@ private struct AppearanceSettingsLoader: View {
                 try Task.checkCancellation()
                 self.bridge = bridge
                 model = backups.model(source: bridge)
-                accountsModel = AccountsSettingsModel(source: bridge)
+                let accounts = AccountsSettingsModel(source: bridge)
+                accounts.onAccountsChanged = onAccountsChanged
+                accountsModel = accounts
                 diagnosticsModel = DiagnosticsModel(source: bridge)
                 sendingModel = SendSafetySettingsModel(source: bridge)
                 allowancesModel = RecipientAllowancesModel(
