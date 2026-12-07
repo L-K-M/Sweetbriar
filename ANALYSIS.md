@@ -128,15 +128,19 @@ Fix: Score only the documents the page fetches, carry the check outcome
 through the materialised score CTE, and give `search_ids` a streaming
 reader for the single-leaf case.
 
-Notes from a later pass (2026-12-07): a single-leaf relevance page
-already streams in rank order (`Reader::Rank`, `paging.rs:469`); the
-cost is the multi-leaf page. There the order is the sum of every
-matching leaf's score, so the first page needs every hit's sum and
-"score only what the page fetches" can't hold. What can shrink is
-the set scored: the hits (the leaves' intersection, for AND) rather
-than each leaf's whole match set. `search_ids` must still list every
-hit for the window's exact index. Measure with `search_timings` on a
-common-term pair before and after.
+Notes from a later pass (2026-12-07): a relevance page already
+streams in rank order when its tree has one score leaf (one positive
+FTS leaf), reached from the root through AND only, and no other
+driving leaf (spec/06; `rank_stream` in `counts.rs:336`,
+`Reader::Rank` at `paging.rs:469`). Every other relevance page scores
+and sorts, a single score leaf beside another driving leaf included.
+With several score leaves, the order is
+the sum of every matching leaf's score, so the first page needs every
+hit's sum and "score only what the page fetches" can't hold. What can
+shrink is the set scored: the hits (the leaves' intersection, for
+AND) rather than each leaf's whole match set. `search_ids` must still
+list every hit for the window's exact index. Measure with
+`search_timings` on a common-term pair before and after.
 
 ### Re-opening the same message re-renders it from scratch
 
@@ -154,11 +158,16 @@ Fix: Index leases by `(message_id, BodyKind)` and hand back the live
 
 Waits on spec/07: "Lease tokens are ... never reused in a core's life;
 each open returns a new lease", so handing back a live lease needs that
-rule revised first. Within the rule, a reuse would cache the rendered
-files and publish them under a fresh lease, keyed by every rendering
-input (acquisition, kind, the remote-content decision, the rule list),
-inside the live-lease quotas. The second render within one open was
-fixed separately (#688).
+rule revised first. Within the rule, the rendered files can't simply
+be copied into a fresh lease: the HTML rendition carries its lease's
+token in every `sweetbriar-cid://<lease token>/<resource id>` URL
+(spec/10; `publish_body` renders with `files.token()`), so a copy
+would point at the old lease. A reuse has to cache what comes before
+the token (the parsed render input, rendered again per lease) or
+re-mint the token's URLs when it publishes, keyed by every rendering
+input (acquisition, kind, the remote-content decision, the rule list)
+and inside the live-lease quotas. The second render within one open
+was fixed separately (#688).
 
 ### Reader latency waits on optional work; measure by rendition
 
