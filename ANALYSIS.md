@@ -156,6 +156,16 @@ Fix: Score only the documents the page fetches, carry the check outcome
 through the materialised score CTE, and give `search_ids` a streaming
 reader for the single-leaf case.
 
+Notes from a later pass (2026-12-07): a single-leaf relevance page
+already streams in rank order (`Reader::Rank`, `paging.rs:469`); the
+cost is the multi-leaf page. There the order is the sum of every
+matching leaf's score, so the first page needs every hit's sum and
+"score only what the page fetches" can't hold. What can shrink is
+the set scored: the hits (the leaves' intersection, for AND) rather
+than each leaf's whole match set. `search_ids` must still list every
+hit for the window's exact index. Measure with `search_timings` on a
+common-term pair before and after.
+
 ### Every message open renders the body twice
 
 Performance — important
@@ -183,6 +193,14 @@ Arrow-key navigation pays it twice per row.
 
 Fix: Index leases by `(message_id, BodyKind)` and hand back the live
 `PublishedBody`, invalidating on a new acquisition.
+
+Waits on spec/07: "Lease tokens are ... never reused in a core's life;
+each open returns a new lease", so handing back a live lease needs that
+rule revised first. Within the rule, a reuse would cache the rendered
+files and publish them under a fresh lease, keyed by every rendering
+input (acquisition, kind, the remote-content decision, the rule list),
+inside the live-lease quotas. The second render within one open is a
+separate fix.
 
 ### Reader latency waits on optional work; measure by rendition
 
@@ -258,6 +276,12 @@ used navigation gesture after clicking.
 Fix: Forward unmodified Down/Up from the reader to the list's selection
 when the reader doesn't consume them (text selection, scrolling), keep
 Space paging, and test focus staying in the reader.
+
+Waits on spec/08: its keyboard rules give the arrows to the list
+("Message list" → Keyboard) and say nothing of the reader, where
+Down/Up scroll the body, as in Mail. Decide first whether the reader
+gives up its arrows (at the body's end, or always), or whether another
+key moves between messages while the reader has focus.
 
 ### Give the reader body a consistent share of the window
 
