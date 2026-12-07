@@ -208,9 +208,14 @@ pub fn clamp_retry_after(retry_after: Option<&HeaderValue>, now: Timestamp) -> D
 }
 
 /// The wait until an RFC 9110 IMF-fixdate. jiff's RFC 2822 parser
-/// accepts the HTTP form's `GMT` as UTC.
+/// accepts the HTTP form's `GMT` as UTC, but also RFC 2822's obsolete
+/// two-digit years and zone names, which spec/04 reads as unreadable,
+/// so the fixed shape is checked first.
 fn retry_after_date(value: &str, now: Timestamp) -> Option<Duration> {
     static PARSER: jiff::fmt::rfc2822::DateTimeParser = jiff::fmt::rfc2822::DateTimeParser::new();
+    if !is_imf_fixdate(value) {
+        return None;
+    }
     let at = PARSER.parse_timestamp(value).ok()?;
     let millis = at.as_millisecond().saturating_sub(now.as_millis());
     let clamped = millis.clamp(
@@ -218,6 +223,19 @@ fn retry_after_date(value: &str, now: Timestamp) -> Option<Duration> {
         RETRY_AFTER_MAX.as_millis() as i64,
     );
     Some(Duration::from_millis(clamped as u64))
+}
+
+/// Whether `value` has IMF-fixdate's fixed shape, as in
+/// `Sun, 06 Nov 1994 08:49:37 GMT`: a four-digit year and `GMT`. The
+/// parser checks the names and numbers.
+fn is_imf_fixdate(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 29
+        && bytes[3..5] == *b", "
+        && bytes[11] == b' '
+        && bytes[12..16].iter().all(u8::is_ascii_digit)
+        && bytes[16] == b' '
+        && value.ends_with(" GMT")
 }
 
 /// `SRPAuth::new` takes `&impl ModulusSignatureVerifier` (Sized), so the
@@ -1270,6 +1288,54 @@ mod tests {
         assert_eq!(
             clamp_retry_after(Some(&header("Sun, 06 Nov 1994 08:49:36 GMT")), now),
             Duration::from_secs(1)
+        );
+        // RFC 2822's obsolete forms are no IMF-fixdate (spec/04).
+        for obsolete in [
+            "Sun, 06 Nov 94 08:50:07 GMT",
+            "Sun, 06 Nov 1994 08:50:07 EST",
+            "Sun, 06 Nov 1994 08:50:07 +0000",
+            "Sunday, 06-Nov-94 08:50:07 GMT",
+            "Sun Nov  6 08:50:07 1994",
+        ] {
+            assert_eq!(
+                clamp_retry_after(Some(&header(obsolete)), now),
+                Duration::from_secs(60),
+                "{obsolete}"
+            );
+        }
+    }
+
+    // Real time: the 2 s wait is the client's own.
+    #[tokio::test]
+    async fn the_send_loop_reads_an_http_date_against_the_clients_clock() {
+        let server = FakeProtonServer::serve(Vec::new()).await.expect("serve");
+        // 2026-12-07 12:00:00 UTC; the server asks for 2 s later.
+        let now = Timestamp::from_millis(1_796_644_800_000);
+        let config = Config::new(
+            server.base_url(),
+            "15.1",
+            Trust::Roots(vec![cert_der()]),
+            Arc::new(sb_test_support::FixedClock::new(now)),
+        );
+        let client = Client::new(config).expect("the test client configures");
+        server.set_fault(Some(Fault::Once(Box::new(Fault::RateLimitUntil {
+            status: 429,
+            retry_after: "Mon, 07 Dec 2026 12:00:02 GMT".to_owned(),
+        }))));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        client.set_backoff_observer(Some(Arc::new(move |kind, delay| {
+            recorded
+                .lock()
+                .expect("the observed waits lock poisoned")
+                .push((kind, delay));
+        })));
+        client.ping().await.expect("the retry succeeds");
+        let seen = seen.lock().expect("the observed waits lock poisoned");
+        assert_eq!(
+            *seen,
+            [(BackoffKind::RateLimit, Duration::from_secs(2))],
+            "the date is read against the injected clock"
         );
     }
 
