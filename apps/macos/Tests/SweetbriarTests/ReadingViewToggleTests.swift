@@ -57,6 +57,8 @@ private final class ToggleSource: ReaderSource, @unchecked Sendable {
     let directory: URL
     var messages: [Int64: ReaderMessage] = [:]
     var documents: [Int64: ReadingDocument] = [:]
+    /// Overrides the occurrence-to-message mapping below.
+    var occurrenceTargets: [Int64: Int64] = [:]
     var bodyCalls = 0
     var documentCalls = 0
     private let lock = NSLock()
@@ -92,7 +94,7 @@ private final class ToggleSource: ReaderSource, @unchecked Sendable {
     }
 
     func messageForOccurrence(occurrenceId: Int64) async throws -> Int64 {
-        occurrenceId == 42 ? 7 : 8
+        occurrenceTargets[occurrenceId] ?? (occurrenceId == 42 ? 7 : 8)
     }
 
     func getMessage(messageId: Int64) async throws -> ReaderMessage {
@@ -308,6 +310,28 @@ struct ReadingViewToggleTests {
         #expect(controller.model.showsReadingView)
         #expect(!controller.readingScroll.isHidden)
         #expect(controller.readingView.string.contains("Reading body"))
+        controller.close()
+    }
+
+    @Test func viewSourceDropsADocumentReadForAnotherMessage() async throws {
+        let source = try ToggleSource()
+        defer { try? FileManager.default.removeItem(at: source.directory) }
+        source.messages[8] = makeMessage(id: 8, address: "second@example.test")
+        source.documents[7] = makeDocument(text: "Reading body")
+        let memory = ReadingViewMemory(source: FakeReadingMemorySource(["sender@example.test"]))
+        await memory.reload()
+        let controller = ReaderViewController(model: ReaderModel(source: source), memory: memory)
+        await controller.show(selection: [42])
+        #expect(controller.model.readingDocument != nil)
+
+        // A repair maps the occurrence to another message, without a
+        // document: Source must not keep the first one's.
+        source.occurrenceTargets[42] = 8
+        await controller.setSource(true)
+        #expect(controller.model.currentMessage?.messageId == 8)
+        #expect(controller.model.readingDocument == nil)
+        #expect(!controller.model.showsReadingView)
+        #expect(source.documentCalls == 1)
         controller.close()
     }
 

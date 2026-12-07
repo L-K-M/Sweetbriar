@@ -65,6 +65,8 @@ public final class ReaderModel {
     /// unsupported structure. Kept beside the body rendition so switching to
     /// the Reading view fetches nothing (spec/08).
     public private(set) var readingDocument: ReadingDocument?
+    /// The message `readingDocument` was read for.
+    private var documentMessageID: Int64?
     /// Whether the Reading view replaces the body rendition for the shown
     /// message.
     public private(set) var showsReadingView = false
@@ -92,6 +94,7 @@ public final class ReaderModel {
         guard !closed else { return false }
         manifest = nil
         readingDocument = nil
+        documentMessageID = nil
         readingViewOverride = nil
         showsReadingView = false
         self.occurrenceID = occurrenceID
@@ -125,6 +128,7 @@ public final class ReaderModel {
         invalidate()
         manifest = nil
         readingDocument = nil
+        documentMessageID = nil
         readingViewOverride = nil
         showsReadingView = false
         occurrenceID = nil
@@ -251,7 +255,7 @@ public final class ReaderModel {
             // Both renditions come back under this selection's ticket; a
             // completion for an older selection is dropped below. Source
             // never shows the semantic document, so it waits for none and
-            // keeps the one already held for this message.
+            // keeps the one already held for this message, if any.
             var documentFetch: Task<ReadingDocument?, Never>?
             if kind != .source {
                 documentFetch = Task { @MainActor [source] in
@@ -270,9 +274,16 @@ public final class ReaderModel {
                     return false
                 }
                 readingDocument = document
+                documentMessageID = id
                 showsReadingView =
                     readingViewOverride
                     ?? (document != nil && prefersReadingView(Self.senderAddress(message)))
+            } else if documentMessageID != id {
+                // The occurrence now names another message, whose
+                // document isn't held.
+                readingDocument = nil
+                documentMessageID = nil
+                showsReadingView = readingViewOverride ?? false
             }
             leaseOwner = ReaderLeaseOwner(lease: lease, source: source)
             if lease.kind == .sanitizedHtml {
