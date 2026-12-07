@@ -357,26 +357,6 @@ Fix: Keep `KeyUnlock` typed in `restore_session`, settle the restore with
 effort. Test that only one `/auth/v4/refresh` follows the relaunch
 (`FakeProtonServer::requests`).
 
-### A reply's frozen MIME copies the parent's threading headers
-
-Bugs — nice-to-have
-
-RFC 5322 §3.6.4 sets a reply's `In-Reply-To` to the parent's Message-ID
-and its `References` to the parent's References plus that id.
-`crates/sb-store/src/send.rs:212` (`reply_headers`, used by
-`crates/sb-engine/src/send.rs:215`) returns the parent's own `In-Reply-To`
-and `References`, so a reply to a thread's first message carries neither
-and a reply to a reply points at its grandparent. On the Proton route the
-frozen MIME's threading headers are not transmitted (the draft carries
-`ParentID`, from which Proton threads, `proton_send.rs:831`), so the
-damage today is the stored Out Box copy, its export and any future
-non-Proton route. spec/05's "`In-Reply-To` and `References` from the
-original" reads as "copy them".
-
-Fix: Derive both headers from the parent's `header_message_id` (with the
-summary fallback replies now use), cap References as spec/02 does (last
-64 ids), and reword spec/05.
-
 ### A PGP/MIME body's entity header can add a second `X-Pm-Internal-Id`
 
 Bugs — nice-to-have
