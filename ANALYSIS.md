@@ -132,11 +132,12 @@ Notes from a later pass (2026-12-07): a relevance page already
 streams in rank order when its tree has one score leaf (one positive
 FTS leaf), reached from the root through AND only, and no other
 driving leaf (spec/06; `rank_stream` in `counts.rs:336`,
-`Reader::Rank` at `paging.rs:469`). Every other relevance page scores
-and sorts, a single score leaf beside another driving leaf included.
-With several score leaves, the order is
-the sum of every matching leaf's score, so the first page needs every
-hit's sum and "score only what the page fetches" can't hold. What can
+`Reader::Rank` at `paging.rs:469`). A relevance page with no score
+leaf walks `occurrence_id` order. Every other relevance page scores and
+sorts, a single score leaf beside another driving leaf included. With
+several score leaves, the order is the sum of every matching leaf's
+score, so the first page needs every hit's sum and "score only what
+the page fetches" can't hold. What can
 shrink is the set scored: the hits (the leaves' intersection, for
 AND) rather than each leaf's whole match set. `search_ids` must still
 list every hit for the window's exact index. Measure with
