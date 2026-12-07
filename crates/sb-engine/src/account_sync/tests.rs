@@ -18,7 +18,7 @@ use sb_test_support::{
 
 use crate::{
     AccountState, AddressMode, BridgeAccountParams, BridgeIdentity, CertificatePin,
-    EndpointSecurity, Engine, IdentitySendable, Secret,
+    EndpointSecurity, Engine, EngineError, IdentitySendable, Secret,
 };
 
 const PASSWORD: &str = "bridge-worker-secret-5E1B";
@@ -1210,7 +1210,7 @@ fn a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone() {
     shutdown_promptly(engine);
 
     let engine = open(&scratch, &secrets);
-    let (inbox_occurrence, archive) = {
+    let (inbox_occurrence, inbox, archive) = {
         let account = account.clone();
         engine
             .resources()
@@ -1225,25 +1225,27 @@ fn a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone() {
                         |row| row.get::<_, i64>(0),
                     )
                     .unwrap();
-                let archive = tx
-                    .query_row(
+                let mailbox = |name: &str| {
+                    tx.query_row(
                         "SELECT mailbox_id FROM mailboxes
-                         WHERE account_id = ?1 AND remote_name = 'Archive'",
-                        [account.as_str()],
+                         WHERE account_id = ?1 AND remote_name = ?2",
+                        [account.as_str(), name],
                         |row| row.get::<_, i64>(0),
                     )
-                    .unwrap();
-                Ok((occurrence, archive))
+                    .unwrap()
+                };
+                Ok((occurrence, mailbox("INBOX"), mailbox("Archive")))
             })
             .unwrap()
     };
 
-    block_on(engine.move_messages(
+    let token = block_on(engine.move_messages(
         "move-intent-1",
         crate::MessageSelection::OccurrenceIds(vec![inbox_occurrence]),
         archive,
     ))
-    .expect("the move is planned");
+    .expect("the move is planned")
+    .expect("a move is undoable");
 
     eventually("the move is done", || {
         intents(&engine, &account)
@@ -1254,6 +1256,74 @@ fn a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone() {
     // No delete phase: the server moved the message itself.
     assert_eq!(commands(&server, "UID STORE"), 0);
     assert_eq!(commands(&server, "UID EXPUNGE"), 0);
+    // The command was marked sent before it went out, so no undo can
+    // cancel a move the server may have run.
+    let id = account.clone();
+    let evidence: String = engine
+        .resources()
+        .read(move |tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT evidence_json FROM intents WHERE account_id = ?1 AND op = 'move'",
+                    [id.as_str()],
+                    |row| row.get(0),
+                )
+                .unwrap())
+        })
+        .unwrap();
+    let evidence: serde_json::Value = serde_json::from_str(&evidence).unwrap();
+    assert_eq!(evidence["sent"], true, "{evidence}");
+    assert_eq!(evidence["copied"]["destination_uid"], 12, "{evidence}");
+
+    // Undo (spec/04-sync-imap "Undo"): the server named the copy UID 12
+    // in Archive, which no sync has seen yet, so nothing proves where
+    // the message is.
+    let early = block_on(engine.undo(&engine.new_idempotency_key(), &token));
+    assert!(
+        matches!(&early, Err(EngineError::Conflict { detail }) if detail.contains("not been seen")),
+        "{early:?}"
+    );
+
+    // The next sync finds UID 12. A generic server's copy has no
+    // provider key, so it is filed under a new logical message; the
+    // undo still finds it through the move's recorded receipt.
+    let id = account.clone();
+    let copy = block_on(engine.resources().write(WritePriority::User, move |tx| {
+        tx.execute(
+            "INSERT INTO logical_messages (account_id, created_at) VALUES (?1, 0)",
+            [id.as_str()],
+        )
+        .unwrap();
+        let message = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO occurrences (account_id, mailbox_id, uidvalidity, uid, message_id,
+             state, first_seen_at, last_seen_at)
+             VALUES (?1, ?2, 4100, 12, ?3, 'present', 0, 0)",
+            (id.as_str(), archive, message),
+        )
+        .unwrap();
+        Ok(tx.last_insert_rowid())
+    }))
+    .unwrap();
+    block_on(engine.undo(&engine.new_idempotency_key(), &token)).expect("the undo is planned");
+    let id = account.clone();
+    let (target, args): (String, String) = engine
+        .resources()
+        .read(move |tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT target_json, args_json FROM intents
+                     WHERE account_id = ?1 AND origin = 'undo' AND op = 'move'",
+                    [id.as_str()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap())
+        })
+        .unwrap();
+    assert_eq!(target, format!("{{\"v\":1,\"occurrence_ids\":[{copy}]}}"));
+    let args: serde_json::Value = serde_json::from_str(&args).unwrap();
+    assert_eq!(args["source_mailbox_id"], archive);
+    assert_eq!(args["destination_mailbox_id"], inbox);
     shutdown_promptly(engine);
 }
 
@@ -1284,7 +1354,11 @@ fn an_untrusted_certificate_stores_no_generic_account() {
             }],
         },
     ));
-    assert!(refused.is_err(), "an untrusted certificate is refused");
+    assert!(
+        matches!(&refused, Err(EngineError::InvalidInput { field, message })
+            if field.as_str() == "certificate" && message.contains("does not trust")),
+        "an untrusted certificate is refused by its field: {refused:?}"
+    );
     let accounts: i64 = engine
         .resources()
         .read(|tx| {
@@ -1828,4 +1902,24 @@ fn a_retried_failure_shows_offline_for_io_and_not_answering_otherwise() {
         super::reconnect_condition(&ImapError::Malformed, 7),
         LiveCondition::NotAnswering { next_retry_ms: 7 }
     );
+}
+
+/// A failure the transport won't retry names its pause, so the account
+/// shows why it stopped: a generic server's untrusted certificate is
+/// not a silent restart. A protocol fault names none and restarts.
+#[test]
+fn unretried_failures_name_their_pause() {
+    use sb_resources::{CertificateProblem, ConnectionPause, ImapError};
+
+    assert_eq!(
+        super::connection_pause(&ImapError::CertificateRejected {
+            problem: CertificateProblem::Expired,
+        }),
+        Some(ConnectionPause::CertificateUntrusted)
+    );
+    assert_eq!(
+        super::connection_pause(&ImapError::LoginRefused),
+        Some(ConnectionPause::LoginRejected)
+    );
+    assert_eq!(super::connection_pause(&ImapError::Malformed), None);
 }

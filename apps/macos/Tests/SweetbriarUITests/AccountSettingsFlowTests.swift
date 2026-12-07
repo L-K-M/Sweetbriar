@@ -4,7 +4,8 @@ import SQLite3
 /// The M2.7e1 account settings flow (spec/08 "Settings"; spec/07
 /// "Account management"): seed one synthetic Proton account into a
 /// fresh store, rename it and pause it through Settings → Accounts,
-/// then read the stored name and state back. Synthetic content only.
+/// see the main window's sidebar take the new name, then read the
+/// stored name and state back. Synthetic content only.
 final class AccountSettingsFlowTests: XCTestCase {
     private static let timeout: TimeInterval = 60
     private static let accountID = "22222222-2222-2222-2222-222222222222"
@@ -40,8 +41,9 @@ final class AccountSettingsFlowTests: XCTestCase {
         app.launch()
         let window = app.windows["Sweetbriar"]
         XCTAssertTrue(window.waitForExistence(timeout: Self.timeout))
-        XCTAssertTrue(window.outlines["sidebar"].staticTexts["Local Archive"]
-            .waitForExistence(timeout: Self.timeout))
+        let sidebar = window.outlines["sidebar"]
+        XCTAssertTrue(sidebar.staticTexts["Local Archive"].waitForExistence(timeout: Self.timeout))
+        XCTAssertTrue(sidebar.staticTexts[Self.seededName].waitForExistence(timeout: Self.timeout))
 
         app.menuBars.menuBarItems["Sweetbriar"].click()
         app.menuBars.menuItems["Settings…"].click()
@@ -66,6 +68,11 @@ final class AccountSettingsFlowTests: XCTestCase {
         let status = settings.staticTexts["accountCommandStatus"]
         XCTAssertTrue(status.waitForExistence(timeout: Self.timeout))
         XCTAssertTrue(waitForValue(status, "Renamed"))
+
+        // The open main window's sidebar follows the rename rather than
+        // keeping the name it read at launch.
+        XCTAssertTrue(sidebar.staticTexts[Self.renamedName].waitForExistence(timeout: Self.timeout))
+        XCTAssertFalse(sidebar.staticTexts[Self.seededName].exists)
 
         let pause = settings.buttons["account-pause-\(Self.accountID)"]
         XCTAssertTrue(pause.waitForExistence(timeout: Self.timeout))

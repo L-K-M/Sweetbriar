@@ -75,6 +75,7 @@ final class MainMenuBuilder: NSObject {
     private let onForward: @MainActor () -> Void
     private let isReplyEnabled: @MainActor () -> Bool
     private let onAddProtonAccount: @MainActor () -> Void
+    private let onAddImapAccount: @MainActor () -> Void
     private let onSettings: @MainActor () -> Void
     private let onShowActivity: @MainActor () -> Void
     private let onShowViewer: @MainActor () -> Void
@@ -103,6 +104,8 @@ final class MainMenuBuilder: NSObject {
         static let newMessage = command("newMessage")
         /// File → Add Proton Account… (spec/08 "Proton sign-in").
         static let addProtonAccount = command("addProtonAccount")
+        /// File → Add IMAP Account… (spec/08 "IMAP account setup").
+        static let addImapAccount = command("addImapAccount")
         /// File → Import… (spec/09).
         static let importMail = command("importMail")
         /// File → Save: the key compose window's draft (spec/08 "Saving").
@@ -202,6 +205,7 @@ final class MainMenuBuilder: NSObject {
     ///   - onImport: File → Import… (spec/09 "In the app").
     ///   - onAddProtonAccount: File → Add Proton Account… (plan
     ///     M2.14b; the Bridge sheet is no longer offered, spec/08).
+    ///   - onAddImapAccount: File → Add IMAP Account… (plan M2.18).
     ///   - onReply: Message → Reply, from the message list's single
     ///     selection (spec/08 "Cross-account check").
     ///   - onReplyAll: Message → Reply All.
@@ -218,6 +222,7 @@ final class MainMenuBuilder: NSObject {
         onShowComposerProbe: @escaping @MainActor () -> Void,
         onImport: @escaping @MainActor () -> Void,
         onAddProtonAccount: @escaping @MainActor () -> Void = {},
+        onAddImapAccount: @escaping @MainActor () -> Void = {},
         onSettings: @escaping @MainActor () -> Void = {},
         onShowActivity: @escaping @MainActor () -> Void = {},
         onShowShortcuts: @escaping @MainActor () -> Void = {},
@@ -248,6 +253,7 @@ final class MainMenuBuilder: NSObject {
         self.onForward = onForward
         self.isReplyEnabled = isReplyEnabled
         self.onAddProtonAccount = onAddProtonAccount
+        self.onAddImapAccount = onAddImapAccount
         self.onSettings = onSettings
         self.onShowActivity = onShowActivity
         self.onShowShortcuts = onShowShortcuts
@@ -348,6 +354,13 @@ final class MainMenuBuilder: NSObject {
             key: "",
             target: self,
             id: ItemID.addProtonAccount
+        ))
+        menu.addItem(Self.item(
+            "Add IMAP Account…",
+            action: #selector(addImapAccount(_:)),
+            key: "",
+            target: self,
+            id: ItemID.addImapAccount
         ))
         menu.addItem(Self.item(
             "Import…",
@@ -741,6 +754,11 @@ final class MainMenuBuilder: NSObject {
         onAddProtonAccount()
     }
 
+    @objc
+    private func addImapAccount(_ sender: NSMenuItem) {
+        onAddImapAccount()
+    }
+
     @objc func newMessage(_ sender: Any?) { onNewMessage() }
 
     @objc func reply(_ sender: Any?) { onReply() }
@@ -846,7 +864,8 @@ extension MainMenuBuilder: NSMenuItemValidation {
             return isWriteEnabled() && isComposeEnabled() && isReplyEnabled()
         }
         if let action = menuItem.action,
-           [#selector(importMail(_:)), #selector(addProtonAccount(_:)), #selector(fillSyntheticRows(_:))]
+           [#selector(importMail(_:)), #selector(addProtonAccount(_:)), #selector(addImapAccount(_:)),
+            #selector(fillSyntheticRows(_:))]
             .contains(action) {
             return isWriteEnabled()
         }

@@ -282,7 +282,7 @@ private struct MessageRowView: View {
 
     var body: some View {
         if let row = page.row(at: offset) {
-            let account = appearance?.appearance?.accounts.first { $0.accountId == row.accountId }
+            let account = appearance?.appearance?.accounts.first { sameStoredID($0.accountId, row.accountId) }
             RenderedMessageRow(content: formatter.present(row), account: account,
                                accountLabel: accountLabel(row.accountId), usesAppearance: appearance != nil,
                                showsAccountMarker: showsAccountMarker)
@@ -425,11 +425,10 @@ struct RenderedMessageRow: View {
         }
         .clipped()
         // One element, one label — the shared VoiceOver order
-        // (sender, subject, date, unread, flagged).
+        // (sender, subject, date, unread, flagged, attachment, tags).
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: content.accessibilityLabel
-            + content.accessibilityOverflowSuffix
-            + (showMarker && account != nil ? ", account \(accountLabel)" : "")))
+        .accessibilityLabel(Text(verbatim: content.rowAccessibilityLabel(
+            account: showMarker && account != nil ? accountLabel : nil)))
     }
 
     /// The palette slot's color — the same slot the AppKit cell uses.

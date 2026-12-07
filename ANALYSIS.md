@@ -54,20 +54,6 @@ malformed HTML, and full versus partial input. Decide separately whether
 stored snippets are rebuilt. Consider preferring authored text over
 quoted replies and signatures, with a fallback.
 
-### Sidebar account names go stale after a Settings rename, pause or disconnect
-
-Bugs — important
-
-`AccountsSettingsModel` re-reads accounts and notifies nobody, and the
-core bumps only the account revision on a rename, so the generation
-`mailboxes()` watches doesn't move. The sidebar heading, the window
-subtitle and the account chips keep the old value until an unrelated
-event or a restart.
-
-Fix: Wire an `onAccountsChanged` closure from the settings model to
-`reloadSidebar()`, and test rename, pause and disconnect with the main
-window open.
-
 ### Keep Both drops uncommitted recipient input and in-flight inline images
 
 Bugs — important
@@ -92,20 +78,6 @@ nondeterministic.
 Fix: Decide admission when the publication starts, and have Send wait
 for, or refuse with, publications still in flight. Test a slow
 publication racing Send.
-
-### Message-row VoiceOver labels omit attachments
-
-Bugs — important
-
-`apps/macos/Sweetbriar/MessageRowPresentation.swift:179` builds the row's
-label from sender, subject, date, unread and flagged. PR #572 added
-", N more tags" for collapsed tags, but the paperclip is still
-visual-only and the drawn chips are not accessibility elements, so a
-VoiceOver user cannot tell that a message has an attachment.
-
-Fix: Append an unambiguous attachment cue, and the visible tags if an
-audit of verbosity allows, keeping sender, subject and date first. Test
-both lists.
 
 ### Complete the existing pilot gates
 
@@ -166,20 +138,6 @@ than each leaf's whole match set. `search_ids` must still list every
 hit for the window's exact index. Measure with `search_timings` on a
 common-term pair before and after.
 
-### Every message open renders the body twice
-
-Performance — important
-
-`crates/sb-resources/src/bodies.rs:230` renders once with the placeholder
-token `"0".repeat(64)` to measure sizes, drops the rendition, then
-renders again with the reservation's real token. Every open pays two
-MIME parses, two sanitisation passes, two manifest builds and two HTML
-serialisations, on the path spec/08 budgets at 100 ms.
-
-Fix: Render once into owned buffers with the 64-byte placeholder, then
-substitute the real token with one byte-level pass over the HTML and the
-manifest.
-
 ### Re-opening the same message re-renders it from scratch
 
 Performance — important
@@ -199,25 +157,24 @@ each open returns a new lease", so handing back a live lease needs that
 rule revised first. Within the rule, a reuse would cache the rendered
 files and publish them under a fresh lease, keyed by every rendering
 input (acquisition, kind, the remote-content decision, the rule list),
-inside the live-lease quotas. The second render within one open is a
-separate fix.
+inside the live-lease quotas. The second render within one open was
+fixed separately (#688).
 
 ### Reader latency waits on optional work; measure by rendition
 
 Performance — important
 
-The reader model awaits semantic extraction before showing the body,
-source included (`apps/macos/SweetbriarBridge/ReaderModel.swift:237`,
-`:240` starts and awaits `readingDocument(messageId:)` even for View
-Source, which never uses it), and native styling runs on the main actor.
+The reader model awaits semantic extraction before showing the body
+(`apps/macos/SweetbriarBridge/ReaderModel.swift:257` starts and awaits
+`readingDocument(messageId:)`; View Source no longer does), and native
+styling runs on the main actor.
 
 Fix: Profile short plain, long quoted, large HTML and semantic messages
 with the M6.4 log, recording first body, document-ready and
-arrow-navigation p95 separately. Skip the reading-document fetch for
-source. If optional parsing dominates, show Sender Layout first when the
-sender has no Reading-view preference, with the toggle loading until
-ready. Keep remembered-sender behaviour and verify lease retirement on
-navigation.
+arrow-navigation p95 separately. If optional parsing dominates, show
+Sender Layout first when the sender has no Reading-view preference, with
+the toggle loading until ready. Keep remembered-sender behaviour and
+verify lease retirement on navigation.
 
 ### No signatures
 
@@ -302,22 +259,6 @@ large. Test 20 attachments, 12 tags and long addresses at the minimum
 pane width: a readable first body screen, a reachable attachment action
 and VoiceOver access to everything disclosed.
 
-### Restore the preceding selection when clearing Search
-
-Usability — important
-
-The search field remembers the previous window spec, but reopening it
-creates an empty selection, so leaving Search loses the user's place
-(`apps/macos/SweetbriarBridge/SearchFieldModel.swift:85`,
-`apps/macos/Sweetbriar/MessageListViewController.swift:295`,
-[Search contract](spec/08-macos-app.md#search-m16)).
-
-Fix: Capture occurrence ids when Search first replaces the list, restore
-the surviving ones once the list is ready, and use a bounded lookup for
-a scroll anchor beyond the first page. Test Escape and the clear button,
-a selected message removed during Search, sidebar navigation in between,
-and focus returning to the list.
-
 ### Empty states don't say where the mail is
 
 Usability — important
@@ -339,21 +280,6 @@ Drafts and Out Box, keeping "Opening…" and failures separate, and
 distinguish an empty mailbox, no selection and a zero-hit search with
 incomplete coverage. Test clean roots, an empty mailbox beside a full
 one, and an incomplete zero-hit search.
-
-### Native renditions show no link destination on hover
-
-Usability — important
-
-spec/08 "Reader": links show their real destination on hover. WebKit
-does this for the HTML view, but `ReadingView` and `PlainTextReaderView`
-attach only `.link` attributes and a click handler
-(`apps/macos/Sweetbriar/Reader/ReadingRenderer.swift:60`), so the
-destination appears only after clicking, though the file's header
-comment claims a hover affordance.
-
-Fix: Add a mouse-moved character lookup with `addToolTipRect` (or a
-tracking-area label) for link ranges, shared by both native views. Test
-plain and Reading views, and keep the click warnings.
 
 ---
 
@@ -381,26 +307,6 @@ Fix: Keep `KeyUnlock` typed in `restore_session`, settle the restore with
 effort. Test that only one `/auth/v4/refresh` follows the relaunch
 (`FakeProtonServer::requests`).
 
-### A reply's frozen MIME copies the parent's threading headers
-
-Bugs — nice-to-have
-
-RFC 5322 §3.6.4 sets a reply's `In-Reply-To` to the parent's Message-ID
-and its `References` to the parent's References plus that id.
-`crates/sb-store/src/send.rs:212` (`reply_headers`, used by
-`crates/sb-engine/src/send.rs:215`) returns the parent's own `In-Reply-To`
-and `References`, so a reply to a thread's first message carries neither
-and a reply to a reply points at its grandparent. On the Proton route the
-frozen MIME's threading headers are not transmitted (the draft carries
-`ParentID`, from which Proton threads, `proton_send.rs:831`), so the
-damage today is the stored Out Box copy, its export and any future
-non-Proton route. spec/05's "`In-Reply-To` and `References` from the
-original" reads as "copy them".
-
-Fix: Derive both headers from the parent's `header_message_id` (with the
-summary fallback replies now use), cap References as spec/02 does (last
-64 ids), and reword spec/05.
-
 ### A PGP/MIME body's entity header can add a second `X-Pm-Internal-Id`
 
 Bugs — nice-to-have
@@ -419,19 +325,6 @@ Fix: Filter `x-pm-internal-id` from the entity header as `clean_header`
 does, bump `RECONSTRUCTION_VERSION` only if fixture bytes change, and add
 a fixture.
 
-### Search parse-span conversion can trap on a mid-scalar offset
-
-Bugs — nice-to-have
-
-`apps/macos/SweetbriarBridge/SearchQuery.swift`'s `utf16Range` indexes
-`text.utf8` with `bytes.index(_:offsetBy:)`, which traps when a core span
-is not on a UTF-8 scalar boundary. The core promises scalar boundaries
-and tests EOF and over-limit spans, so this is hardening, not a known
-crash.
-
-Fix: Convert with a nearest-boundary scan or return nil, and add a unit
-test with a span inside a multi-byte character.
-
 ### Row cells register accessibility observers they never remove
 
 Bugs — nice-to-have
@@ -446,60 +339,6 @@ Fix: Check with a test that deallocates a window's table while
 registered. Modern AppKit zero-weakens selector observers, so if it is
 safe, record that here instead of changing code.
 
-### A self-built payload is encoded with `try!`
-
-Bugs — nice-to-have
-
-`apps/macos/SweetbriarBridge/HumanVerification.swift:46` encodes a
-dictionary the same file builds, so it cannot fail today, but it would
-crash if the payload ever gained a non-JSON value.
-
-Fix: Throw or record an internal error instead.
-
-### A double-click below the drafts opens the selected draft
-
-Bugs — nice-to-have
-
-`DraftsListViewController.openClicked`
-(`apps/macos/Sweetbriar/DraftsListViewController.swift:143`) falls back to
-`selectedRow` when `clickedRow` is -1.
-
-Fix: Guard the clicked row as `MessageTableView` does.
-
-### The row keeps the account-marker indent when the marker is hidden
-
-Bugs — nice-to-have
-
-`AppKitPrototypeList.swift:776` computes `contentX` from
-`showsAccountMarker`, not from the flags `configure` set. Before the
-appearance answers, every row indents its text 44 pt too far, then jumps
-left. The SwiftUI row starts at `innerGap`. (The marker hiding itself was
-fixed in #599.)
-
-Fix: Derive the indent from the actual marker visibility.
-
-### Message windows compute a cascade origin they never apply
-
-Bugs — nice-to-have
-
-`apps/macos/Sweetbriar/MessageWindowController.swift:184` stores
-`cascadeTopLeft(from:)` back into `cascade` and sets no frame, so the
-comment describes behaviour the code lacks; overlap cascading happens
-only through AppKit's implicit nudge.
-
-Fix: Apply the point to the new window's frame, or delete the dead state.
-
-### Account ids are still compared two ways
-
-Bugs — nice-to-have
-
-PR #600 made the sidebar compare account ids byte for byte, as the
-account chips do. `AccountLogoImages.image(for:in:)` and
-`MessageWindowController.renderTint` still use `==`, which treats
-canonically equivalent spellings as equal.
-
-Fix: Use the same byte comparison there.
-
 ### A failed initial draft load has no retry
 
 Bugs — nice-to-have
@@ -508,35 +347,6 @@ The compose status advises "Try Save again" while Save is disabled, and
 nothing calls `model.load()` again.
 
 Fix: Add a Retry control, and reword the status when the content is nil.
-
-### Sidebar counts turn a corrupt negative count into zero
-
-Bugs — nice-to-have
-
-`crates/sb-store/src/sidebar.rs:209` maps a negative count to 0 rather
-than `Corrupt`, hiding schema damage from the UI and diagnostics.
-
-Fix: Return `Corrupt`, as other reads do for impossible values.
-
-### A diagnostics save error remains after a later successful save
-
-Bugs — nice-to-have
-
-`apps/macos/Sweetbriar/DiagnosticsSheet.swift:71` keeps the error text
-after a later save succeeds.
-
-Fix: Clear it on success, keep a useful error on failure, and test
-failure, retry and cancel.
-
-### Activity calls the local archive "Not synced since launch"
-
-Bugs — nice-to-have
-
-`apps/macos/SweetbriarBridge/ActivityPresentation.swift` describes the
-local archive as an account that has not synced, though it never syncs.
-
-Fix: Distinguish the local archive from an account that has not finished
-its first sync, and test both.
 
 ### Date labels don't update across midnight or a time-zone change
 
@@ -606,32 +416,6 @@ go-proton-api lane hasn't shown.
 Fix: Reproduce on the fake server first (store, then answer 503). If it
 reproduces, give the upload `Replies::NoReplay` for 503 so the next turn
 reconciles from the draft; a 429 stays replayable.
-
-### Proton JSON replies are buffered with no byte bound
-
-General issues — nice-to-have
-
-`crates/sb-proton/src/client.rs:762` (`read_body`) collects every JSON
-reply, and the 429 and 5xx bodies the retry loop reads, whole within
-30 s and with no size limit, while downloads are bounded
-(`collect_download`). A misbehaving endpoint or test server can make the
-client allocate without limit (spec/10's bounded-input rule).
-
-Fix: Read JSON through the frame-by-frame collector with a documented
-JSON bound (a few MiB) and a typed overflow error.
-
-### `Retry-After` given as an HTTP date is read as one second
-
-General issues — nice-to-have
-
-`crates/sb-proton/src/client.rs:174` (`clamp_retry_after`) parses only
-delta-seconds; an RFC 9110 HTTP-date, or anything unreadable, answers
-the 1 s floor, the most aggressive reading of a rate limit, so three
-quick retries give up.
-
-Fix: Parse IMF-fixdate relative to now, answer a longer default (60 s)
-for an unreadable header, keep the [1 s, 1 h] clamp, and unit-test both
-forms.
 
 ### Two message-row implementations are kept in step
 
@@ -758,12 +542,14 @@ cancellation.
 General issues — nice-to-have
 
 The retained generic IMAP path has a whole-mailbox flag sweep that can
-exceed its metadata budget (no engine caller today); a refused ID
-command is fatal; and a BYE during LOGIN can be reported as a rejected
-password ([IMAP](crates/sb-imap/src), [contract](spec/04-sync-imap.md)).
+exceed its metadata budget (no engine caller today)
+([IMAP](crates/sb-imap/src), [contract](spec/04-sync-imap.md)). M2.18
+fixed the other two leads: `ID` is sent only when advertised and a
+refusal keeps the session, and only a tagged `NO` to `LOGIN` is a
+rejected password.
 
-Fix: Reproduce each against a synthetic server and check the contract
-first; keep it separate from Proton, which uses its direct API.
+Fix: Reproduce the sweep against a synthetic server and check the
+contract first; keep it separate from Proton, which uses its direct API.
 
 ### `xcodebuild test` fails on a Mac signed into a development team
 
@@ -869,31 +655,6 @@ icon has no drift check; Dependabot skips `fuzz/` and
 layering check runs twice per leg.
 
 Fix: Confirm each against the workflows and fix the ones that hold.
-
-### The prototype context menu says "Flag" where the app says "Star"
-
-General issues — nice-to-have
-
-`ContextClickTarget.actionTitles`
-(`apps/macos/Sweetbriar/MessageRowPresentation.swift:265`) is used only
-by the Debug prototype lists, but it reads "Mark as Read", "Flag",
-"Archive", "Move to Trash" while the real menu reads "Mark as Read",
-"Star", "Archive", "Move to Trash". A prototype-driven check of the
-menu gets the wrong strings.
-
-Fix: Rename the entry to "Star" so the shared constant matches the menu
-the app builds.
-
-### A duplicated doc comment on the first-run welcome rule
-
-General issues — nice-to-have
-
-`MessageListViewController.shouldShowWelcome`
-(`apps/macos/Sweetbriar/MessageListViewController.swift:668`) repeats
-the same three-line comment twice in a row. It is harmless, but it
-signals a bad merge and makes the rule look more complicated than it is.
-
-Fix: Delete the second copy.
 
 ### A partly indexed message reads "not yet searchable" and invites a pointless rebuild
 
@@ -2426,6 +2187,15 @@ Fix: Specify privacy and semantics before any of them.
   and Sweetbriar builds on the stable pin for arm64.
 - The mark-as-read delay (Settings → Reading) and the composer's spelling
   and grammar controls (Edit → Spelling and Grammar) exist.
+- Search parse spans can't trap on a mid-scalar offset:
+  `SearchParseSpan.utf16Range` offsets with `limitedBy:` and converts
+  with `samePosition(in:)`, which returns nil off a scalar boundary,
+  native or bridged (`SearchFieldModelTests`).
+- Message windows cascade: `NSWindow.cascadeTopLeft(from:)` moves the
+  window to the point and returns the next one
+  (`apps/macos/Sweetbriar/MessageWindowController.swift:200`).
+- The row's text indent follows the marker's actual visibility since
+  #610 (`contentX` from `showsMarker`).
 
 ## Notes for agents working on this Mac
 

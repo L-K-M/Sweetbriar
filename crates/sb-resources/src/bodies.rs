@@ -225,9 +225,11 @@ impl Resources {
             BodyKind::SanitizedHtml => RenderKind::Html,
             _ => RenderKind::PlainText,
         };
-        // Reserve exact sizes before publication. Tokens have a fixed length,
-        // so rendering with the reservation's token preserves the sizes.
-        let rendition = render(&input, &"0".repeat(64), preferred);
+        // The lease's token goes into the rendition's CID URLs, so the
+        // lease comes first and is sized from the one rendition before
+        // any bytes are written (spec/07). A refusal below drops it.
+        let mut files = cache.reserve(&[]).map_err(cache_error)?;
+        let rendition = render(&input, files.token(), preferred);
         // spec/07: past a budget the open is Unavailable, not the
         // renderer's placeholder.
         if rendition
@@ -249,11 +251,7 @@ impl Resources {
                 .iter()
                 .map(|r| r.bytes().len() as u64),
         );
-        let mut files = cache.reserve(&sizes).map_err(cache_error)?;
-        drop(rendition);
-        drop(manifest);
-        let rendition = render(&input, files.token(), preferred);
-        let manifest = rendition.manifest().to_json();
+        files.size(&sizes).map_err(cache_error)?;
         let kind = match rendition.kind() {
             RenderKind::Html => BodyKind::SanitizedHtml,
             RenderKind::PlainText => BodyKind::PlainText,

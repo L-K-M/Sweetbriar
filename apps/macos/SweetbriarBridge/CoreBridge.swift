@@ -1145,6 +1145,22 @@ extension CoreBridge: AccountSetupSource {
     }
 }
 
+/// Generic IMAP account setup (spec/07); the types and their mapping
+/// live in `ImapAccountSetup.swift`.
+extension CoreBridge: ImapAccountSetupSource {
+    public func addImapAccount(
+        idempotencyKey: String, request: ImapAccountRequest
+    ) async throws -> BridgeAccountAdded {
+        let token = SweetbriarCore.CancelToken()
+        let value = try await Self.withCancellation(token: token) {
+            try await self.core.addImapAccount(
+                token: token, idempotencyKey: idempotencyKey, params: request.generated
+            )
+        }
+        return BridgeAccountAdded(value)
+    }
+}
+
 /// Proton sign-in (spec/07); the types and their mapping live in
 /// `ProtonSignIn.swift`.
 extension CoreBridge: ProtonSignInSource {

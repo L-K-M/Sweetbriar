@@ -196,8 +196,8 @@ pub fn mailboxes(tx: &Transaction, account: &str) -> Result<Option<MailboxList>,
                 other => return Err(unknown("mailbox kind", other)),
             },
             selectable,
-            total: count(total),
-            unread: count(unread),
+            total: count(total)?,
+            unread: count(unread)?,
         });
     }
     Ok(Some(MailboxList {
@@ -206,9 +206,10 @@ pub fn mailboxes(tx: &Transaction, account: &str) -> Result<Option<MailboxList>,
     }))
 }
 
-/// A `count(*)`, never negative.
-fn count(value: i64) -> u64 {
-    u64::try_from(value).unwrap_or(0)
+/// A `count(*)`. SQLite never returns a negative one, so a negative
+/// value means the store is corrupt, not that the mailbox is empty.
+fn count(value: i64) -> Result<u64, StoreError> {
+    u64::try_from(value).map_err(|_| StoreError::corrupt(format!("negative count {value}")))
 }
 
 /// A value the schema's CHECK constraints rule out: the store is

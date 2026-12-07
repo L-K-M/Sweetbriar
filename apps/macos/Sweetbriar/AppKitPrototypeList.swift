@@ -362,6 +362,28 @@ final class AppKitPrototypeList: NSView {
         onOpen?(id)
     }
 
+    /// Select those of `ids` the window lists, bring the first into
+    /// view and report the change, as the user's own selection would:
+    /// clearing Search puts the user back where they were (spec/08).
+    func reselect(_ ids: Set<Int64>) {
+        let ranks = model.ranks(of: ids)
+        guard let first = ranks.values.min() else { return }
+        // The controller can hear of a new index before this list's own
+        // observer reloads the table, which can't select or scroll to a
+        // row it doesn't know yet; and a list installed for the return
+        // may not have had its first layout, with a clip of no height
+        // to scroll.
+        if tableView.numberOfRows != model.count { indexDidChange() }
+        superview?.layoutSubtreeIfNeeded()
+        let present = Set(ranks.keys)
+        selectedOccurrenceIDs = present
+        model.select(present)
+        restoreSelection()
+        tableView.scrollRowToVisible(first)
+        pushVisibleRange()
+        onSelectionChange?(present)
+    }
+
     /// Give the table the keyboard, as the filing palette does when it
     /// closes (spec/08 "Keyboard filing").
     func focus() {
@@ -402,7 +424,7 @@ extension AppKitPrototypeList: NSTableViewDataSource, NSTableViewDelegate {
             tableView.makeView(withIdentifier: Self.cellIdentifier, owner: nil)
             as? MessageRowCellView ?? makeCell()
         let row = model.row(at: row)
-        let account = row.flatMap { row in appearanceModel?.appearance?.accounts.first { $0.accountId == row.accountId } }
+        let account = row.flatMap { row in appearanceModel?.appearance?.accounts.first { sameStoredID($0.accountId, row.accountId) } }
         cell.configure(content: row.map { formatter.present($0) }, account: account,
                        accountLabel: row.map { accountLabels[$0.accountId] ?? $0.accountId },
                        usesAppearance: appearanceModel != nil)
@@ -851,8 +873,8 @@ final class MessageRowCellView: NSTableCellView {
         overflowChip.isHidden = overflowCount == 0
 
         setAccessibilityElement(true)
-        let label = showsAccountMarker && account != nil ? ", account \(accountLabel ?? "")" : ""
-        setAccessibilityLabel(content.accessibilityLabel + content.accessibilityOverflowSuffix + label)
+        setAccessibilityLabel(content.rowAccessibilityLabel(
+            account: showsAccountMarker && account != nil ? accountLabel ?? "" : nil))
         lastLayoutSize = nil
         needsLayout = true
     }

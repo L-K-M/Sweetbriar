@@ -92,7 +92,7 @@ final class MessageWindowController: NSWindowController, NSWindowDelegate {
         guard let window, !closed else { return }
         let accountId = reader.model.currentMessage?.accountId
         let tokens = accountId.flatMap { id in
-            appearance?.appearance?.accounts.first { $0.accountId == id }?.tokens
+            appearance?.appearance?.accounts.first { sameStoredID($0.accountId, id) }?.tokens
         }
         let tint = MessageWindowTint.resolve(
             mode: cue?.mode, tokens: tokens, appearance: reader.view.effectiveAppearance,

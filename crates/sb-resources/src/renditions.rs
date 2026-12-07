@@ -133,12 +133,7 @@ impl RenditionCache {
     /// reports cleanup errors and can be retried. A failed cleanup stays
     /// charged until successful removal or the next startup sweep.
     pub fn reserve(&self, sizes: &[u64]) -> Result<RenditionFiles, RenditionError> {
-        let bytes = sizes
-            .iter()
-            .try_fold(0u64, |sum, size| sum.checked_add(*size));
-        let Some(bytes) = bytes.filter(|&bytes| bytes <= LEASE_BYTES) else {
-            return Err(RenditionError::Quota("100,000,000 bytes per lease"));
-        };
+        let bytes = lease_bytes(sizes)?;
         let mut state = self
             .0
             .reservations
@@ -173,6 +168,7 @@ impl RenditionCache {
                 token,
                 directory,
                 sizes: sizes.to_vec(),
+                sized: !sizes.is_empty(),
                 published: HashSet::new(),
                 status: Status::Active,
                 bytes,
@@ -198,6 +194,9 @@ pub struct RenditionFiles {
     token: String,
     directory: PathBuf,
     sizes: Vec<u64>,
+    /// Whether `sizes` is final: a lease reserved with sizes, or sized
+    /// once with `size`, even to no files.
+    sized: bool,
     published: HashSet<usize>,
     status: Status,
     bytes: u64,
@@ -207,6 +206,37 @@ impl RenditionFiles {
     /// Unguessable token, also usable by a renderer when minting CID URLs.
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    /// Reserve the files' exact sizes once the token is known. A
+    /// renderer that embeds the token in its output can only measure
+    /// that output after the lease exists, so it takes one with
+    /// `reserve(&[])`, renders once and sizes it here, still before any
+    /// bytes are written (spec/07). Only an unsized, unpublished lease
+    /// can be sized; the quota refusals are `reserve`'s.
+    pub fn size(&mut self, sizes: &[u64]) -> Result<(), RenditionError> {
+        if self.status != Status::Active || self.sized || !self.published.is_empty() {
+            return Err(
+                io::Error::new(io::ErrorKind::InvalidInput, "the lease is already sized").into(),
+            );
+        }
+        let bytes = lease_bytes(sizes)?;
+        let mut state = self
+            .cache
+            .reservations
+            .lock()
+            .expect("cache reservation lock poisoned");
+        if bytes > LIVE_BYTES - state.bytes {
+            return Err(RenditionError::Quota(
+                "512,000,000 bytes across live leases",
+            ));
+        }
+        state.bytes += bytes;
+        drop(state);
+        self.bytes = bytes;
+        self.sizes = sizes.to_vec();
+        self.sized = true;
+        Ok(())
     }
 
     /// Publish one reserved file. There is no filename argument: sender
@@ -314,6 +344,15 @@ impl Drop for RenditionFiles {
         // net. Failed cleanup remains charged and is swept on next open.
         let _ = self.remove();
     }
+}
+
+/// One lease's total, within the per-lease budget.
+fn lease_bytes(sizes: &[u64]) -> Result<u64, RenditionError> {
+    sizes
+        .iter()
+        .try_fold(0u64, |sum, size| sum.checked_add(*size))
+        .filter(|&bytes| bytes <= LEASE_BYTES)
+        .ok_or(RenditionError::Quota("100,000,000 bytes per lease"))
 }
 
 /// Time Machine exclusion is a backup hint, not a cache invariant: a

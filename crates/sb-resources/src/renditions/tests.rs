@@ -187,6 +187,60 @@ fn budgets_are_reserved_before_writes_and_never_evict() {
     assert_eq!(leases.len(), LIVE_LEASES);
 }
 
+/// A renderer embeds the token, so it takes the lease unsized, renders
+/// once and sizes it: the sizes are still reserved before any write,
+/// under the same budgets, and only once.
+#[test]
+fn a_lease_sized_after_its_token_is_known_takes_exactly_those_sizes() {
+    let fs = sim();
+    let cache = cache(fs.clone());
+    let mut files = cache.reserve(&[]).unwrap();
+    let token = files.token().to_owned();
+    assert!(
+        files
+            .publish(0, b"abc", RenditionProtection::Internal)
+            .is_err()
+    );
+    files.size(&[3]).unwrap();
+    assert_eq!(files.token(), token);
+    assert_eq!(cache.0.reservations.lock().unwrap().bytes, 3);
+    let path = files
+        .publish(0, b"abc", RenditionProtection::Internal)
+        .unwrap();
+    assert_eq!(contents(fs.as_ref(), &path), b"abc");
+    assert!(files.size(&[1]).is_err(), "a sized lease is never resized");
+    let mut empty = cache.reserve(&[]).unwrap();
+    empty.size(&[]).unwrap();
+    assert!(
+        empty.size(&[1]).is_err(),
+        "sized to no files is still sized"
+    );
+    empty.remove().unwrap();
+
+    let mut over = cache.reserve(&[]).unwrap();
+    assert!(matches!(
+        over.size(&[LEASE_BYTES + 1]),
+        Err(RenditionError::Quota(_))
+    ));
+    let mut full: Vec<_> = (0..5)
+        .map(|_| cache.reserve(&[FILE_BYTES, FILE_BYTES]).unwrap())
+        .collect();
+    assert!(matches!(
+        over.size(&[20_000_000]),
+        Err(RenditionError::Quota(_))
+    ));
+    assert_eq!(
+        cache.0.reservations.lock().unwrap().bytes,
+        3 + 5 * 2 * FILE_BYTES
+    );
+    full.pop().unwrap().remove().unwrap();
+    over.size(&[20_000_000]).unwrap();
+    files.remove().unwrap();
+    over.remove().unwrap();
+    drop(full);
+    assert_eq!(cache.0.reservations.lock().unwrap().bytes, 0);
+}
+
 #[test]
 fn quota_refusal_keeps_published_bytes_and_other_leases_independent() {
     let fs = sim();

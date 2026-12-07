@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 
-use sb_resources::sync::{imap_account, plan_imap_flag_intents};
+use sb_resources::sync::{imap_account, plan_imap_flag_intents, plan_imap_move_undo};
 use sb_resources::{
     FlagChange, IntentFlag, IntentOrigin, LocalMove, SelectionFlags, StoreError, WritePriority,
     flag_selection_account, intent_for_undo, move_for_undo, plan_flag_intents, plan_move_undo,
@@ -322,8 +322,28 @@ impl Engine {
                             }
                             Undoes::Intents(intents) => intents,
                         };
+                        // A generic IMAP account's intents are per
+                        // occurrence and carry no provider key, so
+                        // its own planner inverts them (spec/04-sync-imap
+                        // "Undo"); a token naming anything else of such
+                        // an account has nothing to undo.
+                        let imap = imap_account(tx, &account_id)?;
                         for intent_id in &intents {
-                            if let Some(intent) = intent_for_undo(tx, intent_id)? {
+                            if imap {
+                                if plan_imap_move_undo(
+                                    tx,
+                                    &account_id,
+                                    intent_id,
+                                    now.as_millis(),
+                                    &mut next,
+                                )?
+                                .is_none()
+                                {
+                                    return Err(StoreError::InvalidInput {
+                                        message: "the token names no intent".to_owned(),
+                                    });
+                                }
+                            } else if let Some(intent) = intent_for_undo(tx, intent_id)? {
                                 require_account(&intent.account_id, &account_id)?;
                                 if intent.state == "cancelled" {
                                     continue;

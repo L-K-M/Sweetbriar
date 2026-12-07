@@ -175,7 +175,7 @@ enum HumanVerificationRules {
             // a change to the rules needs a new identifier.
             guard let rules = try await WKContentRuleListStore.default().compileContentRuleList(
                 forIdentifier: "SweetbriarHumanVerification-v1",
-                encodedContentRuleList: HumanVerificationPolicy.contentRules
+                encodedContentRuleList: try HumanVerificationPolicy.contentRules()
             ) else { throw URLError(.cannotLoadFromNetwork) }
             return rules
         }

@@ -98,7 +98,7 @@ struct MessageRowContent: Equatable {
     var date: String
 
     /// The VoiceOver label (plan M0.10): sender, subject, date, then
-    /// "unread" and "flagged" when set, comma-separated.
+    /// "unread", "flagged" and "attachment" when set, comma-separated.
     var accessibilityLabel: String
 
     var unread: Bool
@@ -122,11 +122,26 @@ struct MessageRowContent: Equatable {
     /// title. Zero when every tag fits.
     var hiddenTagCount: Int { max(0, tags.count - MessageRowMetrics.visibleTagCount) }
 
-    /// What VoiceOver hears for the collapsed tags, appended after the
-    /// shared label. Empty when nothing is collapsed.
-    var accessibilityOverflowSuffix: String {
-        guard hiddenTagCount > 0 else { return "" }
-        return hiddenTagCount == 1 ? ", 1 more tag" : ", \(hiddenTagCount) more tags"
+    /// What VoiceOver hears for the tags, appended after the shared
+    /// label: the first `MessageRowMetrics.visibleTagCount` tags by
+    /// name, then how many more the message carries. A narrow row may
+    /// draw fewer chips than that; the label still names the same
+    /// tags, so what VoiceOver says doesn't change as the window
+    /// resizes. The chips are drawn, not accessibility elements, so
+    /// this is the only way to hear them. Empty without tags.
+    var accessibilityTagsSuffix: String {
+        guard !tags.isEmpty else { return "" }
+        let named = visibleTags.joined(separator: ", ")
+        let prefix = tags.count == 1 ? ", tag: " : ", tags: "
+        guard hiddenTagCount > 0 else { return prefix + named }
+        return prefix + named + ", and \(hiddenTagCount) more"
+    }
+
+    /// The whole row's VoiceOver label, the same in both lists: the
+    /// shared label, the tags, then the account when the row shows its
+    /// marker (`account` is nil when it doesn't).
+    func rowAccessibilityLabel(account: String?) -> String {
+        accessibilityLabel + accessibilityTagsSuffix + (account.map { ", account \($0)" } ?? "")
     }
 }
 
@@ -189,7 +204,8 @@ final class MessageRowFormatter {
                 subject: shownSubject,
                 date: date,
                 unread: unread,
-                flagged: flagged
+                flagged: flagged,
+                hasAttachments: hasAttachments
             ),
             unread: unread,
             flagged: flagged,
@@ -202,17 +218,20 @@ final class MessageRowFormatter {
 
 
     /// The VoiceOver label (plan M0.10): sender, subject, date, then
-    /// "unread" and "flagged" when set, comma-separated.
+    /// "unread", "flagged" and "attachment" when set, comma-separated.
+    /// The paperclip is drawn, so the label is where VoiceOver hears it.
     static func accessibilityLabel(
         sender: String,
         subject: String,
         date: String,
         unread: Bool,
-        flagged: Bool
+        flagged: Bool,
+        hasAttachments: Bool
     ) -> String {
         var parts = [sender, subject, date]
         if unread { parts.append("unread") }
         if flagged { parts.append("flagged") }
+        if hasAttachments { parts.append("attachment") }
         return parts.joined(separator: ", ")
     }
 
@@ -266,7 +285,7 @@ enum ContextClickTarget {
     /// header carries information (the target count). One list, one
     /// order, so the two menus can't drift.
     static let actionTitles = [
-        "Mark as Read", "Flag", "Archive", "Move to Trash",
+        "Mark as Read", "Star", "Archive", "Move to Trash",
     ]
 
     /// The occurrence ids the context menu's commands act on.

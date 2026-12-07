@@ -22,6 +22,7 @@ use proton_srp::{ModulusSignatureVerifier, ModulusVerifyError, RPGPVerifier};
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};
 use rustls_platform_verifier::BuilderVerifierExt;
+use sb_types::time::{Clock, Timestamp};
 use secrecy::{ExposeSecret, SecretString};
 use tokio::net::TcpStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -44,6 +45,16 @@ pub const BACKGROUND_INTERVAL: Duration = Duration::from_millis(250);
 /// `Retry-After` is clamped to [1 s, 1 h] (spec/04).
 pub const RETRY_AFTER_MIN: Duration = Duration::from_secs(1);
 pub const RETRY_AFTER_MAX: Duration = Duration::from_secs(3_600);
+/// A `Retry-After` value in neither accepted form waits a minute rather
+/// than the floor, so an unreadable rate limit isn't answered by hammering
+/// the API (spec/04).
+pub const RETRY_AFTER_UNREADABLE: Duration = Duration::from_secs(60);
+/// The bound on one JSON reply: 32 MiB. It carries metadata, keys,
+/// events and error envelopes; a 150-message metadata page with long
+/// recipient lists stays well under it. Message and attachment bodies,
+/// and the draft and send replies that echo one, have their own
+/// download bounds (spec/04 "Timeouts").
+pub const MAX_JSON_BYTES: u64 = 32 * 1024 * 1024;
 /// Network errors back off exponentially from 1 s to 5 min (spec/04).
 pub const BACKOFF_MIN: Duration = Duration::from_secs(1);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(300);
@@ -112,6 +123,7 @@ pub struct Config {
     pub macos_version: String,
     pub trust: Trust,
     pub modulus_verifier: Arc<dyn ModulusSignatureVerifier + Send + Sync>,
+    pub clock: Arc<dyn Clock>,
 }
 
 impl Config {
@@ -121,12 +133,14 @@ impl Config {
         base_url: impl Into<String>,
         macos_version: impl Into<String>,
         trust: Trust,
+        clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             base_url: base_url.into(),
             macos_version: macos_version.into(),
             trust,
             modulus_verifier: Arc::new(RPGPVerifier::default()),
+            clock,
         }
     }
 
@@ -169,18 +183,59 @@ pub fn backoff_delay(attempt: u32) -> Duration {
     Duration::from_millis(millis.min(BACKOFF_MAX.as_millis() as u64))
 }
 
-/// Clamps a `Retry-After` delta to [1 s, 1 h] (spec/04). A missing or
-/// unparsable header answers the 1 s floor.
-pub fn clamp_retry_after(retry_after: Option<&HeaderValue>) -> Duration {
-    let seconds = retry_after
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok());
-    match seconds {
-        Some(secs) => {
-            Duration::from_secs(secs.clamp(RETRY_AFTER_MIN.as_secs(), RETRY_AFTER_MAX.as_secs()))
-        }
-        None => RETRY_AFTER_MIN,
+/// Clamps a `Retry-After` value to [1 s, 1 h] (spec/04). Both
+/// delta-seconds and an RFC 9110 IMF-fixdate are accepted; the date is
+/// read against the client clock's `now`. A missing header answers the
+/// 1 s floor as before; a header in neither form waits
+/// [`RETRY_AFTER_UNREADABLE`].
+pub fn clamp_retry_after(retry_after: Option<&HeaderValue>, now: Timestamp) -> Duration {
+    let Some(header) = retry_after else {
+        return RETRY_AFTER_MIN;
+    };
+    let Ok(value) = header.to_str() else {
+        return RETRY_AFTER_UNREADABLE;
+    };
+    let value = value.trim();
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        // delta-seconds has no upper bound (RFC 9110 10.2.3): one past
+        // u64 is past the cap too.
+        let seconds = value.parse::<u64>().unwrap_or(u64::MAX);
+        return Duration::from_secs(
+            seconds.clamp(RETRY_AFTER_MIN.as_secs(), RETRY_AFTER_MAX.as_secs()),
+        );
     }
+    retry_after_date(value, now).unwrap_or(RETRY_AFTER_UNREADABLE)
+}
+
+/// The wait until an RFC 9110 IMF-fixdate. jiff's RFC 2822 parser
+/// accepts the HTTP form's `GMT` as UTC, but also RFC 2822's obsolete
+/// two-digit years and zone names, which spec/04 reads as unreadable,
+/// so the fixed shape is checked first.
+fn retry_after_date(value: &str, now: Timestamp) -> Option<Duration> {
+    static PARSER: jiff::fmt::rfc2822::DateTimeParser = jiff::fmt::rfc2822::DateTimeParser::new();
+    if !is_imf_fixdate(value) {
+        return None;
+    }
+    let at = PARSER.parse_timestamp(value).ok()?;
+    let millis = at.as_millisecond().saturating_sub(now.as_millis());
+    let clamped = millis.clamp(
+        RETRY_AFTER_MIN.as_millis() as i64,
+        RETRY_AFTER_MAX.as_millis() as i64,
+    );
+    Some(Duration::from_millis(clamped as u64))
+}
+
+/// Whether `value` has IMF-fixdate's fixed shape, as in
+/// `Sun, 06 Nov 1994 08:49:37 GMT`: a four-digit year and `GMT`. The
+/// parser checks the names and numbers.
+fn is_imf_fixdate(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 29
+        && bytes[3..5] == *b", "
+        && bytes[11] == b' '
+        && bytes[12..16].iter().all(u8::is_ascii_digit)
+        && bytes[16] == b' '
+        && value.ends_with(" GMT")
 }
 
 /// `SRPAuth::new` takes `&impl ModulusSignatureVerifier` (Sized), so the
@@ -390,7 +445,10 @@ impl Client {
                     if status == StatusCode::TOO_MANY_REQUESTS
                         || status == StatusCode::SERVICE_UNAVAILABLE
                     {
-                        let retry_after = clamp_retry_after(response.headers().get("retry-after"));
+                        let retry_after = clamp_retry_after(
+                            response.headers().get("retry-after"),
+                            self.config.clock.now(),
+                        );
                         let (_, body) = read_body(response)
                             .await
                             .map_err(TransportFailure::from_proton)?;
@@ -586,7 +644,7 @@ pub(crate) async fn read_response_bounded(
     limit: u64,
 ) -> Result<(StatusCode, Vec<u8>), ProtonError> {
     let status = answer.response.status();
-    let bytes = collect_attachment(answer.response.into_body(), limit).await?;
+    let bytes = collect_reply(status, answer.response.into_body(), limit).await?;
     Ok((status, bytes))
 }
 
@@ -598,10 +656,32 @@ pub(crate) async fn read_response_message(
     answer: Answer,
 ) -> Result<(StatusCode, Vec<u8>), ProtonError> {
     let status = answer.response.status();
-    let bytes = collect_message(answer.response.into_body()).await?;
+    let bytes = collect_reply(
+        status,
+        answer.response.into_body(),
+        crate::mail::MAX_MESSAGE_BYTES,
+    )
+    .await?;
     Ok((status, bytes))
 }
 
+/// Reads a download path's reply: a success under the download's
+/// `limit` and deadline. A refusal (429, 503, 4xx, 5xx) is a JSON error
+/// whatever the path, so it keeps the JSON bound and the 30 s request
+/// deadline (spec/04 "Timeouts").
+async fn collect_reply<B>(status: StatusCode, body: B, limit: u64) -> Result<Vec<u8>, ProtonError>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: fmt::Display,
+{
+    if status.is_success() {
+        collect_download(body, limit).await
+    } else {
+        collect_json(body).await
+    }
+}
+
+#[cfg(test)]
 async fn collect_attachment<B>(body: B, limit: u64) -> Result<Vec<u8>, ProtonError>
 where
     B: Body<Data = Bytes> + Unpin,
@@ -610,6 +690,7 @@ where
     collect_download(body, limit).await
 }
 
+#[cfg(test)]
 async fn collect_message<B>(body: B) -> Result<Vec<u8>, ProtonError>
 where
     B: Body<Data = Bytes> + Unpin,
@@ -622,34 +703,75 @@ where
 /// request timeout and the whole within [`download_timeout`] of its
 /// size, counted up to `limit`, so a server dribbling frames can't hold
 /// the in-flight permit forever.
-async fn collect_download<B>(mut body: B, limit: u64) -> Result<Vec<u8>, ProtonError>
+async fn collect_download<B>(body: B, limit: u64) -> Result<Vec<u8>, ProtonError>
 where
     B: Body<Data = Bytes> + Unpin,
     B::Error: fmt::Display,
+{
+    collect_bounded(body, limit, download_timeout, || {
+        ProtonError::DownloadTooLarge
+    })
+    .await
+}
+
+/// Reads a JSON reply through the same bounded frame-by-frame collector
+/// as a download, but keeps the 30 s request deadline: the scaling in
+/// [`download_timeout`] is for the large message and attachment bodies
+/// spec/04 names downloads.
+async fn collect_json<B>(body: B) -> Result<Vec<u8>, ProtonError>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: fmt::Display,
+{
+    collect_bounded(
+        body,
+        MAX_JSON_BYTES,
+        |_| REQUEST_TIMEOUT,
+        || ProtonError::JsonTooLarge,
+    )
+    .await
+}
+
+/// Reads a body frame by frame. Each frame must arrive within the
+/// request timeout and the whole within `deadline_for` of its announced
+/// or received size, counted up to `limit`. Once the bytes read pass the
+/// bound, `too_large` is the typed failure; the partial body is dropped,
+/// never returned as a truncated packet (spec/04 step 3).
+async fn collect_bounded<B, D, E>(
+    mut body: B,
+    limit: u64,
+    deadline_for: D,
+    too_large: E,
+) -> Result<Vec<u8>, ProtonError>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: fmt::Display,
+    D: Fn(u64) -> Duration,
+    E: Fn() -> ProtonError,
 {
     let start = tokio::time::Instant::now();
     let announced = body.size_hint().lower();
     let mut total = 0u64;
     let mut bytes = Vec::new();
     loop {
-        let deadline = start + download_timeout(announced.max(total).min(limit));
+        let deadline = start + deadline_for(announced.max(total).min(limit));
         let frame_deadline = (tokio::time::Instant::now() + REQUEST_TIMEOUT).min(deadline);
         let frame = match tokio::time::timeout_at(frame_deadline, body.frame()).await {
             Ok(Some(frame)) => frame,
             Ok(None) => break,
             Err(_) => return Err(ProtonError::Timeout),
         };
-        let data = frame
-            .map_err(|e| ProtonError::Unavailable {
-                message: format!("the response body didn't read: {e}"),
-            })?
-            .into_data()
-            .map_err(|_| ProtonError::Unavailable {
-                message: "the response body carried a trailer instead of data".to_owned(),
-            })?;
+        let frame = frame.map_err(|e| ProtonError::Unavailable {
+            message: format!("the response body didn't read: {e}"),
+        })?;
+        // Trailers are metadata, not body bytes; skip them as
+        // `BodyExt::collect` does.
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
         total = total.saturating_add(data.len() as u64);
         if total > limit {
-            return Err(ProtonError::DownloadTooLarge);
+            return Err(too_large());
         }
         bytes.extend_from_slice(&data);
     }
@@ -726,6 +848,8 @@ pub(crate) enum TransportFailure {
     Timeout,
     /// The request could not be built.
     Malformed { message: String },
+    /// A JSON reply grew past its bound while it was read.
+    JsonTooLarge,
     /// The client is closed.
     Closed { message: String },
 }
@@ -735,6 +859,7 @@ impl TransportFailure {
         match error {
             ProtonError::Timeout => Self::Timeout,
             ProtonError::Malformed { message } => Self::Malformed { message },
+            ProtonError::JsonTooLarge => Self::JsonTooLarge,
             other => Self::OutcomeUnknown {
                 message: other.to_string(),
             },
@@ -753,23 +878,18 @@ impl TransportFailure {
             | Self::Closed { message } => ProtonError::Unavailable { message },
             Self::Timeout => ProtonError::Timeout,
             Self::Malformed { message } => ProtonError::Malformed { message },
+            Self::JsonTooLarge => ProtonError::JsonTooLarge,
         }
     }
 }
 
-/// Reads a body within the request deadline, so a stalled body can't
-/// hold an in-flight permit for ever.
+/// Reads a JSON body within the request deadline and [`MAX_JSON_BYTES`],
+/// so a stalled or oversized body can't hold an in-flight permit or
+/// allocate without bound.
 async fn read_body(response: Response<Incoming>) -> Result<(StatusCode, Bytes), ProtonError> {
     let status = response.status();
-    let collected = tokio::time::timeout(REQUEST_TIMEOUT, response.into_body().collect())
-        .await
-        .map_err(|_| ProtonError::Timeout)?;
-    let bytes = collected
-        .map_err(|e| ProtonError::Unavailable {
-            message: format!("the response body didn't read: {e}"),
-        })?
-        .to_bytes();
-    Ok((status, bytes))
+    let bytes = collect_json(response.into_body()).await?;
+    Ok((status, Bytes::from(bytes)))
 }
 
 /// Proton's `Error` text from a JSON body, or a static fallback.
@@ -966,10 +1086,15 @@ impl hyper::rt::Write for TlsConn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sb_test_support::{FakeProtonServer, Fault, cert_der};
+    use sb_test_support::{FakeProtonServer, Fault, cert_der, system_clock};
 
     fn test_client(server: &FakeProtonServer) -> Client {
-        let config = Config::new(server.base_url(), "15.1", Trust::Roots(vec![cert_der()]));
+        let config = Config::new(
+            server.base_url(),
+            "15.1",
+            Trust::Roots(vec![cert_der()]),
+            system_clock(),
+        );
         Client::new(config).expect("the test client configures")
     }
 
@@ -1126,23 +1251,124 @@ mod tests {
     #[test]
     fn retry_after_is_clamped_to_one_second_and_one_hour() {
         let header = |value: &str| HeaderValue::from_str(value).unwrap();
-        assert_eq!(clamp_retry_after(None), Duration::from_secs(1));
+        let now = Timestamp::from_millis(0);
+        assert_eq!(clamp_retry_after(None, now), Duration::from_secs(1));
         assert_eq!(
-            clamp_retry_after(Some(&header("0"))),
+            clamp_retry_after(Some(&header("0")), now),
             Duration::from_secs(1)
         );
         assert_eq!(
-            clamp_retry_after(Some(&header("7"))),
+            clamp_retry_after(Some(&header("7")), now),
             Duration::from_secs(7)
         );
         assert_eq!(
-            clamp_retry_after(Some(&header("100000"))),
+            clamp_retry_after(Some(&header("100000")), now),
             Duration::from_secs(3_600)
         );
         assert_eq!(
-            clamp_retry_after(Some(&header("not-a-number"))),
+            clamp_retry_after(Some(&header("99999999999999999999999")), now),
+            Duration::from_secs(3_600),
+            "delta-seconds past u64 is past the cap"
+        );
+        assert_eq!(
+            clamp_retry_after(Some(&header("not-a-number")), now),
+            Duration::from_secs(60)
+        );
+    }
+
+    #[test]
+    fn retry_after_http_dates_are_read_against_the_clock() {
+        let header = |value: &str| HeaderValue::from_str(value).unwrap();
+        // Sun, 06 Nov 1994 08:49:37 GMT, in milliseconds since the epoch.
+        let now = Timestamp::from_millis(784_111_777_000);
+        assert_eq!(
+            clamp_retry_after(Some(&header("Sun, 06 Nov 1994 08:50:07 GMT")), now),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            clamp_retry_after(Some(&header("Sun, 06 Nov 1994 08:49:36 GMT")), now),
             Duration::from_secs(1)
         );
+        // RFC 2822's obsolete forms are no IMF-fixdate (spec/04).
+        for obsolete in [
+            "Sun, 06 Nov 94 08:50:07 GMT",
+            "Sun, 06 Nov 1994 08:50:07 EST",
+            "Sun, 06 Nov 1994 08:50:07 +0000",
+            "Sunday, 06-Nov-94 08:50:07 GMT",
+            "Sun Nov  6 08:50:07 1994",
+        ] {
+            assert_eq!(
+                clamp_retry_after(Some(&header(obsolete)), now),
+                Duration::from_secs(60),
+                "{obsolete}"
+            );
+        }
+    }
+
+    // Real time: the 2 s wait is the client's own.
+    #[tokio::test]
+    async fn the_send_loop_reads_an_http_date_against_the_clients_clock() {
+        let server = FakeProtonServer::serve(Vec::new()).await.expect("serve");
+        // 2026-12-07 12:00:00 UTC; the server asks for 2 s later.
+        let now = Timestamp::from_millis(1_796_644_800_000);
+        let config = Config::new(
+            server.base_url(),
+            "15.1",
+            Trust::Roots(vec![cert_der()]),
+            Arc::new(sb_test_support::FixedClock::new(now)),
+        );
+        let client = Client::new(config).expect("the test client configures");
+        server.set_fault(Some(Fault::Once(Box::new(Fault::RateLimitUntil {
+            status: 429,
+            retry_after: "Mon, 07 Dec 2026 12:00:02 GMT".to_owned(),
+        }))));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        client.set_backoff_observer(Some(Arc::new(move |kind, delay| {
+            recorded
+                .lock()
+                .expect("the observed waits lock poisoned")
+                .push((kind, delay));
+        })));
+        client.ping().await.expect("the retry succeeds");
+        let seen = seen.lock().expect("the observed waits lock poisoned");
+        assert_eq!(
+            *seen,
+            [(BackoffKind::RateLimit, Duration::from_secs(2))],
+            "the date is read against the injected clock"
+        );
+    }
+
+    #[tokio::test]
+    async fn json_replies_are_bounded() {
+        let server = FakeProtonServer::serve(Vec::new()).await.expect("serve");
+        let client = test_client(&server);
+        let oversized = (MAX_JSON_BYTES + 1) as usize;
+        server.set_fault(Some(Fault::OnceAt {
+            path: "/tests/ping".to_owned(),
+            fault: Box::new(Fault::Oversized(oversized)),
+        }));
+        let answer = client
+            .send(
+                Method::GET,
+                "/tests/ping",
+                None,
+                Priority::Interactive,
+                None,
+                &[],
+            )
+            .await
+            .expect("the oversized reply answers");
+        let read = read_response(answer).await;
+        assert!(
+            matches!(read, Err(ProtonError::JsonTooLarge)),
+            "a JSON reply past its bound is refused: {read:?}"
+        );
+
+        client
+            .ping()
+            .await
+            .expect("a JSON reply under the bound succeeds");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1151,6 +1377,7 @@ mod tests {
             "https://127.0.0.1:1",
             "15.1",
             Trust::Roots(vec![]),
+            system_clock(),
         ))
         .expect("the client configures");
         let start = tokio::time::Instant::now();
@@ -1215,6 +1442,67 @@ mod tests {
                 .map(hyper::body::SizeHint::with_exact)
                 .unwrap_or_default()
         }
+    }
+
+    /// A refusal on a download path is a JSON error: the JSON bound and
+    /// the 30 s request deadline, not the download's; a success keeps
+    /// the download's.
+    #[tokio::test(start_paused = true)]
+    async fn a_download_refusal_keeps_the_json_bound_and_deadline() {
+        let limit = crate::mail::MAX_MESSAGE_BYTES;
+        let frames = u32::try_from(MAX_JSON_BYTES / MIB).expect("a frame count") + 1;
+        let read = collect_reply(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Trickle::new(frames, MIB, 0, None),
+            limit,
+        )
+        .await;
+        assert!(
+            matches!(read, Err(ProtonError::JsonTooLarge)),
+            "{:?}",
+            read.as_ref().map(Vec::len)
+        );
+
+        let start = tokio::time::Instant::now();
+        let read = collect_reply(
+            StatusCode::TOO_MANY_REQUESTS,
+            Trickle::new(100, 1, 20, Some(limit)),
+            limit,
+        )
+        .await;
+        assert!(matches!(read, Err(ProtonError::Timeout)), "{read:?}");
+        assert_eq!(start.elapsed().as_secs(), 30);
+
+        let bytes = collect_reply(StatusCode::OK, Trickle::new(frames, MIB, 0, None), limit)
+            .await
+            .expect("a success past the JSON bound is a download");
+        assert_eq!(bytes.len() as u64, u64::from(frames) * MIB);
+    }
+
+    /// One data frame, then trailers.
+    struct WithTrailers(u8);
+
+    impl Body for WithTrailers {
+        type Data = Bytes;
+        type Error = std::io::Error;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+        ) -> Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>> {
+            self.0 += 1;
+            Poll::Ready(match self.0 {
+                1 => Some(Ok(hyper::body::Frame::data(Bytes::from_static(b"{}")))),
+                2 => Some(Ok(hyper::body::Frame::trailers(hyper::HeaderMap::new()))),
+                _ => None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn trailers_end_a_body_without_failing_it() {
+        let bytes = collect_json(WithTrailers(0)).await.expect("the data reads");
+        assert_eq!(bytes, b"{}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1313,7 +1601,12 @@ mod tests {
 
     #[test]
     fn config_debug_and_user_agent_are_honest() {
-        let config = Config::new("https://127.0.0.1:1", "15.1", Trust::Platform);
+        let config = Config::new(
+            "https://127.0.0.1:1",
+            "15.1",
+            Trust::Platform,
+            system_clock(),
+        );
         let agent = config.user_agent();
         assert_eq!(agent, "Sweetbriar/0.0.1 (macOS 15.1)");
         assert!(!format!("{config:?}").contains("RPGPVerifier"));

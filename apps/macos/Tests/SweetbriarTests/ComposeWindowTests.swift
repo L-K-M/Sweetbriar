@@ -1664,6 +1664,22 @@ struct ComposeDraftsNavigationTests {
         #expect(opened.ids == ["d2", "d2"])
     }
 
+    @Test func aDoubleClickOnNoRowOpensNothing() async throws {
+        let list = DraftsListViewController(model: DraftListModel(source: ListedDrafts(["d1", "d2"])))
+        _ = list.view
+        let opened = OpenedRows()
+        list.onOpen = { opened.ids.append($0) }
+        list.reload()
+        try #require(await composeEventually { list.tableView.numberOfRows == 2 })
+        list.tableView.selectRowIndexes([1], byExtendingSelection: false)
+
+        // No click event: `clickedRow` is -1, as for a double-click
+        // below the last row.
+        #expect(list.tableView.clickedRow == -1)
+        list.tableView.sendAction(list.tableView.doubleAction, to: list.tableView.target)
+        #expect(opened.ids.isEmpty)
+    }
+
     @Test func aFailedDraftsLoadShowsTheErrorAndRetryReloads() async throws {
         let source = ListedDrafts(["d1"])
         await source.fail(.unavailable(reason: "offline"))

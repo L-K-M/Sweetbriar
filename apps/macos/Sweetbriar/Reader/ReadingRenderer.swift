@@ -60,7 +60,12 @@ enum ReadingRenderer {
                 let start = text.length
                 render(inlines, into: text)
                 var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.linkColor]
-                if let url = URL(string: destination) { attributes[.link] = url }
+                if let url = URL(string: destination) {
+                    attributes[.link] = url
+                    // The real destination on hover, whatever the text
+                    // claims (spec/08 "Reader"); NSTextView shows it.
+                    attributes[.toolTip] = url.absoluteString
+                }
                 text.addAttributes(attributes, range: NSRange(location: start, length: text.length - start))
             case .image(_, let alt, _):
                 let value = alt.isEmpty ? "Image" : alt

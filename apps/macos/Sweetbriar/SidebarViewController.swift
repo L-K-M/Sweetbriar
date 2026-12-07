@@ -236,17 +236,11 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
     /// for a healthy account with no events.
     private func healthText(for accountId: String?) -> String? {
         guard let accountId, let activity,
-              let row = activity.accounts.first(where: { Self.sameId($0.accountId, accountId) })
+              let row = activity.accounts.first(where: { sameStoredID($0.accountId, accountId) })
         else { return nil }
         return Self.healthRowText(
             condition: row.condition, breakerEvents: row.breakerEvents,
             presentation: presentation, now: Date())
-    }
-
-    /// Account ids match by their bytes, as the chips match them: a
-    /// canonically equivalent spelling is another account.
-    private static func sameId(_ lhs: String, _ rhs: String) -> Bool {
-        lhs.utf8.elementsEqual(rhs.utf8)
     }
 
     /// The row text itself, free of the sidebar's state: one line per
@@ -520,7 +514,7 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
             let cell = outlineView.makeView(withIdentifier: Self.headerCellID, owner: nil)
                 as? SidebarHeaderCell ?? SidebarHeaderCell(identifier: Self.headerCellID)
             let account = appearance.appearance?.accounts.first {
-                Self.sameId($0.accountId, section.section.id)
+                sameStoredID($0.accountId, section.section.id)
             }
             let label = Self.accountLabel(section.section, among: model.sections)
             cell.configure(title: label, account: account, isAccount: section.section.id != SidebarModel.unifiedSectionID)

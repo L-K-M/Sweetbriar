@@ -182,7 +182,7 @@ final class NewMailNotifier {
     /// still names the app rather than dropping the notification.
     private func accountName(for accountId: String) async -> String {
         guard let accounts = try? await source.accounts(),
-            let account = accounts.first(where: { $0.accountId == accountId })
+            let account = accounts.first(where: { sameStoredID($0.accountId, accountId) })
         else { return Self.fallbackAccountName }
         return account.displayName
     }
