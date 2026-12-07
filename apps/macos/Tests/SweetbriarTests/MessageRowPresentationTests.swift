@@ -38,18 +38,24 @@ struct ContextClickTargetTests {
 @Suite("the shared row presentation")
 @MainActor
 struct MessageRowPresentationTests {
-    @Test("the VoiceOver label order: sender, subject, date, flags")
+    @Test("the VoiceOver label order: sender, subject, date, flags, attachment")
     func labelOrder() {
         #expect(
             MessageRowFormatter.accessibilityLabel(
                 sender: "Ada", subject: "Hi", date: "10:00",
-                unread: true, flagged: true
-            ) == "Ada, Hi, 10:00, unread, flagged"
+                unread: true, flagged: true, hasAttachments: true
+            ) == "Ada, Hi, 10:00, unread, flagged, attachment"
         )
         #expect(
             MessageRowFormatter.accessibilityLabel(
                 sender: "Ada", subject: "Hi", date: "10:00",
-                unread: false, flagged: false
+                unread: false, flagged: false, hasAttachments: true
+            ) == "Ada, Hi, 10:00, attachment"
+        )
+        #expect(
+            MessageRowFormatter.accessibilityLabel(
+                sender: "Ada", subject: "Hi", date: "10:00",
+                unread: false, flagged: false, hasAttachments: false
             ) == "Ada, Hi, 10:00"
         )
     }
@@ -103,7 +109,7 @@ struct MessageRowPresentationTests {
         #expect(content.snippet == "")
         #expect(content.unread && content.hasAttachments)
         #expect(content.accessibilityLabel.hasPrefix("(no sender), Subject, "))
-        #expect(content.accessibilityLabel.hasSuffix(", unread"))
+        #expect(content.accessibilityLabel.hasSuffix(", unread, attachment"))
         #expect(content.tags == ["tag"])
         #expect(content.monogram == "A")
     }
@@ -121,7 +127,7 @@ struct MessageRowPresentationTests {
         #expect(content.visibleTags == ["one", "two", "three"])
         #expect(content.hiddenTagCount == 2)
         #expect(content.tags == ["one", "two", "three", "four", "five"])
-        #expect(content.accessibilityOverflowSuffix == ", 2 more tags")
+        #expect(content.accessibilityTagsSuffix == ", tags: one, two, three, and 2 more")
 
         let fitting = formatter.present(
             sender: "Ada", subject: "Hi", snippet: "",
@@ -132,7 +138,26 @@ struct MessageRowPresentationTests {
         )
         #expect(fitting.visibleTags == ["one", "two"])
         #expect(fitting.hiddenTagCount == 0)
-        #expect(fitting.accessibilityOverflowSuffix.isEmpty)
+        #expect(fitting.accessibilityTagsSuffix == ", tags: one, two")
+
+        let single = formatter.present(
+            sender: "Ada", subject: "Hi", snippet: "",
+            dateMilliseconds: 1_760_000_000_000,
+            unread: false, flagged: false, hasAttachments: true,
+            tags: ["one"],
+            accountID: "synthetic-a"
+        )
+        #expect(single.accessibilityTagsSuffix == ", tag: one")
+        #expect(single.accessibilityLabel.hasSuffix(", attachment"))
+
+        let untagged = formatter.present(
+            sender: "Ada", subject: "Hi", snippet: "",
+            dateMilliseconds: 1_760_000_000_000,
+            unread: false, flagged: false, hasAttachments: false,
+            tags: [],
+            accountID: "synthetic-a"
+        )
+        #expect(untagged.accessibilityTagsSuffix.isEmpty)
     }
 
     @Test("the date rule is stable across alternating buckets")

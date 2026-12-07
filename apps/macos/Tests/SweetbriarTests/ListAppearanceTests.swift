@@ -120,6 +120,29 @@ struct ListAppearanceTests {
         #expect(HoverRowView.hoverAlpha(hovering: false, selected: true) == 0)
     }
 
+    /// The paperclip and the chips are drawn, not accessibility
+    /// elements, so the cell's own label is where VoiceOver hears them:
+    /// after the shared label, before the account.
+    @Test func theCellsLabelSaysTheAttachmentAndTheTags() {
+        let row = MessageRowFormatter().present(
+            sender: "Ada", subject: "Hi", snippet: "", dateMilliseconds: 0,
+            unread: false, flagged: false, hasAttachments: true,
+            tags: ["one", "two", "three", "four"], accountID: "one")
+        let cell = MessageRowCellView(showsAccountMarker: true)
+        cell.frame = NSRect(x: 0, y: 0, width: 300, height: 56)
+        cell.configure(content: row, account: account, accountLabel: "Work", usesAppearance: true)
+        let label = cell.accessibilityLabel() ?? ""
+        #expect(label.hasPrefix("Ada, Hi, "))
+        #expect(label.hasSuffix(", attachment, tags: one, two, three, and 1 more, account Work"), "\(label)")
+        #expect(label == row.rowAccessibilityLabel(account: "Work"))
+
+        let plain = MessageRowCellView(showsAccountMarker: false)
+        plain.frame = NSRect(x: 0, y: 0, width: 300, height: 56)
+        plain.configure(content: row, account: account, accountLabel: "Work", usesAppearance: true)
+        #expect(plain.accessibilityLabel() == row.rowAccessibilityLabel(account: nil))
+        #expect(plain.accessibilityLabel()?.hasSuffix("and 1 more") == true)
+    }
+
     /// The fill's alpha is faint by design and stronger once Increase
     /// Contrast has taken the rest of the window's subtlety away.
     @Test func theFillAlphaAnswersIncreaseContrast() {
