@@ -437,32 +437,6 @@ Fix: Reproduce on the fake server first (store, then answer 503). If it
 reproduces, give the upload `Replies::NoReplay` for 503 so the next turn
 reconciles from the draft; a 429 stays replayable.
 
-### Proton JSON replies are buffered with no byte bound
-
-General issues — nice-to-have
-
-`crates/sb-proton/src/client.rs:762` (`read_body`) collects every JSON
-reply, and the 429 and 5xx bodies the retry loop reads, whole within
-30 s and with no size limit, while downloads are bounded
-(`collect_download`). A misbehaving endpoint or test server can make the
-client allocate without limit (spec/10's bounded-input rule).
-
-Fix: Read JSON through the frame-by-frame collector with a documented
-JSON bound (a few MiB) and a typed overflow error.
-
-### `Retry-After` given as an HTTP date is read as one second
-
-General issues — nice-to-have
-
-`crates/sb-proton/src/client.rs:174` (`clamp_retry_after`) parses only
-delta-seconds; an RFC 9110 HTTP-date, or anything unreadable, answers
-the 1 s floor, the most aggressive reading of a rate limit, so three
-quick retries give up.
-
-Fix: Parse IMF-fixdate relative to now, answer a longer default (60 s)
-for an unreadable header, keep the [1 s, 1 h] clamp, and unit-test both
-forms.
-
 ### Two message-row implementations are kept in step
 
 General issues — nice-to-have
