@@ -199,6 +199,11 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     private var loadTask: Task<Void, Never>?
     private var closing: Task<Bool, Never>?
     private var closeIntent: CloseMode?
+    /// A send's settle in flight. Close awaits it before its own flush and
+    /// fences: a close that waits on the send's save wakes first (Swift
+    /// resumes the later waiter first) and would otherwise stop the
+    /// autosave before the send reads that save's acknowledgement.
+    private var sendSettle: Task<String?, any Error>?
     private var abandonAlert: NSAlert?
     /// Where external edits go and what opens them; nil offers none.
     private let externalEditor: ExternalEditor?
@@ -662,6 +667,13 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             throw CoreFailure.unavailable(reason: "This draft is closing.")
         }
         captureEdit()
+        let settle = Task { [self] in try await settleCapturedEditForSend() }
+        sendSettle = settle
+        defer { if sendSettle == settle { sendSettle = nil } }
+        return try await settle.value
+    }
+
+    private func settleCapturedEditForSend() async throws -> String? {
         // A file still publishing joins the revision being sent, as Close
         // settles it before its final save; an inline image's reference
         // landed in the frozen body.
@@ -843,6 +855,9 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
                 await publications.settle()
                 captureEdit(.publicationsSettled)
             }
+            // A send that began settling first reads its own save's
+            // acknowledgement before this close flushes and fences.
+            _ = try? await sendSettle?.value
             if mode == .save, model.content != nil, !(await autosave.flush()) {
                 closeIntent = nil
                 closing = nil

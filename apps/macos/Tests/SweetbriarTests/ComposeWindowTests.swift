@@ -1061,6 +1061,45 @@ struct ComposeWindowTests {
         }
     }
 
+    /// A close that begins while the send's own save is in flight waits
+    /// on that save after the send does, and Swift wakes the later
+    /// waiter first. The close's fences must still not stop the autosave
+    /// before the send reads its save's acknowledgement: the send queues.
+    @Test func aCloseWaitingOnTheSendsSaveStillLetsTheSendQueue() async throws {
+        let sendSource = HoldingSendSource()
+        try await withComposeFixture { f in
+            let controller = try await f.makeWindow(
+                sendSource: sendSource, settingsSource: StaticSendSettings())
+            try #require(await composeEventually { controller.identityControls.popup.isEnabled })
+            try useMarkdown(controller)
+            editCompose(controller, subject: "Picture", body: "Look: ")
+            let publish = ComposeGate()
+            try await beginHeldInlineImage(f, controller, gate: publish)
+            let answer = ComposeGate()
+            await f.source.holdAnswer(answer)
+            let savesBefore = await f.source.saves
+
+            let sending = Task { await controller.sendModel?.send() }
+            try #require(await composeEventually { controller.sendModel?.isBusy == true })
+            await publish.open()
+            // The send's save has committed and its answer is held.
+            try #require(await composeEventually { await f.source.saves == savesBefore + 1 })
+            let close = Task { await controller.closeAndWait() }
+            try #require(await composeEventually { controller.isClosing })
+            // Let the close reach its flush and wait on the same save.
+            try await Task.sleep(for: .milliseconds(200))
+            await answer.open()
+
+            try #require(await composeEventually { await sendSource.queuedRevisions.count == 1 })
+            #expect(await close.value)
+            let revision = try await f.bridge.draft(id: controller.model.draftId).revision
+            #expect(carriesTheInlineImage(revision), "\(String(describing: revision))")
+            #expect(await sendSource.queuedRevisions == [revision?.revisionId].compactMap { $0 })
+            if case .held = controller.sendModel?.state { _ = await controller.sendModel?.undo() }
+            _ = await sending.value
+        }
+    }
+
     /// The frozen body stays selectable, for copying: a selection made
     /// after the image was chosen is kept, its reference going in after.
     @Test func aLateImageReferenceNeverReplacesTextSelectedMeanwhile() async throws {
