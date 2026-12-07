@@ -852,7 +852,7 @@ final class MessageRowCellView: NSTableCellView {
 
         setAccessibilityElement(true)
         let label = showsAccountMarker && account != nil ? ", account \(accountLabel ?? "")" : ""
-        setAccessibilityLabel(content.accessibilityLabel + content.accessibilityOverflowSuffix + label)
+        setAccessibilityLabel(content.accessibilityLabel + content.accessibilityTagsSuffix + label)
         lastLayoutSize = nil
         needsLayout = true
     }

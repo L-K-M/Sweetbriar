@@ -93,20 +93,6 @@ Fix: Decide admission when the publication starts, and have Send wait
 for, or refuse with, publications still in flight. Test a slow
 publication racing Send.
 
-### Message-row VoiceOver labels omit attachments
-
-Bugs — important
-
-`apps/macos/Sweetbriar/MessageRowPresentation.swift:179` builds the row's
-label from sender, subject, date, unread and flagged. PR #572 added
-", N more tags" for collapsed tags, but the paperclip is still
-visual-only and the drawn chips are not accessibility elements, so a
-VoiceOver user cannot tell that a message has an attachment.
-
-Fix: Append an unambiguous attachment cue, and the visible tags if an
-audit of verbosity allows, keeping sender, subject and date first. Test
-both lists.
-
 ### Complete the existing pilot gates
 
 General issues — important
