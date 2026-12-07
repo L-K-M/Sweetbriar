@@ -326,6 +326,12 @@ done, the next sweep wins: another client's later change is preserved.
 **Undo:** undo creates the inverse intent, for example move back to the
 recorded source mailbox, with its own preconditions. If another client
 moved the message since, undo is refused with "Moved elsewhere since".
+The inverse of a finished move targets the copy its `COPYUID` receipt
+names in the destination, not the logical message: a generic server's
+copy has no provider key, and the message may have other copies there.
+Until a sync has seen that UID, or once the destination's UIDVALIDITY
+has changed, nothing proves where the message is and undo is refused. A
+move the worker has not started is cancelled instead.
 
 ## Account states and health
 
