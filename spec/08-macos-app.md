@@ -1104,7 +1104,10 @@ and the undo toast offers **Undo** for 10 s.
     Insert Image…, Edit in External Editor (⇧⌘E), and Find: Search Mail
     (⌥⌘F) into the main window's search field, then Find, Find and
     Replace, Find Next and Previous through the focused text view's find
-    bar (the composer, plain-text and Reading-view bodies);
+    bar (the composer, plain-text and Reading-view bodies), and Find, Find
+    Next and Previous through the HTML body's own find bar (a search
+    field, Previous and Next, "Not found", Done; Escape closes it), which
+    stays open across messages;
   - **View:** Show or Hide Sidebar (⌃⌘S), Message Source (⌥⌘U), Reading
     View (⌥⌘R), the toolbar items and Enter Full Screen;
   - **Mailbox:** Inbox, Flagged, Drafts (local) and Out Box (⌘1–⌘4),

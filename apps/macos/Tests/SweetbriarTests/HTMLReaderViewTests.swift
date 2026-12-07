@@ -327,3 +327,136 @@ func htmlReaderCanvasMatchesTheWindowSurface() {
     #expect(style.hasPrefix("<style>html,body{background:#"))
     #expect(style.hasSuffix("</style>"))
 }
+
+/// Edit → Find reaches an HTML body (spec/08 "Reader"): WKWebView answers
+/// none of the find actions, so the view shows its own bar and runs
+/// WebKit's find, says when nothing matched, and refuses Replace.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func htmlReaderFindsInTheBodyThroughEditFind() async throws {
+    let pane = HTMLReaderView(currentTicket: { 1 })
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+        styleMask: [.titled], backing: .buffered, defer: false
+    )
+    window.contentView = pane
+    defer { window.close() }
+    let rendition = try htmlFixture("<html><body><p>Alpha beta gamma.</p><p>Beta again.</p></body></html>")
+    defer { try? FileManager.default.removeItem(at: rendition.directory) }
+    var failure: (any Error)?
+    pane.loadFailed = { _, error in failure = error }
+    await pane.show(rendition, ticket: 1)
+    try #require(await waitForHTML { !pane.webView.isHidden || failure != nil })
+    try #require(failure == nil)
+
+    func item(_ action: NSFindPanelAction) -> NSMenuItem {
+        let item = NSMenuItem(
+            title: "", action: #selector(HTMLReaderView.performFindPanelAction(_:)), keyEquivalent: "")
+        item.tag = Int(action.rawValue)
+        return item
+    }
+    #expect(!pane.webView.responds(to: #selector(NSTextView.performFindPanelAction(_:))),
+            "the action travels past the web view to the reader")
+    #expect(pane.validateMenuItem(item(.showFindPanel)))
+    #expect(pane.validateMenuItem(item(.next)))
+    #expect(!pane.validateMenuItem(item(.setFindString)))
+    let replace = NSMenuItem(
+        title: "", action: #selector(HTMLReaderView.performFindPanelAction(_:)), keyEquivalent: "")
+    replace.tag = Int(NSTextFinder.Action.showReplaceInterface.rawValue)
+    #expect(!pane.validateMenuItem(replace), "a read-only body has nothing to replace")
+
+    pane.performFindPanelAction(item(.showFindPanel))
+    #expect(pane.isShowingFindBar)
+
+    pane.find("beta", backwards: false)
+    #expect(await waitForHTML { pane.lastFindFound == true })
+    #expect(pane.findBar.statusText.isEmpty)
+
+    pane.find("absent-word", backwards: false)
+    #expect(await waitForHTML { pane.lastFindFound == false })
+    #expect(pane.findBar.statusText == "Not found")
+
+    pane.hideFindBar()
+    #expect(!pane.isShowingFindBar)
+    #expect(pane.findBar.statusText.isEmpty)
+
+    // Find Next with an empty bar opens it rather than doing nothing.
+    pane.performFindPanelAction(item(.next))
+    #expect(pane.isShowingFindBar)
+}
+
+/// The HTML find bar's own keys (spec/08 "Reader"): while its field has
+/// the keyboard, ⌘G and ⇧⌘G step the body's matches rather than the
+/// field editor's text, Return and Shift-Return step, Escape closes,
+/// and a hidden pane gives the keyboard up.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func htmlFindBarKeysStepTheBodyAndAHiddenPaneLetsGo() async throws {
+    var ticket: UInt64 = 1
+    let pane = HTMLReaderView(currentTicket: { ticket })
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+        styleMask: [.titled], backing: .buffered, defer: false
+    )
+    window.contentView = pane
+    defer { window.close() }
+    let rendition = try htmlFixture("<html><body><p>Alpha beta gamma.</p><p>Beta again.</p></body></html>")
+    defer { try? FileManager.default.removeItem(at: rendition.directory) }
+    var failure: (any Error)?
+    pane.loadFailed = { _, error in failure = error }
+    await pane.show(rendition, ticket: 1)
+    try #require(await waitForHTML { !pane.webView.isHidden || failure != nil })
+    try #require(failure == nil)
+
+    var steps: [Bool] = []
+    let find = try #require(pane.findBar.onFind)
+    pane.findBar.onFind = { string, backwards in
+        steps.append(backwards)
+        find(string, backwards)
+    }
+    pane.showFindBar()
+    let editor = try #require(pane.findBar.field.currentEditor() as? NSTextView)
+    #expect(window.firstResponder === editor)
+    editor.insertText("beta", replacementRange: NSRange(location: 0, length: 0))
+    #expect(await waitForHTML { pane.lastFindFound == true })
+    steps.removeAll()
+
+    func command(_ key: String, shift: Bool = false) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: shift ? [.command, .shift] : [.command],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: shift ? key.uppercased() : key, charactersIgnoringModifiers: shift ? key.uppercased() : key,
+            isARepeat: false, keyCode: key == "g" ? 5 : 3))
+    }
+    #expect(pane.findBar.performKeyEquivalent(with: try command("g")))
+    #expect(pane.findBar.performKeyEquivalent(with: try command("g", shift: true)))
+    #expect(pane.findBar.control(
+        pane.findBar.field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+    #expect(steps == [false, true, false], "⌘G, ⇧⌘G and Return step the body")
+
+    // ⌘F with the field focused selects its text rather than reaching
+    // the field editor's own find.
+    #expect(pane.findBar.performKeyEquivalent(with: try command("f")))
+    #expect(editor.selectedRange() == NSRange(location: 0, length: 4))
+
+    // A new message keeps the bar open and clears the old result.
+    find("absent", false)
+    #expect(await waitForHTML { pane.lastFindFound == false })
+    #expect(!pane.findBar.statusText.isEmpty)
+    ticket = 2
+    pane.clear(ticket: ticket)
+    #expect(pane.isShowingFindBar)
+    #expect(pane.findBar.statusText.isEmpty)
+    #expect(pane.lastFindFound == nil)
+
+    // Hiding the pane (Reading View, Message Source) lets go of the
+    // keyboard instead of keeping it in an invisible field.
+    pane.isHidden = true
+    #expect(window.firstResponder !== editor)
+    pane.isHidden = false
+
+    // Escape closes the bar.
+    pane.showFindBar()
+    let again = try #require(pane.findBar.field.currentEditor() as? NSTextView)
+    #expect(pane.findBar.control(
+        pane.findBar.field, textView: again, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+    #expect(!pane.isShowingFindBar)
+}

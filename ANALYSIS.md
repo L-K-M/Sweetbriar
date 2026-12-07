@@ -191,18 +191,6 @@ is discarded elsewhere, and separately whether a never-edited blank new
 draft is discarded on close. Test removal, a live attempt's refusal, an
 idempotent replay, a read-only archive and a failed reload.
 
-### Find does not work in an HTML message
-
-Missing features — important
-
-Edit → Find → Find… reaches the focused text view, so while the
-sanitized HTML web view is first responder, which is how most mail is
-read, the command is inert. Plain-text and Reading views already work
-through their scroll views' find bars.
-
-Fix: Drive `WKWebView.find(_:configuration:)` from a small find bar or a
-reader-level Find handler, with Find Next and Previous.
-
 ### No keyboard navigation between messages with the reader focused
 
 Missing features — important
