@@ -427,9 +427,8 @@ struct RenderedMessageRow: View {
         // One element, one label — the shared VoiceOver order
         // (sender, subject, date, unread, flagged, attachment, tags).
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: content.accessibilityLabel
-            + content.accessibilityTagsSuffix
-            + (showMarker && account != nil ? ", account \(accountLabel)" : "")))
+        .accessibilityLabel(Text(verbatim: content.rowAccessibilityLabel(
+            account: showMarker && account != nil ? accountLabel : nil)))
     }
 
     /// The palette slot's color — the same slot the AppKit cell uses.

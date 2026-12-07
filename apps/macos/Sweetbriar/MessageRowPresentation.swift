@@ -123,8 +123,11 @@ struct MessageRowContent: Equatable {
     var hiddenTagCount: Int { max(0, tags.count - MessageRowMetrics.visibleTagCount) }
 
     /// What VoiceOver hears for the tags, appended after the shared
-    /// label: the drawn chips by name, then how many the `+N` chip
-    /// collapses. The chips are drawn, not accessibility elements, so
+    /// label: the first `MessageRowMetrics.visibleTagCount` tags by
+    /// name, then how many more the message carries. A narrow row may
+    /// draw fewer chips than that; the label still names the same
+    /// tags, so what VoiceOver says doesn't change as the window
+    /// resizes. The chips are drawn, not accessibility elements, so
     /// this is the only way to hear them. Empty without tags.
     var accessibilityTagsSuffix: String {
         guard !tags.isEmpty else { return "" }
@@ -132,6 +135,13 @@ struct MessageRowContent: Equatable {
         let prefix = tags.count == 1 ? ", tag: " : ", tags: "
         guard hiddenTagCount > 0 else { return prefix + named }
         return prefix + named + ", and \(hiddenTagCount) more"
+    }
+
+    /// The whole row's VoiceOver label, the same in both lists: the
+    /// shared label, the tags, then the account when the row shows its
+    /// marker (`account` is nil when it doesn't).
+    func rowAccessibilityLabel(account: String?) -> String {
+        accessibilityLabel + accessibilityTagsSuffix + (account.map { ", account \($0)" } ?? "")
     }
 }
 
