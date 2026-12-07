@@ -91,6 +91,13 @@ final class MessageListViewController: NSViewController {
     var onPagesDeliveredForBenchmark: (@MainActor ([Int]) -> Void)?
     var onIndexChangedForBenchmark: (@MainActor (UInt64) -> Void)?
     private(set) var shownSpec: WindowSpec?
+    /// The list Search replaced and what it had selected, kept while
+    /// the search runs: clearing it restores that selection (spec/08
+    /// Search). Any other choice drops it.
+    private var beforeSearch: (spec: WindowSpec, selection: Set<Int64>)?
+    /// The selection the list being installed takes back once its
+    /// exact index can place it.
+    private var pendingReselection: Set<Int64>?
     private(set) var choiceSerial = 0
     /// spec/08's launch and `search` spans end when a choice's rows
     /// show; a search choice keeps the field's ticket its span names.
@@ -308,6 +315,7 @@ final class MessageListViewController: NSViewController {
         // A later choice than Escape's keeps the keyboard where it is.
         focusesListOnInstall = false
         search.navigated(to: spec)
+        rememberSelection(across: spec)
         shownSearchTicket = searchTicket
         standalone = false
         indexControls.stopPolling()
@@ -325,6 +333,33 @@ final class MessageListViewController: NSViewController {
         openingTasks.run { [weak self] in
             await self?.install(spec, ticket: ticket)
         }
+    }
+
+    /// Search keeps the selection of the list it first replaced; the
+    /// list it returns to takes it back. Anything else forgets it.
+    private func rememberSelection(across spec: WindowSpec) {
+        if spec.isSearch {
+            if let shownSpec, !shownSpec.isSearch {
+                beforeSearch = (shownSpec, model?.selection ?? [])
+            }
+            pendingReselection = nil
+            return
+        }
+        pendingReselection = beforeSearch.flatMap { saved in
+            saved.spec == spec && !saved.selection.isEmpty ? saved.selection : nil
+        }
+        beforeSearch = nil
+    }
+
+    /// Reselect what the list had before Search, once its exact index
+    /// can place every surviving id, however deep (spec/08). A message
+    /// that left meanwhile drops out; a selection the user already made
+    /// in the returned list wins.
+    private func reselectIfReady() {
+        guard let ids = pendingReselection, let model, let list, model.hasExactIndex else { return }
+        pendingReselection = nil
+        guard model.selection.isEmpty else { return }
+        list.reselect(ids)
     }
 
     private func searchCancelled() {
@@ -416,6 +451,7 @@ final class MessageListViewController: NSViewController {
             openError = error
         }
         guard tickets.isCurrent(ticket) else { return }
+        reselectIfReady()
         openedAtForBenchmark = CACurrentMediaTime()
         // An empty list has no pages to land: it shows once open.
         if openError == nil, model.count == 0 { rowsShown() }
@@ -622,6 +658,7 @@ final class MessageListViewController: NSViewController {
     }
 
     private func indexDidChange() {
+        reselectIfReady()
         updateStatus()
         if let model { onIndexChangedForBenchmark?(model.generation) }
         guard let generation = model?.listGeneration else { return }

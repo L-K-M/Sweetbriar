@@ -278,22 +278,6 @@ large. Test 20 attachments, 12 tags and long addresses at the minimum
 pane width: a readable first body screen, a reachable attachment action
 and VoiceOver access to everything disclosed.
 
-### Restore the preceding selection when clearing Search
-
-Usability — important
-
-The search field remembers the previous window spec, but reopening it
-creates an empty selection, so leaving Search loses the user's place
-(`apps/macos/SweetbriarBridge/SearchFieldModel.swift:85`,
-`apps/macos/Sweetbriar/MessageListViewController.swift:295`,
-[Search contract](spec/08-macos-app.md#search-m16)).
-
-Fix: Capture occurrence ids when Search first replaces the list, restore
-the surviving ones once the list is ready, and use a bounded lookup for
-a scroll anchor beyond the first page. Test Escape and the clear button,
-a selected message removed during Search, sidebar navigation in between,
-and focus returning to the list.
-
 ### Empty states don't say where the mail is
 
 Usability — important
