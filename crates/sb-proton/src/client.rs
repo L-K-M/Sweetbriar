@@ -473,8 +473,10 @@ impl Client {
                     if status.is_server_error() {
                         // A 503 that isn't resent still asks for a
                         // pause; it passes before the outcome returns,
-                        // so the caller's next request doesn't land
-                        // inside the server's window (spec/04).
+                        // even when the body can't be read, so the
+                        // caller's next request doesn't land inside the
+                        // server's window (spec/04). Such a 503 is
+                        // never resent below.
                         let unreplayed_pause = (status == StatusCode::SERVICE_UNAVAILABLE
                             && replies == Replies::NoReplayServiceUnavailable)
                             .then(|| {
@@ -483,9 +485,12 @@ impl Client {
                                     self.config.clock.now(),
                                 )
                             });
-                        let (_, body) = read_body(response)
-                            .await
-                            .map_err(TransportFailure::from_proton)?;
+                        let read = read_body(response).await;
+                        if let Some(pause) = unreplayed_pause {
+                            self.wait_backoff(BackoffKind::RateLimit, pause);
+                            tokio::time::sleep(pause).await;
+                        }
+                        let (_, body) = read.map_err(TransportFailure::from_proton)?;
                         // A server error answered a request that reached
                         // Proton, so only an idempotent one is sent again.
                         if matches!(
@@ -494,10 +499,6 @@ impl Client {
                         ) || !may_retry(&method, true)
                             || network_attempt >= MAX_NETWORK_RETRIES
                         {
-                            if let Some(pause) = unreplayed_pause {
-                                self.wait_backoff(BackoffKind::RateLimit, pause);
-                                tokio::time::sleep(pause).await;
-                            }
                             return Err(TransportFailure::ServerRefused {
                                 status,
                                 message: error_message(&body),
@@ -1249,6 +1250,56 @@ mod tests {
             |(kind, delay)| *kind == BackoffKind::RateLimit && *delay == Duration::from_secs(1)
         ));
         assert_eq!(client.last_backoff(), Some(BackoffKind::RateLimit));
+    }
+
+    // Real time, as above. A 503 that isn't resent keeps its pause even
+    // when its body can't be read, so the caller's next request doesn't
+    // land inside the server's window (spec/04).
+    #[tokio::test]
+    async fn an_unreadable_unreplayed_503_still_waits_its_retry_after() {
+        let server = FakeProtonServer::serve(Vec::new()).await.expect("serve");
+        server.set_fault(Some(Fault::Once(Box::new(Fault::RateLimitOversized {
+            status: 503,
+            retry_after: 1,
+            bytes: (MAX_JSON_BYTES + 1) as usize,
+        }))));
+        let client = test_client(&server);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        client.set_backoff_observer(Some(Arc::new(move |kind, delay| {
+            recorded
+                .lock()
+                .expect("the observed waits lock poisoned")
+                .push((kind, delay));
+        })));
+        let started = std::time::Instant::now();
+        let result = client
+            .send_classified(
+                Method::POST,
+                "/tests/ping",
+                Some(Bytes::from_static(b"{}")),
+                Priority::Interactive,
+                None,
+                &[],
+                Replies::NoReplayServiceUnavailable,
+            )
+            .await;
+        let waited = started.elapsed();
+        assert!(
+            matches!(result, Err(TransportFailure::JsonTooLarge)),
+            "the unreadable refusal is returned: {:?}",
+            result.as_ref().err()
+        );
+        assert_eq!(
+            *seen.lock().expect("the observed waits lock poisoned"),
+            [(BackoffKind::RateLimit, Duration::from_secs(1))],
+            "the 503's Retry-After is waited once"
+        );
+        assert!(
+            waited >= Duration::from_secs(1),
+            "returned after {waited:?}, inside the server's window"
+        );
+        assert_eq!(server.requests().len(), 1, "the POST went out once");
     }
 
     #[test]

@@ -370,7 +370,8 @@ test, except where the spec says "manual qualification".
   503 after processing it (an upload's 503 is not resent, 04); serve a
   send's reply with another `Code` or another sent message's id (05
   step 5); answer 429 or 503 with `Retry-After` in seconds or as a raw
-  value such as a date, 401, 9001, 10013, 2064 or 5003; return stale
+  value such as a date, or with a body past the JSON bound; answer 401,
+  9001, 10013, 2064 or 5003; return stale
   pages; change messages behind the client's back; emit a refresh;
   damage a ciphertext; rotate a key.
 - **It records** every request, so tests assert pacing, the honest

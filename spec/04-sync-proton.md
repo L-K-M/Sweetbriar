@@ -125,9 +125,10 @@ where Proton differs.
   waits 1 s and one in neither form, the obsolete date forms included,
   60 s. An attachment upload's 503 is the exception: a gateway can
   answer it after Proton stored the upload, so it is an unknown
-  outcome, reported once its `Retry-After` has passed and never
-  resent, and the send's retry adopts the upload from the draft (05
-  step 3). Network errors back off exponentially from 1 s
+  outcome, reported once its `Retry-After` has passed, even when its
+  body can't be read, and never resent, and the send's retry adopts the
+  upload from the draft (05 step 3). Network errors back off
+  exponentially from 1 s
   to 5 min, and, as for IMAP, a session that hasn't completed a pass
   doesn't reset the backoff. A request that may have reached Proton (a
   timeout, or a connection lost after it was sent) is retried only when

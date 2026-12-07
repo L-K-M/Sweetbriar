@@ -571,6 +571,15 @@ pub enum Fault {
     /// download bound (spec/04 "Timeouts"); use it through
     /// [`Fault::OnceAt`].
     Oversized(usize),
+    /// Answers 429 or 503 with this `Retry-After` in seconds and a body
+    /// of `bytes` bytes, past a client's JSON bound, so reading the
+    /// refusal fails; use it through [`Fault::Once`] or
+    /// [`Fault::OnceAt`].
+    RateLimitOversized {
+        status: u16,
+        retry_after: u16,
+        bytes: usize,
+    },
     /// Two one-shot faults in sequence: the first ([`Fault::Once`] or
     /// [`Fault::OnceAt`]) applies as it would alone, and once it fired
     /// the second takes the slot, so a test can fail a request and then
@@ -1666,6 +1675,17 @@ async fn dispatch(
             Fault::BadServerProof => {}
             Fault::Oversized(bytes) => {
                 return Ok(Response::new(Full::new(Bytes::from(vec![b' '; bytes]))));
+            }
+            Fault::RateLimitOversized {
+                status,
+                retry_after,
+                bytes,
+            } => {
+                return Ok(Response::builder()
+                    .status(status)
+                    .header("retry-after", retry_after.to_string())
+                    .body(Full::new(Bytes::from(vec![b' '; bytes])))
+                    .expect("an oversized rate-limit response builds"));
             }
             // Connection-level faults are consumed by the accept loop
             // before the handshake; if one reaches here it was never
