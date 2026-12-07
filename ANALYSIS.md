@@ -68,31 +68,6 @@ Fix: Wire an `onAccountsChanged` closure from the settings model to
 `reloadSidebar()`, and test rename, pause and disconnect with the main
 window open.
 
-### Keep Both drops uncommitted recipient input and in-flight inline images
-
-Bugs — important
-
-`ComposeWindowController.swift:672` excludes marked text from the
-conflict copy, but not pending recipient input, and `captureEdit()`
-never captures recipients. An address typed in the quiet period is
-missing from the copy. The same freeze drops an inline image whose
-publication finishes during `publications.settle()`.
-
-Fix: Commit pending recipient tokens and await settled publications
-before taking the Keep Both copy, and test both cases.
-
-### Pressing Send while an inline image publishes can drop the image
-
-Bugs — important
-
-Inline-image admission is evaluated when the bytes arrive, after the
-editor is frozen for Send, so whether the image goes with the message is
-nondeterministic.
-
-Fix: Decide admission when the publication starts, and have Send wait
-for, or refuse with, publications still in flight. Test a slow
-publication racing Send.
-
 ### Message-row VoiceOver labels omit attachments
 
 Bugs — important

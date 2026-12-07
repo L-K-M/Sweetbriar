@@ -186,7 +186,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             breakCoalescing: { [weak self] in self?.textView.breakUndoCoalescing() },
             inlineAdmitted: { [weak self] in self?.textView.canInsertMarkdown == true },
             insertReference: { [weak self] reference in
-                self?.textView.insertMarkdownSource(reference, actionName: nil) ?? false
+                // A body out in an external editor would be overwritten
+                // by its read-back; the image stays as an Inline row.
+                guard let self, externalEdit == nil else { return false }
+                return textView.insertAdmittedImageReference(reference)
             })
     }()
     private var loadTask: Task<Void, Never>?
@@ -515,8 +518,15 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     func textDidChange(_ notification: Notification) { captureEdit() }
     @objc private func modeChanged() { captureEdit() }
 
-    private func captureEdit() {
-        guard !finished, !isClosing, !identityControls.isPublishing, var content = model.content else {
+    /// When an edit is captured: while editing, or once Close has
+    /// settled its publications and an admitted image's reference
+    /// landed in the frozen body.
+    private enum CaptureMoment { case editing, closeSettled }
+
+    private func captureEdit(_ moment: CaptureMoment = .editing) {
+        guard !finished, moment == .closeSettled || !isClosing, !identityControls.isPublishing,
+            var content = model.content
+        else {
             return
         }
         let format: ComposeFormat = modeControl.selectedSegment == 0 ? .plain : .markdown
@@ -648,8 +658,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         }
         captureEdit()
         // A file still publishing joins the revision being sent, as Close
-        // settles it before its final save.
+        // settles it before its final save; an inline image's reference
+        // landed in the frozen body.
         await publications.settle()
+        captureEdit()
         guard await autosave.flush() else {
             if let failure = model.failure { throw failure }
             if model.conflict != nil {
@@ -699,12 +711,21 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
                 keepingBoth = nil
                 render()
             }
-            // A file still publishing joins the copy.
+            // A file still publishing joins the copy, an inline image's
+            // reference with it.
             await publications.settle()
             let intent: KeepBothIntent
             if let keepBothIntent {
                 intent = keepBothIntent
             } else {
+                captureEdit()
+                // An address typed but not yet a token joins the copy
+                // too, as Save and Close would commit it.
+                guard await prepareRecipients() == .ready else {
+                    keepBothFailure = CoreFailure.unavailable(
+                        reason: "Correct the recipients first.")
+                    return
+                }
                 do {
                     let copy = try await model.copyForKeepBoth()
                     intent = KeepBothIntent(
@@ -811,8 +832,12 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         render()
         let task = Task { [self] in
             await loadTask?.value
-            // A file that finishes publishing now joins the final save.
-            if mode == .save { await publications.settle() }
+            // A file that finishes publishing now joins the final save,
+            // an inline image's reference with it.
+            if mode == .save {
+                await publications.settle()
+                captureEdit(.closeSettled)
+            }
             if mode == .save, model.content != nil, !(await autosave.flush()) {
                 closeIntent = nil
                 closing = nil

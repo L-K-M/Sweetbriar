@@ -14,8 +14,11 @@ import UniformTypeIdentifiers
 /// only after every begun native command has finished.
 ///
 /// An inline image (spec/08 "Inline images") publishes the same way and
-/// joins with a fresh Content-ID, but only while `admitsInlineImage`
-/// says the body can take its reference; otherwise its row fails.
+/// joins with a fresh Content-ID. It is admitted when it starts, while
+/// `admitsInlineImage` says the body can take its reference, and joins
+/// whenever its bytes arrive: a Send, Keep Both or Close that froze the
+/// editor meanwhile settles publications before it captures the body,
+/// so the image goes with it rather than depending on timing.
 @MainActor
 @Observable
 public final class DraftAttachmentPublications {
@@ -38,9 +41,9 @@ public final class DraftAttachmentPublications {
     /// Called with the attachment's index once it joined the content, so
     /// the window can register the add's undo.
     @ObservationIgnored public var onAttached: (@MainActor (Int) -> Void)?
-    /// Whether a finished inline image may join now: the body is an
-    /// editable Markdown source that can take its reference. Nil admits
-    /// none.
+    /// Whether an inline image may start now: the body is an editable
+    /// Markdown source that can take its reference. Nil admits none.
+    /// Asked once, when the publication starts.
     @ObservationIgnored public var admitsInlineImage: (@MainActor () -> Bool)?
 
     private let model: DraftModel
@@ -91,6 +94,7 @@ public final class DraftAttachmentPublications {
         guard !isStopped, !model.isStopped, !model.isDiscarded, model.content != nil else {
             return nil
         }
+        if inline, admitsInlineImage?() != true { return nil }
         let id = UUID()
         publications.append(Publication(id: id, filename: filename, isInline: inline))
         let source = source
@@ -142,11 +146,6 @@ public final class DraftAttachmentPublications {
         switch outcome {
         case .success(let object):
             let inline = publications[row].isInline
-            if inline, admitsInlineImage?() != true {
-                publications[row].failure = .unavailable(
-                    reason: "The message body can't take an image now.")
-                return
-            }
             guard
                 let index = model.appendAttachment(
                     .new(

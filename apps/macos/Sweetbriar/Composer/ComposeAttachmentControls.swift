@@ -28,9 +28,10 @@ final class ComposeAttachmentControls: NSObject {
     /// `admitted` answers whether new attachments may start now: the
     /// editor is editable and archive writes are available.
     /// `breakCoalescing` keeps an attachment edit out of typing's undo.
-    /// `inlineAdmitted` answers whether the body takes an image's
-    /// reference now, and `insertReference` puts one at the selection
-    /// inside the caller's undo group.
+    /// `inlineAdmitted` answers whether an image may start now, and
+    /// `insertReference` puts an admitted image's reference at the
+    /// selection inside the caller's undo group, even once the editor
+    /// froze for a Send, Keep Both or Close.
     init(
         model: DraftModel, publications: DraftAttachmentPublications, window: NSWindow,
         admitted: @escaping @MainActor () -> Bool, changed: @escaping @MainActor () -> Void,
@@ -181,9 +182,10 @@ final class ComposeAttachmentControls: NSObject {
     }
 
     /// The image joined; its reference goes in at the selection, and
-    /// both are one undoable edit. The publication admitted it only
-    /// while the body took Markdown, so the insertion runs in the same
-    /// turn; should it still fail, the image stays as an Inline row.
+    /// both are one undoable edit. The publication was admitted while
+    /// the body took Markdown; should the insertion fail now (the body
+    /// went plain or out to an external editor), the image stays as an
+    /// Inline row.
     private func didInsertImage(_ attachment: DraftAttachment, at index: Int, contentId: String) {
         let name = InlineImage.name(forFilename: Self.filename(of: attachment))
         let reference = InlineImage.reference(name: name, contentId: contentId)

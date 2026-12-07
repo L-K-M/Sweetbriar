@@ -999,6 +999,36 @@ struct ComposeWindowTests {
         }
     }
 
+    /// Send freezes the editor before it settles publications (spec/05:
+    /// the revision sent is the one saved). An image admitted before
+    /// Send goes with the message whether its bytes arrive before or
+    /// during the freeze, never by timing.
+    @Test func anInlineImageStillPublishingGoesWithTheSend() async throws {
+        let sendSource = HoldingSendSource()
+        try await withComposeFixture { f in
+            let controller = try await f.makeWindow(
+                sendSource: sendSource, settingsSource: StaticSendSettings())
+            try #require(await composeEventually { controller.identityControls.popup.isEnabled })
+            try useMarkdown(controller)
+            editCompose(controller, subject: "Picture", body: "Look: ")
+            let gate = ComposeGate()
+            try await beginHeldInlineImage(f, controller, gate: gate)
+
+            let sending = Task { await controller.sendModel?.send() }
+            try #require(await composeEventually { controller.sendModel?.isBusy == true })
+            #expect(!controller.textView.isEditable)
+            await gate.open()
+            try #require(await composeEventually {
+                if case .held = controller.sendModel?.state { return true } else { return false }
+            })
+            let revision = try await f.bridge.draft(id: controller.model.draftId).revision
+            #expect(carriesTheInlineImage(revision), "\(String(describing: revision))")
+            #expect(revision?.revisionId == controller.model.baseRevisionId)
+            #expect(await controller.sendModel?.undo() == true)
+            _ = await sending.value
+        }
+    }
+
     @Test func restoreRefusesAnOpenComposerAndSucceedsAfterItsReceiptAwareClose() async throws {
         try await withComposeFixture { f in
             let model = try #require(f.backups.model(source: f.bridge))
@@ -1240,6 +1270,37 @@ private func storedAttachmentNames(_ f: ComposeFixture, _ draftId: String) async
     try await f.bridge.draft(id: draftId).revision?.attachments.map(\.filename) ?? []
 }
 
+/// Switch the window's body to Markdown through its format control,
+/// as a click would, so it takes inline images.
+@MainActor
+private func useMarkdown(_ controller: ComposeWindowController) throws {
+    let content = try #require(controller.window?.contentView)
+    let format = try #require(firstComposeView(NSSegmentedControl.self, in: content))
+    format.selectedSegment = 1
+    let action = try #require(format.action)
+    try #require(NSApp.sendAction(action, to: format.target, from: format))
+    try #require(controller.textView.mode == .markdown && controller.textView.isEditable)
+}
+
+/// Insert an image whose native publication is held at `gate` after
+/// its object is durable; returns once that command has begun.
+@MainActor
+private func beginHeldInlineImage(
+    _ f: ComposeFixture, _ controller: ComposeWindowController, gate: ComposeGate
+) async throws {
+    await f.source.holdPublish(gate)
+    try #require(controller.attachmentControls.insertImages([try attachmentFile("late.png", "png")]))
+    try #require(await composeEventually { await f.source.publishes == 1 })
+}
+
+/// A revision carries the one inline image and the body its reference.
+private func carriesTheInlineImage(_ revision: DraftRevision?) -> Bool {
+    guard let revision, revision.attachments.count == 1,
+        let contentId = revision.attachments[0].contentId
+    else { return false }
+    return revision.bodySource.contains("](cid:\(contentId))")
+}
+
 @MainActor
 private final class WritesSwitch { var allowed = true }
 
@@ -1404,6 +1465,26 @@ struct ComposeAttachmentWindowTests {
         }
     }
 
+    /// Close freezes the editor before it settles publications; an
+    /// image admitted while the body was editable still joins the
+    /// final save with its reference, whenever its bytes arrive.
+    @Test func closeSavesAnInlineImageThatFinishesWhileClosing() async throws {
+        try await withComposeFixture { f in
+            let controller = try await f.makeWindow()
+            try useMarkdown(controller)
+            editCompose(controller, subject: "Picture", body: "Look: ")
+            let gate = ComposeGate()
+            try await beginHeldInlineImage(f, controller, gate: gate)
+            let close = Task { await controller.closeAndWait() }
+            try #require(await composeEventually { controller.isClosing })
+            #expect(!controller.textView.isEditable)
+            await gate.open()
+            #expect(await close.value)
+            let revision = try await f.bridge.draft(id: controller.model.draftId).revision
+            #expect(carriesTheInlineImage(revision), "\(String(describing: revision))")
+        }
+    }
+
     @Test func closeWithoutSavingDropsABegunPublicationUnreferenced() async throws {
         try await withComposeFixture { f in
             let controller = try await f.makeSavedWindow(subject: "S", body: "B")
@@ -1478,6 +1559,59 @@ struct ComposeKeepBothTests {
             let copyId = try #require(owner.windows.keys.first)
             #expect(try await storedAttachmentNames(f, copyId) == ["kept.txt"])
             #expect(try await storedAttachmentNames(f, controller.model.draftId).isEmpty)
+        }
+    }
+
+    /// An address typed in the quiet period, not yet a token, is part
+    /// of the window's content: the copy takes it as Save would.
+    @Test func keepBothCopiesAnAddressNotYetCommittedAsAToken() async throws {
+        try await withComposeFixture { f in
+            let owner = f.makeOwner()
+            let controller = try await conflicted(f, owner: owner)
+            try editRecipient(controller.toRecipients, in: controller, text: "late@example.test")
+            controller.keepBoth()
+            try #require(await composeEventually { owner.windows.count == 1 })
+            let copyId = try #require(owner.windows.keys.first)
+            let copy = try #require(try await f.bridge.draft(id: copyId).revision)
+            #expect(copy.to.map(\.address) == ["late@example.test"])
+            #expect(copy.bodySource == "Keep this text")
+        }
+    }
+
+    /// An address that doesn't parse refuses Keep Both rather than
+    /// leaving it out of the copy; the text stays for correction.
+    @Test func keepBothRefusesAnInvalidAddressAndKeepsTheWindow() async throws {
+        try await withComposeFixture { f in
+            let owner = f.makeOwner()
+            let controller = try await conflicted(f, owner: owner)
+            try editRecipient(controller.toRecipients, in: controller, text: "valid@example.test,broken")
+            controller.keepBoth()
+            try #require(await composeEventually { controller.keepBothFailure != nil })
+            try #require(await composeEventually { controller.keepingBoth == nil })
+            #expect(owner.windows.isEmpty)
+            #expect(await f.source.createdIds.isEmpty)
+            #expect(controller.toRecipients.problem != nil)
+            #expect(controller.textView.isEditable && controller.textView.string == "Keep this text")
+        }
+    }
+
+    /// Keep Both freezes the editor before it settles publications; an
+    /// image admitted earlier joins the copy with its reference.
+    @Test func keepBothCopiesAnInlineImageThatFinishesWhileItSettles() async throws {
+        try await withComposeFixture { f in
+            let owner = f.makeOwner()
+            let controller = try await conflicted(f, owner: owner)
+            try useMarkdown(controller)
+            let gate = ComposeGate()
+            try await beginHeldInlineImage(f, controller, gate: gate)
+            controller.keepBoth()
+            try #require(await composeEventually { controller.keepingBoth != nil })
+            #expect(!controller.textView.isEditable)
+            await gate.open()
+            try #require(await composeEventually { owner.windows.count == 1 })
+            let copyId = try #require(owner.windows.keys.first)
+            let copy = try await f.bridge.draft(id: copyId).revision
+            #expect(carriesTheInlineImage(copy), "\(String(describing: copy))")
         }
     }
 
