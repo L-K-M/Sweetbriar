@@ -133,7 +133,8 @@ streams in rank order when its tree has one score leaf (one positive
 FTS leaf), reached from the root through AND only, and no other
 driving leaf (spec/06; `rank_stream` in `counts.rs:336`,
 `Reader::Rank` at `paging.rs:469`). A relevance page with no score
-leaf walks `occurrence_id` order. Every other relevance page scores and
+leaf orders by `occurrence_id` under the date page's walk-or-sort
+rules. Every other relevance page scores and
 sorts, a single score leaf beside another driving leaf included. With
 several score leaves, the order is the sum of every matching leaf's
 score, so the first page needs every hit's sum and "score only what
