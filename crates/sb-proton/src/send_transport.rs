@@ -1422,6 +1422,57 @@ mod tests {
         assert_eq!(uploads, 1, "the upload POST went out once");
     }
 
+    // Real time, as the client's own wait tests: a paused clock can
+    // auto-advance past the request deadline while the fake server
+    // works. The 503 isn't resent, but its Retry-After still passes
+    // before the outcome returns, so the worker's retry doesn't land
+    // inside the server's window.
+    #[tokio::test]
+    async fn an_upload_503_is_returned_after_its_retry_after() {
+        let server = server().await;
+        let client = test_client(&server);
+        let session = session(&client).await;
+        let provider = ProtonPGP::new_rust_sync();
+        let sender = sender_key(&provider);
+        let recipient = server
+            .recipient_key(USER, INTERNAL)
+            .expect("the recipient key");
+        let draft = create_draft(&client, &session, &provider, &sender).await;
+        let attachment = upload_for_test(&provider, &sender, recipient.public_key());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        client.set_backoff_observer(Some(Arc::new(move |kind, delay| {
+            recorded
+                .lock()
+                .expect("the observed waits lock poisoned")
+                .push((kind, delay));
+        })));
+
+        server.set_fault(Some(Fault::Once(Box::new(Fault::RateLimitAfterApply {
+            status: 503,
+            retry_after: Some(2),
+        }))));
+        let started = std::time::Instant::now();
+        let error = client
+            .upload_attachment(&session, &draft.id, &attachment)
+            .await
+            .expect_err("the stored upload's 503 is returned");
+        let waited = started.elapsed();
+        assert!(
+            matches!(error, SendTransportError::OutcomeUnknown { .. }),
+            "{error:?}"
+        );
+        assert_eq!(
+            *seen.lock().expect("the observed waits lock poisoned"),
+            [(crate::BackoffKind::RateLimit, Duration::from_secs(2))],
+            "the 503's Retry-After is waited once"
+        );
+        assert!(
+            waited >= Duration::from_secs(2),
+            "returned after {waited:?}, inside the server's window"
+        );
+    }
+
     #[tokio::test]
     async fn a_429_before_an_upload_stays_replayable() {
         let server = server().await;

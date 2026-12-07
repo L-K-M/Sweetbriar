@@ -471,6 +471,18 @@ impl Client {
                         continue;
                     }
                     if status.is_server_error() {
+                        // A 503 that isn't resent still asks for a
+                        // pause; it passes before the outcome returns,
+                        // so the caller's next request doesn't land
+                        // inside the server's window (spec/04).
+                        let unreplayed_pause = (status == StatusCode::SERVICE_UNAVAILABLE
+                            && replies == Replies::NoReplayServiceUnavailable)
+                            .then(|| {
+                                clamp_retry_after(
+                                    response.headers().get("retry-after"),
+                                    self.config.clock.now(),
+                                )
+                            });
                         let (_, body) = read_body(response)
                             .await
                             .map_err(TransportFailure::from_proton)?;
@@ -482,6 +494,10 @@ impl Client {
                         ) || !may_retry(&method, true)
                             || network_attempt >= MAX_NETWORK_RETRIES
                         {
+                            if let Some(pause) = unreplayed_pause {
+                                self.wait_backoff(BackoffKind::RateLimit, pause);
+                                tokio::time::sleep(pause).await;
+                            }
                             return Err(TransportFailure::ServerRefused {
                                 status,
                                 message: error_message(&body),
@@ -828,10 +844,11 @@ pub(crate) enum Replies {
     /// deadline or a 5xx is never sent again here.
     NoReplay,
     /// As [`Replies::Retry`], except that a 5xx, 503 included, is
-    /// returned rather than waited out and sent again: a gateway can
-    /// answer 503 after Proton stored the request (an attachment
-    /// upload). A 429 still waits, and a connection that was never
-    /// established is still retried.
+    /// returned rather than sent again: a gateway can answer 503 after
+    /// Proton stored the request (an attachment upload). A 503's
+    /// `Retry-After` still passes before it returns. A 429 still waits
+    /// and resends, and a connection that was never established is
+    /// still retried.
     NoReplayServiceUnavailable,
 }
 
