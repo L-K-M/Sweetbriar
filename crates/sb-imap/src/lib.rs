@@ -23,7 +23,7 @@ pub use connection::{
     MailboxNotice, ReadObservation, SystemFlag, Trust, presented_certificate,
     presented_certificate_starttls,
 };
-pub use error::ImapError;
+pub use error::{CertificateProblem, ImapError};
 
 pub use header_observations::{
     HeaderBatch, HeaderBytes, HeaderCoverage, HeaderFetchMode, HeaderRequest, HeaderRequestError,

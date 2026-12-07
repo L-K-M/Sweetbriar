@@ -17,8 +17,15 @@ pub enum ImapError {
     /// `presented_sha256` is the presented hash in hex, so setup can
     /// show it (spec/10).
     PinMismatch { presented_sha256: String },
+    /// The platform verifier rejected the server's certificate
+    /// (spec/10 "Generic IMAP"). Never accepted silently and never
+    /// retried: nothing changes until the server's certificate does.
+    CertificateRejected { problem: CertificateProblem },
     /// The host policy refused the address before any socket opened.
     NotLoopback,
+    /// The host name resolved to no address: mistyped, or no network
+    /// to resolve it on.
+    HostNotFound,
     /// The server advertised `LOGINDISABLED`.
     LoginDisabled,
     /// The server did not advertise STARTTLS in its pre-TLS
@@ -87,6 +94,53 @@ pub enum ImapError {
     },
 }
 
+/// Why the platform verifier rejected a certificate, in the words a
+/// person fixing the server needs; the verifier's own text is not kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertificateProblem {
+    /// No trusted authority issued it, as for a self-signed one.
+    UnknownIssuer,
+    /// It names a different host than the one connected to.
+    NameMismatch,
+    /// Its validity period has ended.
+    Expired,
+    /// Its validity period has not begun.
+    NotYetValid,
+    /// Its issuer revoked it.
+    Revoked,
+    /// Any other refusal: a bad signature, an unsupported algorithm, an
+    /// unreadable certificate.
+    Other,
+}
+
+impl CertificateProblem {
+    /// The problem a rustls verifier error names.
+    pub(crate) fn of(error: &rustls::CertificateError) -> Self {
+        use rustls::CertificateError as E;
+        match error {
+            E::UnknownIssuer => Self::UnknownIssuer,
+            E::NotValidForName | E::NotValidForNameContext { .. } => Self::NameMismatch,
+            E::Expired | E::ExpiredContext { .. } => Self::Expired,
+            E::NotValidYet | E::NotValidYetContext { .. } => Self::NotYetValid,
+            E::Revoked => Self::Revoked,
+            _ => Self::Other,
+        }
+    }
+}
+
+impl fmt::Display for CertificateProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::UnknownIssuer => "no trusted authority issued it",
+            Self::NameMismatch => "it was issued for a different server name",
+            Self::Expired => "it has expired",
+            Self::NotYetValid => "it is not valid yet",
+            Self::Revoked => "it has been revoked",
+            Self::Other => "it could not be verified",
+        })
+    }
+}
+
 impl ImapError {
     pub fn command(operation: &'static str, message: impl fmt::Display) -> Self {
         Self::Command {
@@ -109,7 +163,11 @@ impl fmt::Display for ImapError {
             Self::PinMismatch { presented_sha256 } => {
                 write!(f, "pin mismatch {presented_sha256}")
             }
+            Self::CertificateRejected { problem } => {
+                write!(f, "the server's certificate was rejected: {problem}")
+            }
             Self::NotLoopback => f.write_str("the host policy allows only the literal 127.0.0.1"),
+            Self::HostNotFound => f.write_str("the host name resolved to no address"),
             Self::LoginDisabled => f.write_str("the server advertises LOGINDISABLED"),
             Self::LoginRefused => f.write_str("the server refused LOGIN"),
             Self::StartTlsMissing => f.write_str("the server does not advertise STARTTLS"),

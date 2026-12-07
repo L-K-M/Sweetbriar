@@ -838,7 +838,7 @@ fn retrying_pause(cause: &ImapError) -> Option<ConnectionPause> {
 /// answering when the server answered but the exchange failed.
 fn reconnect_condition(cause: &ImapError, next_retry_ms: i64) -> LiveCondition {
     match cause {
-        ImapError::Io { .. } => LiveCondition::Offline { next_retry_ms },
+        ImapError::Io { .. } | ImapError::HostNotFound => LiveCondition::Offline { next_retry_ms },
         _ => LiveCondition::NotAnswering { next_retry_ms },
     }
 }

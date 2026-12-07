@@ -18,7 +18,7 @@ use sb_test_support::{
 
 use crate::{
     AccountState, AddressMode, BridgeAccountParams, BridgeIdentity, CertificatePin,
-    EndpointSecurity, Engine, IdentitySendable, Secret,
+    EndpointSecurity, Engine, EngineError, IdentitySendable, Secret,
 };
 
 const PASSWORD: &str = "bridge-worker-secret-5E1B";
@@ -1284,7 +1284,11 @@ fn an_untrusted_certificate_stores_no_generic_account() {
             }],
         },
     ));
-    assert!(refused.is_err(), "an untrusted certificate is refused");
+    assert!(
+        matches!(&refused, Err(EngineError::InvalidInput { field, message })
+            if field.as_str() == "certificate" && message.contains("does not trust")),
+        "an untrusted certificate is refused by its field: {refused:?}"
+    );
     let accounts: i64 = engine
         .resources()
         .read(|tx| {
