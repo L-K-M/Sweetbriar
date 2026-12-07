@@ -156,20 +156,6 @@ Fix: Score only the documents the page fetches, carry the check outcome
 through the materialised score CTE, and give `search_ids` a streaming
 reader for the single-leaf case.
 
-### Every message open renders the body twice
-
-Performance — important
-
-`crates/sb-resources/src/bodies.rs:230` renders once with the placeholder
-token `"0".repeat(64)` to measure sizes, drops the rendition, then
-renders again with the reservation's real token. Every open pays two
-MIME parses, two sanitisation passes, two manifest builds and two HTML
-serialisations, on the path spec/08 budgets at 100 ms.
-
-Fix: Render once into owned buffers with the 64-byte placeholder, then
-substitute the real token with one byte-level pass over the HTML and the
-manifest.
-
 ### Re-opening the same message re-renders it from scratch
 
 Performance — important
