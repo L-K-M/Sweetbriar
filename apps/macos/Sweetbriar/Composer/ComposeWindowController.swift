@@ -185,13 +185,25 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             changed: { [weak self] in self?.attachmentsChanged() },
             breakCoalescing: { [weak self] in self?.textView.breakUndoCoalescing() },
             inlineAdmitted: { [weak self] in self?.textView.canInsertMarkdown == true },
+            // A body out in an external editor would be overwritten by its
+            // read-back, so an image arriving then fails its row.
+            inlineJoinable: { [weak self] in
+                guard let self else { return false }
+                return externalEdit == nil && textView.takesAdmittedImageReference
+            },
             insertReference: { [weak self] reference in
-                self?.textView.insertMarkdownSource(reference, actionName: nil) ?? false
+                guard let self, externalEdit == nil else { return false }
+                return textView.insertAdmittedImageReference(reference)
             })
     }()
     private var loadTask: Task<Void, Never>?
     private var closing: Task<Bool, Never>?
     private var closeIntent: CloseMode?
+    /// A send's settle in flight. Close awaits it before its own flush and
+    /// fences: a close that waits on the send's save wakes first (Swift
+    /// resumes the later waiter first) and would otherwise stop the
+    /// autosave before the send reads that save's acknowledgement.
+    private var sendSettle: Task<String?, any Error>?
     private var abandonAlert: NSAlert?
     /// Where external edits go and what opens them; nil offers none.
     private let externalEditor: ExternalEditor?
@@ -515,8 +527,16 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     func textDidChange(_ notification: Notification) { captureEdit() }
     @objc private func modeChanged() { captureEdit() }
 
-    private func captureEdit() {
-        guard !finished, !isClosing, !identityControls.isPublishing, var content = model.content else {
+    /// When an edit is captured: while editing, or once Send, Keep Both
+    /// or Close has settled its publications and an admitted image's
+    /// reference landed in the frozen body, even if a close began
+    /// meanwhile.
+    private enum CaptureMoment { case editing, publicationsSettled }
+
+    private func captureEdit(_ moment: CaptureMoment = .editing) {
+        guard !finished, moment == .publicationsSettled || !isClosing,
+            !identityControls.isPublishing, var content = model.content
+        else {
             return
         }
         let format: ComposeFormat = modeControl.selectedSegment == 0 ? .plain : .markdown
@@ -647,9 +667,18 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             throw CoreFailure.unavailable(reason: "This draft is closing.")
         }
         captureEdit()
+        let settle = Task { [self] in try await settleCapturedEditForSend() }
+        sendSettle = settle
+        defer { if sendSettle == settle { sendSettle = nil } }
+        return try await settle.value
+    }
+
+    private func settleCapturedEditForSend() async throws -> String? {
         // A file still publishing joins the revision being sent, as Close
-        // settles it before its final save.
+        // settles it before its final save; an inline image's reference
+        // landed in the frozen body.
         await publications.settle()
+        captureEdit(.publicationsSettled)
         guard await autosave.flush() else {
             if let failure = model.failure { throw failure }
             if model.conflict != nil {
@@ -699,12 +728,21 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
                 keepingBoth = nil
                 render()
             }
-            // A file still publishing joins the copy.
+            // A file still publishing joins the copy, an inline image's
+            // reference with it.
             await publications.settle()
             let intent: KeepBothIntent
             if let keepBothIntent {
                 intent = keepBothIntent
             } else {
+                captureEdit(.publicationsSettled)
+                // An address typed but not yet a token joins the copy
+                // too, as Save and Close would commit it.
+                guard await prepareRecipients() == .ready else {
+                    keepBothFailure = CoreFailure.unavailable(
+                        reason: "Correct the recipients first.")
+                    return
+                }
                 do {
                     let copy = try await model.copyForKeepBoth()
                     intent = KeepBothIntent(
@@ -811,8 +849,15 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         render()
         let task = Task { [self] in
             await loadTask?.value
-            // A file that finishes publishing now joins the final save.
-            if mode == .save { await publications.settle() }
+            // A file that finishes publishing now joins the final save,
+            // an inline image's reference with it.
+            if mode == .save {
+                await publications.settle()
+                captureEdit(.publicationsSettled)
+            }
+            // A send that began settling first reads its own save's
+            // acknowledgement before this close flushes and fences.
+            _ = try? await sendSettle?.value
             if mode == .save, model.content != nil, !(await autosave.flush()) {
                 closeIntent = nil
                 closing = nil
