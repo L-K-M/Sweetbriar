@@ -168,6 +168,7 @@ impl RenditionCache {
                 token,
                 directory,
                 sizes: sizes.to_vec(),
+                sized: !sizes.is_empty(),
                 published: HashSet::new(),
                 status: Status::Active,
                 bytes,
@@ -193,6 +194,9 @@ pub struct RenditionFiles {
     token: String,
     directory: PathBuf,
     sizes: Vec<u64>,
+    /// Whether `sizes` is final: a lease reserved with sizes, or sized
+    /// once with `size`, even to no files.
+    sized: bool,
     published: HashSet<usize>,
     status: Status,
     bytes: u64,
@@ -211,7 +215,7 @@ impl RenditionFiles {
     /// bytes are written (spec/07). Only an unsized, unpublished lease
     /// can be sized; the quota refusals are `reserve`'s.
     pub fn size(&mut self, sizes: &[u64]) -> Result<(), RenditionError> {
-        if self.status != Status::Active || !self.sizes.is_empty() || !self.published.is_empty() {
+        if self.status != Status::Active || self.sized || !self.published.is_empty() {
             return Err(
                 io::Error::new(io::ErrorKind::InvalidInput, "the lease is already sized").into(),
             );
@@ -231,6 +235,7 @@ impl RenditionFiles {
         drop(state);
         self.bytes = bytes;
         self.sizes = sizes.to_vec();
+        self.sized = true;
         Ok(())
     }
 

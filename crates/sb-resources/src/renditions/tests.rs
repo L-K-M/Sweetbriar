@@ -209,6 +209,13 @@ fn a_lease_sized_after_its_token_is_known_takes_exactly_those_sizes() {
         .unwrap();
     assert_eq!(contents(fs.as_ref(), &path), b"abc");
     assert!(files.size(&[1]).is_err(), "a sized lease is never resized");
+    let mut empty = cache.reserve(&[]).unwrap();
+    empty.size(&[]).unwrap();
+    assert!(
+        empty.size(&[1]).is_err(),
+        "sized to no files is still sized"
+    );
+    empty.remove().unwrap();
 
     let mut over = cache.reserve(&[]).unwrap();
     assert!(matches!(
