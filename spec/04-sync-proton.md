@@ -112,9 +112,16 @@ where Proton differs.
   - a message's response is read up to 100 MiB (10's per-message
     limit) and an attachment's up to 30 MiB. A download past its bound
     is never truncated: the body's failure is recorded as `too_large`
-    (02 `proton_body_failures`) and the queue moves on.
+    (02 `proton_body_failures`) and the queue moves on;
+  - a draft or send reply echoes the encrypted message and is read as a
+    message's response. Any other reply, JSON and the error bodies of
+    refusals, is read up to 32 MiB within the request's 30 s. A reply
+    past its bound fails the request, never truncated; for a mutation
+    or a send the outcome is unknown, since Proton answered.
 - **Backoff:** 429 and 503 wait for `Retry-After` (at least 1 s, at most
-  1 h), then retry. Network errors back off exponentially from 1 s to
+  1 h), then retry. The value is delta-seconds or an HTTP-date, read
+  against the client's clock; a missing header waits 1 s and one in
+  neither form 60 s. Network errors back off exponentially from 1 s to
   5 min, and, as for IMAP, a session that hasn't completed a pass
   doesn't reset the backoff. A request that may have reached Proton (a
   timeout, or a connection lost after it was sent) is retried only when

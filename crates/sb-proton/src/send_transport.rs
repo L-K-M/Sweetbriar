@@ -21,7 +21,7 @@ use serde_json::Value;
 
 use crate::auth::Session;
 use crate::client::{
-    Client, Priority, Replies, TransportFailure, code_of, error_message, read_response,
+    Client, Priority, Replies, TransportFailure, code_of, error_message, read_response_message,
 };
 use crate::error::ProtonError;
 use crate::mail::{ATTACHMENT_PATH, Disposition, MESSAGES_PATH, content_id_of, validate_path_id};
@@ -125,6 +125,11 @@ impl SendTransportError {
                 message: format!("Proton answered {status}: {message}"),
             },
             TransportFailure::Malformed { message } => Self::InvalidInput { message },
+            // Proton answered, so the request was applied or not; only
+            // the reply was too large to read.
+            TransportFailure::JsonTooLarge => Self::OutcomeUnknown {
+                message: ProtonError::JsonTooLarge.to_string(),
+            },
             TransportFailure::Closed { message } => {
                 Self::PreRequest(ProtonError::Unavailable { message })
             }
@@ -446,7 +451,10 @@ impl Client {
             )
             .await
             .map_err(SendTransportError::from_transport)?;
-        let (status, bytes) = read_response(answer).await.map_err(|error| {
+        // A draft or send reply echoes the encrypted message, so it is
+        // read under the message's download bound and deadline rather
+        // than the JSON ones (spec/04 "Timeouts").
+        let (status, bytes) = read_response_message(answer).await.map_err(|error| {
             // The request reached Proton and the reply began; a body
             // that doesn't read is an unknown outcome, never a
             // partial observation (spec/04 "Fault handling").
@@ -454,7 +462,7 @@ impl Client {
                 message: error.to_string(),
             }
         })?;
-        classify_reply(status, bytes)
+        classify_reply(status, Bytes::from(bytes))
     }
 
     /// `GET /core/v4/keys?Email=` (spec/05 step 1; research
@@ -783,7 +791,7 @@ mod tests {
         SessionKey, SessionKeyAlgorithm, Signer, SignerSync, SigningMode, WritingMode,
     };
     use proton_crypto_account::keys::{DecryptedAddressKey, KeyFlag, KeyId, UnlockedAddressKey};
-    use sb_test_support::{FakeProtonServer, Fault, TestAccount, cert_der};
+    use sb_test_support::{FakeProtonServer, Fault, TestAccount, cert_der, system_clock};
     use secrecy::SecretString;
 
     use super::*;
@@ -808,8 +816,13 @@ mod tests {
     }
 
     fn test_client(server: &FakeProtonServer) -> Client {
-        let config = Config::new(server.base_url(), "15.1", Trust::Roots(vec![cert_der()]))
-            .with_modulus_verifier(server.verifier());
+        let config = Config::new(
+            server.base_url(),
+            "15.1",
+            Trust::Roots(vec![cert_der()]),
+            system_clock(),
+        )
+        .with_modulus_verifier(server.verifier());
         Client::new(config).expect("the test client configures")
     }
 

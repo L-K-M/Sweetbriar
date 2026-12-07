@@ -130,6 +130,11 @@ impl MutationError {
                 message: format!("Proton answered {status}: {message}"),
             },
             TransportFailure::Malformed { message } => Self::InvalidInput { message },
+            // Proton answered, so the request was applied or not; only
+            // the reply was too large to read.
+            TransportFailure::JsonTooLarge => Self::OutcomeUnknown {
+                message: ProtonError::JsonTooLarge.to_string(),
+            },
             TransportFailure::Closed { message } => {
                 Self::PreRequest(ProtonError::Unavailable { message })
             }

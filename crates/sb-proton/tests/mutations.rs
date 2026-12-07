@@ -8,7 +8,7 @@ use sb_proton::{
     Client, Config, EventAction, MessageMutation, MutationError, STARRED_LABEL_ID, SignInStep,
     Trust,
 };
-use sb_test_support::{FakeMessage, FakeProtonServer, Fault, TestAccount, cert_der};
+use sb_test_support::{FakeMessage, FakeProtonServer, Fault, TestAccount, cert_der, system_clock};
 use secrecy::SecretString;
 
 const MACOS_VERSION: &str = "15.1";
@@ -21,6 +21,7 @@ fn client(server: &FakeProtonServer) -> Client {
         server.base_url(),
         MACOS_VERSION,
         Trust::Roots(vec![cert_der()]),
+        system_clock(),
     )
     .with_modulus_verifier(server.verifier());
     Client::new(config).expect("the test client configures")
