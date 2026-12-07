@@ -188,6 +188,28 @@ async fn a_dropped_mutation_reply_is_outcome_unknown_and_not_replayed() {
 }
 
 #[tokio::test]
+async fn a_mutation_reply_past_the_json_bound_is_outcome_unknown() {
+    let (server, client, session) = read_client().await;
+    server.add_message(USER, FakeMessage::new("msg-0"));
+
+    // spec/04 "Timeouts": a JSON reply is read up to 32 MiB.
+    let oversized = 32 * 1024 * 1024 + 1;
+    server.set_fault(Some(Fault::OnceAt {
+        path: READ_PATH.to_owned(),
+        fault: Box::new(Fault::Oversized(oversized)),
+    }));
+    let error = client
+        .mutate_message(&session, "msg-0", MessageMutation::Read)
+        .await
+        .expect_err("the reply is past the JSON bound");
+    assert!(
+        matches!(error, MutationError::OutcomeUnknown { .. }),
+        "{error:?}"
+    );
+    assert_eq!(mutation_requests(&server, READ_PATH), 1, "never replayed");
+}
+
+#[tokio::test]
 async fn apply_then_refuse_connection_applies_once_and_the_next_call_is_never_established() {
     let (server, client, session) = read_client().await;
     server.add_message(USER, FakeMessage::new("msg-0"));

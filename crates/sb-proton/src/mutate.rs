@@ -498,6 +498,10 @@ mod tests {
             MutationError::OutcomeUnknown { .. }
         ));
         assert!(matches!(
+            MutationError::from_transport(TransportFailure::JsonTooLarge),
+            MutationError::OutcomeUnknown { .. }
+        ));
+        assert!(matches!(
             MutationError::from_transport(TransportFailure::NeverEstablished {
                 message: "refused".to_owned()
             }),
