@@ -196,7 +196,10 @@ pub fn clamp_retry_after(retry_after: Option<&HeaderValue>, now: Timestamp) -> D
         return RETRY_AFTER_UNREADABLE;
     };
     let value = value.trim();
-    if let Ok(seconds) = value.parse::<u64>() {
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        // delta-seconds has no upper bound (RFC 9110 10.2.3): one past
+        // u64 is past the cap too.
+        let seconds = value.parse::<u64>().unwrap_or(u64::MAX);
         return Duration::from_secs(
             seconds.clamp(RETRY_AFTER_MIN.as_secs(), RETRY_AFTER_MAX.as_secs()),
         );
@@ -623,7 +626,7 @@ pub(crate) async fn read_response_bounded(
     limit: u64,
 ) -> Result<(StatusCode, Vec<u8>), ProtonError> {
     let status = answer.response.status();
-    let bytes = collect_attachment(answer.response.into_body(), limit).await?;
+    let bytes = collect_reply(status, answer.response.into_body(), limit).await?;
     Ok((status, bytes))
 }
 
@@ -635,10 +638,32 @@ pub(crate) async fn read_response_message(
     answer: Answer,
 ) -> Result<(StatusCode, Vec<u8>), ProtonError> {
     let status = answer.response.status();
-    let bytes = collect_message(answer.response.into_body()).await?;
+    let bytes = collect_reply(
+        status,
+        answer.response.into_body(),
+        crate::mail::MAX_MESSAGE_BYTES,
+    )
+    .await?;
     Ok((status, bytes))
 }
 
+/// Reads a download path's reply: a success under the download's
+/// `limit` and deadline. A refusal (429, 503, 4xx, 5xx) is a JSON error
+/// whatever the path, so it keeps the JSON bound and the 30 s request
+/// deadline (spec/04 "Timeouts").
+async fn collect_reply<B>(status: StatusCode, body: B, limit: u64) -> Result<Vec<u8>, ProtonError>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: fmt::Display,
+{
+    if status.is_success() {
+        collect_download(body, limit).await
+    } else {
+        collect_json(body).await
+    }
+}
+
+#[cfg(test)]
 async fn collect_attachment<B>(body: B, limit: u64) -> Result<Vec<u8>, ProtonError>
 where
     B: Body<Data = Bytes> + Unpin,
@@ -647,6 +672,7 @@ where
     collect_download(body, limit).await
 }
 
+#[cfg(test)]
 async fn collect_message<B>(body: B) -> Result<Vec<u8>, ProtonError>
 where
     B: Body<Data = Bytes> + Unpin,
@@ -717,14 +743,14 @@ where
             Ok(None) => break,
             Err(_) => return Err(ProtonError::Timeout),
         };
-        let data = frame
-            .map_err(|e| ProtonError::Unavailable {
-                message: format!("the response body didn't read: {e}"),
-            })?
-            .into_data()
-            .map_err(|_| ProtonError::Unavailable {
-                message: "the response body carried a trailer instead of data".to_owned(),
-            })?;
+        let frame = frame.map_err(|e| ProtonError::Unavailable {
+            message: format!("the response body didn't read: {e}"),
+        })?;
+        // Trailers are metadata, not body bytes; skip them as
+        // `BodyExt::collect` does.
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
         total = total.saturating_add(data.len() as u64);
         if total > limit {
             return Err(too_large());
@@ -1222,6 +1248,11 @@ mod tests {
             Duration::from_secs(3_600)
         );
         assert_eq!(
+            clamp_retry_after(Some(&header("99999999999999999999999")), now),
+            Duration::from_secs(3_600),
+            "delta-seconds past u64 is past the cap"
+        );
+        assert_eq!(
             clamp_retry_after(Some(&header("not-a-number")), now),
             Duration::from_secs(60)
         );
@@ -1345,6 +1376,67 @@ mod tests {
                 .map(hyper::body::SizeHint::with_exact)
                 .unwrap_or_default()
         }
+    }
+
+    /// A refusal on a download path is a JSON error: the JSON bound and
+    /// the 30 s request deadline, not the download's; a success keeps
+    /// the download's.
+    #[tokio::test(start_paused = true)]
+    async fn a_download_refusal_keeps_the_json_bound_and_deadline() {
+        let limit = crate::mail::MAX_MESSAGE_BYTES;
+        let frames = u32::try_from(MAX_JSON_BYTES / MIB).expect("a frame count") + 1;
+        let read = collect_reply(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Trickle::new(frames, MIB, 0, None),
+            limit,
+        )
+        .await;
+        assert!(
+            matches!(read, Err(ProtonError::JsonTooLarge)),
+            "{:?}",
+            read.as_ref().map(Vec::len)
+        );
+
+        let start = tokio::time::Instant::now();
+        let read = collect_reply(
+            StatusCode::TOO_MANY_REQUESTS,
+            Trickle::new(100, 1, 20, Some(limit)),
+            limit,
+        )
+        .await;
+        assert!(matches!(read, Err(ProtonError::Timeout)), "{read:?}");
+        assert_eq!(start.elapsed().as_secs(), 30);
+
+        let bytes = collect_reply(StatusCode::OK, Trickle::new(frames, MIB, 0, None), limit)
+            .await
+            .expect("a success past the JSON bound is a download");
+        assert_eq!(bytes.len() as u64, u64::from(frames) * MIB);
+    }
+
+    /// One data frame, then trailers.
+    struct WithTrailers(u8);
+
+    impl Body for WithTrailers {
+        type Data = Bytes;
+        type Error = std::io::Error;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+        ) -> Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>> {
+            self.0 += 1;
+            Poll::Ready(match self.0 {
+                1 => Some(Ok(hyper::body::Frame::data(Bytes::from_static(b"{}")))),
+                2 => Some(Ok(hyper::body::Frame::trailers(hyper::HeaderMap::new()))),
+                _ => None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn trailers_end_a_body_without_failing_it() {
+        let bytes = collect_json(WithTrailers(0)).await.expect("the data reads");
+        assert_eq!(bytes, b"{}");
     }
 
     #[tokio::test(start_paused = true)]
