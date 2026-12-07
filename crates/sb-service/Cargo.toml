@@ -10,7 +10,7 @@ rust-version.workspace = true
 sb-engine = { version = "0.0.1", path = "../sb-engine" }
 # The diagnostics package's one JSON document (spec/10); already pinned
 # workspace-wide.
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 [features]
 # Test-only writes for the layer above, as sb-engine's `test-seams`

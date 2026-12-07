@@ -17,7 +17,7 @@ sb-platform = { version = "0.0.1", path = "../sb-platform" }
 sb-proton = { version = "0.0.1", path = "../sb-proton" }
 # Version-1 `import_job_sources.source_json` metadata (spec/09); same
 # pin as sb-store, no serde derive.
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 # Export output verification hashes; the same exact pin as the leaves.
 sha2 = { version = "=0.11.1", default-features = false }
 
