@@ -504,6 +504,12 @@ pub enum Fault {
         status: u16,
         retry_after: Option<u16>,
     },
+    /// [`Fault::RateLimit`] with this raw `Retry-After` value, such as
+    /// an HTTP-date.
+    RateLimitUntil {
+        status: u16,
+        retry_after: String,
+    },
     Code {
         status: u16,
         code: i64,
@@ -1640,6 +1646,17 @@ async fn dispatch(
                 status,
                 retry_after,
             } => return Ok(rate_limit_response(status, retry_after)),
+            Fault::RateLimitUntil {
+                status,
+                retry_after,
+            } => {
+                let code = if status == 429 { 2028 } else { 5003 };
+                return Ok(Response::builder()
+                    .status(status)
+                    .header("retry-after", retry_after)
+                    .body(json_bytes(json!({"Code": code, "Error": "slow down"})))
+                    .unwrap());
+            }
             Fault::Code { status, code } => {
                 return Ok(json_response(
                     status,

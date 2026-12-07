@@ -145,7 +145,11 @@ and [raw/plan-proton-bridge/codex.md](../research/raw/plan-proton-bridge/codex.m
   - `Message-ID: <uuid@domain>`, where `domain` is the identity's
     address domain;
   - `Date`;
-  - `In-Reply-To` and `References` from the original;
+  - `In-Reply-To` and `References` derived from the original per RFC
+    5322 3.6.4: `In-Reply-To` is the original's Message-ID, and
+    `References` the original's References (or its `In-Reply-To` when
+    it holds a single id) followed by its Message-ID, keeping the
+    last 64 ids (02 "Threads");
   - `User-Agent: Sweetbriar/<version>`;
   - **no `Bcc` header.** Bcc recipients exist only in the envelope
     (`send_recipients`).

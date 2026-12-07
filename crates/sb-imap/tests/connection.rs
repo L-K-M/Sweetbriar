@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use io_imap::types::response::Capability;
 use sb_imap::{
-    CertificatePin, ConnectOptions, Connection, Host, HostPolicy, ImapError, Password, Trust,
+    CertificatePin, CertificateProblem, ConnectOptions, Connection, Host, HostPolicy, ImapError,
+    Password, Trust,
 };
 use sb_test_support::{
     Expect, FakeImapServer, Profile, RAW_UTF8_ENVELOPE, Reply, Script, Step, cert_der,
@@ -117,6 +118,93 @@ async fn wrong_pin_is_rejected_before_login() {
     );
     assert!(received_commands(&server).is_empty());
     assert_eq!(server.unexpected_count(), 0, "no fallback answers");
+}
+
+/// spec/10 "Generic IMAP": under the platform verifier, a certificate
+/// no system authority issued is refused before LOGIN, as a typed
+/// rejection rather than a dropped connection, so setup can say why.
+#[tokio::test]
+async fn the_platform_verifier_rejects_an_untrusted_certificate() {
+    let profile = Profile::bridge();
+    let server = FakeImapServer::serve(vec![setup_script(&profile)]).expect("serve");
+
+    let mut opts = options(localhost(), server.port());
+    opts.host_policy = HostPolicy::Any;
+    opts.trust = Trust::Platform;
+    let err = Connection::connect(opts)
+        .await
+        .expect_err("a self-signed certificate is not trusted");
+    assert!(
+        matches!(err, ImapError::CertificateRejected { .. }),
+        "expected a certificate rejection, got {err:?}"
+    );
+    assert!(received_commands(&server).is_empty(), "nothing was sent");
+}
+
+/// A name that resolves to nothing is told from a server that does not
+/// answer (`.invalid` never resolves, RFC 2606).
+#[tokio::test]
+async fn a_name_that_resolves_to_nothing_is_host_not_found() {
+    let mut opts = options(localhost(), 993);
+    opts.host = Host::Name("sweetbriar-setup-test.invalid".to_string());
+    opts.host_policy = HostPolicy::Any;
+    opts.trust = Trust::Platform;
+    let err = Connection::connect(opts)
+        .await
+        .expect_err("the name resolves to nothing");
+    assert!(matches!(err, ImapError::HostNotFound), "got {err:?}");
+}
+
+/// RFC 2971: `ID` goes only to a server that advertises it (spec/04), so
+/// a generic server without it still connects, and nothing it would
+/// refuse is sent.
+#[tokio::test]
+async fn a_server_without_id_is_not_sent_one() {
+    let profile = Profile::bridge().with_capabilities(&["IMAP4rev1", "IDLE", "UIDPLUS"]);
+    let script = Script::new(vec![
+        profile.capability_step(),
+        Step::on(Expect::command("LOGIN"), vec![Reply::ok("LOGIN completed")]),
+        profile.capability_step(),
+    ])
+    .implicit_tls();
+    let server = FakeImapServer::serve(vec![script]).expect("serve");
+
+    Connection::connect(options(localhost(), server.port()))
+        .await
+        .expect("a server without ID still connects");
+    let commands = received_commands(&server);
+    assert!(
+        !commands.iter().any(|line| line.contains(" ID ")),
+        "{commands:?}"
+    );
+    assert_eq!(server.unexpected_count(), 0);
+}
+
+/// `ID` only identifies the client: a server that advertises it but
+/// refuses it keeps serving the session.
+#[tokio::test]
+async fn a_refused_id_keeps_the_session() {
+    let profile = Profile::bridge();
+    let script = Script::new(vec![
+        profile.capability_step(),
+        Step::on(Expect::command("LOGIN"), vec![Reply::ok("LOGIN completed")]),
+        profile.capability_step(),
+        Step::on(
+            Expect::command("ID"),
+            vec![Reply::TaggedBad("ID not allowed".to_string())],
+        ),
+        profile.capability_step(),
+    ])
+    .implicit_tls();
+    let server = FakeImapServer::serve(vec![script]).expect("serve");
+
+    let mut connection = Connection::connect(options(localhost(), server.port()))
+        .await
+        .expect("a refused ID does not end the setup");
+    connection
+        .capability()
+        .await
+        .expect("the session still answers commands");
 }
 
 #[tokio::test]
@@ -285,6 +373,37 @@ async fn login_cannot_replace_its_refusal_with_a_later_ok() {
     assert_eq!(server.received().len(), 2, "no command after refused LOGIN");
 }
 
+/// Only a tagged NO refuses the credentials. A BYE ends the session
+/// before LOGIN is answered (a busy or closing server) and BAD is a
+/// protocol fault; neither may tell the user the password is wrong.
+#[tokio::test]
+async fn only_a_tagged_no_to_login_is_a_refused_password() {
+    let bye = {
+        let mut script = setup_script(&Profile::bridge());
+        script.steps[1].send = vec![Reply::untagged("BYE too many connections")];
+        let server = FakeImapServer::serve(vec![script]).unwrap();
+        Connection::connect(options(localhost(), server.port())).await
+    };
+    assert!(matches!(bye, Err(ImapError::Closed)), "{bye:?}");
+
+    let bad = {
+        let mut script = setup_script(&Profile::bridge());
+        script.steps[1].send = vec![Reply::TaggedBad("LOGIN not understood".into())];
+        let server = FakeImapServer::serve(vec![script]).unwrap();
+        Connection::connect(options(localhost(), server.port())).await
+    };
+    assert!(
+        matches!(
+            bad,
+            Err(ImapError::Command {
+                operation: "LOGIN",
+                ..
+            })
+        ),
+        "{bad:?}"
+    );
+}
+
 #[tokio::test]
 async fn an_extra_completion_or_bye_cannot_authorize_another_command() {
     for trailing in [
@@ -383,7 +502,11 @@ async fn credentials_never_appear_in_formatted_output() {
         ImapError::PinMismatch {
             presented_sha256: pin().hex(),
         },
+        ImapError::CertificateRejected {
+            problem: CertificateProblem::UnknownIssuer,
+        },
         ImapError::NotLoopback,
+        ImapError::HostNotFound,
         ImapError::LoginDisabled,
         ImapError::LoginRefused,
         ImapError::Malformed,

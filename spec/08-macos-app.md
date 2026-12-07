@@ -198,6 +198,32 @@ conversation; the Bridge account sheet is no longer offered.
   Swift bridge (`SweetbriarBridge`, not Proton Bridge) as bytes and are
   cleared when the step is sent.
 
+## IMAP account setup (M2.18)
+
+File → Add IMAP Account… opens a sheet driving 07's `add_imap_account`
+for a server other than Proton.
+
+- **The sheet says plainly** that Sweetbriar reads and files mail on
+  the account and that sending stays with Proton accounts.
+- **Fields:** the server, its port and security (SSL/TLS on 993 or
+  STARTTLS on 143; switching security moves the port between those two
+  unless the user typed another), the username and password, the email
+  address (the username when it is one) with an optional name, and the
+  account's name in the sidebar (the address when left empty).
+- **Adding is the connection test:** the core connects with the
+  system's certificate checks and logs in before it stores anything,
+  so no separate test step can pass while the add fails. While it runs
+  the sheet says it is connecting to the server; Cancel waits for the
+  begun command's answer.
+- **Refusals** show by their field and keep what was typed: a refused
+  login by the password, an untrusted certificate (with the reason) by
+  the server, a missing STARTTLS by the security choice. A server that
+  doesn't answer shows above the buttons. A certificate is never
+  trusted from the sheet: a server whose certificate macOS doesn't
+  trust can't be added.
+- An account added without its password stored says so and shows as
+  needing attention, as the Proton sign-in does.
+
 ## Sidebar
 
 - **Unified section:** Inbox (`Unified(inbox)`), Flagged (`Flagged`),
@@ -1072,7 +1098,8 @@ and the undo toast offers **Undo** for 10 s.
 - **The menu bar** follows Mail's layout, so its commands and shortcuts
   are where a Mac user looks for them:
   - **File:** New Message (⌘N), Close (⌘W), Save (⌘S), Attach Files…
-    (⇧⌘A), Add Proton Account… and Import… (⇧⌘I);
+    (⇧⌘A), Add Proton Account…, Add IMAP Account… and Import…
+    (⇧⌘I);
   - **Edit:** the standard editing items, Paste as Markdown… (⌥⌘V),
     Insert Image…, Edit in External Editor (⇧⌘E), and Find: Search Mail
     (⌥⌘F) into the main window's search field, then Find, Find and

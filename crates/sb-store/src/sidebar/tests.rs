@@ -268,3 +268,10 @@ fn every_role_parses() {
     }
     assert_eq!(MailboxRole::parse("spam"), None);
 }
+
+#[test]
+fn a_negative_count_is_corrupt_not_zero() {
+    assert_eq!(count(0).unwrap(), 0);
+    assert_eq!(count(7).unwrap(), 7);
+    assert!(matches!(count(-1), Err(StoreError::Corrupt { .. })));
+}

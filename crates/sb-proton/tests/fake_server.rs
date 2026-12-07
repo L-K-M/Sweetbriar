@@ -10,7 +10,7 @@ use sb_proton::{
 };
 use sb_test_support::{
     ATTACHMENT_PLAINTEXT, FakeAttachment, FakeLabel, FakeMessage, FakeProtonServer, Fault,
-    KeyFault, MESSAGE_PLAINTEXT, ModulusSignatureVerifier, TestAccount, cert_der,
+    KeyFault, MESSAGE_PLAINTEXT, ModulusSignatureVerifier, TestAccount, cert_der, system_clock,
 };
 use secrecy::{ExposeSecret, SecretString};
 
@@ -23,6 +23,7 @@ fn client(server: &FakeProtonServer) -> Client {
         server.base_url(),
         MACOS_VERSION,
         Trust::Roots(vec![cert_der()]),
+        system_clock(),
     )
     .with_modulus_verifier(server.verifier());
     Client::new(config).expect("the test client configures")
@@ -82,6 +83,7 @@ async fn bad_modulus_signature_aborts_before_auth() {
         server.base_url(),
         MACOS_VERSION,
         Trust::Roots(vec![cert_der()]),
+        system_clock(),
     )
     .with_modulus_verifier(std::sync::Arc::new(RejectingVerifier));
     let client = Client::new(config).expect("the test client configures");

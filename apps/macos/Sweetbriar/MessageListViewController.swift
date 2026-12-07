@@ -674,9 +674,6 @@ final class MessageListViewController: NSViewController {
     /// The welcome belongs only over an empty Unified Inbox in a fresh
     /// archive: no account beyond the local one and no imported
     /// mailboxes yet. Any row, error, search or mailbox choice hides it.
-    /// The welcome belongs only over an empty Unified Inbox in a fresh
-    /// archive: no account beyond the local one and no imported
-    /// mailboxes yet. Any row, error, search or mailbox choice hides it.
     private func shouldShowWelcome() -> Bool {
         guard shownSpec == .unified(.inbox), !standalone, openError == nil,
               model?.lastError == nil, sidebar.lastError == nil,

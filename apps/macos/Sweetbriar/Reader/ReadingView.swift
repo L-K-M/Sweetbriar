@@ -1,7 +1,8 @@
 // The reader's Reading view (plan M6.3b3, spec/08 "Reader"): the core's
 // semantic document rendered natively by `ReadingRenderer` — read-only,
-// selectable, links carrying their real destinations for AppKit's hover
-// and pointing-hand affordances. A click is handed to the reader's shared
+// selectable, links carrying their real destinations as `.link` for
+// AppKit's pointing hand and as a `.toolTip` AppKit shows on hover. A
+// click is handed to the reader's shared
 // link rule through `linkActivated` and handled here: returning true
 // keeps AppKit from opening the URL itself. Nothing touches
 // `layoutManager`, which would drop the view into TextKit 1 compatibility

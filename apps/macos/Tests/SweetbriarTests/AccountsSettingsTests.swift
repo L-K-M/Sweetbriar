@@ -112,6 +112,36 @@ struct AccountsSettingsTests {
         #expect(await source.reads == 1, "a failed command keeps the last good list")
     }
 
+    @Test func aLandedCommandTellsTheMainWindowAndAFailedOneDoesNot() async {
+        let account = Self.account(state: .active)
+        let source = FakeAccountSettingsSource(accounts: [account])
+        let model = AccountsSettingsModel(source: source)
+        let calls = CallCount()
+        model.onAccountsChanged = { calls.value += 1 }
+        await model.load()
+        #expect(calls.value == 0, "reading the list changes nothing")
+
+        await model.rename(accountId: account.accountId, displayName: "Renamed")
+        #expect(calls.value == 1, "a rename")
+        await model.togglePause(accountId: account.accountId)
+        #expect(calls.value == 2, "a pause")
+        await model.togglePause(accountId: account.accountId)
+        #expect(calls.value == 3, "a resume")
+        await model.disconnect(accountId: account.accountId)
+        #expect(calls.value == 4, "a disconnect")
+
+        await model.rename(accountId: account.accountId, displayName: "   ")
+        #expect(calls.value == 4, "a name refused before any call")
+        await source.setFailure(CoreFailure.conflict(detail: "refused"))
+        await model.rename(accountId: account.accountId, displayName: "Again")
+        #expect(calls.value == 4, "a refused command")
+
+        await source.setFailure(nil)
+        await source.setListFailure(CoreFailure.internalError(detail: "the list is unreadable"))
+        await model.rename(accountId: account.accountId, displayName: "Landed")
+        #expect(calls.value == 5, "a landed command whose list re-read failed")
+    }
+
     @Test func aFailedListReadStillLoadsThePreviewsSetting() async {
         let source = FakeAccountSettingsSource(accounts: [])
         await source.storePreviews("on")
@@ -273,4 +303,11 @@ private actor FakeAccountSettingsSource: AccountSettingsSource {
     private static func receipt(_ command: String) -> Receipt {
         Receipt(command: command, resultJson: "{}", createdAtMs: 0)
     }
+}
+
+/// How many times a callback ran; a box, so a main-actor closure can
+/// count without capturing a mutable local.
+@MainActor
+private final class CallCount {
+    var value = 0
 }

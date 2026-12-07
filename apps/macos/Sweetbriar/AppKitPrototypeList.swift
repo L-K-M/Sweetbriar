@@ -402,7 +402,7 @@ extension AppKitPrototypeList: NSTableViewDataSource, NSTableViewDelegate {
             tableView.makeView(withIdentifier: Self.cellIdentifier, owner: nil)
             as? MessageRowCellView ?? makeCell()
         let row = model.row(at: row)
-        let account = row.flatMap { row in appearanceModel?.appearance?.accounts.first { $0.accountId == row.accountId } }
+        let account = row.flatMap { row in appearanceModel?.appearance?.accounts.first { sameStoredID($0.accountId, row.accountId) } }
         cell.configure(content: row.map { formatter.present($0) }, account: account,
                        accountLabel: row.map { accountLabels[$0.accountId] ?? $0.accountId },
                        usesAppearance: appearanceModel != nil)

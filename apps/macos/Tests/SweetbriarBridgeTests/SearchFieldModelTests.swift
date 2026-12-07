@@ -13,6 +13,13 @@ struct SearchFieldModelTests {
         for (start, end) in invalid {
             #expect(SearchParseSpan.utf16Range(start: start, end: end, in: text) == nil)
         }
+        // A string bridged from AppKit is UTF-16 inside; a span in the
+        // middle of a scalar is refused there too rather than trapping.
+        let bridged = NSString(string: text) as String
+        #expect(SearchParseSpan.utf16Range(start: 3, end: 7, in: bridged) == NSRange(location: 2, length: 2))
+        for (start, end) in invalid {
+            #expect(SearchParseSpan.utf16Range(start: start, end: end, in: bridged) == nil)
+        }
     }
 
     @Test(.timeLimit(.minutes(1)))
