@@ -278,6 +278,39 @@ struct ReadingViewToggleTests {
         controller.close()
     }
 
+    @Test(.timeLimit(.minutes(1))) func viewSourceNeitherFetchesNorWaitsForTheReadingDocument() async throws {
+        let source = try ToggleSource()
+        defer { try? FileManager.default.removeItem(at: source.directory) }
+        source.documents[7] = makeDocument(text: "Reading body")
+        let memory = ReadingViewMemory(source: FakeReadingMemorySource(["sender@example.test"]))
+        await memory.reload()
+        let controller = ReaderViewController(model: ReaderModel(source: source), memory: memory)
+        await controller.show(selection: [42])
+        #expect(source.documentCalls == 1)
+        #expect(controller.model.showsReadingView)
+
+        // Source never shows the semantic document, so a slow extraction
+        // must not hold it.
+        source.holdFirstDocument()
+        await controller.setSource(true)
+        #expect(controller.model.isShowingSource)
+        #expect(source.documentCalls == 1)
+        #expect(!source.hasWaitingDocument)
+        #expect(!controller.textScroll.isHidden)
+        #expect(controller.readingScroll.isHidden)
+        #expect(controller.model.readingDocument != nil, "kept for the way back")
+
+        // Leaving Source reads the document again, as any open does.
+        source.releaseFirstDocument(nil)
+        await controller.setSource(false)
+        #expect(!controller.model.isShowingSource)
+        #expect(source.documentCalls == 2)
+        #expect(controller.model.showsReadingView)
+        #expect(!controller.readingScroll.isHidden)
+        #expect(controller.readingView.string.contains("Reading body"))
+        controller.close()
+    }
+
     @Test func toggleOnAndOffAddAndRemoveTheSender() async throws {
         let source = try ToggleSource()
         defer { try? FileManager.default.removeItem(at: source.directory) }

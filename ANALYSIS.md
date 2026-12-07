@@ -188,18 +188,17 @@ Fix: Index leases by `(message_id, BodyKind)` and hand back the live
 
 Performance — important
 
-The reader model awaits semantic extraction before showing the body,
-source included (`apps/macos/SweetbriarBridge/ReaderModel.swift:237`,
-`:240` starts and awaits `readingDocument(messageId:)` even for View
-Source, which never uses it), and native styling runs on the main actor.
+The reader model awaits semantic extraction before showing the body
+(`apps/macos/SweetbriarBridge/ReaderModel.swift:257` starts and awaits
+`readingDocument(messageId:)`; View Source no longer does), and native
+styling runs on the main actor.
 
 Fix: Profile short plain, long quoted, large HTML and semantic messages
 with the M6.4 log, recording first body, document-ready and
-arrow-navigation p95 separately. Skip the reading-document fetch for
-source. If optional parsing dominates, show Sender Layout first when the
-sender has no Reading-view preference, with the toggle loading until
-ready. Keep remembered-sender behaviour and verify lease retirement on
-navigation.
+arrow-navigation p95 separately. If optional parsing dominates, show
+Sender Layout first when the sender has no Reading-view preference, with
+the toggle loading until ready. Keep remembered-sender behaviour and
+verify lease retirement on navigation.
 
 ### No signatures
 
