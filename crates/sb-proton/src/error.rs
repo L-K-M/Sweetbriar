@@ -185,6 +185,9 @@ pub enum ProtonError {
     /// download bound. It is a typed failure, never a truncated return
     /// (spec/04 "Timeouts").
     DownloadTooLarge,
+    /// A JSON reply grew past its bound. It is a typed failure, never a
+    /// truncated return (spec/04 "Fault handling").
+    JsonTooLarge,
     /// The request exceeded its deadline: 30 s, or a bounded body
     /// read's whole-body deadline.
     Timeout,
@@ -279,6 +282,7 @@ impl fmt::Display for ProtonError {
                 f.write_str("the message response named a different message")
             }
             Self::DownloadTooLarge => f.write_str("the download exceeded its bound"),
+            Self::JsonTooLarge => f.write_str("the JSON response exceeded its bound"),
             Self::Timeout => f.write_str("the request exceeded its deadline"),
         }
     }

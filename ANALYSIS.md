@@ -54,20 +54,6 @@ malformed HTML, and full versus partial input. Decide separately whether
 stored snippets are rebuilt. Consider preferring authored text over
 quoted replies and signatures, with a fallback.
 
-### Message-row VoiceOver labels omit attachments
-
-Bugs — important
-
-`apps/macos/Sweetbriar/MessageRowPresentation.swift:179` builds the row's
-label from sender, subject, date, unread and flagged. PR #572 added
-", N more tags" for collapsed tags, but the paperclip is still
-visual-only and the drawn chips are not accessibility elements, so a
-VoiceOver user cannot tell that a message has an attachment.
-
-Fix: Append an unambiguous attachment cue, and the visible tags if an
-audit of verbosity allows, keeping sender, subject and date first. Test
-both lists.
-
 ### Complete the existing pilot gates
 
 General issues — important
@@ -238,22 +224,6 @@ large. Test 20 attachments, 12 tags and long addresses at the minimum
 pane width: a readable first body screen, a reachable attachment action
 and VoiceOver access to everything disclosed.
 
-### Restore the preceding selection when clearing Search
-
-Usability — important
-
-The search field remembers the previous window spec, but reopening it
-creates an empty selection, so leaving Search loses the user's place
-(`apps/macos/SweetbriarBridge/SearchFieldModel.swift:85`,
-`apps/macos/Sweetbriar/MessageListViewController.swift:295`,
-[Search contract](spec/08-macos-app.md#search-m16)).
-
-Fix: Capture occurrence ids when Search first replaces the list, restore
-the surviving ones once the list is ready, and use a bounded lookup for
-a scroll anchor beyond the first page. Test Escape and the clear button,
-a selected message removed during Search, sidebar navigation in between,
-and focus returning to the list.
-
 ### Empty states don't say where the mail is
 
 Usability — important
@@ -411,32 +381,6 @@ go-proton-api lane hasn't shown.
 Fix: Reproduce on the fake server first (store, then answer 503). If it
 reproduces, give the upload `Replies::NoReplay` for 503 so the next turn
 reconciles from the draft; a 429 stays replayable.
-
-### Proton JSON replies are buffered with no byte bound
-
-General issues — nice-to-have
-
-`crates/sb-proton/src/client.rs:762` (`read_body`) collects every JSON
-reply, and the 429 and 5xx bodies the retry loop reads, whole within
-30 s and with no size limit, while downloads are bounded
-(`collect_download`). A misbehaving endpoint or test server can make the
-client allocate without limit (spec/10's bounded-input rule).
-
-Fix: Read JSON through the frame-by-frame collector with a documented
-JSON bound (a few MiB) and a typed overflow error.
-
-### `Retry-After` given as an HTTP date is read as one second
-
-General issues — nice-to-have
-
-`crates/sb-proton/src/client.rs:174` (`clamp_retry_after`) parses only
-delta-seconds; an RFC 9110 HTTP-date, or anything unreadable, answers
-the 1 s floor, the most aggressive reading of a rate limit, so three
-quick retries give up.
-
-Fix: Parse IMF-fixdate relative to now, answer a longer default (60 s)
-for an unreadable header, keep the [1 s, 1 h] clamp, and unit-test both
-forms.
 
 ### Two message-row implementations are kept in step
 

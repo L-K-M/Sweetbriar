@@ -14,6 +14,7 @@ use sb_proton::{
 };
 use std::fmt;
 
+use sb_store::Clock;
 use sb_store::accounts::{IdentitySendable, NewIdentity};
 
 pub use sb_store::proton::{
@@ -49,19 +50,20 @@ impl ProtonTransport {
         }
     }
 
-    fn client(&self, base_url: &str) -> Result<Client, ProtonError> {
+    fn client(&self, base_url: &str, clock: Arc<dyn Clock>) -> Result<Client, ProtonError> {
         match self {
             Self::Platform => Ok(Client::new(Config::new(
                 base_url,
                 macos_version(),
                 Trust::Platform,
+                clock,
             ))?),
             Self::Explicit {
                 base_url,
                 trust,
                 verifier,
             } => Ok(Client::new(
-                Config::new(base_url, macos_version(), trust.clone())
+                Config::new(base_url, macos_version(), trust.clone(), clock)
                     .with_modulus_verifier(Arc::clone(verifier)),
             )?),
         }
@@ -153,7 +155,7 @@ impl Resources {
         let transport = &self.proton;
         let base_url = transport.base_url().to_owned();
         let client = transport
-            .client(&base_url)
+            .client(&base_url, Arc::clone(&self.clock))
             .map_err(|error| ProtonRefusal::from_transport(error, false))?;
         let (sign_in, state) = client
             .begin_sign_in(&username, password)
@@ -423,7 +425,7 @@ impl Resources {
         key_passphrase: &[u8],
     ) -> Result<RestoredProtonSession, ProtonError> {
         let base_url = self.proton.base_url().to_owned();
-        let client = self.proton.client(&base_url)?;
+        let client = self.proton.client(&base_url, Arc::clone(&self.clock))?;
         let (session, keys) = client
             .restore_session(uid, refresh_token, key_passphrase)
             .await?;
@@ -444,7 +446,8 @@ impl Resources {
     /// them (spec/04 "Connections and pacing"); a client per request
     /// would reset both.
     pub fn proton_client(&self) -> Result<Client, ProtonError> {
-        self.proton.client(self.proton.base_url())
+        self.proton
+            .client(self.proton.base_url(), Arc::clone(&self.clock))
     }
 
     /// Revokes a restored session (`DELETE /auth/v4`). An error means
@@ -452,7 +455,7 @@ impl Resources {
     /// goes on regardless (spec/04 "Disconnect", best effort).
     pub async fn logout_proton_session(&self, session: &Session) -> Result<(), ProtonError> {
         let base_url = self.proton.base_url().to_owned();
-        let client = self.proton.client(&base_url)?;
+        let client = self.proton.client(&base_url, Arc::clone(&self.clock))?;
         client.logout(session).await
     }
 }

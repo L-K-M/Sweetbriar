@@ -22,6 +22,7 @@ use serde_json::Value;
 use crate::auth::Session;
 use crate::client::{
     Client, Priority, Replies, TransportFailure, code_of, error_message, read_response,
+    read_response_message,
 };
 use crate::error::ProtonError;
 use crate::mail::{ATTACHMENT_PATH, Disposition, MESSAGES_PATH, content_id_of, validate_path_id};
@@ -125,6 +126,11 @@ impl SendTransportError {
                 message: format!("Proton answered {status}: {message}"),
             },
             TransportFailure::Malformed { message } => Self::InvalidInput { message },
+            // Proton answered, so the request was applied or not; only
+            // the reply was too large to read.
+            TransportFailure::JsonTooLarge => Self::OutcomeUnknown {
+                message: ProtonError::JsonTooLarge.to_string(),
+            },
             TransportFailure::Closed { message } => {
                 Self::PreRequest(ProtonError::Unavailable { message })
             }
@@ -410,10 +416,23 @@ struct SendResponse {
     sent: SentMessage,
 }
 
+/// What a send-transport reply carries, which decides how it is read
+/// (spec/04 "Timeouts").
+#[derive(Clone, Copy)]
+enum Reply {
+    /// Small JSON: a key lookup or an upload's receipt, read under the
+    /// JSON bound within the request's 30 s.
+    Json,
+    /// A draft or the sent message, echoed encrypted: read under the
+    /// message's download bound and deadline.
+    Message,
+}
+
 impl Client {
     /// One authenticated send-transport call (spec/05 steps 1-4):
     /// pacing, the 30 s deadline and backoff, then the failure classes
     /// the send worker maps (spec/05 step 5).
+    #[allow(clippy::too_many_arguments)]
     async fn send_request(
         &self,
         method: Method,
@@ -422,6 +441,7 @@ impl Client {
         content_type: Option<String>,
         session: &Session,
         replies: Replies,
+        reply: Reply,
     ) -> Result<Bytes, SendTransportError> {
         let extra = match content_type {
             Some(value) => {
@@ -446,13 +466,17 @@ impl Client {
             )
             .await
             .map_err(SendTransportError::from_transport)?;
-        let (status, bytes) = read_response(answer).await.map_err(|error| {
-            // The request reached Proton and the reply began; a body
-            // that doesn't read is an unknown outcome, never a
-            // partial observation (spec/04 "Fault handling").
-            SendTransportError::OutcomeUnknown {
-                message: error.to_string(),
-            }
+        let read = match reply {
+            Reply::Json => read_response(answer).await,
+            Reply::Message => read_response_message(answer)
+                .await
+                .map(|(status, bytes)| (status, Bytes::from(bytes))),
+        };
+        // The request reached Proton and the reply began; a body that
+        // doesn't read is an unknown outcome, never a partial
+        // observation (spec/04 "Fault handling").
+        let (status, bytes) = read.map_err(|error| SendTransportError::OutcomeUnknown {
+            message: error.to_string(),
         })?;
         classify_reply(status, bytes)
     }
@@ -468,7 +492,15 @@ impl Client {
         validate_query_email(email)?;
         let path = format!("{KEYS_PATH}?Email={}", encode_query_value(email));
         let bytes = self
-            .send_request(Method::GET, &path, None, None, session, Replies::Retry)
+            .send_request(
+                Method::GET,
+                &path,
+                None,
+                None,
+                session,
+                Replies::Retry,
+                Reply::Json,
+            )
             .await?;
         // `RecipientKeys` reads the `Keys` and `RecipientType` fields
         // and ignores the response's `Code`.
@@ -496,6 +528,7 @@ impl Client {
                 None,
                 session,
                 Replies::Retry,
+                Reply::Message,
             )
             .await?;
         let response: DraftResponse = decode_reply(MESSAGES_PATH, &bytes)?;
@@ -528,6 +561,7 @@ impl Client {
                 None,
                 session,
                 Replies::Retry,
+                Reply::Message,
             )
             .await?;
         let response: DraftResponse = decode_reply(&path, &bytes)?;
@@ -560,6 +594,7 @@ impl Client {
                 Some(content_type),
                 session,
                 Replies::Retry,
+                Reply::Json,
             )
             .await?;
         let response: UploadResponse = decode_reply(ATTACHMENT_PATH, &bytes)?;
@@ -581,7 +616,15 @@ impl Client {
         })?;
         let path = format!("{MESSAGES_PATH}/{draft_id}");
         let bytes = self
-            .send_request(Method::GET, &path, None, None, session, Replies::Retry)
+            .send_request(
+                Method::GET,
+                &path,
+                None,
+                None,
+                session,
+                Replies::Retry,
+                Reply::Message,
+            )
             .await?;
         let response: DraftReadResponse = decode_reply(&path, &bytes)?;
         if response.message.id != draft_id {
@@ -622,6 +665,7 @@ impl Client {
                 None,
                 session,
                 Replies::Return,
+                Reply::Message,
             )
             .await?;
         let response: SendResponse = decode_reply(&path, &bytes)?;
@@ -783,7 +827,7 @@ mod tests {
         SessionKey, SessionKeyAlgorithm, Signer, SignerSync, SigningMode, WritingMode,
     };
     use proton_crypto_account::keys::{DecryptedAddressKey, KeyFlag, KeyId, UnlockedAddressKey};
-    use sb_test_support::{FakeProtonServer, Fault, TestAccount, cert_der};
+    use sb_test_support::{FakeProtonServer, Fault, TestAccount, cert_der, system_clock};
     use secrecy::SecretString;
 
     use super::*;
@@ -808,8 +852,13 @@ mod tests {
     }
 
     fn test_client(server: &FakeProtonServer) -> Client {
-        let config = Config::new(server.base_url(), "15.1", Trust::Roots(vec![cert_der()]))
-            .with_modulus_verifier(server.verifier());
+        let config = Config::new(
+            server.base_url(),
+            "15.1",
+            Trust::Roots(vec![cert_der()]),
+            system_clock(),
+        )
+        .with_modulus_verifier(server.verifier());
         Client::new(config).expect("the test client configures")
     }
 
@@ -1114,6 +1163,34 @@ mod tests {
             .expect("the keys");
         assert_eq!(keys.recipient_type, RECIPIENT_TYPE_EXTERNAL);
         assert_eq!(keys.keys.len(), 1, "the registered key came back");
+    }
+
+    #[tokio::test]
+    async fn a_key_lookup_reply_is_read_under_the_json_bound() {
+        // Only a draft or send reply echoes the encrypted message; a key
+        // lookup is small JSON, so it keeps the JSON bound rather than
+        // the message's larger one (spec/04 "Timeouts").
+        let server = server().await;
+        let client = test_client(&server);
+        let session = session(&client).await;
+        server.set_fault(Some(Fault::OnceAt {
+            path: KEYS_PATH.to_owned(),
+            fault: Box::new(Fault::Oversized(
+                (crate::client::MAX_JSON_BYTES + 1) as usize,
+            )),
+        }));
+        let error = client
+            .recipient_keys(&session, EXTERNAL)
+            .await
+            .expect_err("the reply is past the JSON bound");
+        assert!(
+            matches!(
+                &error,
+                SendTransportError::OutcomeUnknown { message }
+                    if *message == ProtonError::JsonTooLarge.to_string()
+            ),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]
@@ -1523,6 +1600,16 @@ mod tests {
         // as a connection that was never established (spec/05 step 5).
         assert!(matches!(
             SendTransportError::from_transport(TransportFailure::Timeout),
+            SendTransportError::OutcomeUnknown { .. }
+        ));
+    }
+
+    #[test]
+    fn an_oversized_reply_after_the_request_began_is_an_unknown_outcome() {
+        // A 429, 503 or 5xx body past the JSON bound still answered a
+        // request that reached Proton.
+        assert!(matches!(
+            SendTransportError::from_transport(TransportFailure::JsonTooLarge),
             SendTransportError::OutcomeUnknown { .. }
         ));
     }
