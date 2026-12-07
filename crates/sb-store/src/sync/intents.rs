@@ -379,8 +379,10 @@ fn plan_move_undo(
     let err = |e| classify(e, "plan an IMAP move's undo");
     // A move the worker has not started has changed nothing on the
     // server, and a generic IMAP move applies no local effect, so its
-    // undo is to cancel it. The guard on state and evidence keeps a
-    // claim that raced this transaction from being cancelled.
+    // undo is to cancel it. The worker records evidence before it sends
+    // the command, so a move that may have reached the server, even one
+    // returned to pending without a receipt, is never cancelled; the
+    // guard also keeps a claim that raced this transaction.
     if stored.state == "pending" {
         let cancelled = tx
             .execute(
@@ -483,6 +485,22 @@ fn plan_move_undo(
         return Err(StoreError::conflict(
             "the folder the message left is no longer a folder",
         ));
+    }
+
+    // The same token undone again, under another idempotency key: the
+    // copy is still present until the first inverse runs and a sync
+    // sees it go, so only the undo already planned for it tells.
+    let already: i64 = tx
+        .query_row(
+            "SELECT count(*) FROM intents
+             WHERE account_id = ?1 AND origin = ?2 AND target_json = ?3
+               AND state IN ('pending', 'in_flight', 'parked', 'done')",
+            params![account_id, IntentOrigin::Undo.as_str(), target_json(target)],
+            |row| row.get(0),
+        )
+        .map_err(err)?;
+    if already > 0 {
+        return Err(StoreError::conflict("the move was already undone"));
     }
 
     let generation = account_generation(tx, account_id)?;

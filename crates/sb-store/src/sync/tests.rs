@@ -2676,6 +2676,46 @@ fn imap_move_undo_refuses_a_move_that_has_not_finished() {
         "{refused:?}"
     );
     assert_eq!(intent(&store, "filing-0").4, "pending");
+
+    // The worker marks the command sent before it goes out. A move the
+    // server may have run but answered without a receipt returns to
+    // pending with only that mark, and is not cancelled either.
+    writing(&store, |tx| {
+        tx.execute(
+            "UPDATE intents SET evidence_json = '{\"v\":1,\"sent\":true}'
+             WHERE intent_id = 'filing-0'",
+            [],
+        )
+        .map_err(|e| classify(e, "record test evidence"))?;
+        Ok(())
+    });
+    assert_conflict(&plan_undo(&store, "filing-0"), "not finished");
+    assert_eq!(intent(&store, "filing-0").4, "pending");
+}
+
+/// Undoing the same move again, under another idempotency key, plans
+/// no second inverse while the first one stands.
+#[test]
+fn imap_move_undo_refuses_a_second_undo_of_the_same_move() {
+    let (_scratch, store) = scratch();
+    let (_source, _destination) = filed_move(&store);
+    plan_undo(&store, "filing-0").unwrap().unwrap();
+
+    for state in ["pending", "in_flight", "parked", "done"] {
+        set_intent_state(&store, "undo-filing-0", state);
+        assert_conflict(&plan_undo(&store, "filing-0"), "already undone");
+    }
+
+    // An inverse that could not run, and was dismissed, leaves the
+    // move undoable again.
+    set_intent_state(&store, "undo-filing-0", "cancelled");
+    let mut ids = VecDeque::from(["undo-again".to_owned()]);
+    let again = writing(&store, move |tx| {
+        plan_imap_move_undo(tx, "a", "filing-0", NOW_MS, &mut || {
+            ids.pop_front().unwrap()
+        })
+    });
+    assert_eq!(again, Some(vec!["undo-again".to_owned()]));
 }
 
 #[test]

@@ -1256,6 +1256,24 @@ fn a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone() {
     // No delete phase: the server moved the message itself.
     assert_eq!(commands(&server, "UID STORE"), 0);
     assert_eq!(commands(&server, "UID EXPUNGE"), 0);
+    // The command was marked sent before it went out, so no undo can
+    // cancel a move the server may have run.
+    let id = account.clone();
+    let evidence: String = engine
+        .resources()
+        .read(move |tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT evidence_json FROM intents WHERE account_id = ?1 AND op = 'move'",
+                    [id.as_str()],
+                    |row| row.get(0),
+                )
+                .unwrap())
+        })
+        .unwrap();
+    let evidence: serde_json::Value = serde_json::from_str(&evidence).unwrap();
+    assert_eq!(evidence["sent"], true, "{evidence}");
+    assert_eq!(evidence["copied"]["destination_uid"], 12, "{evidence}");
 
     // Undo (spec/04-sync-imap "Undo"): the server named the copy UID 12
     // in Archive, which no sync has seen yet, so nothing proves where
