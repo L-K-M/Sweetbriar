@@ -21,7 +21,7 @@ struct AccountChipPresentation: Equatable {
     @MainActor
     static func make(label: String, accountId: String, appearance: Appearance?, dark: Bool) -> Self {
         guard
-            let account = appearance?.accounts.first(where: { sameBytes($0.accountId, accountId) })
+            let account = appearance?.accounts.first(where: { sameStoredID($0.accountId, accountId) })
         else {
             return Self(label: label, monogram: nil, colors: nil)
         }
@@ -38,7 +38,7 @@ struct AccountChipPresentation: Equatable {
     ) -> Self {
         guard
             let identity = appearance?.identities.first(where: {
-                sameBytes($0.identityId, identityId) && sameBytes($0.accountId, accountId)
+                sameStoredID($0.identityId, identityId) && sameStoredID($0.accountId, accountId)
             })
         else {
             return Self(label: label, monogram: nil, colors: nil)
@@ -63,9 +63,12 @@ struct AccountChipPresentation: Equatable {
                 foreground: variant.foregroundSrgb, outline: variant.outlineSrgb))
     }
 
-    private static func sameBytes(_ lhs: String, _ rhs: String) -> Bool {
-        lhs.utf8.elementsEqual(rhs.utf8)
-    }
+}
+
+/// Account and identity ids match by their bytes wherever the shell
+/// compares them: a canonically equivalent spelling is another account.
+func sameStoredID(_ lhs: String, _ rhs: String) -> Bool {
+    lhs.utf8.elementsEqual(rhs.utf8)
 }
 
 /// An account chip: the monogram in the marker color and the label in the
