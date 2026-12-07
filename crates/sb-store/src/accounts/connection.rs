@@ -23,13 +23,18 @@ pub enum ConnectionPause {
     /// The certificate Bridge presents is not the pinned one; the
     /// re-trust flow (spec/10) resolves it.
     CertificateChanged,
+    /// A generic server presents a certificate the platform verifier
+    /// rejects (spec/10): nothing in the app can trust it, so the
+    /// account waits for the server to be fixed and a resume.
+    CertificateUntrusted,
 }
 
 impl ConnectionPause {
-    const ALL: [Self; 3] = [
+    const ALL: [Self; 4] = [
         Self::BridgeNotRunning,
         Self::LoginRejected,
         Self::CertificateChanged,
+        Self::CertificateUntrusted,
     ];
 
     /// spec/04's "User sees" text. It is persisted and matched back, so
@@ -40,6 +45,7 @@ impl ConnectionPause {
             Self::BridgeNotRunning => "Bridge isn't running",
             Self::LoginRejected => "Bridge password changed or account signed out in Bridge",
             Self::CertificateChanged => "Bridge's certificate changed",
+            Self::CertificateUntrusted => "The server's certificate isn't trusted",
         }
     }
 

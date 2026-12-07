@@ -734,12 +734,14 @@ cancellation.
 General issues — nice-to-have
 
 The retained generic IMAP path has a whole-mailbox flag sweep that can
-exceed its metadata budget (no engine caller today); a refused ID
-command is fatal; and a BYE during LOGIN can be reported as a rejected
-password ([IMAP](crates/sb-imap/src), [contract](spec/04-sync-imap.md)).
+exceed its metadata budget (no engine caller today)
+([IMAP](crates/sb-imap/src), [contract](spec/04-sync-imap.md)). M2.18
+fixed the other two leads: `ID` is sent only when advertised and a
+refusal keeps the session, and only a tagged `NO` to `LOGIN` is a
+rejected password.
 
-Fix: Reproduce each against a synthetic server and check the contract
-first; keep it separate from Proton, which uses its direct API.
+Fix: Reproduce the sweep against a synthetic server and check the
+contract first; keep it separate from Proton, which uses its direct API.
 
 ### `xcodebuild test` fails on a Mac signed into a development team
 
