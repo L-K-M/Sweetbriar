@@ -144,6 +144,13 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// does not re-show an unchanged body.
     private(set) var showCount = 0
 
+    /// Edit → Find's bar for this body; WebKit runs the search.
+    let findBar = ReaderFindBar()
+    /// Whether the last search found a match; nil before any.
+    private(set) var lastFindFound: Bool?
+    private var webViewTop: NSLayoutConstraint!
+    private var webViewBelowFindBar: NSLayoutConstraint!
+
     var linkActivated: ((URL) -> Void)?
     var ruleListUnavailable: ((UInt64) -> Void)?
     var loadFailed: ((UInt64, any Error) -> Void)?
@@ -176,12 +183,22 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.isHidden = true
         addSubview(webView)
+        findBar.translatesAutoresizingMaskIntoConstraints = false
+        findBar.isHidden = true
+        addSubview(findBar)
+        webViewTop = webView.topAnchor.constraint(equalTo: topAnchor)
+        webViewBelowFindBar = webView.topAnchor.constraint(equalTo: findBar.bottomAnchor)
         NSLayoutConstraint.activate([
+            findBar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            findBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            findBar.topAnchor.constraint(equalTo: topAnchor),
             webView.leadingAnchor.constraint(equalTo: leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            webView.topAnchor.constraint(equalTo: topAnchor),
+            webViewTop,
             webView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
+        findBar.onFind = { [weak self] string, backwards in self?.find(string, backwards: backwards) }
+        findBar.onClose = { [weak self] in self?.hideFindBar() }
     }
 
     required init?(coder: NSCoder) { fatalError("HTMLReaderView is built in code") }
@@ -210,6 +227,10 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         webView.isHidden = true
         webView.stopLoading()
         cidHandler.replace(with: nil, ticket: ticket)
+        // The bar stays open across messages, as Safari's does across
+        // pages; the last result belonged to the old body.
+        lastFindFound = nil
+        findBar.clearResult()
     }
 
     func show(_ rendition: HTMLRendition, ticket: UInt64) async {
@@ -352,4 +373,82 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
     ) -> WKWebView? { nil }
+
+    // MARK: Find (spec/08 "Reader")
+
+    /// Edit → Find → Find…, Find Next and Find Previous while the body
+    /// is focused. WKWebView answers none of them, so they reach this
+    /// view through the responder chain.
+    @objc func performFindPanelAction(_ sender: Any?) {
+        let tag = (sender as? NSValidatedUserInterfaceItem)?.tag
+            ?? Int(NSFindPanelAction.showFindPanel.rawValue)
+        switch NSFindPanelAction(rawValue: UInt(tag)) {
+        case .showFindPanel?:
+            showFindBar()
+        case .next?:
+            findAgainOrShow(backwards: false)
+        case .previous?:
+            findAgainOrShow(backwards: true)
+        default:
+            NSSound.beep()
+        }
+    }
+
+    var isShowingFindBar: Bool { !findBar.isHidden }
+
+    func showFindBar() {
+        if findBar.isHidden {
+            findBar.isHidden = false
+            webViewTop.isActive = false
+            webViewBelowFindBar.isActive = true
+        }
+        window?.makeFirstResponder(findBar.field)
+        findBar.field.selectText(nil)
+    }
+
+    func hideFindBar() {
+        guard !findBar.isHidden else { return }
+        findBar.isHidden = true
+        findBar.clearResult()
+        webViewBelowFindBar.isActive = false
+        webViewTop.isActive = true
+        window?.makeFirstResponder(webView)
+    }
+
+    private func findAgainOrShow(backwards: Bool) {
+        guard !findBar.isHidden, !findBar.field.stringValue.isEmpty else {
+            showFindBar()
+            return
+        }
+        findBar.findAgain(backwards: backwards)
+    }
+
+    /// WebKit's own find: it highlights and scrolls to the match and
+    /// wraps at either end. A result for an earlier body is dropped.
+    func find(_ string: String, backwards: Bool) {
+        let configuration = WKFindConfiguration()
+        configuration.backwards = backwards
+        configuration.caseSensitive = false
+        configuration.wraps = true
+        let ticket = ticket
+        webView.find(string, configuration: configuration) { [weak self] result in
+            guard let self, ticket == self.ticket else { return }
+            lastFindFound = result.matchFound
+            findBar.showResult(found: result.matchFound)
+        }
+    }
+}
+
+extension HTMLReaderView: NSMenuItemValidation {
+    /// Find, Find Next and Find Previous work while a body is shown;
+    /// Find and Replace and Use Selection for Find don't apply to a
+    /// read-only web view.
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.action == #selector(performFindPanelAction(_:)) else { return true }
+        guard !webView.isHidden else { return false }
+        switch NSFindPanelAction(rawValue: UInt(item.tag)) {
+        case .showFindPanel?, .next?, .previous?: return true
+        default: return false
+        }
+    }
 }

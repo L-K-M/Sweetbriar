@@ -327,3 +327,59 @@ func htmlReaderCanvasMatchesTheWindowSurface() {
     #expect(style.hasPrefix("<style>html,body{background:#"))
     #expect(style.hasSuffix("</style>"))
 }
+
+/// Edit → Find reaches an HTML body (spec/08 "Reader"): WKWebView answers
+/// none of the find actions, so the view shows its own bar and runs
+/// WebKit's find, says when nothing matched, and refuses Replace.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func htmlReaderFindsInTheBodyThroughEditFind() async throws {
+    let pane = HTMLReaderView(currentTicket: { 1 })
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+        styleMask: [.titled], backing: .buffered, defer: false
+    )
+    window.contentView = pane
+    defer { window.close() }
+    let rendition = try htmlFixture("<html><body><p>Alpha beta gamma.</p><p>Beta again.</p></body></html>")
+    defer { try? FileManager.default.removeItem(at: rendition.directory) }
+    var failure: (any Error)?
+    pane.loadFailed = { _, error in failure = error }
+    await pane.show(rendition, ticket: 1)
+    try #require(await waitForHTML { !pane.webView.isHidden || failure != nil })
+    try #require(failure == nil)
+
+    func item(_ action: NSFindPanelAction) -> NSMenuItem {
+        let item = NSMenuItem(
+            title: "", action: #selector(HTMLReaderView.performFindPanelAction(_:)), keyEquivalent: "")
+        item.tag = Int(action.rawValue)
+        return item
+    }
+    #expect(!pane.webView.responds(to: #selector(NSTextView.performFindPanelAction(_:))),
+            "the action travels past the web view to the reader")
+    #expect(pane.validateMenuItem(item(.showFindPanel)))
+    #expect(pane.validateMenuItem(item(.next)))
+    #expect(!pane.validateMenuItem(item(.setFindString)))
+    let replace = NSMenuItem(
+        title: "", action: #selector(HTMLReaderView.performFindPanelAction(_:)), keyEquivalent: "")
+    replace.tag = Int(NSTextFinder.Action.showReplaceInterface.rawValue)
+    #expect(!pane.validateMenuItem(replace), "a read-only body has nothing to replace")
+
+    pane.performFindPanelAction(item(.showFindPanel))
+    #expect(pane.isShowingFindBar)
+
+    pane.find("beta", backwards: false)
+    #expect(await waitForHTML { pane.lastFindFound == true })
+    #expect(pane.findBar.statusText.isEmpty)
+
+    pane.find("absent-word", backwards: false)
+    #expect(await waitForHTML { pane.lastFindFound == false })
+    #expect(pane.findBar.statusText == "Not found")
+
+    pane.hideFindBar()
+    #expect(!pane.isShowingFindBar)
+    #expect(pane.findBar.statusText.isEmpty)
+
+    // Find Next with an empty bar opens it rather than doing nothing.
+    pane.performFindPanelAction(item(.next))
+    #expect(pane.isShowingFindBar)
+}
