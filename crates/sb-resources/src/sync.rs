@@ -15,9 +15,9 @@ pub use sb_store::sync::{
     commit_header_batch, commit_imap_body, imap_account, imap_account_generation, imap_coverage,
     imap_destination, imap_intent_evidence, imap_intent_target, mailbox_cursor,
     open_epoch_change_event, pending_imap_bodies, plan_imap_filing, plan_imap_flag_intents,
-    quarantine_imap_occurrence, quarantine_occurrence_intents, reconcile_mailboxes,
-    record_imap_evidence, record_inventory, resolve_epoch_change, resolve_imap_breaker_event,
-    sync_targets,
+    plan_imap_move_undo, quarantine_imap_occurrence, quarantine_occurrence_intents,
+    reconcile_mailboxes, record_imap_evidence, record_inventory, resolve_epoch_change,
+    resolve_imap_breaker_event, sync_targets,
 };
 
 use crate::acquire::{addresses, strings};

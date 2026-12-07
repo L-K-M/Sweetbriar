@@ -576,3 +576,209 @@ fn selection_flags_count_a_window_and_refuse_as_set_flags_does() {
     block_on(engine.close_window(window.window_id()));
     block_on(engine.shutdown()).unwrap();
 }
+
+/// A generic IMAP account `imap-1` with INBOX (21) and Archive (22)
+/// and one logical message (2) without a provider key, as generic IMAP
+/// stores it.
+fn seed_imap_account(engine: &Engine) {
+    block_on(engine.resources().write(WritePriority::User, |tx| {
+        tx.execute(
+            "INSERT INTO accounts (account_id, kind, provider, display_name, state,
+             config_generation, sort_order, created_at)
+             VALUES ('imap-1', 'imap', 'generic_imap', 'Work', 'active', 1, 1, 0)",
+            [],
+        )
+        .map_err(internal)?;
+        tx.execute(
+            "INSERT INTO imap_endpoints (account_id, imap_host, imap_port, imap_security,
+             smtp_host, smtp_port, smtp_security, username, credential_ref,
+             trusted_cert_sha256, server_saves_sent, address_mode, capabilities_json)
+             VALUES ('imap-1', 'imap.example.test', 993, 'tls', 'imap.example.test', 0, 'tls',
+             'owner@example.test', 'account/imap-1/password', NULL, 0, NULL, '{}')",
+            [],
+        )
+        .map_err(internal)?;
+        tx.execute(
+            "INSERT INTO mailboxes (mailbox_id, account_id, remote_name, role, kind,
+             selectable, sync_state) VALUES
+             (21, 'imap-1', 'INBOX', 'inbox', 'folder', 1, 'synced'),
+             (22, 'imap-1', 'Archive', NULL, 'folder', 1, 'synced')",
+            [],
+        )
+        .map_err(internal)?;
+        tx.execute(
+            "INSERT INTO logical_messages (message_id, account_id, created_at)
+             VALUES (2, 'imap-1', 0)",
+            [],
+        )
+        .map_err(internal)?;
+        Ok(())
+    }))
+    .unwrap();
+}
+
+/// A generic IMAP account whose finished move put a message into
+/// Archive: undo plans the inverse from the destination occurrence
+/// (spec/04-sync-imap "Undo") instead of Proton's planner, which would
+/// refuse the token outright.
+#[test]
+fn undo_of_a_generic_imap_move_plans_the_imap_inverse() {
+    let (_scratch, engine) = scratch_engine("imap-move-undo");
+    seed_imap_account(&engine);
+    block_on(engine.resources().write(WritePriority::User, |tx| {
+        // The source occurrence is gone; Archive holds the message now.
+        tx.execute(
+            "INSERT INTO occurrences (occurrence_id, account_id, mailbox_id, message_id,
+             uidvalidity, uid, state, first_seen_at, last_seen_at) VALUES
+             (31, 'imap-1', 21, 2, 7, 1, 'vanished', 0, 0),
+             (32, 'imap-1', 22, 2, 7, 5, 'present', 0, 0)",
+            [],
+        )
+        .map_err(internal)?;
+        tx.execute(
+            "INSERT INTO intents (intent_id, account_id, config_generation, op, target_json,
+             args_json, preconditions_json, state, attempts, idempotency_key, origin,
+             created_at, updated_at)
+             VALUES ('filing-0', 'imap-1', 1, 'move', '{\"v\":1,\"occurrence_ids\":[31]}',
+             '{\"v\":1,\"source_mailbox_id\":21,\"destination_mailbox_id\":22}', '{\"v\":1}',
+             'done', 1, 'filing-0', 'user', 0, 0)",
+            [],
+        )
+        .map_err(internal)?;
+        Ok(())
+    }))
+    .unwrap();
+
+    let token = UndoToken::from_string(r#"{"v":1,"account_id":"imap-1","intents":["filing-0"]}"#)
+        .expect("a token");
+    block_on(engine.undo(&engine.new_idempotency_key(), &token)).unwrap();
+
+    let rows = intents(&engine);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let (id, state, origin, args) = &rows[1];
+    assert_eq!(state, "pending");
+    assert_eq!(origin, "undo");
+    assert!(
+        args.contains(r#""source_mailbox_id":22"#)
+            && args.contains(r#""destination_mailbox_id":21"#),
+        "{id}: {args}"
+    );
+
+    block_on(engine.shutdown()).unwrap();
+}
+
+/// A token that names a generic IMAP account's non-move intent has
+/// nothing to undo, exactly as a Proton token naming an unknown intent.
+#[test]
+fn undo_of_a_generic_imap_token_without_a_move_is_invalid_input() {
+    let (_scratch, engine) = scratch_engine("imap-move-undo-missing");
+    block_on(engine.resources().write(WritePriority::User, |tx| {
+        tx.execute(
+            "INSERT INTO accounts (account_id, kind, provider, display_name, state,
+             config_generation, sort_order, created_at)
+             VALUES ('imap-1', 'imap', 'generic_imap', 'Work', 'active', 1, 1, 0)",
+            [],
+        )
+        .map_err(internal)?;
+        Ok(())
+    }))
+    .unwrap();
+
+    let token =
+        UndoToken::from_string(r#"{"v":1,"account_id":"imap-1","intents":["missing"]}"#).unwrap();
+    let error = block_on(engine.undo(&engine.new_idempotency_key(), &token)).unwrap_err();
+    assert!(
+        matches!(error, EngineError::InvalidInput { ref field, .. } if field.as_str() == "token"),
+        "{error:?}"
+    );
+
+    block_on(engine.shutdown()).unwrap();
+}
+
+/// A generic IMAP flag change issues no undo token (it is its own
+/// inverse), so a token naming one is refused as naming no intent
+/// rather than reaching Proton's planner, which needs a provider key.
+#[test]
+fn undo_of_a_generic_imap_flag_token_is_invalid_input() {
+    let (_scratch, engine) = scratch_engine("imap-flag-undo");
+    seed_imap_account(&engine);
+    block_on(engine.resources().write(WritePriority::User, |tx| {
+        tx.execute(
+            "INSERT INTO occurrences (occurrence_id, account_id, mailbox_id, message_id,
+             uidvalidity, uid, state, f_seen, first_seen_at, last_seen_at)
+             VALUES (31, 'imap-1', 21, 2, 7, 1, 'present', 1, 0, 0)",
+            [],
+        )
+        .map_err(internal)?;
+        tx.execute(
+            "INSERT INTO intents (intent_id, account_id, config_generation, op, target_json,
+             args_json, preconditions_json, state, attempts, idempotency_key, origin,
+             created_at, updated_at)
+             VALUES ('flag-0', 'imap-1', 1, 'set_flags', '{\"v\":1,\"occurrence_ids\":[31]}',
+             '{\"v\":1,\"add\":[\"\\\\Seen\"],\"remove\":[]}', '{\"v\":1}',
+             'done', 1, 'flag-0', 'user', 0, 0)",
+            [],
+        )
+        .map_err(internal)?;
+        Ok(())
+    }))
+    .unwrap();
+
+    let token = UndoToken::from_string(r#"{"v":1,"account_id":"imap-1","intents":["flag-0"]}"#)
+        .expect("a token");
+    let error = block_on(engine.undo(&engine.new_idempotency_key(), &token)).unwrap_err();
+    assert!(
+        matches!(&error, EngineError::InvalidInput { field, message }
+            if field.as_str() == "token" && message.contains("names no intent")),
+        "{error:?}"
+    );
+    assert_eq!(intents(&engine).len(), 1, "nothing was planned");
+
+    block_on(engine.shutdown()).unwrap();
+}
+
+/// Filing on a generic IMAP account plans one intent per occurrence, so
+/// two copies of one message get two moves, and undo cancels both while
+/// the worker has not started them.
+#[test]
+fn undo_cancels_imap_moves_the_worker_has_not_started() {
+    let (_scratch, engine) = scratch_engine("imap-two-copies");
+    seed_imap_account(&engine);
+    block_on(engine.resources().write(WritePriority::User, |tx| {
+        tx.execute(
+            "INSERT INTO occurrences (occurrence_id, account_id, mailbox_id, message_id,
+             uidvalidity, uid, state, first_seen_at, last_seen_at) VALUES
+             (31, 'imap-1', 21, 2, 7, 1, 'present', 0, 0),
+             (32, 'imap-1', 21, 2, 7, 2, 'present', 0, 0)",
+            [],
+        )
+        .map_err(internal)?;
+        Ok(())
+    }))
+    .unwrap();
+
+    let token = block_on(engine.move_messages(
+        &engine.new_idempotency_key(),
+        MessageSelection::OccurrenceIds(vec![31, 32]),
+        22,
+    ))
+    .unwrap()
+    .expect("a move answers an undo token");
+
+    let rows = intents(&engine);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(
+        rows.iter()
+            .all(|(_, state, origin, _)| state == "pending" && origin == "user")
+    );
+
+    // Undo cancels both moves the worker has not started.
+    block_on(engine.undo(&engine.new_idempotency_key(), &token)).unwrap();
+    let rows = intents(&engine);
+    assert!(
+        rows.iter().all(|(_, state, _, _)| state == "cancelled"),
+        "{rows:?}"
+    );
+
+    block_on(engine.shutdown()).unwrap();
+}

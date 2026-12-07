@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use crate::intents::{FlagChange, IntentFlag, IntentOrigin, QuarantineReason};
+use crate::intents::{FlagChange, IntentFlag, IntentOrigin, MOVED_ELSEWHERE, QuarantineReason};
 use crate::list_rows;
 use crate::schema::classify;
 use crate::{StoreError, Timestamp};
@@ -303,6 +303,187 @@ pub fn imap_destination(
     )
     .optional()
     .map_err(|e| classify(e, "read a filing destination"))
+}
+
+/// The parts of a stored move its undo reads.
+struct StoredIntent {
+    intent_id: String,
+    op: String,
+    target_json: String,
+    args_json: String,
+    state: String,
+}
+
+/// Plan the inverse of a stored generic-IMAP move (spec/04-sync-imap
+/// "Intents and the mutation matrix", Undo): a move back to the
+/// recorded source mailbox, with `origin='undo'` and its own
+/// preconditions, or the move's cancellation if the worker has not
+/// started it. Flag changes and copies issue no undo token, so they
+/// have no inverse here.
+///
+/// `None` when the id names no move of this account, so the caller can
+/// refuse the token. A cancelled move plans nothing.
+pub fn plan_imap_move_undo(
+    tx: &Transaction,
+    account_id: &str,
+    intent_id: &str,
+    now: i64,
+    new_id: &mut dyn FnMut() -> String,
+) -> Result<Option<Vec<String>>, StoreError> {
+    let stored = tx
+        .query_row(
+            "SELECT op, target_json, args_json, state FROM intents
+             WHERE intent_id = ?1 AND account_id = ?2",
+            params![intent_id, account_id],
+            |row| {
+                Ok(StoredIntent {
+                    intent_id: intent_id.to_owned(),
+                    op: row.get(0)?,
+                    target_json: row.get(1)?,
+                    args_json: row.get(2)?,
+                    state: row.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| classify(e, "plan an IMAP move's undo"))?;
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    if !matches!(stored.op.as_str(), "move" | "delete_to_trash") {
+        return Ok(None);
+    }
+    require_imap_account(tx, account_id)?;
+    if stored.state == "cancelled" {
+        return Ok(Some(Vec::new()));
+    }
+    plan_move_undo(tx, account_id, &stored, now, new_id).map(Some)
+}
+
+/// The inverse of a generic-IMAP move: a move back to the recorded
+/// source mailbox. It targets the occurrence the move left in its
+/// destination, because that is where the message is now.
+///
+/// A move the worker has not started is cancelled instead. A message
+/// that is no longer in the move's destination is `Conflict` "Moved
+/// elsewhere since"; a destination the account has not observed yet is
+/// a `Conflict` of its own, since nothing proves where the message is.
+fn plan_move_undo(
+    tx: &Transaction,
+    account_id: &str,
+    stored: &StoredIntent,
+    now: i64,
+    new_id: &mut dyn FnMut() -> String,
+) -> Result<Vec<String>, StoreError> {
+    let err = |e| classify(e, "plan an IMAP move's undo");
+    // A move the worker has not started has changed nothing on the
+    // server, and a generic IMAP move applies no local effect, so its
+    // undo is to cancel it. The guard on state and evidence keeps a
+    // claim that raced this transaction from being cancelled.
+    if stored.state == "pending" {
+        let cancelled = tx
+            .execute(
+                "UPDATE intents SET state = 'cancelled', wait_reason = NULL,
+                 next_attempt_at = NULL, updated_at = ?2
+                 WHERE intent_id = ?1 AND state = 'pending' AND evidence_json IS NULL",
+                params![stored.intent_id, now],
+            )
+            .map_err(err)?;
+        if cancelled == 1 {
+            return Ok(Vec::new());
+        }
+    }
+    // Only a finished move has a destination to undo from: an intent
+    // running, parked or part-way through its phases proves nothing
+    // about where the message is, and its inverse could move a copy
+    // another client made.
+    if stored.state != "done" {
+        return Err(StoreError::conflict("the move has not finished yet"));
+    }
+    let occurrence_id = parse_target(&stored.target_json)?;
+    let (source, destination) = parse_filing_args(&stored.args_json)?;
+    // The message is what the undo has to find; the occurrence the
+    // move targeted may already be gone from its old mailbox.
+    let message_id: Option<i64> = tx
+        .query_row(
+            "SELECT message_id FROM occurrences WHERE occurrence_id = ?1 AND account_id = ?2",
+            params![occurrence_id, account_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    let Some(message_id) = message_id else {
+        return Err(StoreError::conflict(MOVED_ELSEWHERE));
+    };
+
+    // Where the message is now: a present occurrence in the move's
+    // destination is the undo's target. Rows that are all gone mean
+    // another client moved it on; no rows at all mean the destination
+    // has not been synced since the move, which proves nothing.
+    let mut statement = tx
+        .prepare(
+            "SELECT occurrence_id, state FROM occurrences
+             WHERE message_id = ?1 AND account_id = ?2 AND mailbox_id = ?3
+             ORDER BY occurrence_id",
+        )
+        .map_err(err)?;
+    let rows = statement
+        .query_map(params![message_id, account_id, destination], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(err)?;
+    drop(statement);
+    let Some(&(target, _)) = rows.iter().find(|(_, state)| state == "present") else {
+        return Err(StoreError::conflict(if rows.is_empty() {
+            "the move has not been seen in its destination yet"
+        } else {
+            MOVED_ELSEWHERE
+        }));
+    };
+
+    // The folder it left has to still be a folder a message can be
+    // filed into; otherwise the inverse intent would only quarantine.
+    let back: Option<(String, String)> = tx
+        .query_row(
+            "SELECT kind, sync_state FROM mailboxes WHERE mailbox_id = ?1 AND account_id = ?2",
+            params![source, account_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(err)?;
+    let Some((back_kind, back_state)) = back else {
+        return Err(StoreError::conflict(
+            "the folder the message left no longer exists",
+        ));
+    };
+    if back_kind != "folder" || back_state == "gone" {
+        return Err(StoreError::conflict(
+            "the folder the message left is no longer a folder",
+        ));
+    }
+
+    let generation = account_generation(tx, account_id)?;
+    let undo_id = new_id();
+    tx.execute(
+        "INSERT INTO intents (intent_id, account_id, config_generation, op, target_json,
+         args_json, preconditions_json, state, attempts, idempotency_key, origin,
+         created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, '{\"v\":1}', 'pending', 0, ?1, ?7, ?8, ?8)",
+        params![
+            undo_id,
+            account_id,
+            generation,
+            ImapFilingOp::Move.as_str(),
+            target_json(target),
+            filing_args(destination, source),
+            IntentOrigin::Undo.as_str(),
+            now
+        ],
+    )
+    .map_err(err)?;
+    Ok(vec![undo_id])
 }
 
 /// The phases an intent has recorded so far (`intents.evidence_json`).
