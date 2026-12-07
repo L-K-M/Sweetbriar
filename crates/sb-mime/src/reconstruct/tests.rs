@@ -307,6 +307,38 @@ From: a@example.test\r\n";
 }
 
 #[test]
+fn a_multipart_entity_cannot_add_an_internal_id() {
+    // Folds on both sides of the dropped field stay with their own.
+    let body = b"Content-Type: multipart/mixed;\r\n\
+\tboundary=\"outer\"\r\n\
+X-PM-INTERNAL-ID: forged-id\r\n\
+\tforged-fold\r\n\
+X-Entity: kept\r\n\
+\tkept-fold\r\n\
+\r\n\
+--outer\r\n\
+\r\n\
+part\r\n\
+--outer--\r\n";
+    let (out, _, _) = build("msg-7", HEADER, "multipart/mixed", body, &[]);
+    let header = header_text(&out);
+    assert_eq!(field_count(&out, "X-Pm-Internal-Id"), 1, "{header}");
+    assert!(header.contains("X-Pm-Internal-Id: msg-7"), "{header}");
+    assert!(
+        !header.contains("forged-id") && !header.contains("forged-fold"),
+        "{header}"
+    );
+    assert!(
+        header.contains("X-Entity: kept\r\n\tkept-fold\r\n"),
+        "{header}"
+    );
+    assert!(
+        header.contains("multipart/mixed;\r\n\tboundary=\"outer\""),
+        "{header}"
+    );
+}
+
+#[test]
 fn invalid_inputs_and_limits_are_typed_failures() {
     for (id, mime_type) in [
         ("", "text/plain"),

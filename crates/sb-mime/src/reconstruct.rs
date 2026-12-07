@@ -9,7 +9,7 @@ use crate::Limits;
 
 /// Bump when the reconstruction's bytes change (spec/02's `proton_fetch`
 /// `source_ref`).
-pub const RECONSTRUCTION_VERSION: u32 = 1;
+pub const RECONSTRUCTION_VERSION: u32 = 2;
 
 /// Where an attachment belongs (spec/04 "Reconstruction").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,9 +265,22 @@ fn reconstruct_multipart(
             "a multipart body has no Content-Type boundary",
         ));
     }
-    cleaned
-        .lines
-        .extend(entity_header.iter().map(|line| line.to_vec()));
+    // `push_message_header` owns `X-Pm-Internal-Id`; a sender-controlled
+    // entity field must not precede it. Folds belong to the field they
+    // continue, as in `clean_header`.
+    let mut dropping_internal_id = false;
+    for line in entity_header {
+        if !line
+            .first()
+            .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
+        {
+            dropping_internal_id =
+                field_name(line).is_some_and(|name| name.as_slice() == b"x-pm-internal-id");
+        }
+        if !dropping_internal_id {
+            cleaned.lines.push(line.to_vec());
+        }
+    }
     push_message_header(out, &cleaned.lines, &[], message_id);
     out.extend_from_slice(entity_body);
     Ok(())
