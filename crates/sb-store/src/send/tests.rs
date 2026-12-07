@@ -354,8 +354,153 @@ fn cancelling_an_older_attempt_leaves_a_newer_revision_current() {
     store.close().unwrap();
 }
 
+/// The account's Inbox, the mailbox seeded source messages sit in.
+fn seed_inbox(store: &Store) {
+    writing(store, |tx| {
+        tx.execute_batch(
+            "INSERT INTO mailboxes
+             (mailbox_id, account_id, remote_name, kind, selectable, sync_state)
+             VALUES (7, 'acct', 'Inbox', 'folder', 1, 'synced');",
+        )
+        .map_err(|e| StoreError::internal(e.to_string()))?;
+        Ok(())
+    });
+}
+
+/// One message the account received in the Inbox, with occurrence
+/// `occurrence` and the given `message_headers` threading values.
+fn seed_message(store: &Store, message: i64, occurrence: i64, headers: &str) {
+    let headers = headers.to_owned();
+    writing(store, move |tx| {
+        tx.execute_batch(&format!(
+            r#"INSERT INTO logical_messages (message_id, account_id, created_at)
+             VALUES ({message}, 'acct', 0);
+             INSERT INTO occurrences
+             (occurrence_id, account_id, mailbox_id, message_id, first_seen_at, last_seen_at, state)
+             VALUES ({occurrence}, 'acct', 7, {message}, 0, 0, 'present');
+             INSERT INTO message_headers
+             (message_id, raw_fields, header_message_id, in_reply_to, references_json, fetched_at)
+             VALUES ({message}, x'', {headers}, 0);"#
+        ))
+        .map_err(|e| StoreError::internal(e.to_string()))?;
+        Ok(())
+    });
+}
+
+/// A reply to a thread's first message answers it: `In-Reply-To` is
+/// the parent's Message-ID and `References` that id alone (RFC 5322
+/// 3.6.4, spec/05).
 #[test]
-fn reply_headers_read_the_source_message() {
+fn reply_headers_answer_a_threads_first_message() {
+    let (_scratch, _paths, store) = scratch();
+    seed(&store);
+    seed_inbox(&store);
+    seed_message(&store, 9, 11, "'first@example.test', NULL, NULL");
+    let (in_reply_to, references) = reading(&store, |tx| reply_headers(tx, Some(11), None));
+    assert_eq!(in_reply_to.as_deref(), Some("first@example.test"));
+    assert_eq!(references, vec!["first@example.test".to_owned()]);
+    store.close().unwrap();
+}
+
+/// A reply to a reply extends the parent's References with the
+/// parent's Message-ID, and a parent without References starts the
+/// chain from its single-id In-Reply-To (RFC 5322 3.6.4).
+#[test]
+fn reply_headers_extend_a_references_chain() {
+    let (_scratch, _paths, store) = scratch();
+    seed(&store);
+    seed_inbox(&store);
+    seed_message(
+        &store,
+        9,
+        11,
+        "'second@example.test', NULL, '[\"root@example.test\",\"first@example.test\"]'",
+    );
+    seed_message(
+        &store,
+        10,
+        12,
+        "'late@example.test', 'first@example.test', NULL",
+    );
+    let (in_reply_to, references) = reading(&store, |tx| reply_headers(tx, Some(11), None));
+    assert_eq!(in_reply_to.as_deref(), Some("second@example.test"));
+    assert_eq!(
+        references,
+        vec![
+            "root@example.test".to_owned(),
+            "first@example.test".to_owned(),
+            "second@example.test".to_owned(),
+        ]
+    );
+    let (in_reply_to, references) = reading(&store, |tx| reply_headers(tx, Some(12), None));
+    assert_eq!(in_reply_to.as_deref(), Some("late@example.test"));
+    assert_eq!(
+        references,
+        vec![
+            "first@example.test".to_owned(),
+            "late@example.test".to_owned(),
+        ]
+    );
+    store.close().unwrap();
+}
+
+/// A parent without a Message-ID gives the reply no `In-Reply-To`,
+/// and nothing joins its References: the parent's chain, or its
+/// single-id In-Reply-To without one, stands as it is (RFC 5322
+/// 3.6.4).
+#[test]
+fn reply_headers_without_a_parent_message_id() {
+    let (_scratch, _paths, store) = scratch();
+    seed(&store);
+    seed_inbox(&store);
+    seed_message(
+        &store,
+        9,
+        11,
+        "NULL, 'parent@example.test', '[\"a@example.test\",\"b@example.test\"]'",
+    );
+    seed_message(&store, 10, 12, "NULL, 'a@example.test', NULL");
+    let (in_reply_to, references) = reading(&store, |tx| reply_headers(tx, Some(11), None));
+    assert_eq!(in_reply_to, None);
+    assert_eq!(
+        references,
+        vec!["a@example.test".to_owned(), "b@example.test".to_owned()]
+    );
+    let (in_reply_to, references) = reading(&store, |tx| reply_headers(tx, Some(12), None));
+    assert_eq!(in_reply_to, None);
+    assert_eq!(references, vec!["a@example.test".to_owned()]);
+    store.close().unwrap();
+}
+
+/// The reply's References keeps the last 64 ids, as threading caps a
+/// message's References (spec/02).
+#[test]
+fn reply_headers_keep_the_last_64_reference_ids() {
+    let (_scratch, _paths, store) = scratch();
+    seed(&store);
+    let ids: Vec<String> = (1..=64).map(|n| format!("r{n:02}@example.test")).collect();
+    let references_json = serde_json::to_string(&ids).unwrap();
+    seed_inbox(&store);
+    seed_message(
+        &store,
+        9,
+        11,
+        &format!("'parent@example.test', NULL, '{references_json}'"),
+    );
+    let (in_reply_to, references) = reading(&store, |tx| reply_headers(tx, Some(11), None));
+    assert_eq!(in_reply_to.as_deref(), Some("parent@example.test"));
+    // The parent's id joins the chain and the oldest id leaves it.
+    let mut expected = ids[1..].to_vec();
+    expected.push("parent@example.test".to_owned());
+    assert_eq!(references, expected);
+    store.close().unwrap();
+}
+
+/// A parent with no `message_headers` row, as an imported message,
+/// derives its threading headers from the summary (spec/05: the
+/// values a reply or forward quotes come from the summary).
+#[test]
+fn reply_headers_read_a_summary_only_parent() {
     let (_scratch, _paths, store) = scratch();
     seed(&store);
     writing(&store, |tx| {
@@ -363,22 +508,58 @@ fn reply_headers_read_the_source_message() {
             r#"INSERT INTO mailboxes
              (mailbox_id, account_id, remote_name, kind, selectable, sync_state)
              VALUES (7, 'acct', 'Inbox', 'folder', 1, 'synced');
-             INSERT INTO logical_messages (message_id, account_id, created_at)
-             VALUES (9, 'acct', 0);
+             INSERT INTO acquisitions
+             (content_sha256, byte_length, object_state, first_acquired_at)
+             VALUES ('0000000000000000000000000000000000000000000000000000000000000001',
+                     1, 'published', 0);
+             INSERT INTO d_message_summary
+             (acquisition_id, parser_version, parse_state, header_message_id, in_reply_to,
+              references_json, has_attachments)
+             VALUES (1, 1, 'ok', 'imported@example.test', NULL,
+                     '["root@example.test"]', 0);
+             INSERT INTO logical_messages (message_id, account_id, acquisition_id, created_at)
+             VALUES (9, 'acct', 1, 0);
              INSERT INTO occurrences
              (occurrence_id, account_id, mailbox_id, message_id, first_seen_at, last_seen_at, state)
-             VALUES (11, 'acct', 7, 9, 0, 0, 'present');
-             INSERT INTO message_headers
-             (message_id, raw_fields, header_message_id, in_reply_to, references_json, fetched_at)
-             VALUES (9, x'', 'sent@example.test', 'parent@example.test',
-                     '["ref@example.test"]', 0);"#,
+             VALUES (11, 'acct', 7, 9, 0, 0, 'present');"#,
         )
         .map_err(|e| StoreError::internal(e.to_string()))?;
         Ok(())
     });
     let (in_reply_to, references) = reading(&store, |tx| reply_headers(tx, Some(11), None));
-    assert_eq!(in_reply_to.as_deref(), Some("parent@example.test"));
-    assert_eq!(references, vec!["ref@example.test".to_owned()]);
+    assert_eq!(in_reply_to.as_deref(), Some("imported@example.test"));
+    assert_eq!(
+        references,
+        vec![
+            "root@example.test".to_owned(),
+            "imported@example.test".to_owned(),
+        ]
+    );
+    store.close().unwrap();
+}
+
+/// A forward names its logical message as the parent, so its frozen
+/// MIME carries the same derived headers (spec/05).
+#[test]
+fn forward_headers_derive_from_the_forwarded_message() {
+    let (_scratch, _paths, store) = scratch();
+    seed(&store);
+    seed_inbox(&store);
+    seed_message(
+        &store,
+        9,
+        11,
+        "'orig@example.test', NULL, '[\"root@example.test\"]'",
+    );
+    let (in_reply_to, references) = reading(&store, |tx| reply_headers(tx, None, Some(9)));
+    assert_eq!(in_reply_to.as_deref(), Some("orig@example.test"));
+    assert_eq!(
+        references,
+        vec![
+            "root@example.test".to_owned(),
+            "orig@example.test".to_owned(),
+        ]
+    );
     store.close().unwrap();
 }
 
