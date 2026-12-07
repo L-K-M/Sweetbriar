@@ -444,6 +444,37 @@ fn alternative_siblings_are_not_attachments() {
 // ---- snippet ----
 
 #[test]
+fn html_only_snippet_separates_blocks_and_keeps_inline_text_joined() {
+    let msg = b"Content-Type: text/html; charset=utf-8\r\n\r\n<h2>This week</h2><p><span>Co</span><b>vers</b> caf&eacute; \xE6\x9D\xB1\xE4\xBA\xAC &copy 2026</p>";
+    let s = assert_parsed(msg);
+    assert_eq!(s.snippet(), Some("This week\n\nCovers café 東京 © 2026"));
+}
+
+#[test]
+fn malformed_html_snippet_keeps_repaired_blocks_separate() {
+    let msg = b"Content-Type: text/html; charset=utf-8\r\n\r\n<div>one<p>two";
+    let s = assert_parsed(msg);
+    assert_eq!(s.snippet(), Some("one\n\ntwo"));
+}
+
+#[test]
+fn partial_html_snippet_separates_blocks_before_truncation() {
+    let mut msg =
+        b"Content-Type: text/html; charset=utf-8\r\n\r\n<h2>This week</h2><p>Covers".to_vec();
+    let admitted_len = msg.len();
+    msg.extend_from_slice(b" trailing bytes beyond the admission cutoff");
+    let limits = Limits::default().with_max_message_bytes(admitted_len);
+    let (s, warnings) = assert_partial_limits(&msg, &limits);
+    assert!(
+        warnings
+            .iter()
+            .any(|w| matches!(w, ParseWarning::MessageTooLarge { .. })),
+        "{warnings:?}"
+    );
+    assert_eq!(s.snippet(), Some("This week\n\nCovers"));
+}
+
+#[test]
 fn snippet_is_bounded_and_unicode_safe() {
     // 600 copies of a 6-byte pair ("é😀" = 2+4 UTF-8 bytes), ~3.6 KB —
     // well past the 512-byte budget and across char boundaries.
