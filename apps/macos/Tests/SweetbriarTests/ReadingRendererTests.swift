@@ -190,6 +190,22 @@ struct ReadingRendererTests {
         #expect(text(blocks) == "here\n\n")
     }
 
+    /// Hovering a link shows where it really goes, even when its text
+    /// names somewhere else (spec/08 "Reader").
+    @Test func linkShowsItsRealDestinationOnHover() throws {
+        let blocks: [ReadingBlock] = [
+            paragraph([
+                literal("Sign in at "),
+                .link(
+                    partID: "p", destination: "https://attacker.example/login",
+                    inlines: [literal("https://bank.example")]),
+            ])
+        ]
+        let at = (text(blocks) as NSString).range(of: "bank").location
+        #expect(try attribute(blocks, .toolTip, at: at) as? String == "https://attacker.example/login")
+        #expect(try attribute(blocks, .toolTip, at: 0) == nil)
+    }
+
     @Test func imageShowsAltTextOrImage() throws {
         let alt = ReadingInline.image(
             partID: "p", alt: "A bird", reference: .remote(url: "https://example.test/b.png"))

@@ -316,21 +316,6 @@ distinguish an empty mailbox, no selection and a zero-hit search with
 incomplete coverage. Test clean roots, an empty mailbox beside a full
 one, and an incomplete zero-hit search.
 
-### Native renditions show no link destination on hover
-
-Usability — important
-
-spec/08 "Reader": links show their real destination on hover. WebKit
-does this for the HTML view, but `ReadingView` and `PlainTextReaderView`
-attach only `.link` attributes and a click handler
-(`apps/macos/Sweetbriar/Reader/ReadingRenderer.swift:60`), so the
-destination appears only after clicking, though the file's header
-comment claims a hover affordance.
-
-Fix: Add a mouse-moved character lookup with `addToolTipRect` (or a
-tracking-area label) for link ranges, shared by both native views. Test
-plain and Reading views, and keep the click warnings.
-
 ---
 
 ## Nice-to-have
