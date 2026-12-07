@@ -28,6 +28,13 @@ final class AccountsSettingsModel {
     private(set) var previewsEnabled = false
     private(set) var previewsError: String?
 
+    /// Called after a command lands, so the main window re-reads what
+    /// names and shows the accounts (the sidebar, the window subtitle
+    /// and the rows' account chips). A rename only moves the account's
+    /// revision, not the list generation the sidebar watches, so
+    /// nothing else would tell it.
+    var onAccountsChanged: @MainActor () -> Void = {}
+
     private let source: any AccountSettingsSource
 
     init(source: any AccountSettingsSource) {
@@ -199,6 +206,9 @@ final class AccountsSettingsModel {
             commandError = error.localizedDescription
             return
         }
+        // The command landed: the main window follows even when this
+        // list's re-read below fails.
+        onAccountsChanged()
         do {
             accounts = try await source.accounts()
         } catch {
