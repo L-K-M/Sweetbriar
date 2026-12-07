@@ -366,7 +366,10 @@ test, except where the spec says "manual qualification".
   stall it before the TLS handshake completes (a connect timeout); drop
   or stall a request; drop the reply after the
   server processed a draft creation, attachment upload or send (05's
-  `outcome_unknown`, evidence check and retry paths); answer 429 or 503 with
+  `outcome_unknown`, evidence check and retry paths), or answer 429 or
+  503 after processing it (an upload's 503 is not resent, 04); serve a
+  send's reply with another `Code` or another sent message's id (05
+  step 5); answer 429 or 503 with
   `Retry-After`, 401, 9001, 10013, 2064 or 5003; return stale pages;
   change messages behind the client's back; emit a refresh; damage a
   ciphertext; rotate a key.
