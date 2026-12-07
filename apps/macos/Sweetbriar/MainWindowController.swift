@@ -629,6 +629,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// a cold launch is served once `install` has built the sidebar.
     private var pendingAccountReveal: String?
 
+    /// Settings renamed, paused, resumed or disconnected an account:
+    /// re-read the sidebar, which also refreshes the window's title and
+    /// the rows' account chips.
+    func accountsChanged() {
+        reloadSidebar()
+    }
+
     /// Re-read the sidebar: an import changed what it lists.
     private func reloadSidebar() {
         guard let sidebarModel, let sidebar else { return }

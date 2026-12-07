@@ -54,20 +54,6 @@ malformed HTML, and full versus partial input. Decide separately whether
 stored snippets are rebuilt. Consider preferring authored text over
 quoted replies and signatures, with a fallback.
 
-### Sidebar account names go stale after a Settings rename, pause or disconnect
-
-Bugs — important
-
-`AccountsSettingsModel` re-reads accounts and notifies nobody, and the
-core bumps only the account revision on a rename, so the generation
-`mailboxes()` watches doesn't move. The sidebar heading, the window
-subtitle and the account chips keep the old value until an unrelated
-event or a restart.
-
-Fix: Wire an `onAccountsChanged` closure from the settings model to
-`reloadSidebar()`, and test rename, pause and disconnect with the main
-window open.
-
 ### Keep Both drops uncommitted recipient input and in-flight inline images
 
 Bugs — important
