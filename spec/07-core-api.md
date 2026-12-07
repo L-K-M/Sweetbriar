@@ -61,7 +61,7 @@ async fn Core::shutdown(self);   // flush writer, release the lease
 
 | Area | Commands |
 |---|---|
-| Accounts | `begin_proton_sign_in(params)`, `continue_proton_sign_in(sign_in_id, step)`, `cancel_proton_sign_in(sign_in_id)` (M2.13), `add_bridge_account(params)` (merged; the app no longer offers it), `update_account(id, params)`, `pause_account(id)`, `resume_account(id)`, `verify_proton_account(id, answer)`, `disconnect_account(id)`, `set_account_appearance(id, expected_revision, appearance)`, `set_account_logo(id, expected_revision, png)` (`png` none clears; 02 "Account logos", M6.6b) |
+| Accounts | `begin_proton_sign_in(params)`, `continue_proton_sign_in(sign_in_id, step)`, `cancel_proton_sign_in(sign_in_id)` (M2.13), `add_bridge_account(params)` (merged; the app no longer offers it), `add_imap_account(params)` (M2.18), `update_account(id, params)`, `pause_account(id)`, `resume_account(id)`, `verify_proton_account(id, answer)`, `disconnect_account(id)`, `set_account_appearance(id, expected_revision, appearance)`, `set_account_logo(id, expected_revision, png)` (`png` none clears; 02 "Account logos", M6.6b) |
 | Identities | `upsert_identity(params)`, `set_default_identity(id)`, `set_identity_appearance(id, expected_revision, appearance)` |
 | Import/export | `start_import(paths, target)` → job id, `confirm_import(job_id, variants)` (09), `cancel_job(id)`, `start_export(scope, format, destination)` |
 | Search index | `start_search_rebuild()` → job id, `resume_search_rebuild(job_id)`, `retry_search_index()`; `cancel_job(id)` also routes to rebuild jobs |
@@ -311,6 +311,22 @@ async fn Core::shutdown(self);   // flush writer, release the lease
   account `needs_attention` and its reason reported (10). The SMTP
   endpoint is recorded, not probed, until sending (M4.3). The credential
   retry has no command yet: it belongs to `update_account` (M2.7).
+- **Generic IMAP account setup (M2.18):** `add_imap_account(params)`
+  takes a display name, the host, the IMAP port and security (`tls` or
+  `starttls`), the username, the password (bytes, as for Bridge) and at
+  least one identity. A repeated key answers the stored receipt
+  `{"account_id": ...}` before any probe or secret write. Otherwise the
+  probe connects with the platform verifier and any host (10 "Generic
+  IMAP"), logs in and reads the capabilities and mailbox list that
+  04's compatibility ledger records. A refused login is `InvalidInput`
+  on `password`, a certificate the platform does not trust
+  `InvalidInput` on `certificate` (the message names the reason: an
+  unknown issuer, a name that doesn't match the host, an expired
+  certificate), a missing STARTTLS `InvalidInput` on `imap_security`, a
+  server that doesn't answer `Unavailable`, and none of these stores
+  anything. The rows, the receipt and the secret then follow
+  `add_bridge_account`'s order and its credential pause. There is no
+  SMTP endpoint: sending stays with Proton accounts (00).
 - **Bridge certificate discovery (M2.3c2a):** two queries feed
   `certificate_sha256`, one per spec/10 pin path, and neither stores
   anything. `certificate_fingerprint_from_pem(bytes)` answers the DER
@@ -1400,7 +1416,8 @@ fn release_lease(lease_id: LeaseId);
 
 ### Account setup FFI boundary (M2.3c2b)
 
-`Core::add_bridge_account(token, idempotency_key, params)` is a command and
+`Core::add_bridge_account(token, idempotency_key, params)` and
+`Core::add_imap_account(token, idempotency_key, params)` are commands and
 `Core::bridge_certificate(token, port, security)` a query, as above; the
 token counts as for any command or query. `certificate_fingerprint_from_pem
 (bytes)` is a free synchronous function with no I/O: the shell reads the

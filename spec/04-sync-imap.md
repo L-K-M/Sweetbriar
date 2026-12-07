@@ -67,7 +67,12 @@ docs (checked 2026-10-12). They must be requalified on the owner's Mac
   - TLS is established before any credential; capabilities are
     re-read after STARTTLS and after login.
   - `ID` sends `("name" "Sweetbriar" "version" "<version>")`, honestly
-    identifying the client.
+    identifying the client, to a server that advertises `ID` (RFC 2971).
+    It only identifies the client: a server without it is not sent one,
+    and a refusal doesn't end the session.
+  - Only a tagged `NO` to `LOGIN` rejects the login. A `BYE` before the
+    answer closes the connection and is retried like a drop; `BAD` is a
+    protocol fault. Neither asks for another password.
 - **Mailbox state:** `EXAMINE` (read-only) unless a write is planned.
   Leave with `UNSELECT`, never `CLOSE`.
 - **Reads:** body fetches use `BODY.PEEK[]`, so reading never sets
