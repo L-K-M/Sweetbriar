@@ -205,10 +205,10 @@ private struct ActivityView: View {
     }
 
     private func accountRow(_ health: AccountHealth) -> some View {
-        let name = accounts.first { $0.accountId == health.accountId }?.displayName
-            ?? health.accountId
+        let account = accounts.first { sameStoredID($0.accountId, health.accountId) }
+        let name = account?.displayName ?? health.accountId
         let condition = Self.presentation.condition(
-            health.condition, lastSync: health.lastSync, now: now)
+            health.condition, lastSync: health.lastSync, now: now, kind: account?.kind)
         return VStack(alignment: .leading, spacing: 6) {
             AccountChip(
                 label: name, accountId: health.accountId, appearance: appearance?.appearance,
@@ -225,8 +225,7 @@ private struct ActivityView: View {
             if let proton = health.proton {
                 protonCoverage(proton)
             }
-            if ActivityPresentation.offersSignInAgain(health.condition),
-               let account = accounts.first(where: { $0.accountId == health.accountId }) {
+            if ActivityPresentation.offersSignInAgain(health.condition), let account {
                 Button("Sign in again") { onSignInAgain(account) }
             }
             if let action = ActivityPresentation.verifyAction(health.condition) {

@@ -30,7 +30,8 @@ struct ContextClickTargetTests {
         let many = ContextClickTarget.targetSummary(count: 2)
         #expect(many.hasPrefix("2"))
         #expect(many.hasSuffix(" messages"))
-        #expect(!ContextClickTarget.actionTitles.isEmpty)
+        // The prototype menus use the app's own words: Message → Star.
+        #expect(ContextClickTarget.actionTitles == ["Mark as Read", "Star", "Archive", "Move to Trash"])
     }
 }
 

@@ -381,19 +381,6 @@ Fix: Filter `x-pm-internal-id` from the entity header as `clean_header`
 does, bump `RECONSTRUCTION_VERSION` only if fixture bytes change, and add
 a fixture.
 
-### Search parse-span conversion can trap on a mid-scalar offset
-
-Bugs — nice-to-have
-
-`apps/macos/SweetbriarBridge/SearchQuery.swift`'s `utf16Range` indexes
-`text.utf8` with `bytes.index(_:offsetBy:)`, which traps when a core span
-is not on a UTF-8 scalar boundary. The core promises scalar boundaries
-and tests EOF and over-limit spans, so this is hardening, not a known
-crash.
-
-Fix: Convert with a nearest-boundary scan or return nil, and add a unit
-test with a span inside a multi-byte character.
-
 ### Row cells register accessibility observers they never remove
 
 Bugs — nice-to-have
@@ -408,60 +395,6 @@ Fix: Check with a test that deallocates a window's table while
 registered. Modern AppKit zero-weakens selector observers, so if it is
 safe, record that here instead of changing code.
 
-### A self-built payload is encoded with `try!`
-
-Bugs — nice-to-have
-
-`apps/macos/SweetbriarBridge/HumanVerification.swift:46` encodes a
-dictionary the same file builds, so it cannot fail today, but it would
-crash if the payload ever gained a non-JSON value.
-
-Fix: Throw or record an internal error instead.
-
-### A double-click below the drafts opens the selected draft
-
-Bugs — nice-to-have
-
-`DraftsListViewController.openClicked`
-(`apps/macos/Sweetbriar/DraftsListViewController.swift:143`) falls back to
-`selectedRow` when `clickedRow` is -1.
-
-Fix: Guard the clicked row as `MessageTableView` does.
-
-### The row keeps the account-marker indent when the marker is hidden
-
-Bugs — nice-to-have
-
-`AppKitPrototypeList.swift:776` computes `contentX` from
-`showsAccountMarker`, not from the flags `configure` set. Before the
-appearance answers, every row indents its text 44 pt too far, then jumps
-left. The SwiftUI row starts at `innerGap`. (The marker hiding itself was
-fixed in #599.)
-
-Fix: Derive the indent from the actual marker visibility.
-
-### Message windows compute a cascade origin they never apply
-
-Bugs — nice-to-have
-
-`apps/macos/Sweetbriar/MessageWindowController.swift:184` stores
-`cascadeTopLeft(from:)` back into `cascade` and sets no frame, so the
-comment describes behaviour the code lacks; overlap cascading happens
-only through AppKit's implicit nudge.
-
-Fix: Apply the point to the new window's frame, or delete the dead state.
-
-### Account ids are still compared two ways
-
-Bugs — nice-to-have
-
-PR #600 made the sidebar compare account ids byte for byte, as the
-account chips do. `AccountLogoImages.image(for:in:)` and
-`MessageWindowController.renderTint` still use `==`, which treats
-canonically equivalent spellings as equal.
-
-Fix: Use the same byte comparison there.
-
 ### A failed initial draft load has no retry
 
 Bugs — nice-to-have
@@ -470,35 +403,6 @@ The compose status advises "Try Save again" while Save is disabled, and
 nothing calls `model.load()` again.
 
 Fix: Add a Retry control, and reword the status when the content is nil.
-
-### Sidebar counts turn a corrupt negative count into zero
-
-Bugs — nice-to-have
-
-`crates/sb-store/src/sidebar.rs:209` maps a negative count to 0 rather
-than `Corrupt`, hiding schema damage from the UI and diagnostics.
-
-Fix: Return `Corrupt`, as other reads do for impossible values.
-
-### A diagnostics save error remains after a later successful save
-
-Bugs — nice-to-have
-
-`apps/macos/Sweetbriar/DiagnosticsSheet.swift:71` keeps the error text
-after a later save succeeds.
-
-Fix: Clear it on success, keep a useful error on failure, and test
-failure, retry and cancel.
-
-### Activity calls the local archive "Not synced since launch"
-
-Bugs — nice-to-have
-
-`apps/macos/SweetbriarBridge/ActivityPresentation.swift` describes the
-local archive as an account that has not synced, though it never syncs.
-
-Fix: Distinguish the local archive from an account that has not finished
-its first sync, and test both.
 
 ### Date labels don't update across midnight or a time-zone change
 
@@ -833,31 +737,6 @@ icon has no drift check; Dependabot skips `fuzz/` and
 layering check runs twice per leg.
 
 Fix: Confirm each against the workflows and fix the ones that hold.
-
-### The prototype context menu says "Flag" where the app says "Star"
-
-General issues — nice-to-have
-
-`ContextClickTarget.actionTitles`
-(`apps/macos/Sweetbriar/MessageRowPresentation.swift:265`) is used only
-by the Debug prototype lists, but it reads "Mark as Read", "Flag",
-"Archive", "Move to Trash" while the real menu reads "Mark as Read",
-"Star", "Archive", "Move to Trash". A prototype-driven check of the
-menu gets the wrong strings.
-
-Fix: Rename the entry to "Star" so the shared constant matches the menu
-the app builds.
-
-### A duplicated doc comment on the first-run welcome rule
-
-General issues — nice-to-have
-
-`MessageListViewController.shouldShowWelcome`
-(`apps/macos/Sweetbriar/MessageListViewController.swift:668`) repeats
-the same three-line comment twice in a row. It is harmless, but it
-signals a bad merge and makes the rule look more complicated than it is.
-
-Fix: Delete the second copy.
 
 ### A partly indexed message reads "not yet searchable" and invites a pointless rebuild
 
@@ -2390,6 +2269,15 @@ Fix: Specify privacy and semantics before any of them.
   and Sweetbriar builds on the stable pin for arm64.
 - The mark-as-read delay (Settings → Reading) and the composer's spelling
   and grammar controls (Edit → Spelling and Grammar) exist.
+- Search parse spans can't trap on a mid-scalar offset:
+  `SearchParseSpan.utf16Range` offsets with `limitedBy:` and converts
+  with `samePosition(in:)`, which returns nil off a scalar boundary,
+  native or bridged (`SearchFieldModelTests`).
+- Message windows cascade: `NSWindow.cascadeTopLeft(from:)` moves the
+  window to the point and returns the next one
+  (`apps/macos/Sweetbriar/MessageWindowController.swift:200`).
+- The row's text indent follows the marker's actual visibility since
+  #610 (`contentX` from `showsMarker`).
 
 ## Notes for agents working on this Mac
 

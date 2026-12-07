@@ -155,7 +155,7 @@ final class AccountsSettingsModel {
 
     /// Pause an active account, resume a paused one.
     func togglePause(accountId: String) async {
-        guard let account = accounts.first(where: { $0.accountId == accountId }) else {
+        guard let account = accounts.first(where: { sameStoredID($0.accountId, accountId) }) else {
             commandError = "That account is no longer listed."
             commandStatus = nil
             return

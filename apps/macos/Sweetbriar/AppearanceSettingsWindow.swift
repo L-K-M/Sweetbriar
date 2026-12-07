@@ -202,7 +202,7 @@ private struct AccountAppearanceSettings: View {
     @State private var addresses: [String: String] = [:]
 
     private var current: AccountAppearance? {
-        model.appearance.appearance?.accounts.first { $0.accountId == selected }
+        model.appearance.appearance?.accounts.first { sameStoredID($0.accountId, selected) }
     }
 
     var body: some View {
@@ -405,7 +405,7 @@ private struct AccountAppearanceSettings: View {
     /// (spec/08 "Addresses").
     @ViewBuilder
     private func addressControls(_ account: AccountAppearance) -> some View {
-        let identities = model.appearance.appearance?.identities.filter { $0.accountId == account.accountId } ?? []
+        let identities = model.appearance.appearance?.identities.filter { sameStoredID($0.accountId, account.accountId) } ?? []
         if !identities.isEmpty {
             Text("Addresses").font(.headline)
             ForEach(identities, id: \.identityId) { identity in
@@ -446,7 +446,7 @@ private struct AccountAppearanceSettings: View {
     }
 
     private var cuePreview: IdentityStripView.Content {
-        guard let current, let account = accounts.first(where: { $0.accountId == selected }) else {
+        guard let current, let account = accounts.first(where: { sameStoredID($0.accountId, selected) }) else {
             return ComposeCueSettingsView.noAccount
         }
         return .identity(
@@ -470,7 +470,7 @@ private struct AccountAppearanceSettings: View {
                 } else {
                     Text(account.monogram).bold().foregroundStyle(color(variant.foregroundSrgb))
                 }
-                Text("From: \(accounts.first { $0.accountId == selected }?.displayName ?? "Account")").foregroundStyle(color(variant.foregroundSrgb))
+                Text("From: \(accounts.first { sameStoredID($0.accountId, selected) }?.displayName ?? "Account")").foregroundStyle(color(variant.foregroundSrgb))
                 Spacer()
             }
             .padding(8)

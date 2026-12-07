@@ -71,7 +71,7 @@ private func url(_ string: String) -> URL { URL(string: string)! }
 }
 
 @Test func theContentRulesBlockEverythingButTheAllowedHosts() throws {
-    let data = Data(HumanVerificationPolicy.contentRules.utf8)
+    let data = Data(try HumanVerificationPolicy.contentRules().utf8)
     let rules = try #require(try JSONSerialization.jsonObject(with: data) as? [[String: [String: String]]])
     #expect(rules.first?["trigger"]?["url-filter"] == ".*" && rules.first?["action"]?["type"] == "block")
     let passes = rules.dropFirst().compactMap { rule -> String? in

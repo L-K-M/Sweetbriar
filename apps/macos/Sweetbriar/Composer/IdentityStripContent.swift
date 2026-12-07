@@ -8,7 +8,7 @@ enum IdentityStripContent {
         route: String?, identity: ComposeIdentity?, appearance: Appearance?
     ) -> IdentityStripView.Content {
         guard let route else { return .unavailable(label: "Without a sending identity") }
-        guard let identity, sameBytes(route, identity.identityId) else {
+        guard let identity, sameStoredID(route, identity.identityId) else {
             return .unavailable(label: "Unavailable identity: \(route)")
         }
         let label = label(for: identity)
@@ -40,11 +40,7 @@ enum IdentityStripContent {
         -> IdentityAppearance?
     {
         appearance?.identities.first {
-            sameBytes($0.identityId, identity.identityId) && sameBytes($0.accountId, identity.accountId)
+            sameStoredID($0.identityId, identity.identityId) && sameStoredID($0.accountId, identity.accountId)
         }
-    }
-
-    private static func sameBytes(_ lhs: String, _ rhs: String) -> Bool {
-        lhs.utf8.elementsEqual(rhs.utf8)
     }
 }

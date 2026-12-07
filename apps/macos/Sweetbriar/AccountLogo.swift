@@ -104,7 +104,7 @@ enum AccountLogoImages {
     /// its own symbol override, which wins.
     static func image(for identity: IdentityAppearance, in appearance: Appearance?) -> NSImage? {
         guard identity.symbolOverride == nil else { return nil }
-        return image(for: appearance?.accounts.first { $0.accountId == identity.accountId })
+        return image(for: appearance?.accounts.first { sameStoredID($0.accountId, identity.accountId) })
     }
 
     /// The ring's width: 1 pt, or 2 pt with Increase Contrast or
