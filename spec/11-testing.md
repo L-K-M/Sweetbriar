@@ -367,9 +367,9 @@ test, except where the spec says "manual qualification".
   or stall a request; drop the reply after the
   server processed a draft creation, attachment upload or send (05's
   `outcome_unknown`, evidence check and retry paths); answer 429 or 503 with
-  `Retry-After` in seconds or as a raw value such as a date, 401, 9001, 10013, 2064 or 5003; return stale pages;
-  change messages behind the client's back; emit a refresh; damage a
-  ciphertext; rotate a key.
+  `Retry-After` in seconds or as a raw value such as a date, 401, 9001,
+  10013, 2064 or 5003; return stale pages; change messages behind the
+  client's back; emit a refresh; damage a ciphertext; rotate a key.
 - **It records** every request, so tests assert pacing, the honest
   identity headers (10) and that reading sends no mutation.
 - **The `go-proton-api` lane** (nightly, CI only): Proton's own
