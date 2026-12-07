@@ -368,6 +368,13 @@ final class AppKitPrototypeList: NSView {
     func reselect(_ ids: Set<Int64>) {
         let ranks = model.ranks(of: ids)
         guard let first = ranks.values.min() else { return }
+        // The controller can hear of a new index before this list's own
+        // observer reloads the table, which can't select or scroll to a
+        // row it doesn't know yet; and a list installed for the return
+        // may not have had its first layout, with a clip of no height
+        // to scroll.
+        if tableView.numberOfRows != model.count { indexDidChange() }
+        superview?.layoutSubtreeIfNeeded()
         let present = Set(ranks.keys)
         selectedOccurrenceIDs = present
         model.select(present)
