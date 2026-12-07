@@ -522,14 +522,15 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     func textDidChange(_ notification: Notification) { captureEdit() }
     @objc private func modeChanged() { captureEdit() }
 
-    /// When an edit is captured: while editing, or once Close has
-    /// settled its publications and an admitted image's reference
-    /// landed in the frozen body.
-    private enum CaptureMoment { case editing, closeSettled }
+    /// When an edit is captured: while editing, or once Send, Keep Both
+    /// or Close has settled its publications and an admitted image's
+    /// reference landed in the frozen body, even if a close began
+    /// meanwhile.
+    private enum CaptureMoment { case editing, publicationsSettled }
 
     private func captureEdit(_ moment: CaptureMoment = .editing) {
-        guard !finished, moment == .closeSettled || !isClosing, !identityControls.isPublishing,
-            var content = model.content
+        guard !finished, moment == .publicationsSettled || !isClosing,
+            !identityControls.isPublishing, var content = model.content
         else {
             return
         }
@@ -665,7 +666,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         // settles it before its final save; an inline image's reference
         // landed in the frozen body.
         await publications.settle()
-        captureEdit()
+        captureEdit(.publicationsSettled)
         guard await autosave.flush() else {
             if let failure = model.failure { throw failure }
             if model.conflict != nil {
@@ -722,7 +723,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             if let keepBothIntent {
                 intent = keepBothIntent
             } else {
-                captureEdit()
+                captureEdit(.publicationsSettled)
                 // An address typed but not yet a token joins the copy
                 // too, as Save and Close would commit it.
                 guard await prepareRecipients() == .ready else {
@@ -840,7 +841,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             // an inline image's reference with it.
             if mode == .save {
                 await publications.settle()
-                captureEdit(.closeSettled)
+                captureEdit(.publicationsSettled)
             }
             if mode == .save, model.content != nil, !(await autosave.flush()) {
                 closeIntent = nil

@@ -140,11 +140,14 @@ private actor ComposeTestSource: ComposeSource {
 /// the window in `.sending`.
 private actor HoldingSendSource: SendSource {
     private var gate: ComposeGate?
+    /// The revisions handed to the queue, in order.
+    private(set) var queuedRevisions: [String] = []
     func hold(_ gate: ComposeGate) { self.gate = gate }
 
     func sendDraft(
         idempotencyKey: String, draftId: String, revisionId: String, acks: [String]
     ) async throws -> SendQueued {
+        queuedRevisions.append(revisionId)
         if let gate { await gate.wait() }
         return SendQueued(
             receipt: Receipt(command: "send_draft", resultJson: "{}", createdAtMs: 0),
@@ -1024,8 +1027,36 @@ struct ComposeWindowTests {
             })
             let revision = try await f.bridge.draft(id: controller.model.draftId).revision
             #expect(carriesTheInlineImage(revision), "\(String(describing: revision))")
-            #expect(revision?.revisionId == controller.model.baseRevisionId)
+            #expect(await sendSource.queuedRevisions == [revision?.revisionId].compactMap { $0 })
             #expect(await controller.sendModel?.undo() == true)
+            _ = await sending.value
+        }
+    }
+
+    /// Closing the window while a send settles freezes nothing more: the
+    /// image's reference still joins the revision the send queues.
+    @Test func anImageArrivingAfterCloseDuringASendStillGoesWithIt() async throws {
+        let sendSource = HoldingSendSource()
+        try await withComposeFixture { f in
+            let controller = try await f.makeWindow(
+                sendSource: sendSource, settingsSource: StaticSendSettings())
+            try #require(await composeEventually { controller.identityControls.popup.isEnabled })
+            try useMarkdown(controller)
+            editCompose(controller, subject: "Picture", body: "Look: ")
+            let gate = ComposeGate()
+            try await beginHeldInlineImage(f, controller, gate: gate)
+
+            let sending = Task { await controller.sendModel?.send() }
+            try #require(await composeEventually { controller.sendModel?.isBusy == true })
+            let close = Task { await controller.closeAndWait() }
+            try #require(await composeEventually { controller.isClosing })
+            await gate.open()
+            try #require(await composeEventually { await sendSource.queuedRevisions.count == 1 })
+            #expect(await close.value)
+            let revision = try await f.bridge.draft(id: controller.model.draftId).revision
+            #expect(carriesTheInlineImage(revision), "\(String(describing: revision))")
+            #expect(await sendSource.queuedRevisions == [revision?.revisionId].compactMap { $0 })
+            if case .held = controller.sendModel?.state { _ = await controller.sendModel?.undo() }
             _ = await sending.value
         }
     }
@@ -1674,6 +1705,28 @@ struct ComposeKeepBothTests {
             let copyId = try #require(owner.windows.keys.first)
             let copy = try await f.bridge.draft(id: copyId).revision
             #expect(carriesTheInlineImage(copy), "\(String(describing: copy))")
+        }
+    }
+
+    /// A close asked for while Keep Both settles doesn't keep the image's
+    /// reference out of the copy.
+    @Test func keepBothCopiesTheInlineImageWhenCloseComesMeanwhile() async throws {
+        try await withComposeFixture { f in
+            let owner = f.makeOwner()
+            let controller = try await conflicted(f, owner: owner)
+            try useMarkdown(controller)
+            let gate = ComposeGate()
+            try await beginHeldInlineImage(f, controller, gate: gate)
+            controller.keepBoth()
+            try #require(await composeEventually { controller.keepingBoth != nil })
+            let close = Task { await controller.closeAndWait() }
+            try #require(await composeEventually { controller.isClosing })
+            await gate.open()
+            try #require(await composeEventually { owner.windows.count == 1 })
+            let copyId = try #require(owner.windows.keys.first)
+            let copy = try await f.bridge.draft(id: copyId).revision
+            #expect(carriesTheInlineImage(copy), "\(String(describing: copy))")
+            _ = await close.value
         }
     }
 
