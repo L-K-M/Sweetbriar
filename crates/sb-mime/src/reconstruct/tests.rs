@@ -308,10 +308,13 @@ From: a@example.test\r\n";
 
 #[test]
 fn a_multipart_entity_cannot_add_an_internal_id() {
-    let body = b"Content-Type: multipart/mixed; boundary=\"outer\"\r\n\
+    // Folds on both sides of the dropped field stay with their own.
+    let body = b"Content-Type: multipart/mixed;\r\n\
+\tboundary=\"outer\"\r\n\
 X-PM-INTERNAL-ID: forged-id\r\n\
 \tforged-fold\r\n\
 X-Entity: kept\r\n\
+\tkept-fold\r\n\
 \r\n\
 --outer\r\n\
 \r\n\
@@ -325,7 +328,14 @@ part\r\n\
         !header.contains("forged-id") && !header.contains("forged-fold"),
         "{header}"
     );
-    assert!(header.contains("X-Entity: kept"), "{header}");
+    assert!(
+        header.contains("X-Entity: kept\r\n\tkept-fold\r\n"),
+        "{header}"
+    );
+    assert!(
+        header.contains("multipart/mixed;\r\n\tboundary=\"outer\""),
+        "{header}"
+    );
 }
 
 #[test]

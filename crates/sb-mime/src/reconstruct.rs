@@ -9,7 +9,7 @@ use crate::Limits;
 
 /// Bump when the reconstruction's bytes change (spec/02's `proton_fetch`
 /// `source_ref`).
-pub const RECONSTRUCTION_VERSION: u32 = 1;
+pub const RECONSTRUCTION_VERSION: u32 = 2;
 
 /// Where an attachment belongs (spec/04 "Reconstruction").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
