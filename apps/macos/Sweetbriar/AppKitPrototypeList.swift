@@ -362,6 +362,28 @@ final class AppKitPrototypeList: NSView {
         onOpen?(id)
     }
 
+    /// Select those of `ids` the window lists, bring the first into
+    /// view and report the change, as the user's own selection would:
+    /// clearing Search puts the user back where they were (spec/08).
+    func reselect(_ ids: Set<Int64>) {
+        let ranks = model.ranks(of: ids)
+        guard let first = ranks.values.min() else { return }
+        // The controller can hear of a new index before this list's own
+        // observer reloads the table, which can't select or scroll to a
+        // row it doesn't know yet; and a list installed for the return
+        // may not have had its first layout, with a clip of no height
+        // to scroll.
+        if tableView.numberOfRows != model.count { indexDidChange() }
+        superview?.layoutSubtreeIfNeeded()
+        let present = Set(ranks.keys)
+        selectedOccurrenceIDs = present
+        model.select(present)
+        restoreSelection()
+        tableView.scrollRowToVisible(first)
+        pushVisibleRange()
+        onSelectionChange?(present)
+    }
+
     /// Give the table the keyboard, as the filing palette does when it
     /// closes (spec/08 "Keyboard filing").
     func focus() {
