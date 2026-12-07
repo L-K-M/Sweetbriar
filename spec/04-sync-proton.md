@@ -114,7 +114,10 @@ where Proton differs.
     is never truncated: the body's failure is recorded as `too_large`
     (02 `proton_body_failures`) and the queue moves on.
 - **Backoff:** 429 and 503 wait for `Retry-After` (at least 1 s, at most
-  1 h), then retry. Network errors back off exponentially from 1 s to
+  1 h), then retry. An attachment upload's 503 is the exception: a
+  gateway can answer it after Proton stored the upload, so it is an
+  unknown outcome, never resent, and the send's retry adopts the
+  upload from the draft (05 step 3). Network errors back off exponentially from 1 s to
   5 min, and, as for IMAP, a session that hasn't completed a pass
   doesn't reset the backoff. A request that may have reached Proton (a
   timeout, or a connection lost after it was sent) is retried only when

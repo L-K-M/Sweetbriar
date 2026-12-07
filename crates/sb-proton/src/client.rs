@@ -387,9 +387,10 @@ impl Client {
                             _permit: permit,
                         });
                     }
-                    if status == StatusCode::TOO_MANY_REQUESTS
-                        || status == StatusCode::SERVICE_UNAVAILABLE
-                    {
+                    let throttled = status == StatusCode::TOO_MANY_REQUESTS
+                        || (status == StatusCode::SERVICE_UNAVAILABLE
+                            && replies != Replies::NoReplayServiceUnavailable);
+                    if throttled {
                         let retry_after = clamp_retry_after(response.headers().get("retry-after"));
                         let (_, body) = read_body(response)
                             .await
@@ -417,8 +418,10 @@ impl Client {
                             .map_err(TransportFailure::from_proton)?;
                         // A server error answered a request that reached
                         // Proton, so only an idempotent one is sent again.
-                        if replies == Replies::NoReplay
-                            || !may_retry(&method, true)
+                        if matches!(
+                            replies,
+                            Replies::NoReplay | Replies::NoReplayServiceUnavailable
+                        ) || !may_retry(&method, true)
                             || network_attempt >= MAX_NETWORK_RETRIES
                         {
                             return Err(TransportFailure::ServerRefused {
@@ -702,6 +705,12 @@ pub(crate) enum Replies {
     /// reconciles from the metadata (plan M3.1a), so a lost reply, a
     /// deadline or a 5xx is never sent again here.
     NoReplay,
+    /// As [`Replies::Retry`], except that a 5xx, 503 included, is
+    /// returned rather than waited out and sent again: a gateway can
+    /// answer 503 after Proton stored the request (an attachment
+    /// upload). A 429 still waits, and a connection that was never
+    /// established is still retried.
+    NoReplayServiceUnavailable,
 }
 
 /// A request failure before it is mapped to [`ProtonError`], keeping

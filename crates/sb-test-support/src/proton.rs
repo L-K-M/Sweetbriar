@@ -487,7 +487,8 @@ pub struct RecordedRequest {
 
 /// A fault knob. `Drop` closes the connection; `Stall` delays every
 /// response; `RateLimit` answers 429/503 with an optional
-/// `Retry-After`; `Code` answers a status and Proton code;
+/// `Retry-After`; `RateLimitAfterApply` applies a mutation call and
+/// then answers 429/503; `Code` answers a status and Proton code;
 /// `DropAfterApply` applies a send or mutation call then drops the
 /// reply; `ApplyThenRefuseConnection` applies it, closes the connection
 /// and refuses every later one; `RefuseConnection` closes the next
@@ -526,6 +527,21 @@ pub enum Fault {
     /// sees a lost reply (05's `outcome_unknown`). One-shot through
     /// [`Fault::Once`].
     DropAfterApply,
+    /// Applies a draft creation, attachment upload, send or flag
+    /// mutation, then answers 429 or 503: the effect stays even though
+    /// the reply says the call was throttled. One-shot through
+    /// [`Fault::Once`].
+    RateLimitAfterApply {
+        status: u16,
+        retry_after: Option<u16>,
+    },
+    /// Applies a send, then serves its `Sent` reply with this code and,
+    /// when given, another sent-message id. One-shot through
+    /// [`Fault::Once`] or [`Fault::OnceSend`].
+    SendReply {
+        code: i64,
+        sent_id: Option<String>,
+    },
     /// Applies a draft creation, attachment upload, send or flag
     /// mutation, serves the reply with `connection: close`, and refuses
     /// every later accepted connection. The client's pool discards the
@@ -1605,27 +1621,25 @@ async fn dispatch(
     };
     let mut drop_reply_after_apply = false;
     let mut close_and_refuse_next = false;
+    let mut rate_limit_after_apply = None;
+    let mut send_reply = None;
     if let Some(fault) = fault {
         match fault {
             Fault::Drop => {
                 return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "drop"));
             }
             Fault::DropAfterApply => drop_reply_after_apply = true,
+            Fault::RateLimitAfterApply {
+                status,
+                retry_after,
+            } => rate_limit_after_apply = Some((status, retry_after)),
+            Fault::SendReply { code, sent_id } => send_reply = Some((code, sent_id)),
             Fault::ApplyThenRefuseConnection => close_and_refuse_next = true,
             Fault::Stall(delay) => tokio::time::sleep(delay).await,
             Fault::RateLimit {
                 status,
                 retry_after,
-            } => {
-                let mut builder = Response::builder().status(status);
-                if let Some(seconds) = retry_after {
-                    builder = builder.header("retry-after", seconds.to_string());
-                }
-                let code = if status == 429 { 2028 } else { 5003 };
-                return Ok(builder
-                    .body(json_bytes(json!({"Code": code, "Error": "slow down"})))
-                    .unwrap());
-            }
+            } => return Ok(rate_limit_response(status, retry_after)),
             Fault::Code { status, code } => {
                 return Ok(json_response(
                     status,
@@ -1697,7 +1711,7 @@ async fn dispatch(
             if let Some(id) = path.strip_prefix("/mail/v4/messages/") {
                 match method.as_str() {
                     "PUT" => send::handle_draft_write(state, headers, Some(id), &body),
-                    "POST" => send::handle_send(state, headers, id, &body),
+                    "POST" => send::handle_send(state, headers, id, &body, send_reply),
                     "GET" => handle_message(state, headers, id),
                     _ => Ok(json_response(
                         404,
@@ -1721,6 +1735,15 @@ async fn dispatch(
             }
         }
     };
+    if let Some((status, retry_after)) = rate_limit_after_apply
+        && is_apply_call(method.as_str(), path)
+        && outcome
+            .as_ref()
+            .map(|response| response.status().is_success())
+            .unwrap_or(false)
+    {
+        return Ok(rate_limit_response(status, retry_after));
+    }
     if drop_reply_after_apply
         && is_apply_call(method.as_str(), path)
         && outcome
@@ -2911,6 +2934,18 @@ fn human_verification_response(state: &mut State) -> Response<Full<Bytes>> {
 
 fn json_bytes(value: Value) -> Full<Bytes> {
     Full::new(Bytes::from(value.to_string()))
+}
+
+/// The 429/503 body the fake's rate-limit faults serve.
+fn rate_limit_response(status: u16, retry_after: Option<u16>) -> Response<Full<Bytes>> {
+    let mut builder = Response::builder().status(status);
+    if let Some(seconds) = retry_after {
+        builder = builder.header("retry-after", seconds.to_string());
+    }
+    let code = if status == 429 { 2028 } else { 5003 };
+    builder
+        .body(json_bytes(json!({"Code": code, "Error": "slow down"})))
+        .expect("a rate-limit response builds")
 }
 
 fn json_response(status: u16, value: Value) -> Response<Full<Bytes>> {

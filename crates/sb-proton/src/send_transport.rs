@@ -559,7 +559,7 @@ impl Client {
                 Some(Bytes::from(body)),
                 Some(content_type),
                 session,
-                Replies::Retry,
+                Replies::NoReplayServiceUnavailable,
             )
             .await?;
         let response: UploadResponse = decode_reply(ATTACHMENT_PATH, &bytes)?;
@@ -624,7 +624,17 @@ impl Client {
                 Replies::Return,
             )
             .await?;
+        if code_of(&bytes) != Some(1000) {
+            return Err(SendTransportError::OutcomeUnknown {
+                message: "the send reply was not Proton's success".to_owned(),
+            });
+        }
         let response: SendResponse = decode_reply(&path, &bytes)?;
+        if response.sent.id != draft_id {
+            return Err(SendTransportError::OutcomeUnknown {
+                message: "the send reply named another message".to_owned(),
+            });
+        }
         Ok(response.sent)
     }
 }
@@ -966,6 +976,20 @@ mod tests {
         .expect("the packages")
     }
 
+    fn upload_for_test<P: PGPProviderSync>(
+        provider: &P,
+        sender: &UnlockedAddressKey<P>,
+        recipient_public: &str,
+    ) -> AttachmentUpload {
+        AttachmentUpload {
+            filename: "notes.txt".to_owned(),
+            mime_type: "text/plain".to_owned(),
+            encrypted: upload_packets(provider, sender, recipient_public, b"attachment bytes"),
+            inline: false,
+            content_id: None,
+        }
+    }
+
     #[tokio::test]
     async fn an_internal_recipient_round_trips_through_the_send_calls() {
         let server = server().await;
@@ -1156,6 +1180,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_1001_send_reply_is_outcome_unknown() {
+        let server = server().await;
+        let client = test_client(&server);
+        let session = session(&client).await;
+        let provider = ProtonPGP::new_rust_sync();
+        let sender = sender_key(&provider);
+        let draft = create_draft(&client, &session, &provider, &sender).await;
+        let packages = clear_packages(&provider, &sender);
+
+        server.set_fault(Some(Fault::OnceSend(Box::new(Fault::SendReply {
+            code: 1001,
+            sent_id: None,
+        }))));
+        let error = client
+            .send_packages(&session, &draft.id, &packages)
+            .await
+            .expect_err("spec/05 accepts only Code 1000");
+        assert!(
+            matches!(error, SendTransportError::OutcomeUnknown { .. }),
+            "{error:?}"
+        );
+        assert_eq!(server.sends(), 1, "the reply was rewritten after the send");
+    }
+
+    #[tokio::test]
+    async fn a_send_reply_with_another_id_is_outcome_unknown() {
+        let server = server().await;
+        let client = test_client(&server);
+        let session = session(&client).await;
+        let provider = ProtonPGP::new_rust_sync();
+        let sender = sender_key(&provider);
+        let draft = create_draft(&client, &session, &provider, &sender).await;
+        let packages = clear_packages(&provider, &sender);
+
+        server.set_fault(Some(Fault::OnceSend(Box::new(Fault::SendReply {
+            code: 1000,
+            sent_id: Some("another-message".to_owned()),
+        }))));
+        let error = client
+            .send_packages(&session, &draft.id, &packages)
+            .await
+            .expect_err("the sent id must be the draft id");
+        assert!(
+            matches!(error, SendTransportError::OutcomeUnknown { .. }),
+            "{error:?}"
+        );
+        assert_eq!(server.sends(), 1, "the reply was rewritten after the send");
+    }
+
+    #[tokio::test]
     async fn a_dropped_send_reply_is_outcome_unknown_and_not_replayed() {
         let server = server().await;
         let client = test_client(&server);
@@ -1227,6 +1301,82 @@ mod tests {
             .count();
         assert_eq!(send_requests, 1, "the send POST went out once");
         assert_eq!(server.sends(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_503_after_an_upload_is_not_replayed() {
+        let server = server().await;
+        let client = test_client(&server);
+        let session = session(&client).await;
+        let provider = ProtonPGP::new_rust_sync();
+        let sender = sender_key(&provider);
+        let recipient = server
+            .recipient_key(USER, INTERNAL)
+            .expect("the recipient key");
+        let draft = create_draft(&client, &session, &provider, &sender).await;
+        let attachment = upload_for_test(&provider, &sender, recipient.public_key());
+
+        server.set_fault(Some(Fault::Once(Box::new(Fault::RateLimitAfterApply {
+            status: 503,
+            retry_after: Some(1),
+        }))));
+        let result = client
+            .upload_attachment(&session, &draft.id, &attachment)
+            .await;
+        let attachments = client
+            .read_draft(&session, &draft.id)
+            .await
+            .expect("the draft reads back");
+        assert_eq!(
+            attachments.len(),
+            1,
+            "a replayed upload leaves a second attachment on the draft"
+        );
+        let error = result.expect_err("the stored upload's 503 is returned");
+        assert!(
+            matches!(error, SendTransportError::OutcomeUnknown { .. }),
+            "{error:?}"
+        );
+        let uploads = server
+            .requests()
+            .into_iter()
+            .filter(|request| request.method == "POST" && request.path == ATTACHMENT_PATH)
+            .count();
+        assert_eq!(uploads, 1, "the upload POST went out once");
+    }
+
+    #[tokio::test]
+    async fn a_429_before_an_upload_stays_replayable() {
+        let server = server().await;
+        let client = test_client(&server);
+        let session = session(&client).await;
+        let provider = ProtonPGP::new_rust_sync();
+        let sender = sender_key(&provider);
+        let recipient = server
+            .recipient_key(USER, INTERNAL)
+            .expect("the recipient key");
+        let draft = create_draft(&client, &session, &provider, &sender).await;
+        let attachment = upload_for_test(&provider, &sender, recipient.public_key());
+
+        server.set_fault(Some(Fault::Once(Box::new(Fault::RateLimit {
+            status: 429,
+            retry_after: Some(1),
+        }))));
+        client
+            .upload_attachment(&session, &draft.id, &attachment)
+            .await
+            .expect("the upload succeeds after the 429");
+        let attachments = client
+            .read_draft(&session, &draft.id)
+            .await
+            .expect("the draft reads back");
+        assert_eq!(attachments.len(), 1);
+        let uploads = server
+            .requests()
+            .into_iter()
+            .filter(|request| request.method == "POST" && request.path == ATTACHMENT_PATH)
+            .count();
+        assert_eq!(uploads, 2, "the 429 was waited out and the upload retried");
     }
 
     #[tokio::test]
