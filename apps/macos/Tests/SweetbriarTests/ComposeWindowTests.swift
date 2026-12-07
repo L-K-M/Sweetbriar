@@ -213,7 +213,8 @@ private final class ComposeFixture {
         id: String? = nil, canWrite: @escaping @MainActor () -> Bool = { true },
         openCopy: ComposeWindowController.OpenCopy? = nil,
         sendSource: (any SendSource)? = nil,
-        settingsSource: (any SendSafetySettingsSource)? = nil
+        settingsSource: (any SendSafetySettingsSource)? = nil,
+        externalEditor: ExternalEditor? = nil
     ) async throws -> ComposeWindowController {
         let draftId: String
         if let id {
@@ -223,7 +224,7 @@ private final class ComposeFixture {
         }
         let controller = ComposeWindowController(
             source: source, draftId: draftId, canWrite: canWrite, openCopy: openCopy,
-            sendSource: sendSource, settingsSource: settingsSource)
+            sendSource: sendSource, settingsSource: settingsSource, externalEditor: externalEditor)
         controllers.append(controller)
         try #require(
             await composeEventually { controller.model.content != nil && controller.textView.isEditable })
@@ -1029,6 +1030,59 @@ struct ComposeWindowTests {
         }
     }
 
+    /// The frozen body stays selectable, for copying: a selection made
+    /// after the image was chosen is kept, its reference going in after.
+    @Test func aLateImageReferenceNeverReplacesTextSelectedMeanwhile() async throws {
+        let sendSource = HoldingSendSource()
+        try await withComposeFixture { f in
+            let controller = try await f.makeWindow(
+                sendSource: sendSource, settingsSource: StaticSendSettings())
+            try #require(await composeEventually { controller.identityControls.popup.isEnabled })
+            try useMarkdown(controller)
+            editCompose(controller, subject: "Picture", body: "Look: keep this")
+            let gate = ComposeGate()
+            try await beginHeldInlineImage(f, controller, gate: gate)
+
+            let sending = Task { await controller.sendModel?.send() }
+            try #require(await composeEventually { controller.sendModel?.isBusy == true })
+            controller.textView.setSelectedRange(NSRange(location: 6, length: 4))
+            await gate.open()
+            try #require(await composeEventually {
+                if case .held = controller.sendModel?.state { return true } else { return false }
+            })
+            let revision = try await f.bridge.draft(id: controller.model.draftId).revision
+            #expect(carriesTheInlineImage(revision), "\(String(describing: revision))")
+            let body = revision?.bodySource ?? ""
+            #expect(body.hasPrefix("Look: keep") && body.hasSuffix(" this"), "\(body)")
+            #expect(await controller.sendModel?.undo() == true)
+            _ = await sending.value
+        }
+    }
+
+    /// A body out in an external editor would be overwritten by its
+    /// read-back, so an image whose bytes arrive then fails its row
+    /// rather than joining with no reference.
+    @Test func anImageArrivingDuringAnExternalEditFailsItsRow() async throws {
+        try await withComposeFixture { f in
+            let opener = RecordingEditorOpener()
+            let controller = try await f.makeWindow(
+                externalEditor: ExternalEditor(root: f.bridge.externalEditRoot, opener: opener))
+            try useMarkdown(controller)
+            editCompose(controller, subject: "Picture", body: "Look: ")
+            let gate = ComposeGate()
+            try await beginHeldInlineImage(f, controller, gate: gate)
+
+            controller.editInExternalEditor(nil)
+            try #require(await composeEventually { controller.externalEdit != nil && opener.opened.count == 1 })
+            await gate.open()
+            try #require(await composeEventually {
+                controller.publications.publications.contains { $0.isInline && $0.failure != nil }
+            })
+            #expect(controller.model.content?.attachments.isEmpty == true)
+            #expect(!controller.textView.string.contains("cid:"))
+        }
+    }
+
     @Test func restoreRefusesAnOpenComposerAndSucceedsAfterItsReceiptAwareClose() async throws {
         try await withComposeFixture { f in
             let model = try #require(f.backups.model(source: f.bridge))
@@ -1291,6 +1345,14 @@ private func beginHeldInlineImage(
     await f.source.holdPublish(gate)
     try #require(controller.attachmentControls.insertImages([try attachmentFile("late.png", "png")]))
     try #require(await composeEventually { await f.source.publishes == 1 })
+}
+
+/// Records the files an external edit asks to open; nothing edits them.
+@MainActor
+private final class RecordingEditorOpener: ExternalEditorOpening {
+    var opened: [URL] = []
+    func applicationName(for file: URL) -> String? { "Test Editor" }
+    func open(_ file: URL) async throws { opened.append(file) }
 }
 
 /// A revision carries the one inline image and the body its reference.

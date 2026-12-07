@@ -185,9 +185,13 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             changed: { [weak self] in self?.attachmentsChanged() },
             breakCoalescing: { [weak self] in self?.textView.breakUndoCoalescing() },
             inlineAdmitted: { [weak self] in self?.textView.canInsertMarkdown == true },
+            // A body out in an external editor would be overwritten by its
+            // read-back, so an image arriving then fails its row.
+            inlineJoinable: { [weak self] in
+                guard let self else { return false }
+                return externalEdit == nil && textView.takesAdmittedImageReference
+            },
             insertReference: { [weak self] reference in
-                // A body out in an external editor would be overwritten
-                // by its read-back; the image stays as an Inline row.
                 guard let self, externalEdit == nil else { return false }
                 return textView.insertAdmittedImageReference(reference)
             })

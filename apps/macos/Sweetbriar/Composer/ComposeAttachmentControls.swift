@@ -22,14 +22,16 @@ final class ComposeAttachmentControls: NSObject {
     private let changed: @MainActor () -> Void
     private let breakCoalescing: @MainActor () -> Void
     private let inlineAdmitted: @MainActor () -> Bool
+    private let inlineJoinable: @MainActor () -> Bool
     private let insertReference: @MainActor (String) -> Bool
     private var panel: NSOpenPanel?
 
     /// `admitted` answers whether new attachments may start now: the
     /// editor is editable and archive writes are available.
     /// `breakCoalescing` keeps an attachment edit out of typing's undo.
-    /// `inlineAdmitted` answers whether an image may start now, and
-    /// `insertReference` puts an admitted image's reference at the
+    /// `inlineAdmitted` answers whether an image may start now,
+    /// `inlineJoinable` whether an admitted one's reference can still go
+    /// in when its bytes arrive, and `insertReference` puts it at the
     /// selection inside the caller's undo group, even once the editor
     /// froze for a Send, Keep Both or Close.
     init(
@@ -37,6 +39,7 @@ final class ComposeAttachmentControls: NSObject {
         admitted: @escaping @MainActor () -> Bool, changed: @escaping @MainActor () -> Void,
         breakCoalescing: @escaping @MainActor () -> Void,
         inlineAdmitted: @escaping @MainActor () -> Bool,
+        inlineJoinable: @escaping @MainActor () -> Bool,
         insertReference: @escaping @MainActor (String) -> Bool
     ) {
         self.model = model
@@ -46,6 +49,7 @@ final class ComposeAttachmentControls: NSObject {
         self.changed = changed
         self.breakCoalescing = breakCoalescing
         self.inlineAdmitted = inlineAdmitted
+        self.inlineJoinable = inlineJoinable
         self.insertReference = insertReference
         super.init()
         attachButton.target = self
@@ -57,6 +61,7 @@ final class ComposeAttachmentControls: NSObject {
         list.setAccessibilityIdentifier("composeAttachments")
         publications.onAttached = { [weak self] index in self?.didAttach(at: index) }
         publications.admitsInlineImage = { [weak self] in self?.inlineAdmitted() == true }
+        publications.joinsInlineImage = { [weak self] in self?.inlineJoinable() == true }
     }
 
     private var undoManager: UndoManager? { window?.undoManager }
@@ -182,10 +187,9 @@ final class ComposeAttachmentControls: NSObject {
     }
 
     /// The image joined; its reference goes in at the selection, and
-    /// both are one undoable edit. The publication was admitted while
-    /// the body took Markdown; should the insertion fail now (the body
-    /// went plain or out to an external editor), the image stays as an
-    /// Inline row.
+    /// both are one undoable edit. The publication checked in this turn
+    /// that the body can take it; should the insertion still fail, the
+    /// image stays as an Inline row.
     private func didInsertImage(_ attachment: DraftAttachment, at index: Int, contentId: String) {
         let name = InlineImage.name(forFilename: Self.filename(of: attachment))
         let reference = InlineImage.reference(name: name, contentId: contentId)

@@ -193,17 +193,26 @@ final class ComposerTextView: NSTextView {
     /// body was editable (`DraftAttachmentPublications`), even if a
     /// Send, Keep Both or Close froze the editor since: each settles
     /// publications and then captures the body, so the reference must
-    /// land in it. Markdown only, and never into marked text.
+    /// land in it. The image was chosen earlier, so its reference never
+    /// replaces text selected since: it goes in after the selection.
     @discardableResult
     func insertAdmittedImageReference(_ reference: String) -> Bool {
-        guard mode == .markdown, !hasMarkedText() else { return false }
+        guard takesAdmittedImageReference else { return false }
         // NSTextView refuses programmatic changes while not editable;
         // lift the freeze for this one insertion only.
         let frozen = !isEditable
         if frozen { isEditable = true }
         defer { if frozen { isEditable = false } }
+        let selection = selectedRange()
+        if selection.length > 0 {
+            setSelectedRange(NSRange(location: NSMaxRange(selection), length: 0))
+        }
         return insertMarkdownSource(reference, actionName: nil)
     }
+
+    /// Whether an admitted image's reference can go in now, the editor's
+    /// freeze aside: a Markdown body, never into marked text.
+    var takesAdmittedImageReference: Bool { mode == .markdown && !hasMarkedText() }
 
     // MARK: formatting commands
 

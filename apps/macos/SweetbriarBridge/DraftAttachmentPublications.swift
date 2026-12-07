@@ -16,9 +16,11 @@ import UniformTypeIdentifiers
 /// An inline image (spec/08 "Inline images") publishes the same way and
 /// joins with a fresh Content-ID. It is admitted when it starts, while
 /// `admitsInlineImage` says the body can take its reference, and joins
-/// whenever its bytes arrive: a Send, Keep Both or Close that froze the
-/// editor meanwhile settles publications before it captures the body,
-/// so the image goes with it rather than depending on timing.
+/// when its bytes arrive if `joinsInlineImage` says the reference can
+/// still go in; otherwise its row fails. A Send, Keep Both or Close that
+/// froze the editor meanwhile doesn't refuse it: each settles
+/// publications before it captures the body, so the image goes with it
+/// rather than depending on timing.
 @MainActor
 @Observable
 public final class DraftAttachmentPublications {
@@ -45,6 +47,11 @@ public final class DraftAttachmentPublications {
     /// Markdown source that can take its reference. Nil admits none.
     /// Asked once, when the publication starts.
     @ObservationIgnored public var admitsInlineImage: (@MainActor () -> Bool)?
+    /// Whether an admitted inline image's reference can still go in when
+    /// its bytes arrive: the body is Markdown, not mid-composition and not
+    /// out in an external editor, a freeze for Send, Keep Both or Close
+    /// aside. Nil adds no condition to the admission.
+    @ObservationIgnored public var joinsInlineImage: (@MainActor () -> Bool)?
 
     private let model: DraftModel
     private let source: any DraftStore
@@ -146,6 +153,11 @@ public final class DraftAttachmentPublications {
         switch outcome {
         case .success(let object):
             let inline = publications[row].isInline
+            if inline, joinsInlineImage?() == false {
+                publications[row].failure = .unavailable(
+                    reason: "The message body can't take an image now.")
+                return
+            }
             guard
                 let index = model.appendAttachment(
                     .new(

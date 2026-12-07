@@ -550,7 +550,8 @@ func aRestoredInlineImageKeepsItsContentId() async throws {
 }
 
 /// Only PNG, JPEG and GIF go inline, and only while the body takes the
-/// reference; otherwise the row fails and nothing joins.
+/// reference: one refused when it starts never begins, and one whose
+/// bytes arrive when the body can't take it fails its row. Nothing joins.
 @MainActor
 @Test(.timeLimit(.minutes(1)))
 func anImageTheBodyCantTakeFailsItsRow() async throws {
@@ -562,6 +563,11 @@ func anImageTheBodyCantTakeFailsItsRow() async throws {
     #expect(publications.publications.isEmpty)
 
     publications.admitsInlineImage = { false }
+    #expect(publications.insertImage(data: pngBytes, mediaType: "image/jpeg") == nil)
+    #expect(publications.publications.isEmpty)
+
+    publications.admitsInlineImage = { true }
+    publications.joinsInlineImage = { false }
     let id = try #require(publications.insertImage(data: pngBytes, mediaType: "image/jpeg"))
     await publications.settle()
     let row = try #require(publications.publications.first { $0.id == id })
