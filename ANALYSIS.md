@@ -377,24 +377,6 @@ Fix: Derive both headers from the parent's `header_message_id` (with the
 summary fallback replies now use), cap References as spec/02 does (last
 64 ids), and reword spec/05.
 
-### A PGP/MIME body's entity header can add a second `X-Pm-Internal-Id`
-
-Bugs — nice-to-have
-
-`crates/sb-mime/src/reconstruct.rs:268` (`reconstruct_multipart`) appends
-the decrypted entity's header lines unfiltered, while `clean_header`
-strips `Content-Type`, `Content-Transfer-Encoding` and `X-Pm-Internal-Id`
-from Proton's stored header. A sender-controlled `X-Pm-Internal-Id` in a
-PGP/MIME entity therefore precedes the real one `push_message_header`
-adds last. Only the Bridge-era grouping policy
-(`crates/sb-engine/src/policy/proton_bridge.rs:11`) reads that field, so
-the effect is limited to exported or re-imported copies. (An earlier lead
-named `sb-proton/src/reconstruct.rs:268`; the code is in `sb-mime`.)
-
-Fix: Filter `x-pm-internal-id` from the entity header as `clean_header`
-does, bump `RECONSTRUCTION_VERSION` only if fixture bytes change, and add
-a fixture.
-
 ### Search parse-span conversion can trap on a mid-scalar offset
 
 Bugs — nice-to-have
