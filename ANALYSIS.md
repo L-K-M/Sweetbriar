@@ -32,28 +32,6 @@ failing every PR on RUSTSEC-2026-0620, is PR #635.
 
 ## Important
 
-### HTML-derived text joins adjacent blocks into one word
-
-Bugs — important
-
-HTML-only list snippets join adjacent headings, divs, list items or
-table cells into one word, and the same `html_to_text` conversion feeds
-the plain-text rendition. Seen live: a newsletter's `<h2>This week</h2>`
-followed by a paragraph shows "This weekCovers …" in the list. The
-full-message and extent snippet paths differ, so both need the fix.
-Files: `crates/sb-mime/src/lib.rs:138` (summary),
-`crates/sb-mime/src/extract.rs:142` (extent snippet),
-`crates/sb-mime/src/rendition.rs:218` (plain rendition),
-`crates/sb-mime/src/search_document/html.rs` (search text walker, which
-already gets this right).
-
-Fix: Use block-aware HTML extraction that preserves inline adjacency,
-decodes HTML5 legacy entities and keeps the byte and resource limits.
-Test minified headings, nested lists and tables, inline spans, Unicode,
-malformed HTML, and full versus partial input. Decide separately whether
-stored snippets are rebuilt. Consider preferring authored text over
-quoted replies and signatures, with a fallback.
-
 ### Complete the existing pilot gates
 
 General issues — important
@@ -103,19 +81,21 @@ Fix: Score only the documents the page fetches, carry the check outcome
 through the materialised score CTE, and give `search_ids` a streaming
 reader for the single-leaf case.
 
-### Every message open renders the body twice
-
-Performance — important
-
-`crates/sb-resources/src/bodies.rs:230` renders once with the placeholder
-token `"0".repeat(64)` to measure sizes, drops the rendition, then
-renders again with the reservation's real token. Every open pays two
-MIME parses, two sanitisation passes, two manifest builds and two HTML
-serialisations, on the path spec/08 budgets at 100 ms.
-
-Fix: Render once into owned buffers with the 64-byte placeholder, then
-substitute the real token with one byte-level pass over the HTML and the
-manifest.
+Notes from a later pass (2026-12-07): a relevance page already
+streams in rank order when its tree has one score leaf (one positive
+FTS leaf), reached from the root through AND only, and no other
+driving leaf (spec/06; `rank_stream` in `counts.rs:336`,
+`Reader::Rank` at `paging.rs:469`). A relevance page with no score
+leaf orders by `occurrence_id` under the date page's walk-or-sort
+rules. Every other relevance page scores and
+sorts, a single score leaf beside another driving leaf included. With
+several score leaves, the order is the sum of every matching leaf's
+score, so the first page needs every hit's sum and "score only what
+the page fetches" can't hold. What can
+shrink is the set scored: the hits (the leaves' intersection, for
+AND) rather than each leaf's whole match set. `search_ids` must still
+list every hit for the window's exact index. Measure with
+`search_timings` on a common-term pair before and after.
 
 ### Re-opening the same message re-renders it from scratch
 
@@ -130,6 +110,19 @@ Arrow-key navigation pays it twice per row.
 
 Fix: Index leases by `(message_id, BodyKind)` and hand back the live
 `PublishedBody`, invalidating on a new acquisition.
+
+Waits on spec/07: "Lease tokens are ... never reused in a core's life;
+each open returns a new lease", so handing back a live lease needs that
+rule revised first. Within the rule, the rendered files can't simply
+be copied into a fresh lease: the HTML rendition carries its lease's
+token in every `sweetbriar-cid://<lease token>/<resource id>` URL
+(spec/10; `publish_body` renders with `files.token()`), so a copy
+would point at the old lease. A reuse has to cache what comes before
+the token (the parsed render input, rendered again per lease) or
+re-mint the token's URLs when it publishes, keyed by every rendering
+input (acquisition, kind, the remote-content decision, the rule list)
+and inside the live-lease quotas. The second render within one open
+was fixed separately (#688).
 
 ### Reader latency waits on optional work; measure by rendition
 
@@ -180,18 +173,6 @@ is discarded elsewhere, and separately whether a never-edited blank new
 draft is discarded on close. Test removal, a live attempt's refusal, an
 idempotent replay, a read-only archive and a failed reload.
 
-### Find does not work in an HTML message
-
-Missing features — important
-
-Edit → Find → Find… reaches the focused text view, so while the
-sanitized HTML web view is first responder, which is how most mail is
-read, the command is inert. Plain-text and Reading views already work
-through their scroll views' find bars.
-
-Fix: Drive `WKWebView.find(_:configuration:)` from a small find bar or a
-reader-level Find handler, with Find Next and Previous.
-
 ### No keyboard navigation between messages with the reader focused
 
 Missing features — important
@@ -204,6 +185,12 @@ used navigation gesture after clicking.
 Fix: Forward unmodified Down/Up from the reader to the list's selection
 when the reader doesn't consume them (text selection, scrolling), keep
 Space paging, and test focus staying in the reader.
+
+Waits on spec/08: its keyboard rules give the arrows to the list
+("Message list" → Keyboard) and say nothing of the reader, where
+Down/Up scroll the body, as in Mail. Decide first whether the reader
+gives up its arrows (at the body's end, or always), or whether another
+key moves between messages while the reader has focus.
 
 ### Give the reader body a consistent share of the window
 
@@ -250,6 +237,21 @@ one, and an incomplete zero-hit search.
 
 ## Nice-to-have
 
+### Snippets stored before block-aware HTML text still join blocks
+
+Bugs — nice-to-have
+
+List snippets are computed at import and stored. HTML-only messages
+imported before the block-aware extractor keep "This weekCovers …"
+until they are imported again; new imports and every plain rendition
+are fixed. The summary path also still previews the first body part
+as is, quoted replies and signatures included.
+
+Fix: Decide whether a migration re-derives stored snippets (it needs
+each message's object and a resumable pass, like the search rebuild),
+or whether the old snippets stay. Separately, consider preferring
+authored text over quoted replies and signatures, with a fallback.
+
 ### A stale key passphrase at launch is settled only by luck, and orphans a session
 
 Bugs — nice-to-have
@@ -271,24 +273,6 @@ Fix: Keep `KeyUnlock` typed in `restore_session`, settle the restore with
 `mark_session_refused` at once and revoke the refreshed session best
 effort. Test that only one `/auth/v4/refresh` follows the relaunch
 (`FakeProtonServer::requests`).
-
-### A PGP/MIME body's entity header can add a second `X-Pm-Internal-Id`
-
-Bugs — nice-to-have
-
-`crates/sb-mime/src/reconstruct.rs:268` (`reconstruct_multipart`) appends
-the decrypted entity's header lines unfiltered, while `clean_header`
-strips `Content-Type`, `Content-Transfer-Encoding` and `X-Pm-Internal-Id`
-from Proton's stored header. A sender-controlled `X-Pm-Internal-Id` in a
-PGP/MIME entity therefore precedes the real one `push_message_header`
-adds last. Only the Bridge-era grouping policy
-(`crates/sb-engine/src/policy/proton_bridge.rs:11`) reads that field, so
-the effect is limited to exported or re-imported copies. (An earlier lead
-named `sb-proton/src/reconstruct.rs:268`; the code is in `sb-mime`.)
-
-Fix: Filter `x-pm-internal-id` from the entity header as `clean_header`
-does, bump `RECONSTRUCTION_VERSION` only if fixture bytes change, and add
-a fixture.
 
 ### Row cells register accessibility observers they never remove
 

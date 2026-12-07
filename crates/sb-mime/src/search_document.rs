@@ -8,6 +8,16 @@ use html::html_lines;
 
 use crate::{Limits, SearchBodyKind, SearchInputs, search_inputs};
 
+/// Block-aware HTML text shared by summaries and renditions. The search
+/// parser owns the HTML5 tree walk so every consumer applies the same
+/// element boundaries and resource budgets. A document over those
+/// budgets (a long newsletter can pass 10,000 nodes) falls back to
+/// upstream's linear reducer, which joins some blocks but never loses
+/// the text: a snippet or a plain rendition is never refused for size.
+pub(crate) fn html_to_plain_text(html: &str) -> String {
+    html::html_plain_text(html).unwrap_or_else(|_| mail_parser::decoders::html::html_to_text(html))
+}
+
 /// Bump whenever extraction semantics change; stored with every search row.
 pub const SEARCH_EXTRACTOR_VERSION: u32 = 2;
 const MAX_DOCUMENT_BYTES: usize = 1_000_000;

@@ -326,7 +326,7 @@ impl TokenSink for BudgetedBuilder {
     }
 }
 
-pub(super) fn html_lines(html: &str) -> Result<Vec<Line>, HtmlLimit> {
+fn parse_tree(html: &str) -> Result<Tree, HtmlLimit> {
     let tree = Tree::default();
     tree.anonymous(None); // Document node is always index zero.
     let tokenizer = Tokenizer::new(
@@ -376,6 +376,11 @@ pub(super) fn html_lines(html: &str) -> Result<Vec<Line>, HtmlLimit> {
     tokenizer.end();
     let tree = tokenizer.sink.inner.sink;
     tree.check_budget()?;
+    Ok(tree)
+}
+
+pub(super) fn html_lines(html: &str) -> Result<Vec<Line>, HtmlLimit> {
+    let tree = parse_tree(html)?;
     let mut lines = vec![Line {
         kind: Kind::Authored,
         text: String::new(),
@@ -418,6 +423,103 @@ pub(super) fn html_lines(html: &str) -> Result<Vec<Line>, HtmlLimit> {
         );
     }
     Ok(lines)
+}
+
+/// Plain text for list snippets and the reader's plain rendition. Unlike the
+/// search columns, this is read as one document: collapsible HTML whitespace
+/// becomes single spaces, block elements end paragraphs and `<br>` ends a line.
+#[derive(Default)]
+struct PlainText {
+    out: String,
+    pending_space: bool,
+}
+
+impl PlainText {
+    fn text(&mut self, text: &str, preformatted: bool) {
+        if preformatted {
+            self.pending_space = false;
+            self.out.push_str(text);
+            return;
+        }
+        for c in text.chars() {
+            if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}') {
+                self.pending_space = true;
+                continue;
+            }
+            if self.pending_space {
+                if !self.out.is_empty() && !self.out.ends_with('\n') {
+                    self.out.push(' ');
+                }
+                self.pending_space = false;
+            }
+            self.out.push(c);
+        }
+    }
+
+    fn line_break(&mut self) {
+        self.pending_space = false;
+        self.out.push('\n');
+    }
+
+    fn paragraph_break(&mut self) {
+        self.pending_space = false;
+        if self.out.is_empty() {
+            return;
+        }
+        if !self.out.ends_with('\n') {
+            self.out.push('\n');
+        }
+        if !self.out.ends_with("\n\n") {
+            self.out.push('\n');
+        }
+    }
+
+    fn finish(mut self) -> String {
+        let end = self.out.trim_end().len();
+        self.out.truncate(end);
+        self.out
+    }
+}
+
+pub(super) fn html_plain_text(html: &str) -> Result<String, HtmlLimit> {
+    let tree = parse_tree(html)?;
+    let mut text = PlainText::default();
+    let mut stack = vec![(0, false, false)];
+    while let Some((id, preformatted, exiting)) = stack.pop() {
+        let node = tree.node(id);
+        if let Some(contents) = &node.text {
+            text.text(&contents.borrow(), preformatted);
+            continue;
+        }
+        let tag = node.name.local.as_ref();
+        let html_element = node.name.ns == ns!(html);
+        if !exiting
+            && (matches!(tag, "script" | "style")
+                || (html_element && matches!(tag, "head" | "template")))
+        {
+            continue;
+        }
+        if html_element && is_block(tag) {
+            text.paragraph_break();
+        }
+        if exiting {
+            continue;
+        }
+        if html_element && tag == "br" {
+            text.line_break();
+        }
+        let preformatted = preformatted
+            || (html_element && matches!(tag, "listing" | "plaintext" | "pre" | "xmp"));
+        stack.push((id, preformatted, true));
+        stack.extend(
+            node.children
+                .borrow()
+                .iter()
+                .rev()
+                .map(|id| (*id, preformatted, false)),
+        );
+    }
+    Ok(text.finish())
 }
 
 /// An upper bound on the attributes `text` can start: every attribute

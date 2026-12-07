@@ -6,10 +6,11 @@
 
 use mail_parser::decoders::base64::base64_decode;
 use mail_parser::decoders::charsets::map::charset_decoder;
-use mail_parser::decoders::html::html_to_text;
 use mail_parser::decoders::quoted_printable::quoted_printable_decode;
 use mail_parser::parsers::preview::preview_text;
-use mail_parser::{Addr, Address, Header, HeaderName, HeaderValue, MessageParser};
+use mail_parser::{
+    Addr, Address, Header, HeaderName, HeaderValue, Message, MessageParser, PartType,
+};
 
 use sb_types::time::Timestamp;
 
@@ -136,6 +137,31 @@ pub(crate) fn extract_headers(headers: &[Header<'_>], summary: &mut MessageSumma
     summary.set_delivered_to(delivered);
 }
 
+fn plain_preview(text: &str) -> Option<String> {
+    let snippet = preview_text(text.into(), SNIPPET_BYTES);
+    (!snippet.is_empty()).then(|| snippet.into_owned())
+}
+
+fn html_preview(html: &str) -> Option<String> {
+    plain_preview(&crate::search_document::html_to_plain_text(html))
+}
+
+/// Preview the body part upstream `Message::body_preview` would choose,
+/// with HTML reduced by the bounded block-aware extractor instead of
+/// upstream's HTML reducer.
+pub(crate) fn body_preview(message: &Message<'_>) -> Option<String> {
+    let id = if message.text_body.is_empty() {
+        message.html_body.first()?
+    } else {
+        message.text_body.first()?
+    };
+    match &message.parts.get(*id as usize)?.body {
+        PartType::Text(text) => plain_preview(text.as_ref()),
+        PartType::Html(html) => html_preview(html.as_ref()),
+        _ => None,
+    }
+}
+
 /// Bounded plain-text snippet for the partial path: decode the extent
 /// (its decoded size was budget-checked at admission), reduce HTML,
 /// truncate on a UTF-8 boundary via upstream `preview_text`.
@@ -153,10 +179,9 @@ pub(crate) fn extent_snippet(regions: &[Region<'_>], extent: &TextExtent) -> Opt
         Some(decode) => decode(&decoded),
         None => String::from_utf8_lossy(&decoded).into_owned(),
     };
-    let snippet = if extent.html {
-        preview_text(html_to_text(&text).into(), SNIPPET_BYTES)
+    if extent.html {
+        html_preview(&text)
     } else {
-        preview_text(text.into(), SNIPPET_BYTES)
-    };
-    (!snippet.is_empty()).then(|| snippet.into_owned())
+        plain_preview(&text)
+    }
 }
