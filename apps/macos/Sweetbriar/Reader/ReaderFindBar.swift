@@ -121,6 +121,30 @@ final class ReaderFindBar: NSView, NSSearchFieldDelegate {
         }
     }
 
+    /// ⌘G, ⇧⌘G and ⌘F while the field has the keyboard. Its field
+    /// editor is a text view, which answers Edit → Find's actions
+    /// itself, so they would never reach the HTML view; a window offers
+    /// key equivalents to its views before the menu bar.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard !isHidden, let editor = field.currentEditor(), window?.firstResponder === editor else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        switch (event.charactersIgnoringModifiers?.lowercased(), modifiers) {
+        case ("g", [.command]):
+            findAgain(backwards: false)
+            return true
+        case ("g", [.command, .shift]):
+            findAgain(backwards: true)
+            return true
+        case ("f", [.command]):
+            field.selectText(nil)
+            return true
+        default:
+            return super.performKeyEquivalent(with: event)
+        }
+    }
+
     @objc private func stepped(_ sender: NSSegmentedControl) {
         findAgain(backwards: sender.selectedSegment == 0)
     }
