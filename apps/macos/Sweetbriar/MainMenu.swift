@@ -946,7 +946,8 @@ enum MailboxDestination: CaseIterable {
 
 /// The Edit menu's standard text submenus. Every item is AppKit's own
 /// action, so it reaches the focused text view and is disabled where
-/// nothing answers it (the HTML reader, the message list).
+/// nothing answers it (the message list). The HTML reader answers
+/// Find…, Find Next and Find Previous itself, while a body shows.
 @MainActor
 enum StandardTextMenus {
     static func editSubmenus() -> [NSMenuItem] {

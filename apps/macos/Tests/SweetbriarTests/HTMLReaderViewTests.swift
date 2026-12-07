@@ -390,7 +390,8 @@ func htmlReaderFindsInTheBodyThroughEditFind() async throws {
 /// and a hidden pane gives the keyboard up.
 @Test(.timeLimit(.minutes(1))) @MainActor
 func htmlFindBarKeysStepTheBodyAndAHiddenPaneLetsGo() async throws {
-    let pane = HTMLReaderView(currentTicket: { 1 })
+    var ticket: UInt64 = 1
+    let pane = HTMLReaderView(currentTicket: { ticket })
     let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
         styleMask: [.titled], backing: .buffered, defer: false
@@ -437,9 +438,14 @@ func htmlFindBarKeysStepTheBodyAndAHiddenPaneLetsGo() async throws {
     #expect(editor.selectedRange() == NSRange(location: 0, length: 4))
 
     // A new message keeps the bar open and clears the old result.
-    pane.clear(ticket: 2)
+    find("absent", false)
+    #expect(await waitForHTML { pane.lastFindFound == false })
+    #expect(!pane.findBar.statusText.isEmpty)
+    ticket = 2
+    pane.clear(ticket: ticket)
     #expect(pane.isShowingFindBar)
     #expect(pane.findBar.statusText.isEmpty)
+    #expect(pane.lastFindFound == nil)
 
     // Hiding the pane (Reading View, Message Source) lets go of the
     // keyboard instead of keeping it in an invisible field.
