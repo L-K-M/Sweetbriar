@@ -600,9 +600,9 @@ fn seed_imap_account(engine: &Engine) {
         .map_err(internal)?;
         tx.execute(
             "INSERT INTO mailboxes (mailbox_id, account_id, remote_name, role, kind,
-             selectable, sync_state) VALUES
-             (21, 'imap-1', 'INBOX', 'inbox', 'folder', 1, 'synced'),
-             (22, 'imap-1', 'Archive', NULL, 'folder', 1, 'synced')",
+             selectable, sync_state, uidvalidity) VALUES
+             (21, 'imap-1', 'INBOX', 'inbox', 'folder', 1, 'synced', 7),
+             (22, 'imap-1', 'Archive', NULL, 'folder', 1, 'synced', 7)",
             [],
         )
         .map_err(internal)?;
@@ -626,22 +626,31 @@ fn undo_of_a_generic_imap_move_plans_the_imap_inverse() {
     let (_scratch, engine) = scratch_engine("imap-move-undo");
     seed_imap_account(&engine);
     block_on(engine.resources().write(WritePriority::User, |tx| {
-        // The source occurrence is gone; Archive holds the message now.
+        // The source occurrence is gone; Archive holds the copy the
+        // server named (COPYUID UID 5), which sync filed under a new
+        // logical message, as it does without a provider key.
+        tx.execute(
+            "INSERT INTO logical_messages (message_id, account_id, created_at)
+             VALUES (3, 'imap-1', 0)",
+            [],
+        )
+        .map_err(internal)?;
         tx.execute(
             "INSERT INTO occurrences (occurrence_id, account_id, mailbox_id, message_id,
              uidvalidity, uid, state, first_seen_at, last_seen_at) VALUES
              (31, 'imap-1', 21, 2, 7, 1, 'vanished', 0, 0),
-             (32, 'imap-1', 22, 2, 7, 5, 'present', 0, 0)",
+             (32, 'imap-1', 22, 3, 7, 5, 'present', 0, 0)",
             [],
         )
         .map_err(internal)?;
         tx.execute(
             "INSERT INTO intents (intent_id, account_id, config_generation, op, target_json,
              args_json, preconditions_json, state, attempts, idempotency_key, origin,
-             created_at, updated_at)
+             evidence_json, created_at, updated_at)
              VALUES ('filing-0', 'imap-1', 1, 'move', '{\"v\":1,\"occurrence_ids\":[31]}',
              '{\"v\":1,\"source_mailbox_id\":21,\"destination_mailbox_id\":22}', '{\"v\":1}',
-             'done', 1, 'filing-0', 'user', 0, 0)",
+             'done', 1, 'filing-0', 'user',
+             '{\"v\":1,\"copied\":{\"uid_validity\":7,\"destination_uid\":5}}', 0, 0)",
             [],
         )
         .map_err(internal)?;
@@ -663,6 +672,18 @@ fn undo_of_a_generic_imap_move_plans_the_imap_inverse() {
             && args.contains(r#""destination_mailbox_id":21"#),
         "{id}: {args}"
     );
+    let target: String = engine
+        .resources()
+        .read(|tx| {
+            tx.query_row(
+                "SELECT target_json FROM intents WHERE origin = 'undo'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(internal)
+        })
+        .unwrap();
+    assert_eq!(target, r#"{"v":1,"occurrence_ids":[32]}"#, "the copy UID 5");
 
     block_on(engine.shutdown()).unwrap();
 }

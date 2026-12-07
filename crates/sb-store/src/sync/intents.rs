@@ -309,8 +309,8 @@ pub fn imap_destination(
 struct StoredIntent {
     intent_id: String,
     op: String,
-    target_json: String,
     args_json: String,
+    evidence_json: Option<String>,
     state: String,
 }
 
@@ -332,15 +332,15 @@ pub fn plan_imap_move_undo(
 ) -> Result<Option<Vec<String>>, StoreError> {
     let stored = tx
         .query_row(
-            "SELECT op, target_json, args_json, state FROM intents
+            "SELECT op, args_json, evidence_json, state FROM intents
              WHERE intent_id = ?1 AND account_id = ?2",
             params![intent_id, account_id],
             |row| {
                 Ok(StoredIntent {
                     intent_id: intent_id.to_owned(),
                     op: row.get(0)?,
-                    target_json: row.get(1)?,
-                    args_json: row.get(2)?,
+                    args_json: row.get(1)?,
+                    evidence_json: row.get(2)?,
                     state: row.get(3)?,
                 })
             },
@@ -366,8 +366,9 @@ pub fn plan_imap_move_undo(
 ///
 /// A move the worker has not started is cancelled instead. A message
 /// that is no longer in the move's destination is `Conflict` "Moved
-/// elsewhere since"; a destination the account has not observed yet is
-/// a `Conflict` of its own, since nothing proves where the message is.
+/// elsewhere since"; a copy the account has not observed yet, or a
+/// destination renumbered since, is a `Conflict` of its own, since
+/// nothing proves where the message is.
 fn plan_move_undo(
     tx: &Transaction,
     account_id: &str,
@@ -400,37 +401,57 @@ fn plan_move_undo(
     if stored.state != "done" {
         return Err(StoreError::conflict("the move has not finished yet"));
     }
-    let occurrence_id = parse_target(&stored.target_json)?;
     let (source, destination) = parse_filing_args(&stored.args_json)?;
-    // The message is what the undo has to find; the occurrence the
-    // move targeted may already be gone from its old mailbox.
-    let message_id: Option<i64> = tx
+
+    // Where the move put the message: the copy receipt (COPYUID) names
+    // its UID in the destination at the destination's epoch. A move is
+    // `done` only once its receipt is recorded (spec/04 "Completion").
+    // The receipt, not the logical message, finds the copy: sync files
+    // a generic IMAP copy under a new logical message, and the message
+    // may have other copies in the destination already.
+    let Some((uid_validity, destination_uid)) = copy_receipt(stored.evidence_json.as_deref())
+    else {
+        return Err(StoreError::conflict(
+            "nothing records where the move put the message",
+        ));
+    };
+    let into: Option<(Option<i64>, String)> = tx
         .query_row(
-            "SELECT message_id FROM occurrences WHERE occurrence_id = ?1 AND account_id = ?2",
-            params![occurrence_id, account_id],
-            |row| row.get(0),
+            "SELECT uidvalidity, sync_state FROM mailboxes
+             WHERE mailbox_id = ?1 AND account_id = ?2",
+            params![destination, account_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(err)?;
-    let Some(message_id) = message_id else {
-        return Err(StoreError::conflict(MOVED_ELSEWHERE));
-    };
+    match into {
+        Some((_, state)) if state == "gone" => return Err(StoreError::conflict(MOVED_ELSEWHERE)),
+        Some((Some(epoch), _)) if epoch == uid_validity => {}
+        // A destination renumbered since the move: its UIDs no longer
+        // name the copy.
+        _ => {
+            return Err(StoreError::conflict(
+                "the folder the message was moved to was renumbered since",
+            ));
+        }
+    }
 
-    // Where the message is now: a present occurrence in the move's
-    // destination is the undo's target. Rows that are all gone mean
-    // another client moved it on; no rows at all mean the destination
-    // has not been synced since the move, which proves nothing.
+    // A present occurrence at the receipt's locator is the undo's
+    // target. Rows that are all gone mean another client moved it on;
+    // no row means the destination has not been synced since the move,
+    // which proves nothing.
     let mut statement = tx
         .prepare(
             "SELECT occurrence_id, state FROM occurrences
-             WHERE message_id = ?1 AND account_id = ?2 AND mailbox_id = ?3
+             WHERE account_id = ?1 AND mailbox_id = ?2 AND uidvalidity = ?3 AND uid = ?4
              ORDER BY occurrence_id",
         )
         .map_err(err)?;
     let rows = statement
-        .query_map(params![message_id, account_id, destination], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-        })
+        .query_map(
+            params![account_id, destination, uid_validity, destination_uid],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )
         .map_err(err)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(err)?;
@@ -534,6 +555,19 @@ fn trash_mailbox(tx: &Transaction, account_id: &str) -> Result<i64, StoreError> 
     .ok_or_else(|| StoreError::InvalidInput {
         message: "the account names no Trash mailbox to file into".to_owned(),
     })
+}
+
+/// The copy receipt a filing intent's evidence records, as
+/// `(uid_validity, destination_uid)`. The account worker writes
+/// `{"copied": {"uid_validity": …, "destination_uid": …}}` once the
+/// server's COPYUID proves the copy (sb-engine's `account_sync::intents`).
+fn copy_receipt(evidence: Option<&str>) -> Option<(i64, i64)> {
+    let value: serde_json::Value = serde_json::from_str(evidence?).ok()?;
+    let copied = value.get("copied")?;
+    Some((
+        copied.get("uid_validity")?.as_i64()?,
+        copied.get("destination_uid")?.as_i64()?,
+    ))
 }
 
 /// `args_json` for a filing intent (spec/02's Payloads).
