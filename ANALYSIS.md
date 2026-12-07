@@ -32,28 +32,6 @@ failing every PR on RUSTSEC-2026-0620, is PR #635.
 
 ## Important
 
-### HTML-derived text joins adjacent blocks into one word
-
-Bugs — important
-
-HTML-only list snippets join adjacent headings, divs, list items or
-table cells into one word, and the same `html_to_text` conversion feeds
-the plain-text rendition. Seen live: a newsletter's `<h2>This week</h2>`
-followed by a paragraph shows "This weekCovers …" in the list. The
-full-message and extent snippet paths differ, so both need the fix.
-Files: `crates/sb-mime/src/lib.rs:138` (summary),
-`crates/sb-mime/src/extract.rs:142` (extent snippet),
-`crates/sb-mime/src/rendition.rs:218` (plain rendition),
-`crates/sb-mime/src/search_document/html.rs` (search text walker, which
-already gets this right).
-
-Fix: Use block-aware HTML extraction that preserves inline adjacency,
-decodes HTML5 legacy entities and keeps the byte and resource limits.
-Test minified headings, nested lists and tables, inline spans, Unicode,
-malformed HTML, and full versus partial input. Decide separately whether
-stored snippets are rebuilt. Consider preferring authored text over
-quoted replies and signatures, with a fallback.
-
 ### Sidebar account names go stale after a Settings rename, pause or disconnect
 
 Bugs — important
@@ -334,6 +312,21 @@ plain and Reading views, and keep the click warnings.
 ---
 
 ## Nice-to-have
+
+### Snippets stored before block-aware HTML text still join blocks
+
+Bugs — nice-to-have
+
+List snippets are computed at import and stored. HTML-only messages
+imported before the block-aware extractor keep "This weekCovers …"
+until they are imported again; new imports and every plain rendition
+are fixed. The summary path also still previews the first body part
+as is, quoted replies and signatures included.
+
+Fix: Decide whether a migration re-derives stored snippets (it needs
+each message's object and a resumable pass, like the search rebuild),
+or whether the old snippets stay. Separately, consider preferring
+authored text over quoted replies and signatures, with a fallback.
 
 ### A stale key passphrase at launch is settled only by luck, and orphans a session
 

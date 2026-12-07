@@ -135,10 +135,8 @@ fn run(bytes: &[u8], limits: &Limits) -> ParseOutcome {
         extract::extract_headers(&root.headers, &mut summary);
     }
     summary.set_has_attachments(!message.attachments.is_empty());
-    if let Some(preview) = message.body_preview(SNIPPET_BYTES)
-        && !preview.is_empty()
-    {
-        summary.set_snippet(Some(preview.into_owned()));
+    if let Some(preview) = extract::body_preview(&message) {
+        summary.set_snippet(Some(preview));
     }
     if !within || !warnings.is_empty() {
         ParseOutcome::Partial { summary, warnings }

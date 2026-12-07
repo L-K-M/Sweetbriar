@@ -211,7 +211,7 @@ pub fn render(input: &RenderInput, token: &str, preferred: RenderKind) -> Rendit
         state.result.manifest.links = sanitized.links().to_vec();
         retain_referenced_resources(sanitized.html(), &mut state)?;
         Some(if preferred == RenderKind::PlainText {
-            mail_parser::decoders::html::html_to_text(sanitized.html())
+            crate::search_document::html_to_plain_text(sanitized.html())
         } else {
             sanitized.html().to_owned()
         })
@@ -864,6 +864,60 @@ mod tests {
             render(&plain, "lease_1", RenderKind::Html).kind(),
             RenderKind::PlainText
         );
+    }
+
+    #[test]
+    fn plain_rendition_separates_nested_lists_tables_and_br() {
+        let result = render(
+            &input(concat!(
+                "<ul><li>one<ul><li>nested</li></ul></li><li>two</li></ul>",
+                "<table><tr><td>A1</td><td>A2</td></tr><tr><th>B1</th><td>B2</td></tr></table>",
+                "<div>line<br>next</div>"
+            )),
+            "lease_1",
+            RenderKind::PlainText,
+        );
+        assert_eq!(
+            result.content(),
+            "one\n\nnested\n\ntwo\n\nA1\n\nA2\n\nB1\n\nB2\n\nline\nnext"
+        );
+    }
+
+    /// A document over the block-aware walk's node budget still renders
+    /// as text, through upstream's reducer, rather than as unavailable.
+    #[test]
+    fn plain_rendition_of_a_very_large_document_keeps_its_text() {
+        let body = format!("<p>first</p>{}<p>last</p>", "<span>x</span>".repeat(12_000));
+        let result = render(&input(&body), "lease_1", RenderKind::PlainText);
+        assert!(
+            result.content().starts_with("first"),
+            "{}",
+            &result.content()[..40]
+        );
+        assert!(result.content().trim_end().ends_with("last"));
+    }
+
+    #[test]
+    fn plain_rendition_collapses_html_whitespace_and_preserves_pre() {
+        let result = render(
+            &input(concat!(
+                "<p>one\n   two <span>three</span></p>",
+                "<pre> four\n  five</pre>"
+            )),
+            "lease_1",
+            RenderKind::PlainText,
+        );
+        assert_eq!(result.content(), "one two three\n\n four\n  five");
+    }
+
+    #[test]
+    fn plain_rendition_decodes_legacy_entities_in_repaired_html() {
+        let result = render(
+            &input("<div>one<p>two</p><p>&copy 2026&nbsp; caf&eacute;</p>"),
+            "lease_1",
+            RenderKind::PlainText,
+        );
+        assert_eq!(result.content(), "one\n\ntwo\n\n© 2026\u{a0} café");
     }
 
     #[test]
