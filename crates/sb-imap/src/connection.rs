@@ -444,6 +444,10 @@ fn advertises(
 }
 
 async fn connect_tls(tcp: TcpStream, trust: Trust, host: &Host) -> Result<Wire, ImapError> {
+    let verifier = match trust {
+        Trust::Platform => Verifier::Platform,
+        Trust::Pinned(_) | Trust::Observe => Verifier::Pin,
+    };
     let (config, presented) = match trust {
         Trust::Pinned(pin) => pinned_client_config(pin),
         Trust::Observe => observing_client_config(),
@@ -458,22 +462,46 @@ async fn connect_tls(tcp: TcpStream, trust: Trust, host: &Host) -> Result<Wire, 
         match TlsConnector::from(config).connect(server, tcp).await {
             Ok(tls) => Ok(tls),
             Err(err) => {
-                if let Some(presented) = presented.lock().expect("verifier mutex").take() {
-                    return Err(ImapError::PinMismatch {
-                        presented_sha256: presented.hex(),
-                    });
-                }
-                // The platform verifier's refusal arrives wrapped in the
-                // I/O error; setup has to tell it from a dropped
-                // connection to say what is wrong (spec/10).
-                if let Some(problem) = certificate_problem(&err) {
-                    return Err(ImapError::CertificateRejected { problem });
-                }
-                Err(ImapError::from_io(err))
+                let presented = presented.lock().expect("verifier mutex").take();
+                Err(handshake_error(err, presented, verifier))
             }
         }
     })
     .await
+}
+
+/// Who verified the server's certificate in a handshake.
+#[derive(Clone, Copy)]
+enum Verifier {
+    /// The platform's trust store: a generic server (spec/10).
+    Platform,
+    /// A pin, or the observing verifier that records one.
+    Pin,
+}
+
+/// What a failed handshake means. A refused pin names the certificate
+/// presented. The platform verifier's refusal arrives wrapped in the
+/// I/O error, and setup has to tell it from a dropped connection to
+/// say what is wrong (spec/10). A pinned leaf that fails its own
+/// validity check (a wrong clock, say) is no platform verdict: the pin
+/// is that account's trust, so it stays the transport error the worker
+/// retries rather than a pause for an untrusted server.
+fn handshake_error(
+    err: std::io::Error,
+    presented: Option<CertificatePin>,
+    verifier: Verifier,
+) -> ImapError {
+    if let Some(presented) = presented {
+        return ImapError::PinMismatch {
+            presented_sha256: presented.hex(),
+        };
+    }
+    if let Verifier::Platform = verifier
+        && let Some(problem) = certificate_problem(&err)
+    {
+        return ImapError::CertificateRejected { problem };
+    }
+    ImapError::from_io(err)
 }
 
 /// The certificate refusal a failed handshake carries, if it is one.
@@ -513,6 +541,37 @@ async fn observe_tls(tcp: TcpStream, host: &Host) -> Result<CertificatePin, Imap
 mod tests {
     use super::*;
     use tokio::io::BufWriter;
+
+    fn invalid_certificate(error: rustls::CertificateError) -> std::io::Error {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            rustls::Error::InvalidCertificate(error),
+        )
+    }
+
+    /// Only the platform verifier's refusal is a certificate rejection;
+    /// a pinned leaf past its dates stays the retried transport error.
+    #[test]
+    fn only_the_platform_verifier_rejects_a_certificate() {
+        let expired = || invalid_certificate(rustls::CertificateError::Expired);
+        assert!(matches!(
+            handshake_error(expired(), None, Verifier::Platform),
+            ImapError::CertificateRejected {
+                problem: CertificateProblem::Expired
+            }
+        ));
+        let pinned = handshake_error(expired(), None, Verifier::Pin);
+        assert!(
+            !matches!(pinned, ImapError::CertificateRejected { .. }),
+            "{pinned:?}"
+        );
+        let wrong_pin = handshake_error(
+            invalid_certificate(rustls::CertificateError::UnknownIssuer),
+            Some(CertificatePin::from_bytes([7; 32])),
+            Verifier::Pin,
+        );
+        assert!(matches!(wrong_pin, ImapError::PinMismatch { .. }));
+    }
 
     #[tokio::test]
     async fn command_is_flushed_before_return() {
