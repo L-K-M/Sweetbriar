@@ -123,6 +123,23 @@ impl CertificateProblem {
             E::Expired | E::ExpiredContext { .. } => Self::Expired,
             E::NotValidYet | E::NotValidYetContext { .. } => Self::NotYetValid,
             E::Revoked => Self::Revoked,
+            E::Other(other) => Self::of_apple_trust(&other.to_string()),
+            _ => Self::Other,
+        }
+    }
+
+    /// The platform verifier on macOS maps only a few of the Security
+    /// framework's trust results to rustls' reasons; any other one
+    /// arrives as `Other` with the framework's description and its
+    /// OSStatus last ("…: -67818"), which still names an expired or
+    /// not-yet-valid certificate.
+    fn of_apple_trust(text: &str) -> Self {
+        /// `errSecCertificateExpired` and `errSecCertificateNotValidYet`.
+        const EXPIRED: &str = "-67818";
+        const NOT_VALID_YET: &str = "-67819";
+        match text.rsplit(": ").next() {
+            Some(EXPIRED) => Self::Expired,
+            Some(NOT_VALID_YET) => Self::NotYetValid,
             _ => Self::Other,
         }
     }
@@ -243,3 +260,6 @@ impl From<ImapLogoutError> for ImapError {
         Self::command("LOGOUT", "server exchange failed")
     }
 }
+
+#[cfg(test)]
+mod tests;

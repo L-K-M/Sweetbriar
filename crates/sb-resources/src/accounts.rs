@@ -175,6 +175,9 @@ impl fmt::Display for BridgeAccountError {
                 ImapError::Closed => f.write_str("the server closed the connection"),
                 other => write!(f, "the server could not be reached: {other}"),
             },
+            Self::ServerProtocol(ImapError::LoginDisabled) => {
+                f.write_str("the server does not accept a password sign-in, which Sweetbriar needs")
+            }
             Self::ServerProtocol(error) => {
                 write!(f, "the server's replies were not usable IMAP: {error}")
             }
@@ -230,10 +233,9 @@ fn classify_imap_probe(error: ImapError) -> BridgeAccountError {
         ImapError::LoginRefused => {
             invalid("password", "the server refused this username or password")
         }
-        ImapError::LoginDisabled => invalid(
-            "imap_security",
-            "the server does not allow signing in on this connection; choose SSL/TLS",
-        ),
+        // LOGINDISABLED is read after TLS, so the server wants a sign-in
+        // other than a password; no field the user changes fixes that.
+        ImapError::LoginDisabled => BridgeAccountError::ServerProtocol(error),
         ImapError::StartTlsMissing => invalid(
             "imap_security",
             "the server does not offer STARTTLS; choose SSL/TLS",
@@ -242,7 +244,11 @@ fn classify_imap_probe(error: ImapError) -> BridgeAccountError {
             field: "certificate",
             message: format!("this Mac does not trust the server's certificate: {problem}"),
         },
-        ImapError::HostNotFound => invalid("host", "no server by that name could be found"),
+        // A mistyped name and a resolver with no network fail alike.
+        ImapError::HostNotFound => invalid(
+            "host",
+            "no server by that name could be found; check the name and the network connection",
+        ),
         ImapError::Io { .. } | ImapError::TimedOut { .. } | ImapError::Closed => {
             BridgeAccountError::ServerUnreachable(error)
         }

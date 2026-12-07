@@ -1833,3 +1833,23 @@ fn a_retried_failure_shows_offline_for_io_and_not_answering_otherwise() {
         LiveCondition::NotAnswering { next_retry_ms: 7 }
     );
 }
+
+/// A failure the transport won't retry names its pause, so the account
+/// shows why it stopped: a generic server's untrusted certificate is
+/// not a silent restart. A protocol fault names none and restarts.
+#[test]
+fn unretried_failures_name_their_pause() {
+    use sb_resources::{CertificateProblem, ConnectionPause, ImapError};
+
+    assert_eq!(
+        super::connection_pause(&ImapError::CertificateRejected {
+            problem: CertificateProblem::Expired,
+        }),
+        Some(ConnectionPause::CertificateUntrusted)
+    );
+    assert_eq!(
+        super::connection_pause(&ImapError::LoginRefused),
+        Some(ConnectionPause::LoginRejected)
+    );
+    assert_eq!(super::connection_pause(&ImapError::Malformed), None);
+}

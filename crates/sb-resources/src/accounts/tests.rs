@@ -24,13 +24,17 @@ fn refusals_the_user_can_fix_name_their_field() {
             "password",
             "refused this username or password",
         ),
-        (ImapError::LoginDisabled, "imap_security", "choose SSL/TLS"),
         (
             ImapError::StartTlsMissing,
             "imap_security",
             "does not offer STARTTLS",
         ),
-        (ImapError::HostNotFound, "host", "no server by that name"),
+        // A mistyped name and a resolver with no network fail alike.
+        (
+            ImapError::HostNotFound,
+            "host",
+            "check the name and the network connection",
+        ),
         (
             ImapError::CertificateRejected {
                 problem: CertificateProblem::NameMismatch,
@@ -110,4 +114,18 @@ fn no_generic_refusal_speaks_of_bridge() {
         let text = classify_imap_probe(error).to_string();
         assert!(!text.contains("Bridge"), "{text}");
     }
+}
+
+/// A server that refuses LOGIN even over TLS wants a sign-in Sweetbriar
+/// doesn't offer: no field the user can change fixes it.
+#[test]
+fn a_server_without_password_sign_in_is_not_a_field_to_fix() {
+    let refused = classify_imap_probe(ImapError::LoginDisabled);
+    assert!(
+        matches!(refused, BridgeAccountError::ServerProtocol(_)),
+        "{refused:?}"
+    );
+    let text = refused.to_string();
+    assert!(text.contains("password sign-in"), "{text}");
+    assert!(!text.contains("SSL/TLS"), "{text}");
 }

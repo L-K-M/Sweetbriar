@@ -323,7 +323,10 @@ async fn Core::shutdown(self);   // flush writer, release the lease
   `InvalidInput` on `certificate` (the message names the reason: an
   unknown issuer, a name that doesn't match the host, an expired
   certificate), a missing STARTTLS `InvalidInput` on `imap_security`, a
-  server that doesn't answer `Unavailable`, and none of these stores
+  name that resolves to nothing `InvalidInput` on `host` (a mistyped
+  name and a network without DNS look alike, so the message names
+  both), a server that doesn't answer, or that refuses a password
+  sign-in even over TLS, `Unavailable`, and none of these stores
   anything. The rows, the receipt and the secret then follow
   `add_bridge_account`'s order and its credential pause. There is no
   SMTP endpoint: sending stays with Proton accounts (00).
