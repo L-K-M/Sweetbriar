@@ -198,6 +198,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 self?.mainWindow?.showWindow(nil)
                 self?.mainWindow?.beginProtonSignIn()
             },
+            onAddImapAccount: { [weak self] in
+                self?.mainWindow?.showWindow(nil)
+                self?.mainWindow?.beginImapAccountSetup()
+            },
             onSettings: { [weak self] in self?.showSettings() },
             onShowActivity: { [weak self] in self?.showActivity() },
             onShowShortcuts: { [weak self] in self?.showShortcutHelp() },
