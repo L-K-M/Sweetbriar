@@ -84,7 +84,7 @@ final class AppearanceSettingsModel {
             error = "Logos can't be changed in this window."
             return
         }
-        let shown = appearance.appearance?.accounts.first { $0.accountId == account.accountId }
+        let shown = appearance.appearance?.accounts.first { sameStoredID($0.accountId, account.accountId) }
         await write(
             current: shown?.logoRevision == account.logoRevision,
             retry: "The logo changed in another window. Check it before changing it again."
@@ -110,7 +110,7 @@ final class AppearanceSettingsModel {
     }
 
     private func writeAccount(_ account: AccountAppearance, change: AccountAppearanceChange, retry: String) async {
-        let shown = appearance.appearance?.accounts.first { $0.accountId == account.accountId }
+        let shown = appearance.appearance?.accounts.first { sameStoredID($0.accountId, account.accountId) }
         await write(current: shown?.revision == account.revision, retry: retry) { [appearance] in
             _ = try await appearance.setAccountAppearance(
                 accountId: account.accountId, expectedRevision: account.revision, change: change)

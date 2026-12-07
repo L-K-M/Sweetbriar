@@ -71,6 +71,11 @@ func sameStoredID(_ lhs: String, _ rhs: String) -> Bool {
     lhs.utf8.elementsEqual(rhs.utf8)
 }
 
+/// No selection matches no account, as `==` against nil would.
+func sameStoredID(_ lhs: String, _ rhs: String?) -> Bool {
+    rhs.map { sameStoredID(lhs, $0) } ?? false
+}
+
 /// An account chip: the monogram in the marker color and the label in the
 /// foreground color on the strip fill (spec/08 "Account chips"). It is one
 /// accessibility element with its label, so the account is never named

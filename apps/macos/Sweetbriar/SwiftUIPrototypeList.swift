@@ -282,7 +282,7 @@ private struct MessageRowView: View {
 
     var body: some View {
         if let row = page.row(at: offset) {
-            let account = appearance?.appearance?.accounts.first { $0.accountId == row.accountId }
+            let account = appearance?.appearance?.accounts.first { sameStoredID($0.accountId, row.accountId) }
             RenderedMessageRow(content: formatter.present(row), account: account,
                                accountLabel: accountLabel(row.accountId), usesAppearance: appearance != nil,
                                showsAccountMarker: showsAccountMarker)
