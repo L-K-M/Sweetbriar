@@ -7165,7 +7165,7 @@ Used by:
 - `serde 1.0.229` — <https://github.com/serde-rs/serde>
 - `serde_core 1.0.229` — <https://github.com/serde-rs/serde>
 - `serde_derive 1.0.229` — <https://github.com/serde-rs/serde>
-- `serde_json 1.0.154` — <https://github.com/serde-rs/json>
+- `serde_json 1.0.157` — <https://github.com/serde-rs/json>
 - `serde_repr 0.1.21` — <https://github.com/dtolnay/serde-repr>
 - `servo_arc 0.4.3` — <https://github.com/servo/stylo>
 - `simd_cesu8 1.2.0` — <https://github.com/seancroach/simd_cesu8>
