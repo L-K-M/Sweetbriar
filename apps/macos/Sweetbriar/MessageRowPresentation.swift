@@ -266,7 +266,7 @@ enum ContextClickTarget {
     /// header carries information (the target count). One list, one
     /// order, so the two menus can't drift.
     static let actionTitles = [
-        "Mark as Read", "Flag", "Archive", "Move to Trash",
+        "Mark as Read", "Star", "Archive", "Move to Trash",
     ]
 
     /// The occurrence ids the context menu's commands act on.
