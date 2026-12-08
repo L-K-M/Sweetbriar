@@ -2383,10 +2383,11 @@ fn woken_pass_script() -> Script {
     script
 }
 
-/// spec/07 `check_for_new_mail` on a generic IMAP account: Get New Mail
-/// wakes a worker resting under an IDLE that never hints, and it runs
-/// an INBOX pass at once instead of at its next full pass, a quarter of
-/// an hour away.
+/// spec/07 `check_for_new_mail` on an IMAP account: Get New Mail wakes
+/// a worker resting under an IDLE that never hints, and it runs an
+/// INBOX pass at once instead of at its next full pass, a quarter of an
+/// hour away. The account is a Bridge one, as in the other worker
+/// tests; the wake sits in the session loop both IMAP policies share.
 #[test]
 fn get_new_mail_runs_an_inbox_pass_on_a_resting_imap_worker() {
     let scratch = ScratchDir::new("account-worker-get-new-mail");
@@ -2400,11 +2401,14 @@ fn get_new_mail_runs_an_inbox_pass_on_a_resting_imap_worker() {
     });
     std::thread::sleep(Duration::from_millis(300));
     let examined = commands(&server, "EXAMINE");
+    let fetched = commands(&server, "UID FETCH");
 
     engine.check_for_new_mail();
 
+    // The pass ends with its flag sweep, so every command it sent has
+    // been checked against the script.
     eventually("the woken worker's INBOX pass", || {
-        commands(&server, "EXAMINE") > examined
+        commands(&server, "EXAMINE") > examined && commands(&server, "UID FETCH") > fetched
     });
     assert_eq!(server.unexpected_count(), 0);
     shutdown_promptly(engine);

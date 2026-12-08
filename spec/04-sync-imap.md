@@ -160,9 +160,10 @@ There is no CONDSTORE, so sync per mailbox works like this:
 **Pace:** the inbox is polled every 60 s when IDLE is unavailable;
 everything else follows the intervals above. Interactive fetches (opening
 a message) always run before background work. A local change (a flag, a
-filing, a send) or an opened body wakes the account's worker between
-passes as an IDLE hint does: an INBOX pass runs at once, then the intents
-and the body queue, so neither waits for the next full pass.
+filing, a send), an opened body or Get New Mail (07
+`check_for_new_mail`) wakes the account's worker between passes as an
+IDLE hint does: an INBOX pass runs at once, then the intents and the
+body queue, so neither waits for the next full pass.
 
 **Coverage** per mailbox records:
 - `headers_complete`: every UID the server reported below `uidnext` (in

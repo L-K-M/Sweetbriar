@@ -433,9 +433,9 @@ async fn Core::shutdown(self);   // flush writer, release the lease
   - `check_for_new_mail()` is a lifecycle signal too, for Mailbox → Get
     New Mail (08): no key, no receipt, nothing stored. It wakes every
     account worker resting between polls, as a local change does: a
-    Proton worker polls its events at once (04-sync-proton) and a
-    generic IMAP worker runs an INBOX pass, then its intents and body
-    queue (04-sync-imap "Pace"). A call within 5 s either side of one
+    Proton worker polls its events at once (04-sync-proton) and an
+    IMAP worker, Bridge or generic, runs an INBOX pass, then its intents
+    and body queue (04-sync-imap "Pace"). A call within 5 s either side of one
     that woke them changes nothing, so a held key or repeated presses
     can't stream polls at a server.
 - **Identities (M4.1):** both commands take an idempotency key and
