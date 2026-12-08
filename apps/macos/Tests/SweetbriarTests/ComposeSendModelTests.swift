@@ -29,18 +29,21 @@ private actor FakeSendSource: SendSource {
     private var conflictOnFirstSend = false
     private var error: (any Error)?
     private var cancellationError: (any Error)?
+    private var cancellationDelay: Duration?
     private var notice: CrossAccountNotice?
     private var noticeError: (any Error)?
 
     func configure(
         attemptId: String = "attempt-1", conflictOnFirstSend: Bool = false,
         error: (any Error)? = nil, cancellationError: (any Error)? = nil,
+        cancellationDelay: Duration? = nil,
         notice: CrossAccountNotice? = nil, noticeError: (any Error)? = nil
     ) {
         self.attemptId = attemptId
         self.conflictOnFirstSend = conflictOnFirstSend
         self.error = error
         self.cancellationError = cancellationError
+        self.cancellationDelay = cancellationDelay
         self.notice = notice
         self.noticeError = noticeError
     }
@@ -63,6 +66,7 @@ private actor FakeSendSource: SendSource {
 
     func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt {
         cancels.append(Cancel(key: idempotencyKey, attemptId: attemptId))
+        if let cancellationDelay { try await Task.sleep(for: cancellationDelay) }
         if let cancellationError { throw cancellationError }
         return Receipt(command: "cancel_send", resultJson: "{}", createdAtMs: 0)
     }
@@ -468,6 +472,35 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
 
         await sleepBox.release()
         #expect(await closes(close, stayAt: 0), "the undone hold must never close the window")
+    }
+
+    /// A cancel that fails after the core's hold has run out must not
+    /// start a fresh countdown from the value Undo was clicked at: the
+    /// hold is over, so the window closes as it would have.
+    @Test func aCancelThatFailsAfterTheHoldExpiredEndsTheHold() async throws {
+        let source = FakeSendSource()
+        await source.configure(
+            cancellationError: CoreFailure.unavailable(reason: "store busy"),
+            cancellationDelay: .milliseconds(5500))
+        let settings = FakeSendSettingsSource()
+        await settings.answer(with: 5)
+        let sleepBox = GatedSleep()
+        let settle = SettleSpy()
+        let close = CloseSpy()
+        let model = makeModel(source, settings, sleepBox, settle, close)
+        #expect(await model.send())
+        guard case .held(_, 5) = model.state else {
+            Issue.record("the hold must start at the registered window, got \(model.state)")
+            return
+        }
+
+        #expect(!(await model.undo()))
+        #expect(await eventually { model.state == .idle })
+        #expect(close.calls == 1)
+        #expect(model.undoError == nil)
+
+        await sleepBox.release()
+        #expect(await closes(close, stayAt: 1), "the expired hold must close the window once")
     }
 
     /// A retried Undo that meets a `Conflict` ends the hold: the

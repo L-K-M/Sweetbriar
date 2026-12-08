@@ -56,6 +56,10 @@ public final class ComposeSendModel {
     private var cancelKey: String?
     private var cancelAttemptId: String?
     private var holdTask: Task<Void, Never>?
+    /// When the core's hold ends, as this model's countdown started it.
+    /// A countdown restarted after a failed Undo runs to this deadline,
+    /// not to a fresh one, so it never outlasts the core's hold.
+    private var holdDeadline: ContinuousClock.Instant?
 
     public init(
         source: any SendSource,
@@ -174,9 +178,17 @@ public final class ComposeSendModel {
             return false
         } catch {
             // Anything else leaves the attempt held and counting down in
-            // the core, so Undo stays offered and a retry replays the key.
-            hold(attemptId, for: remaining)
-            undoError = (error as? CoreFailure)?.errorDescription ?? error.localizedDescription
+            // the core, so Undo stays offered and a retry replays the key
+            // — for as long as the core's hold still has to run. The
+            // request may have taken longer than that: the countdown
+            // then ends at once instead of starting over from the value
+            // Undo was clicked at.
+            let deadline = holdDeadline
+            let left = deadline.map { max(0, Int((($0 - .now) / .seconds(1)).rounded(.up))) } ?? remaining
+            hold(attemptId, for: left, until: deadline)
+            if left > 0 {
+                undoError = (error as? CoreFailure)?.errorDescription ?? error.localizedDescription
+            }
             return false
         }
     }
@@ -185,8 +197,9 @@ public final class ComposeSendModel {
         hold(attemptId, for: await currentUndoSeconds())
     }
 
-    private func hold(_ attemptId: String, for seconds: Int) {
+    private func hold(_ attemptId: String, for seconds: Int, until deadline: ContinuousClock.Instant? = nil) {
         undoError = nil
+        holdDeadline = deadline ?? (.now + .seconds(seconds))
         let sleep = sleep
         let task = Task { [weak self] in
             var remaining = seconds
