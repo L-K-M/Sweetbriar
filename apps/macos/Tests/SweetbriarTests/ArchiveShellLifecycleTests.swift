@@ -397,7 +397,7 @@ struct ArchiveShellLifecycleTests {
             do {
                 controller.start()
                 try #require(await shellEventually { controller.messageList != nil })
-                let reader = try await shellNoteWindow(controller, id: 9_044)
+                let reader = try await shellNoteWindow(controller, id: 9_047)
                 reader.noteEditor.text = "Typed, then the window closed"
                 reader.view.window?.close()
                 try #require(await shellEventually { state.entered })
