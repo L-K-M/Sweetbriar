@@ -31,12 +31,210 @@ its fixes are open as PRs #694 (undo names), #695 (publication
 labels), #696 (import Later), #697 (date refresh) and #698 (attachment
 size formatter), so the four entries those cover have left this file.
 
-No blocking finding is open: the one the Opus review found, cargo-deny
-failing every PR on RUSTSEC-2026-0620, is PR #635.
+The independent friendly-wasp pass of `7d381104` (2026-12-08) reviewed
+the native shell, bridge models and Rust hot paths, and rendered a
+private Debug build over a two-message synthetic import in Dark Mode.
+Its draft-load retry, row-observer lifecycle, Local Archive empty state
+and collapsed Search coverage fixes are open as PRs #702, #700, #699 and
+#710. The Local Archive portion of the empty-state entry below is
+therefore removed; the remaining bare reader, Drafts and Out Box states
+stay in the backlog.
+
+The Mistral Vibe pass of `7d381104` (2026-12-08) reviewed the AppKit
+shell, the Swift bridge and the Rust hot paths against spec/08 and the
+core specs. Its quirks-mode reader finding and its un-removed clip-view
+observer finding are open as PRs #701 and #703, so those entries have
+left this file; the pane-focus, account-label, unread-badge and idea
+entries below are its remaining findings.
+
+A second friendly-wasp pass of `7d381104` (2026-12-08) read the
+native shell, the bridge models and the Rust hot paths, and drove a
+Debug build over a 240-message synthetic import. Its reader text size,
+its reader measure, its "Mark All as Read" and its re-armed pending
+mark are open as PRs #707, #715, #713 and #714, so those entries have
+left this file. It also
+checked the observers the row cells and the list register and found
+them harmless on current macOS (see the verified non-bugs below), and
+left the reader's measure, the reader's header and the rows' hierarchy
+below as its remaining findings.
+
+The MiniMax-M4 pass of `7d381104` (2026-12-08) read the AppKit shell,
+the Swift bridge models, the reader, the composer, search and the Rust
+rendition and list paths, and drove a Debug build over a 150-message
+synthetic import in Dark Mode. Its fixes are open as PRs #708 (sender
+HTML readable in Dark Mode, with a base font), #716 (a reader note
+saved when its window closes), #717 (the Undo Send hold's deadline),
+#718 (wrapping status lines), #719 (the tag field's Add button), #720
+("Yesterday" and weekday row dates) and #721 (notification
+authorization before its reads), so those entries have left this file
+or never entered it. Its remaining findings are the sanitizer's lost
+body styles, the search rows that never show why a message matched, six
+Proton and IMAP robustness entries, and the leads below.
+
+The Opus 5.5 pass of `7d381104` (2026-12-08) drove a Debug build over a
+synthetic 320-message `.mbox` import (plain text, HTML newsletters,
+receipts, Gmail-style bare HTML, attachments, long threads, Japanese,
+Arabic and emoji) in Dark Mode at 1300 × 820 pt and at the first-run
+size, read the reader, list, composer, search, settings, IMAP worker and
+snippet paths, and checked helper reviews of every subsystem against the
+code. Its fixes are open as PRs #704 (row snippets past the first line
+break), #705 (a note being edited when its window closes), #706 (HTML
+mail readable on a dark canvas, with a base font), #709 (Try Again after
+a failed list open), #723 (a resting IMAP worker woken by local changes,
+and interrupted IMAP intents recovered and reconciled before a retry),
+#725 (Mailbox → Get New Mail), #722 (Add IMAP Account in the welcome and
+Settings), #726 (Activity cancelling IMAP filing intents) and #724 (a
+restore marking open send recipients unknown). #723 also fixes "An
+interrupted IMAP intent stays in flight for good", which has left this
+file, and a generic move or copy that the server answered without
+`COPYUID` being sent again. #706 and #708 are alternative fixes for
+unstyled HTML in Dark Mode, as are #705 and #716 for a note typed into a
+closing window, and #720 covers the row dates this pass also noticed.
+Its remaining findings are below; entries only helper reviews vouch for
+say so. It ran no VoiceOver, Light Mode, real-account or Release-timing
+checks.
+
+No blocking finding is open. The earlier cargo-deny failure on
+RUSTSEC-2026-0620 is no longer failing current CI.
 
 ---
 
+## December 8 review
+
+The review at `7d381104` traced the macOS list, search, reader, composer,
+settings, notifications and import paths alongside the Rust and Swift
+bridge code. In a Dark Mode walkthrough with a two-message synthetic
+import, the app opened both the import sheet and a message body. The
+819 × 470 pt window retained a reader about 318 pt wide. The toolbar
+collapsed Search to an icon and the title cut off the mailbox count.
+The compose window focused To, with the repeated identity messages
+described below. The walkthrough used the current Swift build with a
+December 6 Rust library. The focused reader tests and a second Dark
+Mode walkthrough of an HTML-only message used a rebuilt core.
+Light Mode, VoiceOver, real providers and latency budgets still need
+qualification.
+
+Pull requests #711, #712 carry the findings addressed in code.
+
 ## Important
+
+### One failing IMAP body stops every later body fetch
+
+Bugs — important
+
+`bodies::drain`
+([bodies](crates/sb-engine/src/account_sync/bodies.rs), lines 39-101)
+does `acquire(...).await?` for each pending body with no skip or
+cooldown. A body the server refuses, or a literal over the size budget,
+ends the session; the reconnect picks the same body first again, so no
+later body on that account is fetched. The pass has a per-mailbox
+cooldown (`account_sync/pass.rs:148`); bodies have none. Checked by
+reading the drain.
+
+Fix: Count failures per body, cool a failing body down, and park it
+after a few attempts with a reason the reader can show, while the drain
+moves on. Test with a fake server that refuses one `UID FETCH`.
+
+### A server without UNSELECT syncs only its first mailbox
+
+Bugs — important
+
+Selecting a second mailbox on a server without UNSELECT (RFC 3691)
+returns `FreshConnectionRequired` and drops the connection
+([reads](crates/sb-imap/src/connection/reads.rs), around line 240), and
+the pass treats that as a session failure (`account_sync/pass.rs`,
+lines 221-263); the inline comment there admits the missing fallback.
+Each pass then syncs only its first mailbox. Checked by reading both.
+
+Fix: Use a fresh connection per mailbox on such servers, as the comment
+plans, or `EXAMINE` the next mailbox directly: RFC 3501 deselects the
+current one without an expunge, though late untagged responses then
+need care (QRESYNC's `[CLOSED]` marks the switch where available). Test
+with a fake server that lacks UNSELECT.
+
+### A listed page or event chunk over the write budget stalls Proton sync for good
+
+Bugs — important
+
+`crates/sb-engine/src/proton_sync.rs:57` fetches listing pages of
+`PAGE_SIZE` (150) messages and `:74` splits event changes into writes of
+the same count, while the store charges each message
+`raw_metadata.len() + 1024` against `MAX_HEADER_BATCH_BYTES` (2 MiB) and
+rejects the whole transaction when the page or chunk goes over
+(`crates/sb-store/src/proton/listing.rs:244`,
+`crates/sb-store/src/proton/events.rs:102`,
+`crates/sb-store/src/sync/headers.rs:21`). Any `StoreError` becomes
+`Halt::Retry` (`proton_sync.rs:126`-`:130`), so the listing checkpoint or
+the event cursor never advances and the same page is fetched again for
+good.
+
+Scenario: 150 listed messages with 16 KiB of metadata each (long
+`References` chains and labels) are about 2.4 MiB. The bootstrap never
+passes that page and the event stream never moves. A single message
+whose metadata alone exceeds 2 MiB stalls the same way.
+
+Fix: split pages and event changes by the store's charged byte budget,
+advancing the checkpoint or cursor only after the final sub-batch, and
+give a single over-budget message a typed permanent failure instead of
+an endless retry. Test with a fake server that returns one page over
+budget.
+
+### A stale Proton restore can pause an account a newer sign-in just opened
+
+Bugs — important
+
+`restore_proton_account` (`crates/sb-engine/src/proton.rs:583`) refreshes
+the session over the network before it takes the sessions lock. Its
+success path allows for a sign-in that ran meanwhile, but the settled
+failure paths (`:607`, `:619`, `:636`) call `mark_session_refused`
+unconditionally, and `pause_for_reason` updates an `active` account
+(`crates/sb-store/src/proton.rs:434`-`:436`).
+
+Scenario: launch starts restoring an old refresh token; the user signs in
+again before Proton refuses the old one (10013). The new session becomes
+active, then the stale restore pauses the account as "Sign in again".
+
+Fix: before settling a restore failure, recheck under the sessions lock
+that no newer session was installed, or serialize restores per account.
+Prove it with a gated fake-server test that lets a sign-in land between
+the refresh and its refusal.
+
+### A settled Proton restore whose pause write fails leaves an active account with no worker
+
+Bugs — important
+
+`mark_session_refused` and `pause_for_secret_error`
+(`crates/sb-engine/src/proton.rs:691`-`:710`) discard the result of the
+pause write with `let _ =` and return. The caller then reports
+`RestoreFailure::Settled`, which ends the worker
+(`crates/sb-engine/src/proton_sync.rs:1436`). The ordinary Proton refusal
+path retries when its pause write fails (`proton_sync.rs:1393`).
+
+Scenario: Proton refuses the refresh token while SQLite is busy. The
+pause write fails, the worker ends, and the sidebar shows an active
+account that nothing syncs until the next launch.
+
+Fix: return the write's result from both helpers and treat a failed
+settled-state write as a transient restore failure that keeps the worker
+retrying.
+
+### Startup recovery for submitting Proton sends is best effort and never retried
+
+Bugs — important
+
+`recover_proton_submitting_at_startup`
+(`crates/sb-engine/src/proton_sync.rs:318`-`:327`) wraps its write in
+`let _ =` and start-up continues. `claim_send_attempt` takes only
+`queued` attempts (`crates/sb-store/src/send.rs:676`), and no running
+worker repeats the recovery.
+
+Scenario: the process dies after claiming an attempt but before sending
+it; on the next launch the one recovery write fails transiently. The
+attempt stays `submitting` for good, and the live-attempt guard keeps
+its revision from being sent again.
+
+Fix: make the recovery a counted start-up step that must succeed before
+workers claim sends, and retry it when it fails.
 
 ### Complete the existing pilot gates
 
@@ -146,6 +344,63 @@ Sender Layout first when the sender has no Reading-view preference, with
 the toggle loading until ready. Keep remembered-sender behaviour and
 verify lease retirement on navigation.
 
+Measure acquisition and lease publication separately from semantic
+extraction. Compare cached text, cached HTML, large quoted mail and a
+gated fake acquisition. Record first-body p95 and skipped frames
+during an arrow-key burst. Keep message data and filesystem paths out
+of traces.
+
+Plain-text quote styling copies the whole body three times on the main
+actor (`apps/macos/Sweetbriar/Reader/QuoteDepth.swift:14-16`, called from
+`PlainTextReaderView.swift:118-127` in text mode only); make it one pass
+if the long-quoted profile shows it.
+
+### Proton body acquisition holds every attachment's plaintext before the size limit
+
+Performance — important
+
+`Attempt::acquire_one` (`crates/sb-engine/src/proton_sync.rs:1000`-`:1035`)
+downloads and decrypts every attachment a message lists and keeps each
+one in memory. Each packet is capped at 30 MiB
+(`crates/sb-proton/src/mail.rs:38`); the 100 MB whole-message limit is
+applied later, by `reconstruct` (`crates/sb-mime/src/reconstruct.rs:89`).
+
+Scenario: a message with forty 30 MB attachments puts 1.2 GB of
+plaintext in memory before reconstruction rejects it.
+
+Fix: enforce a cumulative decrypted-byte and attachment-count budget
+before each download and decryption, failing as `TooLarge` as soon as
+the reconstruction budget would be exceeded.
+
+### Search rows never show why a message matched
+
+Missing features — important
+
+Seen live: a search for `summary` over 150 messages listed
+`(no subject) / Hi,` as the top hit with nothing on the row to say
+where the term is. Rows carry the stored snippet
+(`d_list_rows.snippet`, the first body text), query terms are not
+highlighted in the sender, subject or snippet, and a body match deeper
+than the snippet is invisible. "A search hit cannot be revealed in its
+mailbox" below is the other half of the problem.
+
+Fix, in two steps:
+
+1. Swift only: pass the query's positive terms from `SearchFieldModel`
+   into `MessageRowFormatter` and draw the sender, subject and snippet
+   with matched ranges emphasised; cache the attributed strings per row.
+2. Core: for search pages, replace the snippet with a passage around the
+   match. `crates/sb-store/src/query/counts/paging.rs:684` selects from
+   `d_list_rows r` joined to the hit relation; a correlated
+   `snippet(d_search_fts, …)` for the page's rows (200 at most) gives
+   the text. Add the field to spec/07's row record first.
+
+A hit in an attachment's name looks just as random: a search for
+"lease" over a 320-message import listed 13 rows, some matching only
+"Lease agreement.pdf". The passage can say so ("In attachment: Lease
+agreement.pdf"). Measure the per-hit passage against spec/08's search
+budget before shipping it.
+
 ### No signatures
 
 Missing features — important
@@ -198,6 +453,49 @@ Down/Up scroll the body, as in Mail. Decide first whether the reader
 gives up its arrows (at the body's end, or always), or whether another
 key moves between messages while the reader has focus.
 
+### No keyboard way to move focus between the three panes
+
+Missing features — important
+
+The View menu carries ⌥⌘F (Search Mail, `MainMenu.swift`) and the
+Mailbox menu ⌘1–⌘4, but no command moves keyboard focus sidebar → list →
+reader; the only keyboard way back from a text field to the list is
+Escape in the search field (`MessageListViewController.searchCancelled`,
+`apps/macos/Sweetbriar/MessageListViewController.swift:369`). Full
+Keyboard Access reaches the panes with Tab, but a dedicated cycle is the
+idiomatic shortcut (Xcode's ⌘[ / ⌘], Safari's ⌃Tab).
+
+Fix: View → "Move Focus to Next Pane" (⌃Tab) and "…Previous Pane"
+(⇧⌃Tab), cycling the sidebar outline → list table → reader, handled in
+`MainWindowController` through the responder chain and disabled in
+message windows (one pane). List both in `ShortcutCatalog`
+(`apps/macos/Sweetbriar/KeyboardShortcutHelp.swift`) and cover with
+`MainWindowChromeTests`.
+
+### The sanitizer drops the sender's body styles, so HTML mail loses its font and colour
+
+Visual and layout — important
+
+The sanitizer's tag allowlist has no `html`, `head` or `body`
+(`crates/sb-mime/src/render.rs:22`-`:72`), `<style>` is dropped with its
+content (`:73`-`:104`), and `bgcolor` is not an allowed attribute
+(`:106`-`:130`). A message that sets its font, size, colour and
+background on `<body style=…>` or in a `<head><style>` block arrives as
+a bare fragment: WebKit's default serif, size and black text. Seen live
+on a synthetic message with `font-family:-apple-system,…;color:#222` on
+`body`: the rendition file held only `<p>Hello,</p>…` with no `style`
+anywhere.
+
+PR #708 makes the result readable (a base font, and a canvas chosen
+from what the surviving markup paints), but the sender's own
+typography is still lost.
+
+Fix: let the sanitizer emit `body` with its filtered `style`, and
+`bgcolor` and `text` as CSS, or hoist them onto a wrapper through the
+same CSS sanitizer as other `style` attributes, so the message's own
+font and colours survive. This is security-surface work: run it through
+the hostile corpus and keep the CSS property allowlist.
+
 ### Give the reader body a consistent share of the window
 
 Visual and layout — important
@@ -215,29 +513,38 @@ as a single line until used, and put many attachments behind an
 accessible disclosure. spec/08 requires both controls present, not
 large. Test 20 attachments, 12 tags and long addresses at the minimum
 pane width: a readable first body screen, a reachable attachment action
-and VoiceOver access to everything disclosed.
+and VoiceOver access to everything disclosed. In a 280–350 pt reader,
+align secondary metadata on shared insets and compare native
+rendition controls under inactive-window, keyboard-focus, Dark Mode
+and Increase Contrast states.
 
-### Empty states don't say where the mail is
+### Reader, Drafts and Out Box empty states are still bare
 
 Usability — important
 
-After an import, the Unified Inbox is empty ("No messages") because
-roles aren't read from file names (spec/08 "Sidebar", by decision), and
-`SidebarModel.isFreshArchive` is false, so the welcome island (PR #577)
-doesn't show either. Seen live: 240 imported messages, an empty Unified
-Inbox, and nothing pointing at Local Archive. The reader's "No message
-selected", the sidebar's empty states and `AccountsSettingsView`'s "No
-accounts available." are bare text, and `MessageListViewController`'s
-`statusLabel` mixes loading, errors and emptiness
-(`MessageListViewController.swift:565`).
+The reader's "No message selected", the sidebar's empty states and
+`AccountsSettingsView`'s "No accounts available." are bare text. The
+Local Archive guidance after an import is handled by PR #699; these
+other states still lack a shared, actionable presentation.
 
-Fix: Make the empty Unified Inbox name the local archive and offer "Show
-Local Archive" when one holds mail. Use one shared empty-state view
-(tertiary symbol, title, one optional hint) for the list panes, reader,
-Drafts and Out Box, keeping "Opening…" and failures separate, and
-distinguish an empty mailbox, no selection and a zero-hit search with
-incomplete coverage. Test clean roots, an empty mailbox beside a full
-one, and an incomplete zero-hit search.
+Fix: Use one shared empty-state view (tertiary symbol, title, one
+optional hint) for the reader, Drafts and Out Box, keeping "Opening…"
+and failures separate. Distinguish an empty mailbox, no selection and
+a zero-hit search with incomplete coverage. Test clean roots, an empty
+mailbox beside a full one, and an incomplete zero-hit search.
+
+### Explain how to recover a missing reader body
+
+Usability — important
+
+The reader has an error area and a body availability state, and the
+sidebar already knows when an account is paused or needs sign-in.
+Use those signals to explain whether mail is cached, pending download,
+or currently unavailable. Offer the concrete next action, such as Resume
+Sync or Retry Download, where the account can perform it. Preserve the
+existing body-acquisition rules. Test a cached message and a header-only
+message side by side in a fake paused or offline account, plus retry
+after recovery.
 
 ---
 
@@ -280,41 +587,6 @@ Fix: Keep `KeyUnlock` typed in `restore_session`, settle the restore with
 effort. Test that only one `/auth/v4/refresh` follows the relaunch
 (`FakeProtonServer::requests`).
 
-### Row cells register accessibility observers they never remove
-
-Bugs — nice-to-have
-
-`MessageRowCellView.init` (`apps/macos/Sweetbriar/AppKitPrototypeList.swift`)
-observes `NSWorkspace.accessibilityDisplayOptionsDidChangeNotification`
-and no `deinit` removes it; cells live as long as the table's reuse pool.
-The identity strip had the same pattern; its observers are removed in
-PR #640.
-
-Fix: Check with a test that deallocates a window's table while
-registered. Modern AppKit zero-weakens selector observers, so if it is
-safe, record that here instead of changing code.
-
-### A failed initial draft load has no retry
-
-Bugs — nice-to-have
-
-The compose status advises "Try Save again" while Save is disabled, and
-nothing calls `model.load()` again.
-
-Fix: Add a Retry control, and reword the status when the content is nil.
-
-### The search coverage view logs conflicting constraints while hidden
-
-Bugs — nice-to-have
-
-The app-hosted import layout test logged conflicting vertical
-constraints in `apps/macos/Sweetbriar/Search/SearchCoverageView.swift`:
-its height was zero while its internal stack still required a bottom
-inset.
-
-Fix: Reproduce on the main window, make the hidden state compatible with
-the stack's constraints, and test hidden and visible coverage.
-
 ### Reader tag chips past 240 pt are clipped and unreachable
 
 Bugs — nice-to-have
@@ -324,6 +596,132 @@ stack with no wrap, scroll or overflow control, so trailing chips cannot
 be reached by mouse, keyboard or VoiceOver.
 
 Fix: Wrap them, or add a trailing "+N" chip that lists every tag.
+
+### A delayed notification tap can override a later mailbox choice
+
+Bugs — nice-to-have
+
+`MainWindowController.revealPendingAccountInbox` suspends for a sidebar
+reload when the tapped account has no known destination. The task can
+then clear a newer pending reveal or select its old mailbox after the
+user navigates. The content serial only detects a rebuilt archive view.
+`SidebarModel.reload` also returns immediately when it coalesces behind
+another reload, so the caller can inspect stale sections.
+
+Give each navigation request a lifetime that ends on a newer tap or an
+explicit mailbox choice. Resolve an unknown destination after the
+relevant sidebar read completes. With a gated sidebar source, cover two
+taps, a tap followed by a sidebar click, and a tap during cold launch.
+A missing account should leave the user's current choice in place.
+
+### Reopening a ready import loses its chosen mbox variants
+
+Bugs — nice-to-have
+
+A second helper confirmed: reopening the sheet of a ready import
+discards the mbox variants chosen for it (`ImportSession.attach`,
+`apps/macos/SweetbriarBridge/ImportSession.swift:100`), and Import can
+be confirmed twice while its `await` runs, which raises a spurious
+conflict alert (`ImportSession.swift:129`).
+
+Fix: Keep the chosen variants across `attach`, and ignore further
+confirmations from the first one until it resolves; test both in the
+import session tests.
+
+### Placeholder rows can keep the previous row's account rail and monogram
+
+Bugs — nice-to-have
+
+A second helper confirmed: with no appearance model installed, the
+placeholder path hides the content subviews and then shows `rail` and
+`monogram` again (`apps/macos/Sweetbriar/AppKitPrototypeList.swift:814`),
+so a reused cell keeps the last account's colour on a placeholder row.
+
+Fix: Hide the rail and monogram for placeholder content whatever the
+appearance model; test a reused cell configured with a message and then
+a placeholder.
+
+### Cancelling an IMAP flag intent reverts every occurrence
+
+Bugs — nice-to-have
+
+IMAP flag intents are per occurrence, but cancelling one reverts the
+flag on every current occurrence of the message (`cancel_intents`,
+`crates/sb-store/src/intents/lifecycle.rs`). The next flag sweep
+repairs the others, so the visible effect is a briefly wrong flag.
+
+Fix: Revert only the occurrence the intent names; test a message present
+in two IMAP mailboxes.
+
+### A note save that fails as its reader closes is lost without a word
+
+Bugs — nice-to-have
+
+Closing a message window, or the main window's reader on a quit, saves a
+note still being edited (#705). When that write fails (writes refused, a
+backup or restore under way, an I/O error), the `catch` in
+`ReaderViewController.commitNoteDraft`
+(`apps/macos/Sweetbriar/Reader/ReaderViewController.swift`) only puts
+the confirmed note back on a controller that is going away. Nothing
+tells the user, and the typed note is gone. spec/08 says a failed write
+shows its error and keeps the previous note; the composer instead keeps
+its window open until its save lands. A restore drops a note still being
+edited, and a message window closed while a restore runs saves none,
+since spec/08 allows nothing to be saved back into a replaced store;
+neither says so.
+
+Fix: Keep a message window open until its note save lands and show a
+failure there, as the composer does; report a save that fails during
+the main window's retirement on the main window, and name the notes a
+restore will drop in its confirmation. Test with a source whose
+`setNote` throws.
+
+### The reader's note and tag saves ignore restore admission
+
+Bugs — nice-to-have
+
+Restore admission fences the main window's writers
+(`MainWindowController.retireWritersForRestore`: list writes, imports,
+sign-in, IMAP setup), but the reader's own metadata writes,
+`ReaderViewController.saveNote` and the tag picker's `setTag`, run in
+its `reads` collection, which only the retirement after the swap
+retires, and they don't check write admission. A command's token
+counts only until it takes the core's read lock (`Core::command`,
+`crates/sb-ffi/src/api.rs`), so a note or tag edit finished between
+the end of the restore's preparation and that retirement waits out the
+swap and lands in the restored archive, against spec/08's admission
+rule. Review of #705 found it; #705 fences its close-time note save
+this way (none starts while `SharedBackups.isRestoring`, and admission
+cancels closed windows' saves). Checked by reading the code.
+
+Fix: Have the reader refuse note and tag edits while a restore runs
+(`isRestoring`, which #705 passes in; not `canWrite`, which a quit
+clears before its retirement saves notes), showing the refusal and
+keeping the previous note and tags, and run those writes in a
+collection that `retireWritersForRestore` cancels. Test with a restore
+held before its native call, as
+`aMessageWindowClosedWhileARestoreRunsSavesNoNote` does.
+
+### An interrupted Bridge move or copy is quarantined, not searched for
+
+Bugs — nice-to-have
+
+spec/04 step 4 reconciles an interrupted `proton_bridge` move or copy
+by fetching `X-PM-INTERNAL-ID` in the destination for UIDs at or above
+the `uidnext` recorded in `evidence_json` before the action, looking
+for the provider key. Nothing records that `uidnext`, so since #723
+a Bridge filing command that was sent without a `COPYUID` receipt takes
+the generic rule in `run_one`
+(`crates/sb-engine/src/account_sync/intents.rs`): a move whose source
+UID is gone is `done`, and anything else is quarantined
+`ambiguous_match`, never sent again. Bridge sends `COPYUID`, so only a
+connection dropped between a command and its answer gets here.
+
+Fix: Record the destination's `uidnext` with the sent phase, and before
+the generic rule search the destination for the provider key above it:
+found is `done`, absent re-sends. Test against the fake server with a
+connection dropped after `UID COPY`, the search answering with and
+without the message.
 
 ### The reader's note save repeats a navigation guard
 
@@ -404,6 +802,63 @@ confirm before fixing.
 - `apps/macos/SweetbriarBridge/ListWindowModel.swift`:
   `filingSelection` computes and sorts ranks for a `.window` token that
   needs none.
+- `apps/macos/Sweetbriar/Reader/HTMLReaderView.swift:426`-`:438`: every
+  keystroke starts a `webView.find` whose completion checks only the
+  body ticket; confirm with two overlapping finds whether an older
+  completion can overwrite a newer one's found or not-found.
+- `crates/sb-engine/src/threads.rs:198`/`:386`: the thread rebuild
+  gathers every source and then clones its strings into a second vector;
+  confirm the peak memory at 500k messages before changing it.
+- `crates/sb-engine/src/import.rs:592`: `start_export` resolves the scope
+  and validates the request before looking up the receipt, so a replayed
+  key may answer `NotFound` instead of the original receipt; confirm
+  with a closed selection handle.
+- `apps/macos/Sweetbriar/OutBoxViewController.swift:215`-`:237`:
+  `render` captures the selected id before `reloadData`; confirm whether
+  a synchronous deselection notification can clear it.
+- `apps/macos/SweetbriarBridge/BackupsModel.swift`: a persistent
+  `resetRequired` appears to resubscribe at once; confirm there is no
+  tight loop on a resetting core.
+- `apps/macos/Sweetbriar/Composer/RecipientField.swift:96`-`:133`:
+  `prepare()` marks input clean and then tokenizes with `insertNewline`;
+  confirm the resulting `changed()` does not mark the preparation stale.
+
+- `crates/sb-proton/src/client.rs:445-476`: `Replies::NoReplay` still
+  waits out a 503 and resends, contradicting its contract; flag
+  mutations use it.
+- A secret-store failure during sign-in pauses the account, but the
+  in-memory session still starts sync
+  (`crates/sb-resources/src/proton.rs:236`,
+  `crates/sb-engine/src/proton.rs:792-829`,
+  `crates/sb-engine/src/proton_sync.rs:1427`).
+- `crates/sb-engine/src/proton_sync.rs:616-672`: every poll reads the
+  metadata of every unresolved unknown send, serially and unbounded.
+- `crates/sb-engine/src/proton_sync.rs:1356-1381`: a 401 can run the
+  session restore twice in one call.
+- `crates/sb-engine/src/proton_send.rs:413`: a store error after
+  `claim_send_attempt` leaves the attempt `submitting` until restart.
+- `crates/sb-engine/src/proton_send.rs:201`: `SendBackoff` keeps
+  cancelled attempts and their wakeups.
+- `crates/sb-store/src/intents/lifecycle/filing.rs:279`: cancelling an
+  earlier Proton move while a later one on the same message is live
+  leaves the later one to quarantine as "Moved elsewhere since".
+- `crates/sb-engine/src/filing.rs:340`: Proton undo of a cancelled
+  intent whose message has gone answers `InvalidInput` instead of
+  skipping it.
+- `crates/sb-store/src/backups.rs:751-790`: the snapshot copy retries
+  `Busy` and `Locked` forever with no cancel check, so shutdown can't
+  stop it; failed generations leak `backup_ownership` rows
+  (`backups.rs:558`, `backups/retention.rs:38-160`).
+- `crates/sb-store/src/sync/epoch.rs:102`: an epoch change can leave an
+  emptied breaker event `open`, pausing the account until it is
+  resolved.
+- `crates/sb-store/src/sync/intents.rs:639`: every IMAP claim scans the
+  whole pending queue, O(N²) to drain N intents.
+- `crates/sb-store/src/accounts.rs:477`: `listed_uids` survives cursor
+  resets, so a reset empty mailbox reads as complete.
+- `crates/sb-store/src/schema.rs:636`: pre-migration snapshot retention
+  sorts names lexically and can delete the snapshot it just made after
+  the clock steps back.
 
 Fix: Confirm each with a failing test against its callers before
 changing code, and move a refuted one to the verified non-bugs below.
@@ -470,6 +925,54 @@ rejected password.
 Fix: Reproduce the sweep against a synthetic server and check the
 contract first; keep it separate from Proton, which uses its direct API.
 
+### IMAP filing accepts Sent and Drafts as destinations
+
+General issues — nice-to-have
+
+`Engine::move_messages` documents "never Sent or Drafts", but the IMAP
+planner checks only the mailbox kind
+(`crates/sb-store/src/sync/intents.rs:218`), so a generic IMAP move into
+Sent or Drafts is accepted. Servers allow it, so this is a spec question
+rather than a plain bug. Checked by reading the planner.
+
+Fix: Decide in spec/04 whether generic IMAP may file into Sent and
+Drafts, then make the planner and the doc comment agree, with a test.
+
+### The fake IMAP server counts a command before checking it
+
+General issues — nice-to-have
+
+`FakeImapServer` (`crates/sb-test-support/src/imap.rs`) pushes each
+command onto its trace before matching it against the script and
+counting it in `unexpected`. A worker test that waits for a command to
+show in the trace and then asserts `unexpected_count() == 0` can read
+the count before the server has checked that command. Broad steps such
+as `Profile::fetch_flags_step` (`Expect::command("UID FETCH")`) also
+take any `UID FETCH`, so a pass that sent another fetch would still
+satisfy them. Review of #725 found both in its Get New Mail test, which
+waits this way.
+
+Fix: Push to the trace after the match, and narrow the flag sweep step
+to the sweep's fetch items, so a wait on the trace sees only checked
+commands and the script tells a flag sweep from a header fetch.
+
+### No worker test runs a generic IMAP account
+
+General issues — nice-to-have
+
+Every IMAP worker test in `crates/sb-engine/src/account_sync/tests.rs`
+adds a Bridge account, so the `generic_imap` policy's own paths (the
+live target check by `UID FETCH (UID)` rather than the identity header,
+its mailbox mapping, filing without a provider key) never run end to
+end; the Dovecot suites in `crates/sb-imap/tests` cover the transport.
+`add_imap_account` verifies the server's certificate with the platform
+verifier, which refuses the fake server's test certificate, so the one
+generic setup test stops there.
+
+Fix: Let tests add a generic account over the fake server, for example
+a store-level fixture that pins the test certificate, then run the
+intent, wake and Get New Mail tests under both policies.
+
 ### `xcodebuild test` fails on a Mac signed into a development team
 
 General issues — nice-to-have
@@ -484,19 +987,6 @@ for signature" on its `.cstemp`) and pass on the retry.
 
 Fix: Make the test targets sign ad hoc explicitly, or document the
 override that wins over the per-SDK setting in the AGENTS.md commands.
-
-### A plain `xcodebuild` needs `rustc` on PATH
-
-General issues — nice-to-have
-
-The "Bundle licence notices" build phase runs `scripts/bundle-notices.sh`,
-which calls `rustc --print sysroot`; without the toolchain on PATH the
-build fails with `rustc: command not found` (seen in two passes).
-`scripts/build.sh` finds the tools first; the AGENTS.md `xcodebuild`
-commands do not.
-
-Fix: Have the script locate rustup's toolchain as `build.sh` does, or
-document the PATH in AGENTS.md beside the commands.
 
 ### Say where the tools live
 
@@ -555,11 +1045,42 @@ failed once in three full local gates on a loaded Mac. In the app-hosted
 bundle, `coreTokensContrastOnActualSelectedRows` and
 `validatedRecipientEditsPreserveNativeWholeSessionUndoAndRedo` each
 failed in one of several runs while another app held the foreground, and
-passed in the others.
+passed in the others. On 2026-12-08, untouched `9423cdde` also failed
+`loadingANewDraftPreservesExplicitBodyFocus`,
+`recipientTokenizationDoesNotDestroyNativeTypingUndo` and
+`validatedRecipientEditsPreserveNativeWholeSessionUndoAndRedo` with the
+same four assertions in focused runs. On `29d88113`,
+`recipientTokenizationDoesNotDestroyNativeTypingUndo`,
+`validatedRecipientEditsPreserveNativeWholeSessionUndoAndRedo` and the
+`MainMenuTests` shortcut tests failed on a clean checkout with other
+apps in front (`NSApplication.shared.isActive` false).
+
+On 2026-12-08 `MainMenuTests` ("editing keyboard shortcuts": ⌘B, ⌘Z and
+⇧⌘Z, the text-expander paste and ⌘⌫) failed on
+`NSApplication.shared.isActive` on a feature branch and on untouched
+main alike while another agent's Sweetbriar was frontmost. So did
+`ComposeWindowTests/validatedRecipientEditsPreserveNativeWholeSessionUndoAndRedo()`
+(its draft's `to` not empty after undo), alone and in the full bundle,
+on two unrelated branches; `main`'s macOS CI passes it.
+
+Linux CI failed `sb-service`'s
+`a_refused_refresh_offers_signing_in_again` on main (run 47904791201,
+`3a86406f`, 2026-12-07) and once on #725, both times at
+`account_health.rs:279`: `last_sync_ms` was `Some(1000000)` where the
+test expects `None`. It passed 20 times in a row locally on #725's
+commit. `last_sync_ms` is the live worker status, so the refused
+refresh seems to race a pass that still completes; the test waits for
+the condition and the worker's end, not for a pass that didn't happen.
 
 Fix: Make the waits condition-based and the selection-colour test
 independent of the window's key state, or mark the focus-dependent tests
 as needing a foreground session.
+
+- `proton_sync::intents::tests::a_refresh_makes_intents_wait_and_they_run_after_the_listing`
+  timed out waiting for resync at `crates/sb-engine/src/proton_sync/intents/tests.rs:159`
+  under a concurrent full run on December 8. It passed in the first
+  full test run and in isolation. Reproduce under contention and
+  identify the missing readiness signal before changing the timeout.
 
 ### CI hygiene leads, not confirmed
 
@@ -675,6 +1196,23 @@ message twice.
 Fix: Compute lengths lazily or from a streaming decode, decode only
 referenced CID parts, and parse once in `publish_attachment`.
 
+### The CSS inventory has no nesting or size budget
+
+Performance — nice-to-have
+
+`inventory` (`crates/sb-mime/src/render_css.rs:62`-`:119`) pushes a
+stack entry for every function and bracket block with no depth, token or
+byte limit. It runs over each `style` attribute and over a `<style>`
+element's whole text (`crates/sb-mime/src/rendition.rs:497`-`:512`),
+whose size is bounded only by the rendition limit.
+
+Scenario: a message whose `<style>` holds millions of `(` characters
+grows the stack several times the input's size before any limit is
+checked, in a parser that handles hostile input.
+
+Fix: add CSS byte, token and nesting budgets to the inventory and drop
+an over-budget style with a render warning.
+
 ### The reading document is rebuilt from scratch on every open
 
 Performance — nice-to-have
@@ -686,17 +1224,6 @@ exported as the intended cache key, but no cache exists.
 
 Fix: Derive the document from the already sanitised body HTML and
 memoise it per message, acquisition and `DOCUMENT_VERSION`.
-
-### View Source fetches the reading document it never shows
-
-Performance — nice-to-have
-
-`ReaderModel.load` starts and awaits `readingDocument(messageId:)`
-unconditionally, and View Source never uses the document, so it pays a
-core round trip and delays showing the raw bytes.
-
-Fix: Skip the document fetch when `isShowingSource` is set, and test a
-source toggle on a message with a slow reading document.
 
 ### Image bytes are copied twice during a render
 
@@ -922,6 +1449,53 @@ Fix: Measure a full log rotation and a large external-edit save; if they
 stall, move bounded reads and writes off the main actor, keeping event
 order, error reporting, last-save-on-close and archive retirement.
 
+Once an append has failed, the latency log re-reads its whole file for
+every entry (`LatencyLog.swift:153`); keep the last count instead.
+
+### Selection ranks are recomputed on every index install
+
+Performance — nice-to-have
+
+A second helper confirmed: `install` drops the reverse index on every
+generation (`apps/macos/SweetbriarBridge/ListWindowModel.swift:471-476`),
+so `ranks(of:)` (`:553`) scans the id index or rebuilds the whole
+reverse dictionary after each install, which every sync invalidation
+triggers while a selection is held. The serial core round trip per
+missing id is the separate entry "A dropped selection serialises one
+core round trip per missing id".
+
+Fix: Measure with a 100k mailbox and Select All during a sync first; if
+it shows, keep the reverse index across generations and patch it from
+the invalidation's changed ids.
+
+### HTML Find runs per keystroke, and every reader builds a web view
+
+Performance — nice-to-have
+
+A second helper confirmed both: HTML Find runs a WebKit find on every
+keystroke (`apps/macos/Sweetbriar/Reader/ReaderFindBar.swift:100`), and
+every reader, message windows included, creates its `WKWebView` before
+any HTML is shown
+(`apps/macos/Sweetbriar/Reader/ReaderViewController.swift:94`).
+
+The unconfirmed lead on overlapping find completions
+(`HTMLReaderView.swift`) is the correctness side of the same path.
+
+Fix: Debounce Find while typing and keep Return and ⌘G immediate;
+create the web view on the first HTML render. Measure a message
+window's open time before and after.
+
+### The Backups tab polls three core reads every second
+
+Performance — nice-to-have
+
+A second helper confirmed: while Settings → Backups is shown it polls
+three core reads every second
+(`apps/macos/Sweetbriar/BackupsSettingsView.swift:36`).
+
+Fix: Poll every second only while a backup or restore runs and slowly
+otherwise, or observe the backup state instead of polling.
+
 ### Inline `data:` images are dropped without a word
 
 Missing features — nice-to-have
@@ -1057,8 +1631,7 @@ Missing features — nice-to-have
 Deferred by spec rather than forgotten: remote-content loading in the
 reader, IDN and homoglyph warnings on link hover, per-tab window
 swatches, Save As… for attachments, and a jump-to-mailbox command
-palette. The reader's HTML canvas (see "An HTML message is a white
-rectangle in Dark Mode") also needs a spec line.
+palette. The reader's Dark Mode HTML canvas also needs a spec line.
 
 Fix: Give each a spec line before implementation.
 
@@ -1139,17 +1712,6 @@ filing.
 Fix: Hover timers or disclosure-on-drag in the outline view, keeping the
 drop-target rule and its refusal text.
 
-### Mark all as read
-
-Missing features — nice-to-have
-
-`set_flags` caps at 1,000 ids; a mailbox-wide mark-read needs a
-dedicated, preconditioned core intent rather than a shipped id list. A
-mass Proton mutation is what the breaker guards exist for.
-
-Fix: Spec first, with a confirmation naming the mailbox and count, undo
-through the filing undo path, and a read-only refusal.
-
 ### No menu-bar extra
 
 Missing features — nice-to-have
@@ -1169,6 +1731,17 @@ Every saved view is a gear folder in the sidebar.
 Fix: Store a symbol or colour with the view's record (spec first),
 keeping rename and delete working.
 
+### Start a scoped sender search from the reader
+
+Missing features — nice-to-have
+
+Add “Find Mail from This Sender” to the reader's From address menu.
+Use the existing structured address formatter and the selected header
+address. Default to the receiving account's scope so work and personal
+mail stay distinct. Cover multiple From addresses, international
+addresses, starting from a saved view, and Escape restoring the
+original selection.
+
 ### Nothing teaches the search syntax
 
 Missing features — nice-to-have
@@ -1182,11 +1755,13 @@ presentation only.
 
 Missing features — nice-to-have
 
-There is no way to copy a link to the shown message, for example into
-Notes.
-
-Fix: A `sweetbriar:message/<id>` scheme with a resolver and an explicit
-missing-message state; decide whether a link may open another archive.
+Add “Copy Message Reference” for use in notes and other apps. Resolve a
+local link by archive and message identity across filing and safe
+restore. Show a missing-message state after deletion and a clear
+explanation for another archive. Decide whether to open a different
+archive before registering a URL handler. Keep URLs free of headers
+and credentials. Test duplicate Message-IDs, filing, deletion and
+restore at the resolver boundary before adding the menu command.
 
 ### No literal plain-text sending option
 
@@ -1306,16 +1881,30 @@ cannot be the default mail client.
 Fix: Declare document types for import and a `mailto:` handler that
 opens a compose window, once spec'd.
 
-### No reader text size control
+### No unsubscribe for mailing lists
 
 Missing features — nice-to-have
 
-Plain and Reading view have no larger, smaller and reset actions
-([plain text](apps/macos/Sweetbriar/Reader/PlainTextReaderView.swift),
-[reading renderer](apps/macos/Sweetbriar/Reader/ReadingRenderer.swift)).
+Messages with `List-Unsubscribe` (RFC 2369) and
+`List-Unsubscribe-Post: List-Unsubscribe=One-Click` (RFC 8058) get no
+affordance; Mail shows an Unsubscribe banner. Unsubscribing reaches the
+outside world, so it needs a spec first.
 
-Fix: Standard actions over a bounded reader setting, preserving heading
-scale and code pitch; specify separately how they apply to sender HTML.
+Fix: Specify it: ask first, name the list and the method (a one-click
+HTTPS POST, or a `mailto:` sent through the Out Box), never follow a
+plain GET link automatically, and record the request.
+
+### No Junk command
+
+Missing features — nice-to-have
+
+There is no Mark as Junk or Not Junk command or toolbar item; moving
+mail to Spam goes through Move to… only. Proton has a Spam folder and
+IMAP servers have a Junk role.
+
+Fix: Specify Junk as a filing destination with its own key (⇧⌘J, free
+today) and the move's undo; Not Junk moves the message back to the
+Inbox.
 
 ### The coverage summary is cut off in the list pane
 
@@ -1336,8 +1925,46 @@ The body stack is pinned to the pane with 12 pt insets and nothing else,
 so at a 1,180 pt window the plain-text body ran about 636 pt wide,
 roughly 110 characters per line.
 
-Fix: Cap the measure at about 68 characters and centre it, as the
-placeholder is.
+PR #715 gives the plain-text and the Reading view a measure of about 75
+characters, centred, and the measure follows the reader's text size
+(PR #707). The HTML rendition keeps its own layout: a message with a
+fixed-width table would overflow a capped body rather than reflow, so
+that case needs a decision before it is capped.
+
+Fix: Decide the HTML case — cap the canvas and accept the overflow, or
+leave sender HTML alone and say so in the spec.
+
+### The reader's header is a wall of labels
+
+Visual and layout — nice-to-have
+
+`ReaderViewController` stacks the subject, the recipients button, the
+account chip, the tag picker, the note editor, the two rendition
+buttons, the remote-content notice, the attachments and the reading
+note in one vertical stack with 6 pt of spacing
+([details](apps/macos/Sweetbriar/Reader/ReaderViewController.swift)).
+Every one of them is a full-width row in the header area, so a message
+with attachments and a note reads as a form rather than a letter.
+
+Fix: Move the two rendition buttons and the remote-content notice into
+one trailing row — they are commands and a notice, not metadata — and
+let the attachment list collapse to a single "2 attachments"
+disclosure, so the subject and the sender carry the header.
+
+### The list's rows are three equal lines of text
+
+Aesthetics and theming — nice-to-have
+
+The row is sender and date, subject, snippet
+([row cell](apps/macos/Sweetbriar/AppKitPrototypeList.swift)): the
+subject is the same 13 pt as the sender and the snippet 12 pt in
+secondary colour, so the eye has no reason to land on the subject
+first. Mail gives the subject the weight and the sender the size.
+
+Fix: Give the subject the medium weight and the sender a slightly
+smaller size, keeping the unread bold in the sender. The change is a
+taste call, and the owner's list prototype decision already stands;
+this only nudges it.
 
 ### The message-row snippet sits flush against the row boundary
 
@@ -1364,17 +1991,6 @@ and Diagnostics (seen live).
 Fix: Move the per-account appearance into Accounts, or compare
 toolbar-style panes and grouped forms, keeping identifiers and flows.
 
-### The main window's minimum size leaves the reader 20 pt
-
-Visual and layout — nice-to-have
-
-`MainWindowController.minimumContentSize` is 800 × 420, with sidebar,
-list and reader minimums of 180, 320 and 280: 780, so at the minimum
-width the reader gets 20 pt.
-
-Fix: Raise the minimum, or collapse the sidebar first, so the reader
-keeps its 280 pt.
-
 ### Row heights can't follow larger text
 
 Visual and layout — nice-to-have
@@ -1385,6 +2001,22 @@ use 74 pt, so a larger system text size clips or overlaps labels.
 
 Fix: Its own step: measured text extents and a re-baselined list
 benchmark, not a tweak to the constants.
+
+### The sidebar's unread badge ignores the text size
+
+Visual and layout — nice-to-have
+
+`SidebarEntryCellView` pins the unread badge to a 16 pt height and 8 pt
+radius and sets the count in `smallSystemFontSize`
+(`apps/macos/Sweetbriar/SidebarViewController.swift:823-824`, `:839`,
+`:853`), so at larger Dynamic Type sizes the count can clip; the
+`.quaternaryLabelColor` fill is also low contrast on the source-list
+background.
+
+Fix: Size the badge to `max(16, scaled text height + 6)` off the text
+size category, and step the fill up (`.tertiaryLabelColor`) or use
+`.labelColor` text under Increase Contrast — the sidebar already observes
+`accessibilityDisplayOptionsDidChangeNotification`.
 
 ### The note placeholder is drawn by hand
 
@@ -1460,6 +2092,17 @@ At the default list width the scope popup reads "All ac…" (seen live).
 Fix: Measure the supported widths and choose a readable scope
 presentation without hiding sort or search accessibility.
 
+### Give HTML Find enough room in a compact reader
+
+Visual and layout — nice-to-have
+
+`ReaderFindBar` requires at least 160 pt for its field before it lays
+out two step buttons, an inline result and Done. The reader can shrink
+to 280 pt. Capture a compact HTML message with Find open and a failed
+query. Let the field shrink first and give the result a second line if
+necessary. Verify longer localized text and Full Keyboard Access.
+Keep Next, Previous and Done visible and reachable.
+
 ### Search collapses to a button in a narrow toolbar
 
 Visual and layout — nice-to-have
@@ -1525,28 +2168,14 @@ Visual and layout — nice-to-have
 Sanitized HTML shows with WebKit defaults: small margins and an
 oversized blocked-image placeholder
 ([sanitizer](crates/sb-mime/src/render.rs),
-[reader](apps/macos/Sweetbriar/Reader/HTMLReaderView.swift)). The dark
-canvas has its own entry below.
+[reader](apps/macos/Sweetbriar/Reader/HTMLReaderView.swift)). The Dark
+Mode contrast defect and the base font are PR #708, or the alternative
+PR #706; the sender's lost body styles are tracked under Important.
 
-Fix: Specify a restrained base font, spacing and overflow behaviour,
+Fix: Specify restrained margins, spacing and overflow behaviour,
 keeping sender inline styles and the content-blocking boundary; test no
 styling, explicit colours, inline images and wide tables at the minimum
 pane width.
-
-### An HTML message is a white rectangle in Dark Mode
-
-Aesthetics and theming — nice-to-have
-
-PR #638 paints the web view's canvas with the window surface and injects
-a short `html,body` background, so a message with no background of its
-own is no longer a white rectangle in Dark Mode; a message's own
-background still wins. What remains is the spec line in 08 "Reader" and
-the narrower rule: inject the canvas only when the message sets neither
-a colour nor a background, so a message that sets only a text colour
-keeps a readable canvas.
-
-Fix: Add the spec line and have the sanitizer report whether the message
-sets a colour or a background.
 
 ### Account rail colours collide and monograms can be digits
 
@@ -1560,6 +2189,37 @@ the first letter of the id's last `-` component, so `acct-2` renders "2".
 Fix: Assign palette slots by account order in the window, and fall back
 to the display name's first letter when the id component is not a
 letter.
+
+### Account disambiguation labels leak raw account ids
+
+Visual and layout — nice-to-have
+
+When two accounts share a display title,
+`SidebarViewController.accountLabel`
+(`apps/macos/Sweetbriar/SidebarViewController.swift:598`) disambiguates
+as `"<title> · <account id>"`, and the same raw id becomes the account
+label on rows in mixed lists
+(`MessageListViewController.accountLabel`,
+`apps/macos/Sweetbriar/MessageListViewController.swift:556`). The
+sidebar then shows an internal storage id, e.g. "Proton · synthetic-b".
+
+Fix: Use a short stable suffix (the id's first 6 characters, or the
+account's domain when present) in both places, and update
+`duplicateNamesHaveStableDistinctLabels` and friends.
+
+### The import sheet's actions sit at the left with no default button
+
+Visual and layout — nice-to-have
+
+Seen on `7d381104`: the import sheet's "Cancel Import", "Close" and
+"Import" are equal buttons at the left edge, and the finished sheet's
+"Show Report" and "Done" are too; neither sheet has a default button. A
+macOS sheet puts its actions in the trailing corner with the primary one
+as the default (Return).
+
+Fix: Move the actions to the trailing edge, make Import (then Done) the
+default button and Cancel Import the cancel button (Escape). Recheck
+after PR #696, which changes the same sheet.
 
 ### Reader attachments open on mouse-down
 
@@ -1634,6 +2294,21 @@ Fix: Show the resulting scope in the sheet when it differs from the
 active search; if persistent scope is wanted, revise the contract and
 keep older views' meaning.
 
+### The import's finished sheet offers no way to the imported mail
+
+Usability — nice-to-have
+
+Seen live: after "Import finished — 150 imported", the sheet offers
+Show Report and Done. Done leaves the Unified Inbox, which is empty
+after any import because imported mailboxes get no role, with the new
+mailbox unselected under Local Archive. The empty-state entry above
+covers the Inbox's side; this is the import's own exit.
+
+Fix: a third button, "Show Mailbox", that selects the first mailbox the
+job imported (the import result knows its sources) and is the default.
+Test a one-mailbox import, a multi-source import and a finished job
+reattached after a relaunch.
+
 ### Compatibility isn't explained before account setup
 
 Usability — nice-to-have
@@ -1653,6 +2328,20 @@ live: "Your receipt from Harbor Coffee Co.").
 
 Fix: In `sb-mime`'s summary, skip that line and take the next, with a
 spec line in 07 for the snippet's rule.
+
+### "No Subject" is spelled three ways
+
+Usability — nice-to-have
+
+Rows show `(no subject)` and `(no sender)`
+(`apps/macos/Sweetbriar/MessageRowPresentation.swift:197`-`:198`), the
+reader header `(No Subject)`
+(`apps/macos/Sweetbriar/Reader/ReaderViewController.swift:758`), and the
+Drafts and Out Box rows `No Subject`.
+
+Fix: use "No Subject" and "No Sender" everywhere, with the VoiceOver
+label reading the same. `MessageRowPresentationTests` pins the current
+strings.
 
 ### Numeric prose can look like a link's host
 
@@ -1713,6 +2402,71 @@ Fix: Make each cell one element with no children and a complete label;
 check which XCUITests read the badge
 (`SidebarAppearanceTests.theUnreadBadgeKeepsItsCountAccessible`) and
 verify with a VoiceOver pass.
+
+### The welcome's actions ignore write admission
+
+Usability — nice-to-have
+
+The first-run welcome's Add Proton Account…, Import Mail… and Add IMAP
+Account… stay enabled while the archive can't be written (read-only
+integrity, or the moment before the first health read), and a click
+then does nothing: each command returns early on `backups.canWrite`
+(`apps/macos/Sweetbriar/MainWindowController.swift`). The File menu
+greys the same commands out through `isWriteEnabled()`, and Settings
+disables its Accounts tab.
+
+Fix: Give `WelcomeEmptyState` an observable write admission and disable
+its actions by the File menu's rule; test the disabled state.
+
+### Import progress sits at "0 of N" until the first batch commits
+
+Usability — nice-to-have
+
+Seen live: "0 of 320 messages" for about 20 s in a Debug build, then
+done. Progress counts committed 250-message batches (`MAX_IMPORT_BATCH`,
+`crates/sb-store/src/imports/messages.rs:62`), which is by design for
+durable checkpoints.
+
+Fix: Report reading progress separately ("Reading 120 of 320…") so the
+sheet moves before the first commit, and keep the committed count as
+the durable figure.
+
+### Activity rows lack context, and "Sign in again" ignores write state
+
+Usability — nice-to-have
+
+A second helper confirmed: Activity rows carry no account, target or
+date, and their buttons no context for VoiceOver
+(`apps/macos/Sweetbriar/ActivityWindow.swift:282-311`). "Sign in again"
+stays enabled when the archive can't be written, and then does nothing
+(`apps/macos/Sweetbriar/MainWindowController.swift:330`).
+
+Fix: Show the account, the target and the date on each row and in its
+buttons' accessibility labels, and disable "Sign in again" with the
+reason while the archive is read-only.
+
+### Return doesn't commit an account rename or a backup destination
+
+Usability — nice-to-have
+
+A second helper confirmed: the account name field in Settings →
+Accounts (`apps/macos/Sweetbriar/AccountsSettingsView.swift:99`) and the
+backup destination fields (`BackupsSettingsView.swift:100`) commit only
+through their buttons; Return does nothing.
+
+Fix: Commit on Return through the same path as the button, keeping its
+validation and error display.
+
+### The Out Box detail pane loses focus on every poll
+
+Usability — nice-to-have
+
+A second helper confirmed: the Out Box rebuilds its detail pane on every
+2 s poll (`apps/macos/Sweetbriar/OutBoxViewController.swift:205-289`),
+dropping keyboard and VoiceOver focus.
+
+Fix: Update the detail views in place when the selected attempt's data
+changes, and leave them alone otherwise.
 
 ### Account monograms meet only the marker's 3:1 floor
 
@@ -1900,6 +2654,17 @@ Fix: Keep it clear of selection, drag, context-click targeting and the
 hand layout, and keep every action reachable from menu, swipe and
 keyboard.
 
+### Try the app with a temporary sample mailbox
+
+Ideas — nice-to-have
+
+Offer “Try Sample Mail” from the welcome view. Use a separate temporary
+archive or demo window with synthetic examples of plain replies, a
+newsletter, an attachment and quoted history. “Close Sample Mail”
+returns to the original archive. Start with an ephemeral sample and
+prove that its messages stay out of the owner's search, export, backup,
+notifications and sync state.
+
 ### Sender rhythm
 
 Ideas — nice-to-have
@@ -2043,6 +2808,72 @@ tutorial.
 Fix: Count menu uses locally, pulse off under Reduce Motion, and keep
 the "Keyboard Shortcuts…" reference as the source of truth.
 
+### "N new above" pill in the list
+
+Ideas — nice-to-have
+
+When new mail lands in the shown mailbox while the list is scrolled
+down, a slim pill pinned to the list's top edge ("3 new — jump to top")
+scrolls to rank 0 on click; iOS Mail has the equivalent. The pieces
+exist (`subscribeNewMail` → `NewMailNotifier`, the list's
+`scrollToRank`).
+
+### Sender photos from Contacts in the monogram
+
+Ideas — nice-to-have
+
+Rows draw a letter monogram; when macOS Contacts (with the user's
+permission) has a photo for the sender, draw it in the monogram disc
+instead, falling back to the letter.
+
+### A dark-backgrounds setting for sender HTML
+
+Ideas — nice-to-have
+
+PR #708 shows a message that sets no background on the window's surface
+and one that sets a text colour on white. Make the trade-off the user's
+with Settings → Reading → "Use dark backgrounds for messages", off by
+default as Mail's iOS setting: off keeps sender HTML on white in both
+appearances, which is what mail is authored for; on uses the window
+surface for messages that set no background.
+
+Fix: a reader setting over the canvas rule in #708, with the remote
+content and appearance settings as the pattern.
+
+### A reader distraction-free toggle
+
+Ideas — nice-to-have
+
+Double-clicking the reader's header (or a toggle) collapses the header
+and attachments into a slim bar so the body takes the pane; a lighter
+companion to "Give the reader body a consistent share of the window".
+
+### Compose window tinted by its From identity
+
+Ideas — nice-to-have
+
+Reuse the compose-cue tint as a 2 pt window edge keyed off the draft's
+From identity (`AccountAppearance` tokens), so a glance at the window
+says which account the draft sends from.
+
+### ⌥Space marks read and advances in the list
+
+Ideas — nice-to-have
+
+With one row selected, Space pages the reader; ⌥Space would mark the
+row read and select the next — the classic triage gesture, through the
+existing `MessageTableView` command plumbing
+(`apps/macos/Sweetbriar/MessageTableView.swift:42`).
+
+### "Waiting for a reply"
+
+Ideas — nice-to-have
+
+A local-only view of messages you sent with a question that got no reply
+in N days, and of messages to you that ask something you haven't
+answered, computed from threads and the Sent mailbox. Nothing leaves the
+Mac.
+
 ### Experiments worth a spike
 
 Ideas — nice-to-have
@@ -2090,6 +2921,13 @@ Fix: Specify privacy and semantics before any of them.
 - With fresh roots and `-ApplePersistenceIgnoreState YES` the main window
   opened at 1,180 × 760, its default content size, on `2ab99fe0`, not at
   its 800 × 420 minimum.
+- The licence bundling build phase puts rustup's bin directory on
+  PATH. Running `scripts/bundle-notices.sh` with only `/usr/bin:/bin`
+  in the inherited PATH copied the pinned Rust toolchain's notices.
+- The 800 pt main window minimum leaves about 20 pt of slack before
+  dividers after the 180, 320 and 280 pt pane minima. The 20 pt was
+  previously described as the entire reader width. The compact
+  walkthrough on `7d381104` kept the reader about 318 pt wide.
 - The reader collapses long To and Cc lists ("and 15 more", Show All
   Recipients) since #587, in the main reader too.
 - The human-verification token is per `Client`, and each account's sync
@@ -2129,21 +2967,38 @@ Fix: Specify privacy and semantics before any of them.
   (`apps/macos/Sweetbriar/MessageWindowController.swift:200`).
 - The row's text indent follows the marker's actual visibility since
   #610 (`contentX` from `showsMarker`).
+- A selector-based `NotificationCenter` registration does not outlive its
+  observer on current macOS: the centre holds the observer unowned and
+  drops the registration when it dies, so a post after the observer is
+  gone is a no-op rather than a message to freed memory. The row cells'
+  accessibility observer and the list's clip-view observers are
+  untidy, not a crash and not a growing leak (checked with a
+  standalone Foundation program). PRs #701 and #703 remove them
+  anyway.
+- Reply threading ids can't smuggle `> <` into `compose`: reply ids come
+  from parsed header summaries (`crates/sb-engine/src/send.rs:215-238`),
+  which take them from `mail-parser`'s message-id parser
+  (`crates/sb-mime/src/extract.rs:64-70`) without angle brackets, and
+  `sb-mime` is workspace-internal. Stricter checks in `compose` would
+  only be defence in depth.
 
 ## Notes for agents working on this Mac
 
-- `cargo` is not on PATH: use
-  `PATH=/Users/lkm/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin:$PATH`.
+- `cargo` is not on PATH: put rustup's proxies first,
+  `PATH=$CARGO_HOME/bin:$PATH` with the real `CARGO_HOME` below. They
+  pick the stable pin from `rust-toolchain.toml` and the nightly one
+  under `rustup run`. With a toolchain's own `bin` first instead
+  (`/Users/lkm/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin`), the
+  nightly cargo that check-layers starts finds the stable `rustdoc`.
 - `cargo xtask ffi` fails unless `CARGO_HOME` is the real registry path
   (`/Volumes/lexar-2tb-2026/KioxiaData/Rust/cargo`): `~/.cargo` is a
   symlink, and `askama`'s absolute template includes break through it.
 - `check-layers` and the `xtask --test check_layers` tests need the
-  nightly toolchain's `bin` first on PATH; with the stable `rustdoc`
-  first they fail with "the option `document-hidden-items` is only
-  accepted on the nightly compiler". Wipe `target/check-layers` between
-  toolchains.
-- A plain `xcodebuild` needs `rustc` on PATH (see that entry); with the
-  toolchain on PATH, `xcodebuild test -project apps/macos/Sweetbriar.xcodeproj
+  nightly `rustdoc`: with rustup's proxies first on PATH (above) they
+  find it; with the stable `rustdoc` first they fail with "the option
+  `document-hidden-items` is only accepted on the nightly compiler".
+  Wipe `target/check-layers` between toolchains.
+- `xcodebuild test -project apps/macos/Sweetbriar.xcodeproj
   -scheme Sweetbriar -destination 'platform=macOS,arch=arm64'
   -only-testing:SweetbriarTests CODE_SIGN_IDENTITY=-` runs the app-hosted
   bundle in about 90 s. Swift Testing names need their parentheses in
@@ -2153,11 +3008,44 @@ Fix: Specify privacy and semantics before any of them.
   `dist/` in the Finder; the XcodeGen step can rewrite
   `apps/macos/Sweetbriar/Info.plist`, so restore it if it is dirty.
 - Paseo worktrees are not always exclusive: check `git reflog` and
-  `git status`, and use a private worktree for multi-branch work.
+  `git status`, and use a private worktree for multi-branch work. Give
+  each checkout its own Rust target directory. Concurrent builds in
+  one target directory reused an xtask binary rooted in a different
+  checkout and left a Rustdoc dependency unresolved.
 - Other agents' apps share the screen. App-hosted tests that need the
   foreground fail spuriously while another app holds it, and
   `desktop` clicks into an occluded window need `--foreground` or a
   window-relative position; never click into another agent's window.
+- With several Sweetbriar instances on one screen, the accessibility
+  trees cross: `desktop see` and System Events can return another
+  instance's window for the same bundle id, and an element click then
+  lands in that window. Drive one instance by CGEvent coordinates on
+  your own window, or check the frontmost pid before every action.
+  Two instances can also open at exactly the same frame (the first-run
+  default), so a screenshot may show the other one; check
+  `desktop window list --pid <pid>` first. `desktop type` doesn't reach
+  the toolbar search field.
+- Keep review worktrees, cargo targets and DerivedData on the Lexar:
+  `mktemp -d /Volumes/lexar-2tb-2026/Scratch/worktrees/review.XXXXXXXX`,
+  then `CARGO_TARGET_DIR` and `-derivedDataPath` under it. A Swift-only
+  checkout can copy
+  `apps/macos/SweetbriarCore/SweetbriarCoreFFI.xcframework` from an
+  existing build instead of running `cargo xtask ffi`.
 - SwiftUI builds no accessibility children for a hosting view without an
   assistive client, so app-hosted tests can't find SwiftUI controls by
   identifier; measure layout with `sizeThatFits` instead.
+- The generated `apps/macos/Sweetbriar.xcodeproj` lists the Swift files
+  as they were when XcodeGen last ran: after adding or removing a file
+  (or stashing one away), run
+  `xcodegen generate --spec apps/macos/project.yml` again, or the build
+  fails with "Build input file cannot be found".
+- The automated PR review (`.github/workflows/zai-code-review.yml`, the
+  "GLM 5.3 PR Review" check) has ended in `startup_failure` on every run
+  since 2026-12-01 21:34 UTC ("This run likely failed because of a
+  workflow file issue"), so pull requests get no review comments. The
+  workflow file didn't change between the last success and the first
+  failure, the pinned `L-K-M/zai-code-review` commit exists and that
+  repository is public; agents' tokens can't read the repository's
+  Actions policy (HTTP 403), so the owner should check the allowed
+  actions in the repository's Actions settings. Until then, review a
+  branch with helper models and say so in the PR.

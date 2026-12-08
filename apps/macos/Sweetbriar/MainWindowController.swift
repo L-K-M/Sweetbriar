@@ -202,7 +202,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         closed = false
         if listPane?.pane != .drafts && listPane?.pane != .outBox {
             reader?.select(messageList?.list?.selectedIDs ?? [])
+            // The reader shows the message again, so the pending mark
+            // is armed again: a message that stayed unread while the
+            // window was closed is read now (spec/08 "Reader").
+            armPendingMark()
         }
+    }
+
+    /// Arm the pending mark for the message the reader shows (spec/08
+    /// "Reader" Marking read): one Proton row, the one shown. A
+    /// multi-row selection, another kind's row or an archive that
+    /// cannot be written leaves nothing pending.
+    private func armPendingMark() {
+        markRead?.show(Self.pendingMarkTarget(targets: backups.canWrite ? flagTargets : nil))
+    }
+
+    /// The pending mark's target: the one shown row, when that is what
+    /// is selected.
+    static func pendingMarkTarget(targets: [FlagTarget]?) -> FlagTarget? {
+        guard let targets, targets.count == 1 else { return nil }
+        return targets.first
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -456,8 +475,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             // One shown Proton row may be marked read; anything else,
             // or an archive that can't be written, ends a pending mark
             // (spec/08 "Reader").
-            let targets = self.backups.canWrite ? self.flagTargets : nil
-            self.markRead?.show(targets?.count == 1 ? targets?.first : nil)
+            self.armPendingMark()
             self.refreshWindowFlags()
             self.refreshMailboxFlags()
         }
@@ -930,6 +948,57 @@ extension MainWindowController: MessageFlagCommands {
     /// Message → Star or Unstar (⇧⌘L).
     @objc func toggleStar(_ sender: Any?) { toggle(.flagged) }
 
+    /// Message → Mark All as Read: every message in the shown list.
+    ///
+    /// The command needs a list that holds one Proton account's mail
+    /// (spec/07 "Flags"), and the shown list's own token, so rows the
+    /// list never loaded count too.
+    @objc func markAllRead(_ sender: Any?) {
+        guard backups.canWrite, let bridge, let model = messageList?.model,
+            let selection = model.wholeWindow, markAllReadAccount != nil
+        else { return NSSound.beep() }
+        markRead?.cancel()
+        writes.run(revision: writes.revision) { [weak self] in
+            do {
+                _ = try await bridge.setFlags(
+                    idempotencyKey: UUID().uuidString,
+                    selection: selection,
+                    add: [MessageFlag.seen.name],
+                    remove: []
+                )
+            } catch {
+                guard let self, let window = self.window, !self.closed else { return }
+                NSAlert(error: error).beginSheetModal(for: window) { _ in }
+            }
+        }
+    }
+
+    /// The Proton account "Mark All as Read" acts on, or nil when the
+    /// shown list holds more than one account's mail.
+    private var markAllReadAccount: String? {
+        guard backups.canWrite, listPane?.pane == .messages,
+            let model = messageList?.model, model.wholeWindow != nil else { return nil }
+        let shown: MarkAllRead.Shown
+        switch model.windowSpec {
+        case .mailbox:
+            guard let account = mailboxAccountId() else { return nil }
+            shown = .mailbox(account: account)
+        case .unified:
+            shown = .unified(accounts: unifiedInboxAccounts)
+        default:
+            return nil
+        }
+        return MarkAllRead.account(shown: shown, isProton: isProton)
+    }
+
+    /// The accounts whose Inbox the Unified Inbox gathers.
+    private var unifiedInboxAccounts: [String] {
+        (sidebarModel?.mailboxes ?? [:])
+            .filter { _, mailboxes in mailboxes.contains { $0.role == .inbox } }
+            .keys
+            .sorted()
+    }
+
     private func toggle(_ flag: MessageFlag, ids: Set<Int64>? = nil) {
         let wanted = ids ?? messageList?.list?.selectedIDs ?? []
         let targets = flagTargets(for: wanted)
@@ -996,6 +1065,12 @@ extension MainWindowController: MessageFlagCommands {
     func flagCommandState(
         _ action: Selector, ids: Set<Int64>? = nil
     ) -> (enabled: Bool, title: String)? {
+        switch action {
+        case #selector(markAllRead(_:)):
+            return (markAllReadAccount != nil, "Mark All as Read")
+        default:
+            break
+        }
         let targets = backups.canWrite ? (ids.map(flagTargets(for:)) ?? flagTargets) : nil
         let wanted = ids ?? messageList?.list?.selectedIDs ?? []
         let window = backups.canWrite && targets == nil
@@ -1165,6 +1240,24 @@ extension MainWindowController: ReaderCommands, MailboxCommands {
     @objc func toggleReadingView(_ sender: Any?) {
         guard let reader = messageReader, reader.canToggleReadingView else { return NSSound.beep() }
         reader.toggleReadingViewFromMenu()
+    }
+
+    /// View → Bigger Text (⌘+): the reader's text size.
+    @objc func biggerText(_ sender: Any?) {
+        guard let reader = messageReader else { return NSSound.beep() }
+        reader.biggerText(sender)
+    }
+
+    /// View → Smaller Text (⌘-).
+    @objc func smallerText(_ sender: Any?) {
+        guard let reader = messageReader else { return NSSound.beep() }
+        reader.smallerText(sender)
+    }
+
+    /// View → Actual Size (⌃0).
+    @objc func actualTextSize(_ sender: Any?) {
+        guard let reader = messageReader else { return NSSound.beep() }
+        reader.actualTextSize(sender)
     }
 
     /// Mailbox → Inbox, Flagged, Drafts (local) or Out Box (⌘1–⌘4):

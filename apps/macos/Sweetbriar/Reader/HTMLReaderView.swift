@@ -216,6 +216,23 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         Task { @MainActor in await self.show(rendition, ticket: ticket) }
     }
 
+    /// The zoom the message's own layout is shown at, so the reader's
+    /// text size reaches HTML mail too (View → Bigger Text, ⌘+).
+    private var textZoom: CGFloat = 1
+
+    /// Show the message at `size`: the reader's text size, in points.
+    /// The message keeps its own layout; the zoom scales it, as a
+    /// browser's zoom does.
+    func applyTextSize(_ size: CGFloat) {
+        let zoom = ReaderTextSize.zoom(for: size)
+        guard zoom != textZoom else { return }
+        textZoom = zoom
+        webView.pageZoom = zoom
+    }
+
+    /// The zoom the message is shown at.
+    var zoom: CGFloat { textZoom }
+
     func clear(ticket: UInt64) {
         guard ticket == currentTicket() else { return }
         self.ticket = ticket
@@ -279,9 +296,12 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         self.preparation == preparation && ticket == currentTicket()
     }
 
-    /// A short style that paints the canvas the window's own surface. It
-    /// precedes the rendition, so a message's own `background` — inline or
-    /// later in the document — still wins.
+    /// The doctype and a short style that paint the canvas the window's own
+    /// surface. The doctype pins standards mode: the rendition is a body
+    /// fragment with no doctype of its own, and `loadHTMLString` without one
+    /// would render in quirks mode. The style precedes the rendition, so a
+    /// message's own `background` — inline or later in the document — still
+    /// wins.
     static func canvasStyle(_ appearance: NSAppearance) -> String {
         var hex = "#ffffff"
         appearance.performAsCurrentDrawingAppearance {
@@ -295,7 +315,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
                 Int((blue * 255).rounded())
             )
         }
-        return "<style>html,body{background:\(hex)}</style>"
+        return "<!DOCTYPE html><style>html,body{background:\(hex)}</style>"
     }
 
     /// Shared by the delegate and tests. Admit the exact initial body once;

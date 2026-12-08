@@ -183,6 +183,14 @@ final class AppKitPrototypeList: NSView {
         fatalError("AppKitPrototypeList is built in code")
     }
 
+    /// The list is rebuilt on every mailbox choice, and the clip view's
+    /// bounds and frame observers are registered for `self`: without
+    /// this each swap leaves dangling entries in the shared notification
+    /// center (selector-based observers are not zero-weak).
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     /// One `.plain`-style column, header hidden, fixed `rowHeight` of
     /// `pitch` minus the intercell spacing so consecutive rows' tops
     /// sit exactly `pitch` apart; native selection, multiple allowed.
