@@ -697,6 +697,64 @@ struct ListAppearanceTests {
         #expect(!controller.isShowingWelcome)
     }
 
+    @Test func localArchiveHintFollowsSidebarReloadsAndStaysOutOfOtherStates() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = CoreConfig(dataRoot: root.appendingPathComponent("data").path,
+                                cacheRoot: root.appendingPathComponent("cache").path)
+        let bridge = try await CoreBridge.open(
+            config: config, snapshots: FrameBatcher<[Setting]>(clock: ImmediateClock()) { _ in })
+        let source = ImportedSidebarSource()
+        let sidebar = SidebarModel(source: source)
+        await sidebar.reload()
+        let controller = MessageListViewController(
+            bridge: bridge, sidebar: sidebar,
+            appearance: AppearanceModel(source: bridge), clock: ImmediateClock())
+        controller.show(.unified(.inbox))
+        for _ in 0..<500 where controller.model?.hasExactIndex != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.isShowingWelcome)
+        #expect(!controller.isShowingLocalArchiveHint)
+
+        await source.importMailbox()
+        await sidebar.reload()
+        #expect(controller.isShowingLocalArchiveHint)
+        #expect(!controller.isShowingWelcome)
+        controller.view.frame = NSRect(x: 0, y: 0, width: 600, height: 300)
+        controller.view.layoutSubtreeIfNeeded()
+        #expect(controller.localArchiveEmpty.frame.width <= 460.5)
+        #expect(controller.localArchiveEmpty.frame.minX >= 19.5)
+
+        controller.searchModelForBenchmark.updateText("subject:no-match")
+        for _ in 0..<500 {
+            if case .search? = controller.shownSpec, controller.model?.hasExactIndex == true { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!controller.isShowingLocalArchiveHint)
+
+        controller.show(.flagged)
+        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<500 where controller.model?.hasExactIndex != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!controller.isShowingLocalArchiveHint)
+
+        controller.show(.unified(.inbox))
+        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<500 where controller.model?.hasExactIndex != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.isShowingLocalArchiveHint)
+        await source.failReads()
+        await sidebar.reload()
+        #expect(!controller.isShowingLocalArchiveHint)
+        #expect(!controller.isShowingWelcome)
+
+        await controller.close()
+        await bridge.shutdown()
+    }
+
     @Test func narrowRowsKeepEveryChipInsideTheRow() {
         let content = MessageRowFormatter().present(
             sender: "Sender", subject: "Subject", snippet: "Snippet",
@@ -800,6 +858,37 @@ struct ListAppearanceTests {
 
 private struct ImmediateClock: FrameClock {
     func nextFrame() async { try? await Task.sleep(for: .milliseconds(1)) }
+}
+
+private actor ImportedSidebarSource: SidebarSource {
+    private var imported = false
+    private var fails = false
+    private let account = Account(
+        accountId: "local", kind: .local, displayName: "Local Archive",
+        state: .active, stateReason: nil, sortOrder: 0)
+
+    func importMailbox() { imported = true }
+    func failReads() { fails = true }
+
+    func accounts() async throws -> [Account] {
+        if fails { throw CoreFailure.unavailable(reason: "The sidebar read failed.") }
+        return [account]
+    }
+
+    func mailboxes(accountId: String) async throws -> Mailboxes {
+        let boxes = imported ? [Mailbox(
+            mailboxId: 1, accountId: account.accountId, name: "Imported", delimiter: nil,
+            role: nil, kind: .folder, selectable: true, total: 1, unread: 1)] : []
+        return Mailboxes(generation: imported ? 1 : 0, mailboxes: boxes)
+    }
+
+    func savedViews() async throws -> [SavedView] { [] }
+    func upsertSavedView(idempotencyKey: String, params: SavedViewParams) async throws -> Receipt {
+        throw CoreFailure.unavailable(reason: "unused")
+    }
+    func deleteSavedView(idempotencyKey: String, viewId: String) async throws -> Receipt {
+        throw CoreFailure.unavailable(reason: "unused")
+    }
 }
 
 private struct TwoSidebarAccounts: SidebarSource {

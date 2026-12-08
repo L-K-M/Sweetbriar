@@ -339,6 +339,7 @@ public final class SidebarModel {
             onSectionsRead?()
         } catch {
             lastError = error
+            onSectionsRead?()
         }
     }
     /// Relist the saved views after a write, without re-reading accounts.

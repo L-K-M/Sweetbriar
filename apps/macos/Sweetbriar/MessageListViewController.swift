@@ -55,10 +55,11 @@ final class MessageListViewController: NSViewController {
     private lazy var welcomeView = NSHostingView(
         rootView: WelcomeEmptyState(onAddAccount: onAddAccount, onImport: onImport)
     )
-    private let localArchiveEmpty = NSStackView()
+    let localArchiveEmpty = NSStackView()
     private let localArchiveButton = NSButton(title: "Show Local Archive", target: nil, action: nil)
     /// Whether the welcome is covering the list now; tests read it.
     private(set) var isShowingWelcome = false
+    private(set) var isShowingLocalArchiveHint = false
 
     /// Search coverage, collapsed while no Search status shows.
     private let coverage = SearchCoverageView()
@@ -263,6 +264,7 @@ final class MessageListViewController: NSViewController {
         localArchiveEmpty.addArrangedSubview(localArchiveButton)
         localArchiveEmpty.translatesAutoresizingMaskIntoConstraints = false
         localArchiveEmpty.isHidden = true
+        localArchiveEmpty.setAccessibilityIdentifier("localArchiveEmpty")
         content.addSubview(localArchiveEmpty)
         coverage.isHidden = true
         coverage.translatesAutoresizingMaskIntoConstraints = false
@@ -296,10 +298,11 @@ final class MessageListViewController: NSViewController {
             welcomeView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             welcomeView.topAnchor.constraint(equalTo: search.view.bottomAnchor),
             welcomeView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            localArchiveEmpty.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
-            localArchiveEmpty.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
             localArchiveEmpty.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            localArchiveEmpty.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             localArchiveEmpty.widthAnchor.constraint(lessThanOrEqualToConstant: 460),
+            localArchiveEmpty.leadingAnchor.constraint(greaterThanOrEqualTo: content.leadingAnchor, constant: 20),
+            localArchiveEmpty.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -20),
         ])
         view = content
     }
@@ -458,6 +461,7 @@ final class MessageListViewController: NSViewController {
         sidebar.onSectionsRead = { [weak self, weak list] in
             guard let self, let list else { return }
             list.reloadAccountLabels(Self.accountLabels(for: sidebar))
+            self.updateStatus()
         }
         list.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(list, positioned: .below, relativeTo: statusLabel)
@@ -723,6 +727,7 @@ final class MessageListViewController: NSViewController {
         let welcome = shouldShowWelcome()
         let localArchive = shouldShowLocalArchiveHint()
         isShowingWelcome = welcome
+        isShowingLocalArchiveHint = localArchive
         welcomeView.isHidden = !welcome
         localArchiveEmpty.isHidden = !localArchive
         // The welcome replaces the "No messages" line; an error or a
