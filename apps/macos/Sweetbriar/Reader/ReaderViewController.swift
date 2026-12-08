@@ -396,9 +396,6 @@ final class ReaderViewController: NSViewController {
         applyTextSize(ReaderTextSize.shared.reset())
     }
 
-    /// The reader's text size, in points.
-    var textSize: CGFloat { ReaderTextSize.shared.size }
-
     /// Show the body at `size`: the plain-text view and the Reading
     /// view take it as their font, the HTML rendition as its zoom.
     func applyTextSize(_ size: CGFloat) {
