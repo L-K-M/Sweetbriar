@@ -58,6 +58,21 @@ final class ReadingView: NSTextView {
         textStorage?.setAttributedString(ReadingRenderer.attributedString(for: document))
     }
 
+    /// The body font, and with it the measure: a wider font needs a
+    /// wider column to keep the same number of characters per line.
+    override var font: NSFont? {
+        didSet { applyReaderMeasure() }
+    }
+
+    /// Keep the measure when the pane's width changes. The width comes
+    /// from the frame, so the measure is set there and not in the
+    /// layout pass: setting the inset during a layout would ask for
+    /// another one.
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        applyReaderMeasure()
+    }
+
     /// Drop the shown document.
     func clear() {
         string = ""
