@@ -1256,6 +1256,81 @@ fn a_local_change_wakes_a_worker_resting_under_idle() {
     shutdown_promptly(engine);
 }
 
+/// `woken_flag_script`, but the connection drops as the flag change is
+/// stored, leaving its intent `in_flight`.
+fn dropped_flag_script() -> Script {
+    let mut script = woken_flag_script();
+    script.steps.truncate(script.steps.len() - 2);
+    script
+        .steps
+        .push(Step::on(Expect::command("UID STORE"), vec![Reply::Drop]));
+    script
+}
+
+/// An intent a dropped session interrupted returns to `pending` when
+/// the next session starts (spec/04 "Intents and the mutation matrix"):
+/// only this worker runs the account's intents, so nothing else has it
+/// in flight. Left `in_flight`, it would never be claimed again, and it
+/// would hold back every later intent on its message.
+#[test]
+fn an_intent_a_dropped_session_interrupted_runs_in_the_next_session() {
+    let scratch = ScratchDir::new("account-worker-recover");
+    let secrets = Arc::new(FakeSecrets::new());
+    // The probe; the first worker session; its IDLE watcher; then every
+    // later session runs a pass and stores the change.
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        dropped_flag_script(),
+        dropped_flag_script(),
+        flag_intent_script(),
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    eventually("the body and the idle", || {
+        acquired(&engine, &account) == 1 && commands(&server, "IDLE") >= 1
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let occurrence: i64 = engine
+        .resources()
+        .read({
+            let account = account.clone();
+            move |tx| {
+                Ok(tx
+                    .query_row(
+                        "SELECT o.occurrence_id FROM occurrences o
+                         JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                         WHERE o.account_id = ?1 AND m.remote_name = 'INBOX' AND o.uid = 7",
+                        [account],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            }
+        })
+        .unwrap();
+    block_on(engine.set_flags(
+        "recover-flag-1",
+        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
+        Vec::new(),
+        vec!["\\Seen".to_owned()],
+    ))
+    .expect("the flag change is planned");
+
+    eventually("the next session runs the interrupted change", || {
+        intents(&engine, &account)
+            .iter()
+            .any(|(state, op, _)| state == "done" && op == "set_flags")
+    });
+    assert_eq!(
+        commands(&server, "UID STORE"),
+        2,
+        "the dropped one and the rerun"
+    );
+    assert_eq!(intents(&engine, &account).len(), 1);
+    shutdown_promptly(engine);
+}
+
 /// A session that runs a pass and then files the shared message into
 /// Archive with `UID MOVE` (spec/04 "Generic IMAP policy").
 fn move_intent_script() -> Script {

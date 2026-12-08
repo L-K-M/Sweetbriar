@@ -16,7 +16,7 @@ use sb_resources::sync::{
 use sb_resources::{
     Connection, CopyReceipt, HeaderBytes, HeaderFetchMode, HeaderRequest, ImapError, IntentFlag,
     QuarantineReason, SystemFlag, WritePriority, finish_intent_done, park_intent,
-    quarantine_intent_because, return_intent_to_pending,
+    quarantine_intent_because, recover_in_flight_intents, return_intent_to_pending,
 };
 
 use super::Worker;
@@ -25,9 +25,31 @@ use crate::policy::Policy;
 /// How many intents one drain runs before the pass runs again.
 const MAX_INTENTS_PER_DRAIN: usize = 8;
 
+/// Startup recovery for a new session (spec/04 "Intents and the
+/// mutation matrix"): only this worker runs the account's intents, so an
+/// `in_flight` one was interrupted by a dropped session or a crash and
+/// returns to `pending`, where the live target check reconciles it.
+/// Left `in_flight`, it would never be claimed again and would hold back
+/// every later intent on its message.
+pub(super) async fn recover(worker: &Worker, account_id: &str) {
+    let id = account_id.to_owned();
+    let now = worker.resources().now().as_millis();
+    let moved = worker
+        .resources()
+        .write(WritePriority::Sync, move |tx| {
+            recover_in_flight_intents(tx, &id, now)
+        })
+        .await;
+    // A failed write leaves them for the next session's recovery.
+    if matches!(moved, Ok(moved) if moved > 0) {
+        worker.statuses().rows_changed();
+    }
+}
+
 /// Run the account's claimable intents. A transport failure ends the
 /// session, as a pass's does; the intent it interrupted is left
-/// `in_flight` and returns to `pending` at the next startup recovery.
+/// `in_flight` and returns to `pending` when the next session starts
+/// ([`recover`]).
 pub(super) async fn drain(
     worker: &Worker,
     account_id: &str,

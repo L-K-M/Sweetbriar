@@ -599,6 +599,7 @@ async fn serve(
     // A new session is the pass after a reconnect: every mailbox's
     // identity is due again (spec/04 step 7).
     carried.identity.reset();
+    intents::recover(worker, account_id).await;
     // The watcher may be gone (no IDLE, or it could not start); then
     // its last state says nothing and the worker polls.
     let mut watching = true;
