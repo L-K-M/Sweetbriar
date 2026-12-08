@@ -689,7 +689,7 @@ final class MessageListViewController: NSViewController {
             text = nil
         }
         statusLabel.stringValue = text ?? ""
-        let failed = !standalone && openError == nil && model?.lastError != nil
+        let failed = !standalone && (openError != nil || model?.lastError != nil)
         retryButton.isHidden = !failed
         let welcome = shouldShowWelcome()
         isShowingWelcome = welcome
@@ -707,9 +707,14 @@ final class MessageListViewController: NSViewController {
         onCountChange?(counted ? model?.count : nil)
     }
 
-    /// Ask for the pages that failed to read again (spec/08: a failure
-    /// is a state, not a dead end).
+    /// Open the list again when it couldn't open, or ask for the pages
+    /// that failed to read again (spec/08: a failure is a state, not a
+    /// dead end).
     @objc private func retryFailedPages(_ sender: NSButton) {
+        if openError != nil, let shownSpec {
+            show(shownSpec)
+            return
+        }
         model?.retryFailedPages()
         updateStatus()
     }
