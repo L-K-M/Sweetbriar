@@ -44,8 +44,10 @@ final class MessageListViewController: NSViewController {
     private let openingTasks = ArchiveViewTasks()
 
     private let statusLabel = NSTextField(labelWithString: "")
-    /// Offered while a read failure is the status line's message: the
-    /// failed pages are otherwise only retried by a scroll gesture.
+    /// Offered while a failure is the status line's message: it opens a
+    /// list that couldn't open again, and asks again for pages that
+    /// failed to read, which are otherwise only retried by a scroll
+    /// gesture.
     private let retryButton = NSButton(
         title: "Try Again", target: nil, action: nil
     )
@@ -233,7 +235,7 @@ final class MessageListViewController: NSViewController {
         retryButton.isHidden = true
         retryButton.translatesAutoresizingMaskIntoConstraints = false
         retryButton.target = self
-        retryButton.action = #selector(retryFailedPages(_:))
+        retryButton.action = #selector(tryAgain(_:))
         retryButton.setAccessibilityIdentifier("listRetry")
         content.addSubview(retryButton)
         welcomeView.translatesAutoresizingMaskIntoConstraints = false
@@ -319,10 +321,30 @@ final class MessageListViewController: NSViewController {
         focusesListOnInstall = false
         search.navigated(to: spec)
         shownSearchTicket = searchTicket
-        standalone = false
-        indexControls.stopPolling()
         let ticket = tickets.next()
         rememberSelection(across: spec, ticket: ticket)
+        open(spec, ticket: ticket)
+    }
+
+    /// Open the shown list again after its open failed (Try Again). It
+    /// is the same choice, so a selection Search set aside for it still
+    /// comes back. A search's latency span is dropped rather than ended
+    /// by the reopened results: it would count the failure and the wait
+    /// for the click.
+    private func reopen(_ spec: WindowSpec) {
+        focusesListOnInstall = false
+        if let shownSearchTicket { latency.cancel(.search, key: shownSearchTicket) }
+        shownSearchTicket = nil
+        let ticket = tickets.next()
+        pendingReselection = pendingReselection.map { (ticket: ticket, ids: $0.ids) }
+        open(spec, ticket: ticket)
+    }
+
+    /// Start opening `spec` for `ticket`. The status line says it is
+    /// opening at once: a failure of the last open no longer applies.
+    private func open(_ spec: WindowSpec, ticket: Int) {
+        standalone = false
+        indexControls.stopPolling()
         shownSpec = spec
         choiceSerial += 1
         shownAtForBenchmark = CACurrentMediaTime()
@@ -330,6 +352,7 @@ final class MessageListViewController: NSViewController {
         landedAtForBenchmark = nil
         openedAtForBenchmark = nil
         opening = true
+        openError = nil
         updateStatus()
         updateCoverage()
         // Take the ticket at the user/field choice, before scheduling can reorder it.
@@ -710,9 +733,9 @@ final class MessageListViewController: NSViewController {
     /// Open the list again when it couldn't open, or ask for the pages
     /// that failed to read again (spec/08: a failure is a state, not a
     /// dead end).
-    @objc private func retryFailedPages(_ sender: NSButton) {
+    @objc private func tryAgain(_ sender: NSButton) {
         if openError != nil, let shownSpec {
-            show(shownSpec)
+            reopen(shownSpec)
             return
         }
         model?.retryFailedPages()
