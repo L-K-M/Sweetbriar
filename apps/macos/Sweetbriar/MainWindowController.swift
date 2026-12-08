@@ -376,7 +376,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let messageList = MessageListViewController(bridge: bridge, sidebar: sidebarModel, appearance: appearanceModel,
                                                      writes: writes, canWrite: { policy.canWrite },
                                                      onAddAccount: { [weak self] in self?.beginProtonSignIn() },
-                                                     onImport: { [weak self] in self?.beginImport() })
+                                                     onImport: { [weak self] in self?.beginImport() },
+                                                     onShowLocalArchive: { [weak self] in self?.showLocalArchive() })
         let reader = ReaderViewController(
             model: ReaderModel(source: bridge, preferred: .sanitizedHtml),
             memory: readingViewMemory.model(source: bridge),
@@ -656,6 +657,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// the rows' account chips.
     func accountsChanged() {
         reloadSidebar()
+    }
+
+    /// An empty Unified Inbox after an import leads to the local archive
+    /// rather than leaving the user at a bare "No messages".
+    private func showLocalArchive() {
+        guard let sidebar, let entry = sidebarModel?.localArchiveEntry else { return }
+        sidebar.choose(entryID: entry.id)
     }
 
     /// Re-read the sidebar: an import changed what it lists.

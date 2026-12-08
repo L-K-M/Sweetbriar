@@ -133,6 +133,21 @@ public final class SidebarModel {
         }
     }
 
+    /// The first selectable mailbox in the local archive, for an empty
+    /// Unified Inbox to lead to after an import. Imported mailboxes have
+    /// no inferred role, so their mail is not in Unified Inbox.
+    public var localArchiveEntry: Entry? {
+        for section in sections where section.account?.kind == .local {
+            if let entry = section.entries.first(where: {
+                if case .window(.mailbox) = $0.target { return true }
+                return false
+            }) {
+                return entry
+            }
+        }
+        return nil
+    }
+
     /// The unread messages in every account's Inbox mailbox, counted
     /// once each. This is the app's Dock badge total; it excludes the
     /// other roles (Sent, Archive, Trash, labels) so filing mail does

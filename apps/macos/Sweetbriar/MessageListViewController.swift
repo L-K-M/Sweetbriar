@@ -32,6 +32,7 @@ final class MessageListViewController: NSViewController {
     /// The welcome's actions: File → Add Proton Account… and Import….
     private let onAddAccount: @MainActor () -> Void
     private let onImport: @MainActor () -> Void
+    private let onShowLocalArchive: @MainActor () -> Void
     private var clock: DisplayLinkClock?
     private(set) var model: ListWindowModel?
     private(set) var list: AppKitPrototypeList?
@@ -54,6 +55,8 @@ final class MessageListViewController: NSViewController {
     private lazy var welcomeView = NSHostingView(
         rootView: WelcomeEmptyState(onAddAccount: onAddAccount, onImport: onImport)
     )
+    private let localArchiveEmpty = NSStackView()
+    private let localArchiveButton = NSButton(title: "Show Local Archive", target: nil, action: nil)
     /// Whether the welcome is covering the list now; tests read it.
     private(set) var isShowingWelcome = false
 
@@ -144,7 +147,8 @@ final class MessageListViewController: NSViewController {
          writes: ArchiveWriteTasks? = nil, canWrite: @escaping @MainActor () -> Bool = { true },
          latency: LatencyRecorder = .shared,
          onAddAccount: @escaping @MainActor () -> Void = {},
-         onImport: @escaping @MainActor () -> Void = {}) {
+         onImport: @escaping @MainActor () -> Void = {},
+         onShowLocalArchive: @escaping @MainActor () -> Void = {}) {
         self.bridge = bridge
         self.latency = latency
         self.listSource = listSource ?? bridge
@@ -155,6 +159,7 @@ final class MessageListViewController: NSViewController {
         self.sidebar = sidebar
         self.onAddAccount = onAddAccount
         self.onImport = onImport
+        self.onShowLocalArchive = onShowLocalArchive
         let model = SearchFieldModel(parser: bridge, label: { reference in
             switch reference {
             case .account(let id): return sidebar.sections.first { $0.id == id }?.title
@@ -239,6 +244,26 @@ final class MessageListViewController: NSViewController {
         welcomeView.translatesAutoresizingMaskIntoConstraints = false
         welcomeView.isHidden = true
         content.addSubview(welcomeView)
+        let localTitle = NSTextField(wrappingLabelWithString: "No messages in Unified Inbox")
+        localTitle.font = .preferredFont(forTextStyle: .title2)
+        localTitle.alignment = .center
+        let localHint = NSTextField(wrappingLabelWithString: "Imported mail is in Local Archive.")
+        localHint.font = .preferredFont(forTextStyle: .callout)
+        localHint.textColor = .secondaryLabelColor
+        localHint.alignment = .center
+        localArchiveButton.bezelStyle = .rounded
+        localArchiveButton.target = self
+        localArchiveButton.action = #selector(showLocalArchive(_:))
+        localArchiveButton.setAccessibilityIdentifier("showLocalArchive")
+        localArchiveEmpty.orientation = .vertical
+        localArchiveEmpty.alignment = .centerX
+        localArchiveEmpty.spacing = 12
+        localArchiveEmpty.addArrangedSubview(localTitle)
+        localArchiveEmpty.addArrangedSubview(localHint)
+        localArchiveEmpty.addArrangedSubview(localArchiveButton)
+        localArchiveEmpty.translatesAutoresizingMaskIntoConstraints = false
+        localArchiveEmpty.isHidden = true
+        content.addSubview(localArchiveEmpty)
         coverage.isHidden = true
         coverage.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(coverage)
@@ -271,6 +296,10 @@ final class MessageListViewController: NSViewController {
             welcomeView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             welcomeView.topAnchor.constraint(equalTo: search.view.bottomAnchor),
             welcomeView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            localArchiveEmpty.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            localArchiveEmpty.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            localArchiveEmpty.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            localArchiveEmpty.widthAnchor.constraint(lessThanOrEqualToConstant: 460),
         ])
         view = content
     }
@@ -692,11 +721,13 @@ final class MessageListViewController: NSViewController {
         let failed = !standalone && openError == nil && model?.lastError != nil
         retryButton.isHidden = !failed
         let welcome = shouldShowWelcome()
+        let localArchive = shouldShowLocalArchiveHint()
         isShowingWelcome = welcome
         welcomeView.isHidden = !welcome
+        localArchiveEmpty.isHidden = !localArchive
         // The welcome replaces the "No messages" line; an error or a
         // search always keeps its own status.
-        statusLabel.isHidden = text == nil || welcome
+        statusLabel.isHidden = text == nil || welcome || localArchive
         // The count belongs to the spec that is shown. While a new
         // choice is opening, `model` is still the previous list, so
         // reporting it would put the old count under the new title
@@ -724,6 +755,19 @@ final class MessageListViewController: NSViewController {
               sidebar.isFreshArchive
         else { return false }
         return true
+    }
+
+    private func shouldShowLocalArchiveHint() -> Bool {
+        guard shownSpec == .unified(.inbox), !standalone, openError == nil,
+              model?.lastError == nil, sidebar.lastError == nil,
+              model?.hasExactIndex == true, model?.count == 0,
+              !sidebar.isFreshArchive, sidebar.localArchiveEntry != nil
+        else { return false }
+        return true
+    }
+
+    @objc private func showLocalArchive(_ sender: Any?) {
+        onShowLocalArchive()
     }
 
     /// Why Search can't open, from the index's own state (spec/08), or
