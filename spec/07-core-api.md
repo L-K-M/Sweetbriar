@@ -430,6 +430,12 @@ async fn Core::shutdown(self);   // flush writer, release the lease
     key, no receipt, nothing stored. The shell calls it when the app
     becomes or stops being active; workers poll at 04-sync-proton's
     active or idle cadence. It starts inactive.
+  - `check_for_new_mail()` is a lifecycle signal too, for Mailbox → Get
+    New Mail (08): no key, no receipt, nothing stored. It wakes every
+    account worker resting between polls, as a local change does (04),
+    so each syncs now rather than at its next poll. A call within 5 s
+    of one that woke them changes nothing, so a held key or repeated
+    presses can't stream polls at a server.
 - **Identities (M4.1):** both commands take an idempotency key and
   return a receipt naming the identity.
   - `upsert_identity(params)` inserts or updates the identity its id

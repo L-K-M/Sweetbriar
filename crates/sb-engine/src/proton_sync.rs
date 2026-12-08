@@ -237,6 +237,16 @@ impl Engine {
         self.account_jobs().set_app_active(active);
     }
 
+    /// `check_for_new_mail()` (spec/07 "Account management", Mailbox →
+    /// Get New Mail): a lifecycle signal like `set_app_active`. It wakes
+    /// every account worker resting between polls, as a local change
+    /// does (spec/04), so each syncs now rather than at its next poll.
+    /// A call within 5 s of one that woke them changes nothing.
+    pub fn check_for_new_mail(&self) {
+        let now = self.resources().now().as_millis();
+        self.account_jobs().check_for_new_mail(now);
+    }
+
     /// `resolve_breaker_event(key, id, resolution)` (spec/07 "Safety",
     /// spec/04-sync-proton and 04-sync-imap "The breaker"): Accept
     /// applies an event's withheld disappearances and Keep leaves them

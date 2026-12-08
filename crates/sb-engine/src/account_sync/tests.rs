@@ -2333,3 +2333,30 @@ fn unretried_failures_name_their_pause() {
     );
     assert_eq!(super::connection_pause(&ImapError::Malformed), None);
 }
+
+/// Get New Mail wakes every resting worker at once, then not again for
+/// `CHECK_INTERVAL_MS`, so a held key can't stream polls at a server
+/// (spec/07 `check_for_new_mail`). A local change's wake is never held.
+#[test]
+fn get_new_mail_wakes_the_workers_at_most_once_per_interval() {
+    use crate::account_sync::{AccountJobs, CHECK_INTERVAL_MS};
+
+    let jobs = AccountJobs::default();
+    let mut poll = jobs.poll_signal();
+    let mut woken = || {
+        let changed = poll.has_changed().unwrap();
+        poll.borrow_and_update();
+        changed
+    };
+
+    assert!(jobs.check_for_new_mail(10_000));
+    assert!(woken(), "the first check wakes the workers");
+    assert!(!jobs.check_for_new_mail(10_000 + CHECK_INTERVAL_MS - 1));
+    assert!(!woken(), "a repeat inside the interval changes nothing");
+    jobs.wake();
+    assert!(woken(), "a local change still wakes them");
+    assert!(jobs.check_for_new_mail(10_000 + CHECK_INTERVAL_MS));
+    assert!(woken(), "the interval is over");
+    assert!(jobs.check_for_new_mail(0));
+    assert!(woken(), "a clock that moved back holds nothing");
+}

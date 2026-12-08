@@ -736,6 +736,14 @@ public final class CoreBridge: Sendable {
         try await core.setAppActive(active: active)
     }
 
+    /// `check_for_new_mail` (spec/07 "Account management"): a lifecycle
+    /// signal for Mailbox → Get New Mail. Every account worker resting
+    /// between polls syncs now; a repeat within 5 s changes nothing.
+    public func checkForNewMail() async throws {
+        // Like `setAppActive`, it only raises a signal: no cancel token.
+        try await core.checkForNewMail()
+    }
+
     /// Take a generation under a caller-made key. Once begun, cancellation
     /// cannot hide its receipt. Await the optional copy handle separately.
     public func startBackup(idempotencyKey: String) async throws -> BackupStarted {

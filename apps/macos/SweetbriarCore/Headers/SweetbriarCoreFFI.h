@@ -303,6 +303,11 @@ uint64_t uniffi_sb_ffi_fn_method_core_bridge_certificate(uint64_t ptr, uint64_t 
 uint64_t uniffi_sb_ffi_fn_method_core_cancel_proton_sign_in(uint64_t ptr, uint64_t token, RustBuffer sign_in_id
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_CHECK_FOR_NEW_MAIL
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_CHECK_FOR_NEW_MAIL
+uint64_t uniffi_sb_ffi_fn_method_core_check_for_new_mail(uint64_t ptr
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_CONTINUE_PROTON_SIGN_IN
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_CONTINUE_PROTON_SIGN_IN
 uint64_t uniffi_sb_ffi_fn_method_core_continue_proton_sign_in(uint64_t ptr, uint64_t token, RustBuffer sign_in_id, RustBuffer step
@@ -1225,6 +1230,12 @@ uint16_t uniffi_sb_ffi_checksum_method_core_bridge_certificate(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_CANCEL_PROTON_SIGN_IN
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_CANCEL_PROTON_SIGN_IN
 uint16_t uniffi_sb_ffi_checksum_method_core_cancel_proton_sign_in(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_CHECK_FOR_NEW_MAIL
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_CHECK_FOR_NEW_MAIL
+uint16_t uniffi_sb_ffi_checksum_method_core_check_for_new_mail(void
     
 );
 #endif
