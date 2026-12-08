@@ -1220,6 +1220,24 @@ extension MainWindowController: ReaderCommands, MailboxCommands {
         reader.toggleReadingViewFromMenu()
     }
 
+    /// View → Bigger Text (⌘+): the reader's text size.
+    @objc func biggerText(_ sender: Any?) {
+        guard let reader = messageReader else { return NSSound.beep() }
+        reader.biggerText(sender)
+    }
+
+    /// View → Smaller Text (⌘-).
+    @objc func smallerText(_ sender: Any?) {
+        guard let reader = messageReader else { return NSSound.beep() }
+        reader.smallerText(sender)
+    }
+
+    /// View → Actual Size (⌃0).
+    @objc func actualTextSize(_ sender: Any?) {
+        guard let reader = messageReader else { return NSSound.beep() }
+        reader.actualTextSize(sender)
+    }
+
     /// Mailbox → Inbox, Flagged, Drafts (local) or Out Box (⌘1–⌘4):
     /// chosen as a click in the sidebar would.
     @objc func goToMailbox(_ sender: Any?) {
