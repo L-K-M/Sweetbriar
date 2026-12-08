@@ -466,9 +466,13 @@ final class ReaderViewController: NSViewController {
     }
 
     func close() {
-        commitNoteDraft()
+        // A note still being edited is written by the task
+        // `commitNoteDraft` schedules, and that task closes the model
+        // once the write lands. Closing the model here would make the
+        // write a no-op.
+        let committing = commitNoteDraft()
         reads.retire()
-        model.close()
+        if !committing { model.close() }
         if isViewLoaded {
             html.clear(ticket: model.navigationTicket)
             plainText.text = ""
@@ -484,19 +488,21 @@ final class ReaderViewController: NSViewController {
     /// in `closeAndWait`.
     ///
     /// The save runs outside `reads`: that collection is retired as
-    /// this close proceeds, and a cancelled task would drop it.
-    /// `closeAndWait` commits and awaits the save before the teardown,
-    /// because a task created inside `close` does not start until
-    /// `close` has already closed the model.
-    private func commitNoteDraft() {
-        guard let noteDraft, noteEditor.isEditing else { return }
+    /// this close proceeds, and a cancelled task would drop it. It
+    /// also runs with the model still open: the task closes the model
+    /// after the write, so the synchronous close a message window's
+    /// `windowWillClose` uses saves the note too. Returns whether a
+    /// save is in flight or was just scheduled.
+    @discardableResult
+    private func commitNoteDraft() -> Bool {
+        guard let noteDraft, noteEditor.isEditing else { return closingNote != nil }
         let messageID = noteDraft.messageId
         let text = noteEditor.text
         let confirmed = noteDraft.note ?? ""
-        guard text != confirmed else { return }
-        // Captured before the task: `close` tears the model down as this
-        // close proceeds, and reaching through `self` afterwards would
-        // write to a closed model.
+        guard text != confirmed else { return closingNote != nil }
+        // Captured before the task: `close` tears the reader down as
+        // this close proceeds, and reaching through `self` afterwards
+        // would write to a torn-down reader.
         let model = self.model
         noteSent = (messageID, text)
         // The editor's own end-editing saves through `saveNote`; this
@@ -514,21 +520,23 @@ final class ReaderViewController: NSViewController {
                 // store confirmed back, so a later open does not show
                 // text the store never took. Only for the message this
                 // task was about: a newer commit owns the state now.
-                guard let self, self.noteDraft?.messageId == messageID else { return }
-                self.noteSent = (messageID, confirmed)
-                self.noteDraft?.note = confirmed
+                if let self, self.noteDraft?.messageId == messageID {
+                    self.noteSent = (messageID, confirmed)
+                    self.noteDraft?.note = confirmed
+                }
             }
+            // Nothing reaches the model through this commit any more.
+            model.close()
             // A commit made while this one was in flight owns the slot.
             if let self, self.closingGeneration == generation {
                 self.closingNote = nil
             }
         }
+        return true
     }
 
     func closeAndWait() async {
-        // Commit and await the save before the teardown below: a task
-        // created in `close` does not start until this returns, by
-        // which time `model.close()` has already run.
+        // Commit and await the save before the teardown below.
         commitNoteDraft()
         await closingNote?.value
         close()
