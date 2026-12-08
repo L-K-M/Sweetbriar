@@ -43,7 +43,11 @@ final class MessageListViewController: NSViewController {
     private var tickets = InstallTickets()
     private let openingTasks = ArchiveViewTasks()
 
-    private let statusLabel = NSTextField(labelWithString: "")
+    /// Wrapping, so a failure reason longer than the pane stays
+    /// readable: the list pane is 320 pt wide by default, and a
+    /// single-line label clipped the reason after "Couldn't read this
+    /// list: ". Tests read its frame.
+    let statusLabel = NSTextField(wrappingLabelWithString: "")
     /// Offered while a read failure is the status line's message: the
     /// failed pages are otherwise only retried by a scroll gesture.
     private let retryButton = NSButton(
