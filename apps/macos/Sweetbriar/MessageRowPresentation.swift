@@ -158,6 +158,7 @@ final class MessageRowFormatter {
     /// rebuild the ICU formatter on every row, which is on the list's
     /// hot path (spec/08 budgets a scroll update at under 5 ms).
     private let todayFormatter = DateFormatter()
+    private let weekdayFormatter = DateFormatter()
     private let thisYearFormatter = DateFormatter()
     private let olderFormatter = DateFormatter()
     /// Autoupdating, so a calendar or time-zone change reaches the rows
@@ -177,6 +178,9 @@ final class MessageRowFormatter {
         thisYearFormatter.dateFormat = DateFormatter.dateFormat(
             fromTemplate: "dMMM", options: 0, locale: .current
         ) ?? "d MMM"
+        weekdayFormatter.dateFormat = DateFormatter.dateFormat(
+            fromTemplate: "EEE", options: 0, locale: .current
+        ) ?? "EEE"
         olderFormatter.dateFormat = DateFormatter.dateFormat(
             fromTemplate: "yMd", options: 0, locale: .current
         ) ?? "yyyy-MM-dd"
@@ -262,13 +266,22 @@ final class MessageRowFormatter {
         return String(first).uppercased()
     }
 
-    /// The shared date rule: today → time, this year → day and month,
-    /// else a short date (plan M0.10).
+    /// The shared date rule: today → time, yesterday → "Yesterday", the
+    /// five days before that → the weekday's name, this year → day and
+    /// month, else a short date. Words for the last week, as Mail's
+    /// list, so a message from yesterday evening doesn't read as a
+    /// bare date beside this morning's time.
     private func dateString(_ milliseconds: Int64, now: Date) -> String {
         let date = Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1_000)
         if calendar.isDate(date, inSameDayAs: now) {
             return todayFormatter.string(from: date)
         }
+        let today = calendar.startOfDay(for: now)
+        let days = calendar.dateComponents(
+            [.day], from: calendar.startOfDay(for: date), to: today
+        ).day ?? 0
+        if days == 1 { return "Yesterday" }
+        if days >= 2, days <= 6 { return weekdayFormatter.string(from: date) }
         if calendar.isDate(date, equalTo: now, toGranularity: .year) {
             return thisYearFormatter.string(from: date)
         }
