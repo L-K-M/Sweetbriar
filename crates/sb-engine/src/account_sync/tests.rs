@@ -1256,6 +1256,98 @@ fn a_local_change_wakes_a_worker_resting_under_idle() {
     shutdown_promptly(engine);
 }
 
+/// `woken_flag_script`, but the connection drops as the flag change is
+/// stored, leaving its intent `in_flight`.
+fn dropped_flag_script() -> Script {
+    let mut script = woken_flag_script();
+    script.steps.truncate(script.steps.len() - 2);
+    script
+        .steps
+        .push(Step::on(Expect::command("UID STORE"), vec![Reply::Drop]));
+    script
+}
+
+/// An intent a dropped session interrupted returns to `pending` when
+/// the next session starts (spec/04 "Intents and the mutation matrix"):
+/// only this worker runs the account's intents, so nothing else has it
+/// in flight. Left `in_flight`, it would never be claimed again, and it
+/// would hold back every later intent on its message.
+#[test]
+fn an_intent_a_dropped_session_interrupted_runs_in_the_next_session() {
+    interrupted_flag_change(false);
+}
+
+#[test]
+fn an_interrupted_flag_already_applied_is_not_sent_again() {
+    interrupted_flag_change(true);
+}
+
+fn interrupted_flag_change(already_applied: bool) {
+    let scratch = ScratchDir::new("account-worker-recover");
+    let secrets = Arc::new(FakeSecrets::new());
+    // The probe; the first worker session; its IDLE watcher; then every
+    // later session runs a pass and stores the change.
+    let mut resumed = flag_intent_script();
+    let flag_read =
+        Profile::bridge().confirm_flags_step("INBOX", if already_applied { "" } else { "\\Seen" });
+    let store = resumed.steps.len() - 2;
+    if already_applied {
+        resumed.steps.truncate(store);
+    }
+    resumed.steps.insert(store, flag_read);
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        dropped_flag_script(),
+        dropped_flag_script(),
+        resumed,
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    eventually("the body and the idle", || {
+        acquired(&engine, &account) == 1 && commands(&server, "IDLE") >= 1
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let occurrence: i64 = engine
+        .resources()
+        .read({
+            let account = account.clone();
+            move |tx| {
+                Ok(tx
+                    .query_row(
+                        "SELECT o.occurrence_id FROM occurrences o
+                         JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                         WHERE o.account_id = ?1 AND m.remote_name = 'INBOX' AND o.uid = 7",
+                        [account],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            }
+        })
+        .unwrap();
+    block_on(engine.set_flags(
+        "recover-flag-1",
+        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
+        Vec::new(),
+        vec!["\\Seen".to_owned()],
+    ))
+    .expect("the flag change is planned");
+
+    eventually("the next session runs the interrupted change", || {
+        intents(&engine, &account)
+            .iter()
+            .any(|(state, op, _)| state == "done" && op == "set_flags")
+    });
+    assert_eq!(
+        commands(&server, "UID STORE"),
+        if already_applied { 1 } else { 2 },
+        "retry only when the live flag still disagrees"
+    );
+    assert_eq!(intents(&engine, &account).len(), 1);
+    shutdown_promptly(engine);
+}
+
 /// A session that runs a pass and then files the shared message into
 /// Archive with `UID MOVE` (spec/04 "Generic IMAP policy").
 fn move_intent_script() -> Script {
@@ -1405,6 +1497,309 @@ fn a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone() {
     let args: serde_json::Value = serde_json::from_str(&args).unwrap();
     assert_eq!(args["source_mailbox_id"], archive);
     assert_eq!(args["destination_mailbox_id"], inbox);
+    shutdown_promptly(engine);
+}
+
+/// INBOX's occurrence of the shared message (UID 7) and Archive's
+/// mailbox id.
+fn inbox_occurrence_and_archive(engine: &Engine, account: &str) -> (i64, i64) {
+    let account = account.to_owned();
+    engine
+        .resources()
+        .read(move |tx| {
+            let occurrence = tx
+                .query_row(
+                    "SELECT o.occurrence_id FROM occurrences o
+                     JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                     WHERE o.account_id = ?1 AND m.remote_name = 'INBOX' AND o.uid = 7
+                       AND o.state = 'present'",
+                    [account.as_str()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let archive = tx
+                .query_row(
+                    "SELECT mailbox_id FROM mailboxes
+                     WHERE account_id = ?1 AND remote_name = 'Archive'",
+                    [account.as_str()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            Ok((occurrence, archive))
+        })
+        .unwrap()
+}
+
+/// `move_intent_script`, but the connection drops as `command` files
+/// the shared message into Archive: no `COPYUID` comes back, and the
+/// next session finds the intent interrupted. That session's `UID
+/// FETCH 7 UID` finds the source UID when `source_kept`.
+fn interrupted_filing_script(command: &str, source_kept: bool) -> Script {
+    let mut script = sync_script(Inbox::Listed);
+    let profile = Profile::bridge();
+    script.steps.push(profile.select_step("INBOX"));
+    script.steps.extend(profile.identity_steps("INBOX"));
+    script
+        .steps
+        .push(Step::on(Expect::command(command), vec![Reply::Drop]));
+    let mut source = Vec::new();
+    if source_kept {
+        source.push(Reply::untagged("1 FETCH (UID 7)"));
+    }
+    source.push(Reply::ok("UID FETCH completed"));
+    script
+        .steps
+        .push(Step::on(Expect::command("UID FETCH 7 UID"), source));
+    script
+}
+
+#[test]
+fn a_copy_is_not_sent_when_its_evidence_write_fails() {
+    let scratch = ScratchDir::new("account-worker-copy-without-evidence");
+    let secrets = Arc::new(FakeSecrets::new());
+    let mut script = sync_script(Inbox::Listed);
+    let profile = Profile::bridge();
+    for _ in 0..8 {
+        script.steps.push(profile.select_step("INBOX"));
+        script.steps.extend(profile.identity_steps("INBOX"));
+    }
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        script,
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    let engine = open(&scratch, &secrets);
+    block_on(engine.resources().write(WritePriority::Sync, |tx| {
+        tx.execute_batch(
+            "CREATE TEMP TRIGGER refuse_copy_evidence
+             BEFORE UPDATE OF evidence_json ON main.intents
+             WHEN NEW.op = 'copy'
+             BEGIN SELECT RAISE(ABORT, 'test refuses the evidence write'); END;",
+        )
+        .unwrap();
+        Ok(())
+    }))
+    .unwrap();
+    let (occurrence, archive) = inbox_occurrence_and_archive(&engine, &account);
+    block_on(engine.add_label(
+        "copy-evidence-refused",
+        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
+        archive,
+    ))
+    .expect("the copy is planned");
+
+    eventually(
+        "the worker checks the target again or sends an unsafe copy",
+        || commands(&server, "SELECT INBOX") >= 2 || commands(&server, "UID COPY") > 0,
+    );
+    assert_eq!(commands(&server, "UID COPY"), 0);
+    shutdown_promptly(engine);
+}
+
+/// Reconcile before retry (spec/04 step 4): a copy a dropped session
+/// interrupted may have reached the server, and without its `COPYUID`
+/// nothing proves where it went. The next session quarantines it
+/// rather than copy the message a second time.
+#[test]
+fn an_interrupted_copy_without_its_receipt_is_quarantined_not_sent_again() {
+    let scratch = ScratchDir::new("account-worker-copy-interrupted");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        interrupted_filing_script("UID COPY 7 Archive", true),
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    let engine = open(&scratch, &secrets);
+    let (occurrence, archive) = inbox_occurrence_and_archive(&engine, &account);
+    block_on(engine.add_label(
+        "copy-interrupted-1",
+        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
+        archive,
+    ))
+    .expect("the copy is planned");
+
+    eventually("the next session quarantines the copy", || {
+        intents(&engine, &account)
+            .iter()
+            .any(|(state, op, _)| state == "quarantined" && op == "copy")
+    });
+    assert_eq!(commands(&server, "UID COPY"), 1, "never sent again");
+    let id = account.clone();
+    let reason: Option<String> = engine
+        .resources()
+        .read(move |tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT quarantine_reason FROM intents WHERE account_id = ?1 AND op = 'copy'",
+                    [id.as_str()],
+                    |row| row.get(0),
+                )
+                .unwrap())
+        })
+        .unwrap();
+    assert_eq!(reason.as_deref(), Some("ambiguous_match"));
+    shutdown_promptly(engine);
+}
+
+/// Reconcile before retry (spec/04 step 4): a move a dropped session
+/// interrupted, whose source UID is gone, is done. The server ran it;
+/// a second `UID MOVE` would only fail or move something else.
+#[test]
+fn an_interrupted_move_whose_source_uid_is_gone_is_done_without_a_second_move() {
+    let scratch = ScratchDir::new("account-worker-move-interrupted");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        interrupted_filing_script("UID MOVE 7 Archive", false),
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    let engine = open(&scratch, &secrets);
+    let (occurrence, archive) = inbox_occurrence_and_archive(&engine, &account);
+    block_on(engine.move_messages(
+        "move-interrupted-1",
+        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
+        archive,
+    ))
+    .expect("the move is planned");
+
+    eventually("the next session finds the move done", || {
+        intents(&engine, &account)
+            .iter()
+            .any(|(state, op, _)| state == "done" && op == "move")
+    });
+    assert_eq!(commands(&server, "UID MOVE"), 1, "never sent again");
+    shutdown_promptly(engine);
+}
+
+/// spec/04 step 4: a copy the server answered without `COPYUID` (no
+/// UIDPLUS) proves nothing about where it went, so the next attempt
+/// quarantines it rather than send `UID COPY` again.
+#[test]
+fn a_copy_answered_without_copyuid_is_quarantined_not_sent_again() {
+    let scratch = ScratchDir::new("account-worker-copy-no-copyuid");
+    let secrets = Arc::new(FakeSecrets::new());
+    let profile = Profile::bridge();
+    let mut script = sync_script(Inbox::Listed);
+    script.steps.push(profile.select_step("INBOX"));
+    script.steps.extend(profile.identity_steps("INBOX"));
+    script.steps.extend([
+        Step::on(
+            Expect::command("UID COPY 7 Archive"),
+            vec![Reply::ok("COPY completed")],
+        ),
+        // The same drain claims the intent again and selects INBOX anew.
+        Step::on(
+            Expect::command("UNSELECT"),
+            vec![Reply::ok("UNSELECT completed")],
+        ),
+        profile.select_step("INBOX"),
+    ]);
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        script,
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    let engine = open(&scratch, &secrets);
+    let (occurrence, archive) = inbox_occurrence_and_archive(&engine, &account);
+    block_on(engine.add_label(
+        "copy-no-copyuid-1",
+        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
+        archive,
+    ))
+    .expect("the copy is planned");
+
+    eventually("the copy is quarantined", || {
+        intents(&engine, &account)
+            .iter()
+            .any(|(state, op, _)| state == "quarantined" && op == "copy")
+    });
+    assert_eq!(commands(&server, "UID COPY"), 1, "never sent again");
+    shutdown_promptly(engine);
+}
+
+/// Every session's login drops: the account is offline, and its worker
+/// retries without ever reaching a session.
+fn unreachable_script() -> Script {
+    Script::new(vec![
+        Profile::bridge().capability_step(),
+        Step::on(Expect::command("LOGIN"), vec![Reply::Drop]),
+    ])
+    .implicit_tls()
+}
+
+/// Startup recovery (spec/04 "Intents and the mutation matrix"): an
+/// intent a crash left `in_flight` is `pending` again as the worker
+/// starts, before any session, so it can be undone or cancelled while
+/// the server can't be reached.
+#[test]
+fn an_intent_a_crash_left_in_flight_is_pending_again_before_any_session() {
+    let scratch = ScratchDir::new("account-worker-startup-recovery");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        unreachable_script(),
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    // A flag change the server never sees, left as a crash during its
+    // run leaves it: claimed, so `in_flight`.
+    let engine = open(&scratch, &secrets);
+    let (occurrence, _) = inbox_occurrence_and_archive(&engine, &account);
+    block_on(engine.set_flags(
+        "startup-recovery-1",
+        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
+        Vec::new(),
+        vec!["\\Seen".to_owned()],
+    ))
+    .expect("the flag change is planned");
+    let id = account.clone();
+    block_on(engine.resources().write(WritePriority::User, move |tx| {
+        tx.execute(
+            "UPDATE intents SET state = 'in_flight', wait_reason = NULL WHERE account_id = ?1",
+            [id.as_str()],
+        )
+        .unwrap();
+        Ok(())
+    }))
+    .unwrap();
+    shutdown_promptly(engine);
+
+    let engine = open(&scratch, &secrets);
+    eventually("the worker's start recovers the intent", || {
+        intents(&engine, &account)
+            .iter()
+            .any(|(state, op, _)| state == "pending" && op == "set_flags")
+    });
+    assert_eq!(commands(&server, "UID STORE"), 0, "no session ran it");
     shutdown_promptly(engine);
 }
 

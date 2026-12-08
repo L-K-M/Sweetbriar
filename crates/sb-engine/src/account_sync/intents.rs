@@ -16,7 +16,7 @@ use sb_resources::sync::{
 use sb_resources::{
     Connection, CopyReceipt, HeaderBytes, HeaderFetchMode, HeaderRequest, ImapError, IntentFlag,
     QuarantineReason, SystemFlag, WritePriority, finish_intent_done, park_intent,
-    quarantine_intent_because, return_intent_to_pending,
+    quarantine_intent_because, recover_in_flight_intents, return_intent_to_pending,
 };
 
 use super::Worker;
@@ -25,9 +25,32 @@ use crate::policy::Policy;
 /// How many intents one drain runs before the pass runs again.
 const MAX_INTENTS_PER_DRAIN: usize = 8;
 
+/// Startup recovery, at the worker's start and at each new session
+/// (spec/04 "Intents and the mutation matrix"): only this worker runs
+/// the account's intents, so an `in_flight` one was interrupted by a
+/// dropped session or a crash and returns to `pending`. Its next run
+/// reconciles before it retries (step 4, in [`run_one`]). Left
+/// `in_flight`, it would never be claimed again and would hold back
+/// every later intent on its message.
+pub(super) async fn recover(worker: &Worker, account_id: &str) {
+    let id = account_id.to_owned();
+    let now = worker.resources().now().as_millis();
+    let moved = worker
+        .resources()
+        .write(WritePriority::Sync, move |tx| {
+            recover_in_flight_intents(tx, &id, now)
+        })
+        .await;
+    // A failed write leaves them for the next session's recovery.
+    if matches!(moved, Ok(moved) if moved > 0) {
+        worker.statuses().rows_changed();
+    }
+}
+
 /// Run the account's claimable intents. A transport failure ends the
 /// session, as a pass's does; the intent it interrupted is left
-/// `in_flight` and returns to `pending` at the next startup recovery.
+/// `in_flight` and returns to `pending` when the next session starts
+/// ([`recover`]).
 pub(super) async fn drain(
     worker: &Worker,
     account_id: &str,
@@ -103,6 +126,29 @@ async fn run_one(
         quarantine(worker, &intent_id, QuarantineReason::EpochChange).await;
         return Ok(());
     }
+    // Reconcile before retry (spec/04 step 4). A move or copy command
+    // that may have reached the server is never sent again without a
+    // `COPYUID` proving where it went, as a second one could copy the
+    // message twice: a dropped session, or a server that answered
+    // without `COPYUID`. A move whose source UID is gone is done;
+    // without the receipt, anything else is quarantined. Bridge's own
+    // check, a search of the destination for the provider key above the
+    // `uidnext` recorded before the action, isn't built (nothing records
+    // that `uidnext`), so a Bridge intent takes this generic rule too.
+    if let ImapIntentAction::Move { .. } | ImapIntentAction::Copy { .. } = claimed.action {
+        let phases = phases(claimed.evidence.as_deref());
+        let removes_source = matches!(claimed.action, ImapIntentAction::Move { .. });
+        if phases.sent {
+            if removes_source && !connection.uid_exists(uid).await?.observation {
+                finish(worker, &intent_id).await;
+                return Ok(());
+            }
+            if phases.copied.is_none() {
+                quarantine(worker, &intent_id, QuarantineReason::AmbiguousMatch).await;
+                return Ok(());
+            }
+        }
+    }
     // The live target check, by policy (spec/04 step 1).
     if !live_target(policy, connection, &target, uid).await? {
         quarantine(worker, &intent_id, QuarantineReason::AmbiguousMatch).await;
@@ -145,6 +191,22 @@ async fn run_one(
             };
             // Step 2 and 3: `UID STORE … FLAGS.SILENT`, then a
             // confirming `UID FETCH <uid> (FLAGS)`.
+            if phases(claimed.evidence.as_deref()).sent {
+                match connection.fetch_uid_flags(uid).await?.observation {
+                    Some(flags) if requested_flag_holds(&flags, flag, change.set) => {
+                        finish(worker, &intent_id).await;
+                        return Ok(());
+                    }
+                    None => {
+                        quarantine(worker, &intent_id, QuarantineReason::AmbiguousMatch).await;
+                        return Ok(());
+                    }
+                    Some(_) => {}
+                }
+            } else if !record(worker, &intent_id, Phase::Sent).await {
+                reconcile(worker, &intent_id).await;
+                return Ok(());
+            }
             let stored = connection.store_flag(uid, flag, change.set).await;
             if let Err(ImapError::Command { .. }) = stored {
                 // A NO that will persist (spec/04 "Act").
@@ -153,12 +215,8 @@ async fn run_one(
             }
             stored?;
             let observed = connection.fetch_uid_flags(uid).await?.observation;
-            let holds = observed.is_some_and(|flags| {
-                flags
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(flag.as_str()))
-                    == change.set
-            });
+            let holds =
+                observed.is_some_and(|flags| requested_flag_holds(&flags, flag, change.set));
             if holds {
                 finish(worker, &intent_id).await;
             } else {
@@ -170,6 +228,13 @@ async fn run_one(
         }
     }
     Ok(())
+}
+
+fn requested_flag_holds(flags: &[String], flag: SystemFlag, set: bool) -> bool {
+    flags
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(flag.as_str()))
+        == set
 }
 
 /// One filing intent (spec/04 "Generic IMAP policy"): `UID MOVE` when
@@ -215,8 +280,9 @@ async fn file(
     let receipt = if phases.copied.is_some() {
         phases.copied
     } else {
-        if !phases.sent {
-            record(worker, intent_id, Phase::Sent).await;
+        if !phases.sent && !record(worker, intent_id, Phase::Sent).await {
+            reconcile(worker, intent_id).await;
+            return Ok(());
         }
         let receipt = if removes_source && moves {
             connection.move_uid(uid, &dest_name).await?.observation
@@ -229,7 +295,10 @@ async fn file(
             reconcile(worker, intent_id).await;
             return Ok(());
         };
-        record(worker, intent_id, Phase::Copied(receipt)).await;
+        if !record(worker, intent_id, Phase::Copied(receipt)).await {
+            reconcile(worker, intent_id).await;
+            return Ok(());
+        }
         Some(receipt)
     };
     let Some(receipt) = receipt else {
@@ -254,11 +323,17 @@ async fn file(
             connection
                 .store_flag(uid, SystemFlag::Deleted, true)
                 .await?;
-            record(worker, intent_id, Phase::Flagged).await;
+            if !record(worker, intent_id, Phase::Flagged).await {
+                reconcile(worker, intent_id).await;
+                return Ok(());
+            }
         }
         if !phases.expunged {
             connection.expunge_uid(uid).await?;
-            record(worker, intent_id, Phase::Expunged).await;
+            if !record(worker, intent_id, Phase::Expunged).await {
+                reconcile(worker, intent_id).await;
+                return Ok(());
+            }
         }
     }
     // The move is done when the source UID is gone (spec/04
@@ -319,14 +394,15 @@ fn phases(evidence: Option<&str>) -> Phases {
     }
 }
 
-/// Record one proven phase.
-async fn record(worker: &Worker, intent_id: &str, phase: Phase) {
+/// Record one phase. The next remote effect waits for this write so
+/// recovery cannot run the command again without evidence of its first try.
+async fn record(worker: &Worker, intent_id: &str, phase: Phase) -> bool {
     let intent = intent_id.to_owned();
     let now = worker.resources().now().as_millis();
-    let _ = worker
+    let recorded = worker
         .resources()
         .write(WritePriority::Sync, move |tx| {
-            let stored = imap_intent_evidence(tx, &intent).ok().flatten();
+            let stored = imap_intent_evidence(tx, &intent)?;
             let mut evidence = phases(stored.as_deref());
             match phase {
                 Phase::Sent => evidence.sent = true,
@@ -348,6 +424,7 @@ async fn record(worker: &Worker, intent_id: &str, phase: Phase) {
             record_imap_evidence(tx, &intent, &json, now)
         })
         .await;
+    matches!(recorded, Ok(true))
 }
 
 /// Whether the destination mailbox holds the copied UID at the

@@ -540,22 +540,22 @@ pub fn imap_intent_evidence(
     .map_err(|e| classify(e, "read an intent's evidence"))
 }
 
-/// Record the phases a filing intent has proven on the server
-/// (`intents.evidence_json`), so a retry resumes from the last one
-/// (spec/04 "Reconcile before retry").
+/// Record an IMAP mutation phase while the worker owns the intent.
+/// Return whether the evidence landed on that in-flight row.
 pub fn record_imap_evidence(
     tx: &Transaction,
     intent_id: &str,
     evidence: &str,
     now: i64,
-) -> Result<(), StoreError> {
-    tx.execute(
-        "UPDATE intents SET evidence_json = ?2, updated_at = ?3
+) -> Result<bool, StoreError> {
+    let updated = tx
+        .execute(
+            "UPDATE intents SET evidence_json = ?2, updated_at = ?3
          WHERE intent_id = ?1 AND state = 'in_flight'",
-        params![intent_id, evidence, now],
-    )
-    .map_err(|e| classify(e, "record an IMAP intent's evidence"))?;
-    Ok(())
+            params![intent_id, evidence, now],
+        )
+        .map_err(|e| classify(e, "record an IMAP intent's evidence"))?;
+    Ok(updated == 1)
 }
 
 /// The account's Trash mailbox, or `InvalidInput` when the server names
