@@ -38,7 +38,7 @@ struct ListAppearanceTests {
     /// Twelve- and 24-hour times, day-month in either order and numeric
     /// dates must all draw whole.
     @Test func theTrailingDateDrawsWithoutTruncation() throws {
-        for date in ["14:00", "2:34 PM", "30 Nov", "Nov 30", "26.11.2024", "11/26/2024"] {
+        for date in ["14:00", "2:34 PM", "30 Nov", "Nov 30", "26.11.2024", "11/26/2024", "Yesterday", "Wed"] {
             var row = content
             row.date = date
             let cell = MessageRowCellView(showsAccountMarker: false)
@@ -60,7 +60,9 @@ struct ListAppearanceTests {
     @Test func aCalendarChangeReformatsTheVisibleDates() async throws {
         let dayOne = Date(timeIntervalSince1970: 1_700_000_000)
         let dayTwo = dayOne.addingTimeInterval(24 * 60 * 60)
-        let formatter = MessageRowFormatter()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let formatter = MessageRowFormatter(currentCalendar: { calendar })
         formatter.now = { dayOne }
         let model = ListWindowModel(
             source: OneRowSource(sortDate: Int64(dayOne.timeIntervalSince1970 * 1000)),
@@ -84,12 +86,39 @@ struct ListAppearanceTests {
             table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? MessageRowCellView)
         first.layoutSubtreeIfNeeded()
         let before = try #require(dateText(in: first))
+        func shownDate() -> String? {
+            let cell = table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? MessageRowCellView
+            cell?.layoutSubtreeIfNeeded()
+            return cell.flatMap(dateText(in:))
+        }
+
         formatter.now = { dayTwo }
-        list.calendarDidChange()
-        let after = try #require(
-            table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? MessageRowCellView)
-        after.layoutSubtreeIfNeeded()
-        #expect(dateText(in: after) != before)
+        NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil)
+        for _ in 0..<200 where shownDate() == before {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(shownDate() == "Yesterday")
+
+        formatter.now = { dayOne }
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 7_200))
+        NotificationCenter.default.post(name: .NSSystemTimeZoneDidChange, object: nil)
+        for _ in 0..<200 where shownDate() == "Yesterday" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let localTime = DateFormatter()
+        localTime.timeZone = calendar.timeZone
+        localTime.setLocalizedDateFormatFromTemplate("jmm")
+        #expect(shownDate() == localTime.string(from: dayOne))
+    }
+
+    @Test func theDateColumnGrowsBeforeItReachesItsCap() {
+        let font = NSFont.systemFont(ofSize: 12)
+        let time = MessageRowCellView.dateColumnWidth(for: "12:34", font: font)
+        let dayAndMonth = MessageRowCellView.dateColumnWidth(for: "26 Nov", font: font)
+        let fullDate = MessageRowCellView.dateColumnWidth(for: "2024-11-26", font: font)
+        #expect(time <= dayAndMonth)
+        #expect(dayAndMonth < fullDate)
+        #expect(fullDate <= 84)
     }
 
     @Test func swipeActionsOfferTheContextMenuCommandsForTheClickTarget() async throws {

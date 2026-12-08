@@ -146,10 +146,9 @@ struct MessageRowContent: Equatable {
 }
 
 /// Formats `ListRow` fields into `MessageRowContent` (plan M0.10):
-/// the date rule — today shows the time, this year the day and month,
-/// older a short date — the VoiceOver label, the account color index
+/// the date rule (time today, words for recent days, dates otherwise), the VoiceOver label, the account color index
 /// and monogram, and the context menu's target count. Main-actor
-/// bound: it holds the one cached `DateFormatter` and the count
+/// bound: it holds cached date and count
 /// formatter so a fast-scrolling list never re-creates them.
 @MainActor
 final class MessageRowFormatter {
@@ -161,9 +160,8 @@ final class MessageRowFormatter {
     private let weekdayFormatter = DateFormatter()
     private let thisYearFormatter = DateFormatter()
     private let olderFormatter = DateFormatter()
-    /// Autoupdating, so a calendar or time-zone change reaches the rows
-    /// without reading `Calendar.current` per row.
-    private let calendar = Calendar.autoupdatingCurrent
+    private let currentCalendar: () -> Calendar
+    private var calendar: Calendar
 
     /// The instant row dates are told from. The app leaves this as the
     /// current time; tests replace it to pin the day, and the list uses
@@ -171,7 +169,10 @@ final class MessageRowFormatter {
     /// time-zone change (spec/08 "Message list").
     var now: () -> Date = { Date() }
 
-    init() {
+    init(currentCalendar: @escaping () -> Calendar = { .current }) {
+        self.currentCalendar = currentCalendar
+        calendar = currentCalendar()
+        refreshCalendar()
         todayFormatter.dateFormat = DateFormatter.dateFormat(
             fromTemplate: "jmm", options: 0, locale: .current
         ) ?? "HH:mm"
@@ -184,6 +185,14 @@ final class MessageRowFormatter {
         olderFormatter.dateFormat = DateFormatter.dateFormat(
             fromTemplate: "yMd", options: 0, locale: .current
         ) ?? "yyyy-MM-dd"
+    }
+
+    func refreshCalendar() {
+        calendar = currentCalendar()
+        for formatter in [todayFormatter, weekdayFormatter, thisYearFormatter, olderFormatter] {
+            formatter.calendar = calendar
+            formatter.timeZone = calendar.timeZone
+        }
     }
 
     /// One row's presentable content. `sortDate` is epoch milliseconds

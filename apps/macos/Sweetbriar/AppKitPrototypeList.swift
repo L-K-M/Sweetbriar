@@ -271,13 +271,16 @@ final class AppKitPrototypeList: NSView {
     }
 
     /// Re-run each visible row's formatter in place, keeping the
-    /// id-held selection. Internal so the app-hosted tests can drive
-    /// the path without waiting on a system notification.
-    @objc func calendarDidChange() {
-        restoringSelection = true
-        tableView.reloadData()
-        restoreSelection()
-        restoringSelection = false
+    /// id-held selection. System notifications may arrive off the main thread.
+    @objc nonisolated private func calendarDidChange() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            formatter.refreshCalendar()
+            restoringSelection = true
+            tableView.reloadData()
+            restoreSelection()
+            restoringSelection = false
+        }
     }
 
     /// The visible ranks into the model — the sole driver of reads.
