@@ -334,7 +334,8 @@ final class MessageListViewController: NSViewController {
     private func reopen(_ spec: WindowSpec) {
         // The keyboard stays where it is: in the list if the failed one
         // held it, as Escape from Search leaves it, and elsewhere if not.
-        focusesListOnInstall = listHoldsKeyboard
+        // On Try Again itself it moves to the list, as the button hides.
+        focusesListOnInstall = listHoldsKeyboard || retryHoldsKeyboard
         if let shownSearchTicket { latency.cancel(.search, key: shownSearchTicket) }
         shownSearchTicket = nil
         let ticket = tickets.next()
@@ -346,6 +347,13 @@ final class MessageListViewController: NSViewController {
     private var listHoldsKeyboard: Bool {
         guard let list, let responder = view.window?.firstResponder as? NSView else { return false }
         return responder.isDescendant(of: list)
+    }
+
+    /// Whether the keyboard is on Try Again, which Full Keyboard Access
+    /// can tab to. The button hides once pressed, so the keyboard must
+    /// go somewhere usable: the list.
+    private var retryHoldsKeyboard: Bool {
+        view.window?.firstResponder === retryButton
     }
 
     /// Start opening `spec` for `ticket`. The status line says it is
@@ -748,8 +756,10 @@ final class MessageListViewController: NSViewController {
             reopen(shownSpec)
             return
         }
+        let keyboardOnRetry = retryHoldsKeyboard
         model?.retryFailedPages()
         updateStatus()
+        if keyboardOnRetry, retryButton.isHidden { list?.focus() }
     }
 
     /// The welcome belongs only over an empty Unified Inbox in a fresh

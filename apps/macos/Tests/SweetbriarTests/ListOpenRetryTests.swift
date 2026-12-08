@@ -94,6 +94,45 @@ struct ListOpenRetryTests {
         }
     }
 
+    /// Try Again pressed from the keyboard (Full Keyboard Access tabs to
+    /// it) hides as the list reopens, so the keyboard goes to the
+    /// reopened list rather than staying on a hidden button.
+    @Test func tryAgainFromTheKeyboardGivesItToTheReopenedList() async throws {
+        let source = FlakyRows(failures: 1)
+        try await withListController(source: source) { controller in
+            controller.show(.mailbox(1))
+            let retry = try #require(retryButton(in: controller.view))
+            try #require(await eventually { !retry.isHidden })
+            try #require(controller.view.window?.makeFirstResponder(retry) == true)
+
+            retry.performClick(nil)
+
+            try #require(await eventually { controller.model?.hasExactIndex == true })
+            let reopened = try #require(controller.list)
+            #expect(retry.isHidden)
+            #expect(holdsKeyboard(reopened, in: controller))
+        }
+    }
+
+    /// The same when Try Again asks for pages that failed to read: the
+    /// button hides at once, and the keyboard goes to the list.
+    @Test func tryAgainOnFailedPagesFromTheKeyboardGivesItToTheList() async throws {
+        let source = FlakyRows(failures: 0, rows: 40, firstPage: 3)
+        try await withListController(source: source) { controller in
+            await source.failReads()
+            controller.show(.mailbox(1))
+            let retry = try #require(retryButton(in: controller.view))
+            try #require(await eventually { controller.model?.lastError != nil && !retry.isHidden })
+            try #require(controller.view.window?.makeFirstResponder(retry) == true)
+
+            retry.performClick(nil)
+
+            #expect(retry.isHidden)
+            let list = try #require(controller.list)
+            #expect(holdsKeyboard(list, in: controller))
+        }
+    }
+
     /// Another choice after a page read failed says the new list is
     /// opening: the old failure and its Try Again go at once.
     @Test func anotherChoiceDropsTheLastListsReadFailure() async throws {
