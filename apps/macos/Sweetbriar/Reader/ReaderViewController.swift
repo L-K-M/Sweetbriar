@@ -50,6 +50,7 @@ final class ReaderViewController: NSViewController {
     /// "Backups and restore"). Not `canWrite`, which a quit also clears
     /// before its retirement saves the notes still being edited.
     private let isRestoring: @MainActor () -> Bool
+    private let reportClosingNoteError: @MainActor (any Error) -> Void
     /// Which commit owns `closingNote`: a commit made while one is in
     /// flight must not be cleared by the older task finishing.
     private var closingGeneration: UInt = 0
@@ -105,10 +106,12 @@ final class ReaderViewController: NSViewController {
         ),
         appearance: AppearanceModel? = nil,
         latency: LatencyRecorder = .shared,
-        isRestoring: @escaping @MainActor () -> Bool = { false }
+        isRestoring: @escaping @MainActor () -> Bool = { false },
+        reportClosingNoteError: @escaping @MainActor (any Error) -> Void = { _ in }
     ) {
         self.model = model
         self.isRestoring = isRestoring
+        self.reportClosingNoteError = reportClosingNoteError
         self.appearance = appearance
         self.latency = latency
         self.opener = opener
@@ -541,7 +544,7 @@ final class ReaderViewController: NSViewController {
 
     func close() {
         cancelBodyPresentationAction()
-        commitNoteDraft()
+        prepareNoteForClose()
         tearDown()
     }
 
@@ -577,7 +580,7 @@ final class ReaderViewController: NSViewController {
     /// `closeAndWait` commits and awaits the save before the teardown,
     /// because a task created inside `close` does not start until
     /// `close` has already closed the model.
-    private func commitNoteDraft() {
+    func prepareNoteForClose() {
         guard let noteDraft, noteEditor.isEditing, !isRestoring() else { return }
         let messageID = noteDraft.messageId
         let text = noteEditor.text
@@ -594,10 +597,12 @@ final class ReaderViewController: NSViewController {
         self.noteDraft?.note = text
         closingGeneration &+= 1
         let generation = closingGeneration
+        let reportClosingNoteError = reportClosingNoteError
         closingNote = Task { @MainActor [weak self] in
             do {
                 try await write()
             } catch {
+                if !Task.isCancelled { reportClosingNoteError(error) }
                 // The pane is on its way out; put the last note the
                 // store confirmed back, so a later open does not show
                 // text the store never took. Only for the message this
@@ -619,13 +624,14 @@ final class ReaderViewController: NSViewController {
     var noteSaveInFlight: Task<Void, Never>? { closingNote }
 
     func closeAndWait() async {
+        cancelBodyPresentationAction()
         // Commit and await the save before the teardown below: a task
         // created in `close` does not start until this returns, by
         // which time `model.close()` has already run. The teardown
         // doesn't commit again: a save that failed has put the
         // confirmed note back, and another commit would start a write
         // nothing awaits.
-        commitNoteDraft()
+        prepareNoteForClose()
         await closingNote?.value
         tearDown()
         await reads.waitForRetirement()

@@ -439,6 +439,7 @@ func aNoteStillBeingEditedIsSavedWhenTheReaderCloses() async throws {
         contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
         styleMask: [.titled], backing: .buffered, defer: false
     )
+    window.isReleasedWhenClosed = false
     window.contentViewController = controller
     defer { window.close() }
     await controller.show(selection: [42])
@@ -451,6 +452,25 @@ func aNoteStillBeingEditedIsSavedWhenTheReaderCloses() async throws {
         try await Task.sleep(for: .milliseconds(10))
     }
     #expect(saved == ["Typed and never committed"])
+}
+
+@Test @MainActor
+func closingWithoutANoteEditWritesNothing() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    var saved: [String] = []
+    source.setNoteHandler = { saved.append($0) }
+    let controller = ReaderViewController(
+        model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    let window = NSWindow(contentViewController: controller)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    await controller.show(selection: [42])
+    try #require(window.makeFirstResponder(controller.noteEditor.textView))
+    try #require(controller.noteEditor.isEditing)
+    controller.close()
+    await controller.closeAndWait()
+    #expect(saved.isEmpty)
 }
 
 /// Holds a note save until the test opens it.
@@ -530,7 +550,10 @@ func aFailedClosingNoteSaveIsNotStartedAgainAfterTheAwait() async throws {
         attempts += 1
         throw CoreFailure.internalError(detail: "writes are refused")
     }
-    let reader = ReaderViewController(model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    var failures: [String] = []
+    let reader = ReaderViewController(
+        model: ReaderModel(source: source, preferred: .sanitizedHtml),
+        reportClosingNoteError: { failures.append($0.localizedDescription) })
     let windows = MessageWindows()
     let controller = windows.open(9_044) {
         MessageWindowController(occurrenceId: 9_044, reader: reader, markRead: nil, target: nil)
@@ -547,6 +570,7 @@ func aFailedClosingNoteSaveIsNotStartedAgainAfterTheAwait() async throws {
     await reader.closeAndWait()
     try await Task.sleep(for: .milliseconds(300))
     #expect(attempts == 1, "the failed save was started again after the await")
+    #expect(failures.count == 1)
 }
 
 /// A tag or note write re-renders the same message over the same

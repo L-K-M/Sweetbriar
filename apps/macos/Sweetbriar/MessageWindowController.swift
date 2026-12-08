@@ -134,6 +134,11 @@ final class MessageWindowController: NSWindowController, NSWindowDelegate {
         return subject
     }
 
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        reader.prepareNoteForClose()
+        return true
+    }
+
     /// Closing cancels a pending mark and drops what the reader still
     /// loads (spec/08 "Message window").
     func windowWillClose(_ notification: Notification) {
@@ -264,7 +269,10 @@ final class MessageWindows {
         let open = Array(controllers.values)
         controllers = [:]
         for controller in open {
-            if notes == .drop { controller.reader.dropNoteDraft() }
+            switch notes {
+            case .save: controller.reader.prepareNoteForClose()
+            case .drop: controller.reader.dropNoteDraft()
+            }
             controller.close()
         }
         return open.map(\.reader)

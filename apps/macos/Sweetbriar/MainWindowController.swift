@@ -366,6 +366,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// The sidebar's health row asks for the Activity window (spec/08
     /// "Activity / account health").
     var onOpenActivity: (@MainActor () -> Void)?
+    var onNoteSaveFailure: (@MainActor (any Error) -> Void)?
     var onComposeFromMessage: (@MainActor (DraftSource) -> Void)?
 
     /// Tests hold the default Unified Inbox choice here, after the
@@ -407,7 +408,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             model: ReaderModel(source: bridge, preferred: .sanitizedHtml),
             memory: readingViewMemory.model(source: bridge),
             appearance: appearanceModel,
-            isRestoring: { policy.isRestoring }
+            isRestoring: { policy.isRestoring },
+            reportClosingNoteError: { [weak self] in self?.onNoteSaveFailure?($0) }
         )
         self.reader = reader
         let drafts = DraftsListViewController(
@@ -1212,7 +1214,8 @@ extension MainWindowController: MessageWindowCommands {
                     model: ReaderModel(source: messageReaderSource ?? bridge, preferred: .sanitizedHtml),
                     memory: memory,
                     appearance: appearanceModel,
-                    isRestoring: { policy.isRestoring }),
+                    isRestoring: { policy.isRestoring },
+                    reportClosingNoteError: { [weak self] in self?.onNoteSaveFailure?($0) }),
                 markRead: backups.canWrite ? MarkReadTimer(source: bridge) : nil,
                 target: flagTargets(for: [id])?.first,
                 appearance: appearanceModel, cue: cues?.model(source: bridge))
