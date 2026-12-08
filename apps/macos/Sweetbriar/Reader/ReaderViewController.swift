@@ -494,10 +494,9 @@ final class ReaderViewController: NSViewController {
         let text = noteEditor.text
         let confirmed = noteDraft.note ?? ""
         guard text != confirmed else { return }
-        // Captured before the task: `close` tears the model down as this
-        // close proceeds, and reaching through `self` afterwards would
-        // write to a closed model.
-        let model = self.model
+        // Made before the task: `close` closes the model before the task
+        // runs, and a write through the closed model would be skipped.
+        let write = model.closingNoteWrite(text, messageID: messageID)
         noteSent = (messageID, text)
         // The editor's own end-editing saves through `saveNote`; this
         // covers a first responder that does not resign at all, and is
@@ -508,7 +507,7 @@ final class ReaderViewController: NSViewController {
         let generation = closingGeneration
         closingNote = Task { @MainActor [weak self] in
             do {
-                try await model.setNote(text, messageID: messageID)
+                try await write()
             } catch {
                 // The pane is on its way out; put the last note the
                 // store confirmed back, so a later open does not show

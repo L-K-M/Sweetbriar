@@ -424,6 +424,35 @@ func aFailedNoteSaveDoesNotShowItsErrorOverTheNextMessage() async throws {
     controller.close()
 }
 
+/// A note still being edited when a message window closes is saved:
+/// `windowWillClose` calls the synchronous `close()`, which closes the
+/// model before the commit's task gets to run, so the write must not
+/// depend on the model staying open.
+@Test @MainActor
+func aNoteStillBeingEditedIsSavedWhenTheReaderCloses() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    var saved: [String] = []
+    source.setNoteHandler = { saved.append($0) }
+    let controller = ReaderViewController(model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+        styleMask: [.titled], backing: .buffered, defer: false
+    )
+    window.contentViewController = controller
+    defer { window.close() }
+    await controller.show(selection: [42])
+    #expect(window.makeFirstResponder(controller.noteEditor.textView))
+    #expect(controller.noteEditor.isEditing)
+    controller.noteEditor.text = "Typed and never committed"
+    controller.close()
+    let deadline = ContinuousClock.now + .seconds(5)
+    while saved.isEmpty, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(saved == ["Typed and never committed"])
+}
+
 /// A tag or note write re-renders the same message over the same
 /// rendition; the body pane must not be torn down and reloaded.
 @Test @MainActor

@@ -197,6 +197,19 @@ public final class ReaderModel {
         try await refreshMessage(messageID)
     }
 
+    /// The write that saves a note as the reader closes. It holds the
+    /// source rather than this model: the close commits a note still
+    /// being edited and then closes the model at once, before the
+    /// commit's task runs, and `setNote` would then skip the write
+    /// without a word. There is nothing left to refresh after a close.
+    public func closingNoteWrite(
+        _ text: String, messageID: Int64
+    ) -> @Sendable () async throws -> Void {
+        let source = self.source
+        let key = UUID().uuidString
+        return { _ = try await source.setNote(idempotencyKey: key, messageId: messageID, text: text) }
+    }
+
     /// Save the note of the message it was edited on; empty text
     /// removes it (spec/07).
     public func setNote(_ text: String, messageID: Int64) async throws {
