@@ -520,6 +520,19 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
     shown message: every selection change takes a new ticket, and
     every body, resource, link and error completion checks it before
     it shows anything; a stale lease is released.
+  - **Canvas and base style.** The sanitized rendition is a body
+    fragment, so the reader supplies what the message does not:
+    - a message that sets a background keeps it, and the reader paints
+      no canvas of its own;
+    - a message that sets a text colour but no background is shown on
+      a white canvas in both appearances, so its own colours stay
+      readable;
+    - a message that sets neither is shown on the window's surface
+      with a default text and link colour solved for it;
+    - every rendition gets a restrained base font (the system sans at
+      13 px, line height 1.4) that the message's own inline styles
+      override.
+    The canvas is re-resolved when the appearance changes.
 - **Remote content** (images, CSS, fonts that would load automatically)
   is always blocked in the pilot. A "Load remote content" option, per
   message or per sender, is *later*: it needs a separate rendition and
