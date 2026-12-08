@@ -247,12 +247,13 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
         guard isPreparing(preparation, ticket: ticket) else { return }
         do {
-            let html = try await Task.detached(priority: .userInitiated) {
-                String(decoding: try Data(contentsOf: rendition.htmlFile), as: UTF8.self)
+            let (html, paint) = try await Task.detached(priority: .userInitiated) {
+                let html = String(decoding: try Data(contentsOf: rendition.htmlFile), as: UTF8.self)
+                return (html, Self.canvasPaint(for: html))
             }.value
             guard isPreparing(preparation, ticket: ticket) else { return }
             currentRendition = rendition
-            let styled = Self.canvasStyle(effectiveAppearance) + html
+            let styled = Self.canvasStyle(effectiveAppearance, paint: paint) + html
             // Substitute data needs no file: exemption or WebKit file access.
             // The base is unique per selection; the body is supplied directly.
             var base = URLComponents()
@@ -279,26 +280,83 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         self.preparation == preparation && ticket == currentTicket()
     }
 
-    /// The doctype and a short style that paint the canvas the window's own
-    /// surface. The doctype pins standards mode: the rendition is a body
-    /// fragment with no doctype of its own, and `loadHTMLString` without one
-    /// would render in quirks mode. The style precedes the rendition, so a
-    /// message's own `background` — inline or later in the document — still
-    /// wins.
-    static func canvasStyle(_ appearance: NSAppearance) -> String {
-        var hex = "#ffffff"
-        appearance.performAsCurrentDrawingAppearance {
-            let color = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? .white
-            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
-            color.getRed(&red, green: &green, blue: &blue, alpha: nil)
-            hex = String(
-                format: "#%02x%02x%02x",
-                Int((red * 255).rounded()),
-                Int((green * 255).rounded()),
-                Int((blue * 255).rounded())
-            )
+    /// How the canvas paints a body (spec/08 "Reader", "Canvas").
+    enum CanvasPaint: Equatable, Sendable {
+        /// The body declares no colour or background: it reads as the
+        /// app's own text in the current appearance.
+        case adaptive
+        /// The body declares some colour or background: the sender's
+        /// design, on the white page it was drawn for.
+        case page
+    }
+
+    /// The colour properties the sanitizer keeps (`render_css.rs`).
+    /// Border colours don't decide whether text stays legible.
+    nonisolated private static let colourProperties: Set<String> = [
+        "color", "background-color", "background-image",
+    ]
+
+    /// Whether the sanitized body sets a colour or background of its
+    /// own. The sanitizer drops `<style>` and every colour attribute and
+    /// re-serializes each kept `style` as `name:value;` pairs, so the
+    /// `style` values are the only place a colour can be.
+    nonisolated static func canvasPaint(for html: String) -> CanvasPaint {
+        var rest = html[...]
+        while let opening = rest.firstRange(of: "style=\"") {
+            let value = rest[opening.upperBound...]
+            guard let closing = value.firstIndex(of: "\"") else { break }
+            for declaration in value[..<closing].split(separator: ";") {
+                let name = declaration.prefix { $0 != ":" }
+                    .trimmingCharacters(in: .whitespaces).lowercased()
+                if colourProperties.contains(name) { return .page }
+            }
+            rest = value[value.index(after: closing)...]
         }
-        return "<!DOCTYPE html><style>html,body{background:\(hex)}</style>"
+        return .adaptive
+    }
+
+    /// The doctype and the style that precede the rendition. The doctype
+    /// pins standards mode: the rendition is a body fragment with no
+    /// doctype of its own, and `loadHTMLString` without one would render
+    /// in quirks mode. A body with no colour of its own takes the
+    /// window's surface and the appearance's text and link colours:
+    /// WebKit's default black text on a dark surface was unreadable. A
+    /// body with colours of its own gets a white page in a light colour
+    /// scheme, as Mail shows a message that doesn't adapt: half a design
+    /// on a dark canvas can leave dark text on it. The base font is the
+    /// plain-text reader's; a font the sender sets wins, as does a
+    /// background set later in the document.
+    static func canvasStyle(_ appearance: NSAppearance, paint: CanvasPaint) -> String {
+        let font = "font-family:-apple-system,sans-serif;font-size:\(Int(NSFont.systemFontSize))px"
+        let doctype = "<!DOCTYPE html>"
+        switch paint {
+        case .page:
+            return doctype + "<style>:root{color-scheme:light}html,body{background:#ffffff}"
+                + "body{color:#000000;\(font)}</style>"
+        case .adaptive:
+            let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            var surface = "#ffffff", text = "#000000", link = "#0068da"
+            appearance.performAsCurrentDrawingAppearance {
+                surface = hex(.windowBackgroundColor)
+                text = hex(.textColor)
+                link = hex(.linkColor)
+            }
+            return doctype + "<style>:root{color-scheme:\(dark ? "dark" : "light")}"
+                + "html,body{background:\(surface)}body{color:\(text);\(font)}"
+                + "a{color:\(link)}</style>"
+        }
+    }
+
+    /// `color` as `#rrggbb` in sRGB, resolved for the current drawing
+    /// appearance.
+    private static func hex(_ color: NSColor) -> String {
+        let resolved = color.usingColorSpace(.sRGB) ?? .black
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+        resolved.getRed(&red, green: &green, blue: &blue, alpha: nil)
+        return String(
+            format: "#%02x%02x%02x",
+            Int((red * 255).rounded()), Int((green * 255).rounded()), Int((blue * 255).rounded())
+        )
     }
 
     /// Shared by the delegate and tests. Admit the exact initial body once;
