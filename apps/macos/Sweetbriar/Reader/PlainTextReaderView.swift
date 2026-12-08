@@ -50,6 +50,18 @@ final class PlainTextReaderView: NSTextView {
         textLayoutManager != nil
     }
 
+    /// The body font, and with it the measure: a wider font needs a
+    /// wider column to keep the same number of characters per line.
+    override var font: NSFont? {
+        didSet { applyReaderMeasure() }
+    }
+
+    /// Keep the measure when the pane's width changes.
+    override func layout() {
+        super.layout()
+        applyReaderMeasure()
+    }
+
     init() {
         // The manual TextKit 2 stack (Apple's
         // `init(frame:textContainer:)` recipe): the content storage
