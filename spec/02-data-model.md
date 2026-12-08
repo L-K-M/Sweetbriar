@@ -1367,10 +1367,14 @@ CREATE INDEX intents_runnable ON intents(account_id, state, next_attempt_at);
     - `set_flags`: `{"v":1,"add":[…],"remove":[…]}`;
     - `move` and `copy`: `{"v":1,"to_mailbox_id":N}`; `copy` adds a
       label (04). A Proton `move` (M5) adds `"from_mailbox_id":N`, or
-      `null` for a message without a folder;
+      `null` for a message without a folder. A generic IMAP `move` or
+      `copy` (M5) is `{"v":1,"source_mailbox_id":N,"destination_mailbox_id":N}`,
+      and the health surface reads its destination as the target
+      mailbox;
     - `delete_to_trash`: `{"v":1}`, with the destination resolved when
       the intent runs; a Proton one (M5) adds `"from_mailbox_id":N` or
-      `null` likewise;
+      `null` likewise, and a generic IMAP one names
+      `"source_mailbox_id"` and `"destination_mailbox_id"`;
     - `remove_label` (Proton, M5): `{"v":1,"from_mailbox_id":N}`, the
       user label's mailbox.
   - **Proton (M3.1):** `target_json` is `{"v":1,"occurrence_ids":[…],

@@ -2803,6 +2803,70 @@ fn cancel_ends_imap_filing_intents_without_a_local_revert() {
     assert!(occurrences(&store, archive).is_empty());
 }
 
+/// The Activity window reads parked and quarantined intents through
+/// `intents` (spec/07). A generic IMAP move or copy stores its source
+/// and destination mailboxes (spec/02), and the page reads it as a move
+/// to the destination instead of failing the whole page as `Corrupt`,
+/// which left a stuck IMAP move with no Cancel to reach.
+#[test]
+fn the_intent_page_reads_imap_filing_intents() {
+    let (_scratch, store) = scratch();
+    let (inbox, archive) = filing_account(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, Some("pm-1"), "A"), header(2, Some("pm-2"), "B")],
+    )
+    .unwrap();
+    let first = occurrence_id(&store, inbox, 1);
+    let second = occurrence_id(&store, inbox, 2);
+    plan_filing(&store, vec![first], Some(archive), ImapFilingOp::Move).unwrap();
+    sb_test_support::block_on(store.write(crate::WritePriority::User, move |tx| {
+        plan_imap_filing(
+            tx,
+            "a",
+            &[second],
+            Some(archive),
+            ImapFilingOp::Copy,
+            IntentOrigin::User,
+            NOW_MS,
+            &mut || "filing-copy".to_owned(),
+        )
+    }))
+    .unwrap();
+    set_intent_state(&store, "filing-0", "parked");
+    set_intent_state(&store, "filing-copy", "quarantined");
+
+    let page = reading(&store, |tx| {
+        crate::intents::intents(
+            tx,
+            &crate::intents::IntentFilter::default(),
+            crate::intents::IntentAnchor::Top,
+            10,
+        )
+    });
+    let crate::lists::PageRead::Ready(page) = page else {
+        panic!("the page didn't read: {page:?}");
+    };
+    let read: Vec<(String, crate::intents::IntentEffect)> = page
+        .rows
+        .into_iter()
+        .map(|row| (row.intent_id, row.effect))
+        .collect();
+    let to_archive = crate::intents::IntentEffect::ToMailbox {
+        mailbox_id: archive,
+    };
+    assert_eq!(
+        read,
+        vec![
+            ("filing-0".to_owned(), to_archive.clone()),
+            ("filing-copy".to_owned(), to_archive),
+        ]
+    );
+}
+
 #[test]
 fn imap_move_undo_plans_nothing_for_a_cancelled_move() {
     let (_scratch, store) = scratch();
