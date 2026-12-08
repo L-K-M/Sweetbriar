@@ -324,7 +324,9 @@ func htmlReaderCanvasMatchesTheWindowSurface() {
     // The under-page color is set, so the overscroll area is not white.
     #expect(pane.webView.underPageBackgroundColor != nil)
     let style = HTMLReaderView.canvasStyle(NSApp.effectiveAppearance)
-    #expect(style.hasPrefix("<style>html,body{background:#"))
+    // The doctype comes first, so the loaded document is standards mode,
+    // not quirks: a doctype anywhere else in the string would be ignored.
+    #expect(style.hasPrefix("<!DOCTYPE html><style>html,body{background:#"))
     #expect(style.hasSuffix("</style>"))
 }
 
