@@ -20,7 +20,7 @@ toml = "=1.1.8"
 # callback interfaces and foreign traits; pinned to the workspace's
 # uniffi version (spec/01), with `uniffi_meta` supplying the parsed
 # metadata types.
-uniffi_bindgen = { version = "=0.32.2", default-features = false }
+uniffi_bindgen = { version = "=0.33.0", default-features = false }
 uniffi_meta = "=0.32.2"
 # `reading-corpus` runs the reading document model over an owner's
 # mail (plan M6.3b1). An existing workspace crate, not a new external
