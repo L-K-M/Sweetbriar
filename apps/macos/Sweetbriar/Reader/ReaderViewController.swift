@@ -248,6 +248,8 @@ final class ReaderViewController: NSViewController {
         textScroll.isHidden = true
         readingScroll.isHidden = true
         html.isHidden = true
+        // The reader's text size, before any message shows.
+        applyTextSize(ReaderTextSize.shared.size)
         tagPicker.onAdd = { [weak self] name in self?.setTag(name, applied: true) }
         tagPicker.onRemove = { [weak self] tag in self?.setTag(tag.name, applied: false) }
         noteEditor.onEndEditing = { [weak self] text in self?.saveNote(text) }
@@ -375,6 +377,34 @@ final class ReaderViewController: NSViewController {
     /// "1 remote content item blocked", "3 remote content items blocked".
     private static func remoteContentText(_ blocked: UInt32) -> String {
         "\(blocked) remote content \(blocked == 1 ? "item" : "items") blocked"
+    }
+
+    /// View → Bigger Text (⌘+) and Smaller Text (⌘-): the reader's
+    /// text size, in points. The size is the user's, not the archive's:
+    /// it is kept in the app's defaults and every reader takes it.
+    @objc func biggerText(_ sender: Any?) {
+        applyTextSize(ReaderTextSize.shared.bigger())
+    }
+
+    /// View → Smaller Text (⌘-).
+    @objc func smallerText(_ sender: Any?) {
+        applyTextSize(ReaderTextSize.shared.smaller())
+    }
+
+    /// View → Actual Size (⌃0): the system's own text size again.
+    @objc func actualTextSize(_ sender: Any?) {
+        applyTextSize(ReaderTextSize.shared.reset())
+    }
+
+    /// The reader's text size, in points.
+    var textSize: CGFloat { ReaderTextSize.shared.size }
+
+    /// Show the body at `size`: the plain-text view and the Reading
+    /// view take it as their font, the HTML rendition as its zoom.
+    func applyTextSize(_ size: CGFloat) {
+        plainText.applyTextSize(size)
+        readingView.applyTextSize(size)
+        html.applyTextSize(size)
     }
 
     /// View → Message Source answers while a message is shown.

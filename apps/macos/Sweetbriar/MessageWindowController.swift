@@ -163,6 +163,21 @@ extension MessageWindowController: ReaderCommands, NSMenuItemValidation {
         reader.toggleReadingViewFromMenu()
     }
 
+    /// View → Bigger Text (⌘+): the reader's text size.
+    @objc func biggerText(_ sender: Any?) {
+        reader.biggerText(sender)
+    }
+
+    /// View → Smaller Text (⌘-).
+    @objc func smallerText(_ sender: Any?) {
+        reader.smallerText(sender)
+    }
+
+    /// View → Actual Size (⌃0).
+    @objc func actualTextSize(_ sender: Any?) {
+        reader.actualTextSize(sender)
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(toggleMessageSource(_:)):

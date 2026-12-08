@@ -122,6 +122,12 @@ final class MainMenuBuilder: NSObject {
         static let readingView = command("readingView")
         /// Message → Mark All as Read.
         static let markAllRead = command("markAllRead")
+        /// View → Bigger Text.
+        static let biggerText = command("biggerText")
+        /// View → Smaller Text.
+        static let smallerText = command("smallerText")
+        /// View → Actual Size.
+        static let actualTextSize = command("actualTextSize")
         /// Edit → Find → Search Mail: the main window's toolbar search.
         static let searchMail = command("searchMail")
         /// Edit → Paste as Markdown… (spec/08 "Composer").
@@ -439,6 +445,18 @@ final class MainMenuBuilder: NSObject {
         menu.addItem(Self.item(
             "Reading View", action: #selector(ReaderCommands.toggleReadingView(_:)), key: "r",
             modifiers: [.option, .command], id: ItemID.readingView))
+        menu.addItem(.separator())
+        // The reader's text size: ⌘+ and ⌘- as every Mac app has them,
+        // ⌃0 for the system's own size again (⌘0 is the Message Viewer).
+        menu.addItem(Self.item(
+            "Bigger Text", action: #selector(ReaderCommands.biggerText(_:)), key: "+",
+            modifiers: [.command], id: ItemID.biggerText))
+        menu.addItem(Self.item(
+            "Smaller Text", action: #selector(ReaderCommands.smallerText(_:)), key: "-",
+            modifiers: [.command], id: ItemID.smallerText))
+        menu.addItem(Self.item(
+            "Actual Size", action: #selector(ReaderCommands.actualTextSize(_:)), key: "0",
+            modifiers: [.control], id: ItemID.actualTextSize))
         menu.addItem(.separator())
         menu.addItem(Self.item(
             "Show Toolbar", action: #selector(NSWindow.toggleToolbarShown(_:)), key: "t",
@@ -919,6 +937,10 @@ extension MainMenuBuilder: NSMenuItemValidation {
 @objc protocol ReaderCommands {
     func toggleMessageSource(_ sender: Any?)
     func toggleReadingView(_ sender: Any?)
+    /// The reader's text size: ⌘+, ⌘- and ⌃0.
+    func biggerText(_ sender: Any?)
+    func smallerText(_ sender: Any?)
+    func actualTextSize(_ sender: Any?)
 }
 
 /// Edit → Find → Search Mail (⌥⌘F), answered by the key main window's
