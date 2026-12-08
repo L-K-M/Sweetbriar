@@ -29,8 +29,10 @@ final class MessageListViewController: NSViewController {
     private let formatter = MessageRowFormatter()
     private let appearance: AppearanceModel
     private let sidebar: SidebarModel
-    /// The welcome's actions: File → Add Proton Account… and Import….
+    /// The welcome's actions: File → Add Proton Account…, Import… and
+    /// Add IMAP Account….
     private let onAddAccount: @MainActor () -> Void
+    private let onAddImapAccount: @MainActor () -> Void
     private let onImport: @MainActor () -> Void
     private let onShowLocalArchive: @MainActor () -> Void
     private var clock: DisplayLinkClock?
@@ -53,7 +55,8 @@ final class MessageListViewController: NSViewController {
     /// The first-run welcome, shown over an empty Unified Inbox while
     /// the archive is still fresh (no account, no imported mail).
     private lazy var welcomeView = NSHostingView(
-        rootView: WelcomeEmptyState(onAddAccount: onAddAccount, onImport: onImport)
+        rootView: WelcomeEmptyState(
+            onAddAccount: onAddAccount, onImport: onImport, onAddImapAccount: onAddImapAccount)
     )
     let localArchiveEmpty = NSStackView()
     private let localArchiveButton = NSButton(title: "Show Local Archive", target: nil, action: nil)
@@ -149,7 +152,8 @@ final class MessageListViewController: NSViewController {
          latency: LatencyRecorder = .shared,
          onAddAccount: @escaping @MainActor () -> Void = {},
          onImport: @escaping @MainActor () -> Void = {},
-         onShowLocalArchive: @escaping @MainActor () -> Void = {}) {
+         onShowLocalArchive: @escaping @MainActor () -> Void = {},
+         onAddImapAccount: @escaping @MainActor () -> Void = {}) {
         self.bridge = bridge
         self.latency = latency
         self.listSource = listSource ?? bridge
@@ -161,6 +165,7 @@ final class MessageListViewController: NSViewController {
         self.onAddAccount = onAddAccount
         self.onImport = onImport
         self.onShowLocalArchive = onShowLocalArchive
+        self.onAddImapAccount = onAddImapAccount
         let model = SearchFieldModel(parser: bridge, label: { reference in
             switch reference {
             case .account(let id): return sidebar.sections.first { $0.id == id }?.title
