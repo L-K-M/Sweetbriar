@@ -122,6 +122,10 @@ final class AppKitPrototypeList: NSView {
         self.selectionLoss = selectionLoss
         super.init(frame: .zero)
         buildTable()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(accessibilityOptionsChanged(_:)),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
+        )
         observeClipView()
         observeAppearance()
 
@@ -181,6 +185,20 @@ final class AppKitPrototypeList: NSView {
 
     required init?(coder: NSCoder) {
         fatalError("AppKitPrototypeList is built in code")
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    /// One observer belongs to the list, not every pooled row cell.
+    @objc private func accessibilityOptionsChanged(_ notification: Notification) {
+        let visible = tableView.rows(in: tableView.visibleRect)
+        for offset in 0..<visible.length {
+            let row = visible.location + offset
+            (tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? MessageRowCellView)?
+                .accessibilityOptionsChanged()
+        }
     }
 
     /// One `.plain`-style column, header hidden, fixed `rowHeight` of
@@ -722,10 +740,6 @@ final class MessageRowCellView: NSTableCellView {
     init(showsAccountMarker: Bool) {
         self.showsAccountMarker = showsAccountMarker
         super.init(frame: .zero)
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(contrastDidChange),
-            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
-        )
 
         rail.wantsLayer = true
         for view in [railMarker, railLeftEdge, railRightEdge] {
@@ -801,7 +815,10 @@ final class MessageRowCellView: NSTableCellView {
         fatalError("MessageRowCellView is built in code")
     }
 
-    @objc private func contrastDidChange() { applyLayerColors() }
+    func accessibilityOptionsChanged() {
+        applyLayerColors()
+        needsDisplay = true
+    }
 
     /// Layout math runs in `bounds`, top-first.
     override var isFlipped: Bool { true }

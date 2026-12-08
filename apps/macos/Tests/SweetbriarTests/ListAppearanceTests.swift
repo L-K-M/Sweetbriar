@@ -150,6 +150,20 @@ struct ListAppearanceTests {
         #expect(HoverRowView.fillAlpha(increaseContrast: true) == 0.14)
     }
 
+    @Test func accessibilityRefreshUpdatesAnExistingRowWithoutReconfiguringIt() throws {
+        let cell = MessageRowCellView(showsAccountMarker: true)
+        cell.frame = NSRect(x: 0, y: 0, width: 300, height: MessageRowMetrics.pitch)
+        cell.contrastOptions = { (false, false) }
+        cell.configure(content: content, account: account, accountLabel: "Work", usesAppearance: true)
+        cell.layoutSubtreeIfNeeded()
+        let normal = try render(cell)
+
+        cell.contrastOptions = { (true, false) }
+        cell.accessibilityOptionsChanged()
+        let increased = try render(cell)
+        #expect(normal.tiffRepresentation != increased.tiffRepresentation)
+    }
+
     @Test func flaggedControllerShowsBothAccountsAndSurvivesAppearanceReset() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
