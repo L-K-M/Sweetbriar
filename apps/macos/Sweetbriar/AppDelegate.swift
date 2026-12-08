@@ -143,6 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         composeWindows?.onWindowsChanged = { [weak mainWindow] in mainWindow?.draftsChanged() }
         self.mainWindow = mainWindow
         mainWindow.onOpenActivity = { [weak self] in self?.showActivity() }
+        mainWindow.onAccountAdded = { [weak self] in self?.settingsWindow?.reloadAccounts() }
         mainWindow.onComposeFromMessage = { [weak self] in self?.composeFromMessage($0) }
         mainWindow.showWindow(nil)
         mainWindow.start()
@@ -194,14 +195,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 self?.mainWindow?.showWindow(nil)
                 self?.mainWindow?.beginImport()
             },
-            onAddProtonAccount: { [weak self] in
-                self?.mainWindow?.showWindow(nil)
-                self?.mainWindow?.beginProtonSignIn()
-            },
-            onAddImapAccount: { [weak self] in
-                self?.mainWindow?.showWindow(nil)
-                self?.mainWindow?.beginImapAccountSetup()
-            },
+            onAddProtonAccount: { [weak self] in self?.addProtonAccount() },
+            onAddImapAccount: { [weak self] in self?.addImapAccount() },
             onGetNewMail: { [weak self] in
                 Task { @MainActor in await self?.checkForNewMail() }
             },
@@ -323,6 +318,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
+    /// File → Add Proton Account… and Settings → Accounts: the sheet
+    /// belongs to the main window, so it comes forward first.
+    private func addProtonAccount() {
+        mainWindow?.showWindow(nil)
+        mainWindow?.beginProtonSignIn()
+    }
+
+    /// File → Add IMAP Account… and Settings → Accounts (spec/08 "IMAP
+    /// account setup").
+    private func addImapAccount() {
+        mainWindow?.showWindow(nil)
+        mainWindow?.beginImapAccountSetup()
+    }
+
     private func showSettings(tab: SettingsTab? = nil) {
         guard !terminating, let session, let backups, let composeCues else { return }
         if settingsWindow == nil {
@@ -331,6 +340,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 onSignInAgain: { [weak self] account in
                     self?.mainWindow?.beginProtonSignIn(signingInAgain: account)
                 },
+                onAddProtonAccount: { [weak self] in self?.addProtonAccount() },
+                onAddImapAccount: { [weak self] in self?.addImapAccount() },
                 onAccountsChanged: { [weak self] in self?.mainWindow?.accountsChanged() })
         }
         if let tab { settingsWindow?.select(tab) }
