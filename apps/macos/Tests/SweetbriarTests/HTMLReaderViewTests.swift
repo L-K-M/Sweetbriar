@@ -695,3 +695,39 @@ func htmlFindBarKeysStepTheBodyAndAHiddenPaneLetsGo() async throws {
         pane.findBar.field, textView: again, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
     #expect(!pane.isShowingFindBar)
 }
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func clearingHTMLFindIgnoresAnOutstandingResult() async throws {
+    let pane = HTMLReaderView(currentTicket: { 1 })
+    let rendition = try htmlFixture("<html><body>First message</body></html>")
+    defer { try? FileManager.default.removeItem(at: rendition.directory) }
+    await pane.show(rendition, ticket: 1)
+    try #require(await waitForHTML { !pane.webView.isHidden })
+
+    func waitForFindRequest() async throws {
+        // A later WebKit request completes after the result we just invalidated.
+        _ = try await pane.webView.find("First", configuration: WKFindConfiguration())
+    }
+
+    pane.showFindBar()
+    pane.findBar.field.stringValue = "absent"
+    pane.find("absent", backwards: false)
+    pane.findBar.field.stringValue = ""
+    pane.findBar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    try await waitForFindRequest()
+    #expect(pane.lastFindFound == nil)
+    #expect(pane.findBar.statusText.isEmpty)
+
+    pane.find("absent", backwards: false)
+    pane.hideFindBar()
+    try await waitForFindRequest()
+    #expect(pane.lastFindFound == nil)
+    #expect(pane.findBar.statusText.isEmpty)
+
+    pane.showFindBar()
+    pane.find("absent", backwards: false)
+    pane.clear(ticket: 1)
+    try await waitForFindRequest()
+    #expect(pane.lastFindFound == nil)
+    #expect(pane.findBar.statusText.isEmpty)
+}

@@ -148,6 +148,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
     let findBar = ReaderFindBar()
     /// Whether the last search found a match; nil before any.
     private(set) var lastFindFound: Bool?
+    private var findRequest: UInt64 = 0
     private var webViewTop: NSLayoutConstraint!
     private var webViewBelowFindBar: NSLayoutConstraint!
 
@@ -198,6 +199,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
             webView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         findBar.onFind = { [weak self] string, backwards in self?.find(string, backwards: backwards) }
+        findBar.onClearQuery = { [weak self] in self?.clearFindResult() }
         findBar.onClose = { [weak self] in self?.hideFindBar() }
     }
 
@@ -253,8 +255,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         cidHandler.replace(with: nil, ticket: ticket)
         // The bar stays open across messages, as Safari's does across
         // pages; the last result belonged to the old body.
-        lastFindFound = nil
-        findBar.clearResult()
+        clearFindResult()
     }
 
     func show(_ rendition: HTMLRendition, ticket: UInt64) async {
@@ -594,7 +595,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
     func hideFindBar() {
         guard !findBar.isHidden else { return }
         findBar.isHidden = true
-        findBar.clearResult()
+        clearFindResult()
         webViewBelowFindBar.isActive = false
         webViewTop.isActive = true
         window?.makeFirstResponder(webView)
@@ -608,16 +609,26 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         findBar.findAgain(backwards: backwards)
     }
 
+    private func clearFindResult() {
+        findRequest &+= 1
+        lastFindFound = nil
+        findBar.clearResult()
+    }
+
     /// WebKit's own find: it highlights and scrolls to the match and
-    /// wraps at either end. A result for an earlier body is dropped.
+    /// wraps at either end. Only the current request can update the bar.
     func find(_ string: String, backwards: Bool) {
+        guard isShowingFindBar, !webView.isHidden, ticket == currentTicket() else { return }
+        clearFindResult()
+        let request = findRequest
         let configuration = WKFindConfiguration()
         configuration.backwards = backwards
         configuration.caseSensitive = false
         configuration.wraps = true
         let ticket = ticket
         webView.find(string, configuration: configuration) { [weak self] result in
-            guard let self, ticket == self.ticket else { return }
+            guard let self, request == findRequest, ticket == currentTicket(), !webView.isHidden
+            else { return }
             lastFindFound = result.matchFound
             findBar.showResult(found: result.matchFound)
         }
