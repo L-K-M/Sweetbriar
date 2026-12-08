@@ -632,9 +632,11 @@ public final class ListWindowModel {
 
     /// The window's own selection token: every row of the list at its
     /// current generation. A command that acts on the whole list —
-    /// Message → Mark All as Read — takes it.
+    /// Message → Mark All as Read — takes it. An empty list has no
+    /// token: the core refuses a change over no messages, and a
+    /// command that would only be refused is no command.
     public var wholeWindow: MessageSelection? {
-        guard !closed, let windowId, hasExactIndex else { return nil }
+        guard !closed, let windowId, hasExactIndex, !ids.isEmpty else { return nil }
         return .window(windowId: windowId, generation: generation)
     }
 
