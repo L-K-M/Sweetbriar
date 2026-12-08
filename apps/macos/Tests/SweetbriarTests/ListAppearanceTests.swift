@@ -90,6 +90,29 @@ struct ListAppearanceTests {
         #expect(targets == [1])
     }
 
+    /// The list registers the clip view's bounds and frame observers for
+    /// itself and is rebuilt on every mailbox choice; its `deinit` removes
+    /// them, so a notification posted after the list is gone finds no
+    /// dangling observer (selector-based observers are not zero-weak).
+    @Test func aDeallocatedListLeavesNoClipViewObservers() {
+        var clip: NSView?
+        weak var weakList: AppKitPrototypeList?
+        autoreleasepool {
+            let model = ListWindowModel(
+                source: OneRowSource(), spec: .debugSynthetic, clock: ImmediateClock())
+            let list = AppKitPrototypeList(model: model, formatter: MessageRowFormatter())
+            weakList = list
+            clip = (list.listView as? NSScrollView)?.contentView
+        }
+        #expect(weakList == nil)
+        #expect(clip != nil)
+        // Would message a zombie without the deinit's removeObserver.
+        NotificationCenter.default.post(
+            name: NSView.boundsDidChangeNotification, object: clip)
+        NotificationCenter.default.post(
+            name: NSView.frameDidChangeNotification, object: clip)
+    }
+
     /// The appearance subscription answers after a window's list has
     /// opened, so the first cells a mixed-account window makes are
     /// configured without an account. A later reuse of the same cell

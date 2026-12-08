@@ -188,10 +188,11 @@ final class AppKitPrototypeList: NSView {
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
-    /// One observer belongs to the list, not every pooled row cell.
+    /// One observer belongs to the list, so only visible cells refresh.
     @objc private func accessibilityOptionsChanged(_ notification: Notification) {
         let visible = tableView.rows(in: tableView.visibleRect)
         for offset in 0..<visible.length {

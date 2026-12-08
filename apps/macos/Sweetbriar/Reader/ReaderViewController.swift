@@ -27,6 +27,10 @@ final class ReaderViewController: NSViewController {
     let noteEditor = NoteEditorView(frame: .zero)
     /// The note last sent: the shown note may lag a write in flight.
     private var noteSent: (messageID: Int64, text: String)?
+    /// The notification that carries the reader's text size to this
+    /// reader; removed when the reader closes.
+    private var textSizeObserver: (any NSObjectProtocol)?
+
     /// A note save `close` started, awaited by `closeAndWait`.
     private var closingNote: Task<Void, Never>?
     /// Which commit owns `closingNote`: a commit made while one is in
@@ -110,6 +114,15 @@ final class ReaderViewController: NSViewController {
         html.didShowBody = { [weak self] ticket in
             guard let self, ticket == model.navigationTicket, let id = model.occurrenceID else { return }
             latency.end(.openMessage, key: id, shownIn: html)
+        }
+        // Every reader takes the size, whichever window changed it:
+        // the reader in the main window and the readers in the open
+        // message windows show the same text.
+        textSizeObserver = NotificationCenter.default.addObserver(
+            forName: ReaderTextSize.didChange, object: nil, queue: .main
+        ) { [weak self] notification in
+            guard let self, let size = notification.object as? CGFloat else { return }
+            Task { @MainActor in self.applyTextSize(size) }
         }
         html.loadFailed = { [weak self] ticket, error in
             guard let self, ticket == model.navigationTicket else { return }
@@ -248,6 +261,8 @@ final class ReaderViewController: NSViewController {
         textScroll.isHidden = true
         readingScroll.isHidden = true
         html.isHidden = true
+        // The reader's text size, before any message shows.
+        applyTextSize(ReaderTextSize.shared.size)
         tagPicker.onAdd = { [weak self] name in self?.setTag(name, applied: true) }
         tagPicker.onRemove = { [weak self] tag in self?.setTag(tag.name, applied: false) }
         noteEditor.onEndEditing = { [weak self] text in self?.saveNote(text) }
@@ -377,6 +392,31 @@ final class ReaderViewController: NSViewController {
         "\(blocked) remote content \(blocked == 1 ? "item" : "items") blocked"
     }
 
+    /// View → Bigger Text (⌘+) and Smaller Text (⌘-): the reader's
+    /// text size, in points. The size is the user's, not the archive's:
+    /// it is kept in the app's defaults and every reader takes it.
+    @objc func biggerText(_ sender: Any?) {
+        applyTextSize(ReaderTextSize.shared.bigger())
+    }
+
+    /// View → Smaller Text (⌘-).
+    @objc func smallerText(_ sender: Any?) {
+        applyTextSize(ReaderTextSize.shared.smaller())
+    }
+
+    /// View → Actual Size (⌃0): the system's own text size again.
+    @objc func actualTextSize(_ sender: Any?) {
+        applyTextSize(ReaderTextSize.shared.reset())
+    }
+
+    /// Show the body at `size`: the plain-text view and the Reading
+    /// view take it as their font, the HTML rendition as its zoom.
+    func applyTextSize(_ size: CGFloat) {
+        plainText.applyTextSize(size)
+        readingView.applyTextSize(size)
+        html.applyTextSize(size)
+    }
+
     /// View → Message Source answers while a message is shown.
     var canToggleSource: Bool { model.currentMessage != nil }
     var isShowingSource: Bool { model.isShowingSource }
@@ -467,6 +507,10 @@ final class ReaderViewController: NSViewController {
 
     func close() {
         commitNoteDraft()
+        if let textSizeObserver {
+            NotificationCenter.default.removeObserver(textSizeObserver)
+            self.textSizeObserver = nil
+        }
         reads.retire()
         model.close()
         if isViewLoaded {
