@@ -2368,9 +2368,13 @@ fn get_new_mail_wakes_the_workers_at_most_once_per_interval() {
 
 /// The woken worker's INBOX pass alone: `woken_flag_script` without a
 /// change to store.
+const FLAG_SWEEP: &str = "UID FETCH 1:* (UID FLAGS)";
+
 fn woken_pass_script() -> Script {
     let mut script = sync_script(Inbox::Listed);
     let profile = Profile::bridge();
+    let mut sweep = profile.fetch_flags_step("INBOX");
+    sweep.expect = Expect::command(FLAG_SWEEP);
     script.steps.extend([
         Step::on(
             Expect::command("UNSELECT"),
@@ -2378,7 +2382,7 @@ fn woken_pass_script() -> Script {
         ),
         profile.examine_step("INBOX"),
         profile.uid_search_step("INBOX"),
-        profile.fetch_flags_step("INBOX"),
+        sweep,
     ]);
     script
 }
@@ -2401,14 +2405,14 @@ fn get_new_mail_runs_an_inbox_pass_on_a_resting_imap_worker() {
     });
     std::thread::sleep(Duration::from_millis(300));
     let examined = commands(&server, "EXAMINE");
-    let fetched = commands(&server, "UID FETCH");
+    let fetched = commands(&server, FLAG_SWEEP);
 
     engine.check_for_new_mail();
 
     // The pass ends with its flag sweep, so every command it sent has
     // been checked against the script.
     eventually("the woken worker's INBOX pass", || {
-        commands(&server, "EXAMINE") > examined && commands(&server, "UID FETCH") > fetched
+        commands(&server, "EXAMINE") > examined && commands(&server, FLAG_SWEEP) > fetched
     });
     assert_eq!(server.unexpected_count(), 0);
     shutdown_promptly(engine);
