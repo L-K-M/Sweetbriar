@@ -271,6 +271,62 @@ struct ArchiveShellLifecycleTests {
     /// The default Unified Inbox choice waits for the sidebar's first
     /// reload, so a list chosen meanwhile must not be replaced by it
     /// (the restore test below raced exactly this).
+    /// A restore's retirement closes every message window and waits for
+    /// the save of a note still being edited there: the archive closes
+    /// right after, and would close under the save.
+    @Test
+    func retirementWaitsForAMessageWindowsNoteSave() async throws {
+        try await withShellBridge { bridge in
+            let appearance = SharedAppearance()
+            let controller = MainWindowController(
+                session: CoreSession { bridge }, appearance: appearance,
+                backups: SharedBackups(didRestore: {}, didClose: {}),
+                readingViewMemory: SharedReadingViewMemory()
+            )
+            let source = try PresentationSource()
+            defer { try? FileManager.default.removeItem(at: source.directory) }
+            let gate = ShellGate()
+            var saved: [String] = []
+            source.setNoteHandler = { text in
+                await gate.wait()
+                saved.append(text)
+            }
+            controller.messageReaderSource = source
+            do {
+                controller.start()
+                try #require(await shellEventually { controller.messageList != nil })
+                controller.openMessageWindow(42)
+                let window = try #require(
+                    NSApp.windows.lazy.compactMap { $0.windowController as? MessageWindowController }
+                        .first { $0.occurrenceId == 42 })
+                let reader = window.reader
+                try #require(await shellEventually { reader.shownSubject != nil })
+                #expect(window.window?.makeFirstResponder(reader.noteEditor.textView) == true)
+                reader.noteEditor.text = "Typed in a message window"
+
+                var retired = false
+                let retirement = Task { @MainActor in
+                    await controller.retireContent()
+                    retired = true
+                }
+                try await Task.sleep(for: .milliseconds(300))
+                #expect(!retired, "the retirement finished while the note save was held")
+                #expect(saved.isEmpty)
+                await gate.open()
+                await retirement.value
+                #expect(saved == ["Typed in a message window"])
+                await appearance.reset()
+                controller.window?.close()
+            } catch {
+                await gate.open()
+                await controller.retireContent()
+                await appearance.reset()
+                controller.window?.close()
+                throw error
+            }
+        }
+    }
+
     @Test
     func aListChosenBeforeTheSidebarLoadsSurvivesTheDefaultChoice() async throws {
         try await withShellBridge { bridge in

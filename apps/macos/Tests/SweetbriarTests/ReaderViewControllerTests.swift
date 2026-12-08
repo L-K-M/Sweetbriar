@@ -4,7 +4,7 @@ import WebKit
 import SweetbriarBridge
 @testable import Sweetbriar
 
-private final class PresentationSource: ReaderSource, @unchecked Sendable {
+final class PresentationSource: ReaderSource, @unchecked Sendable {
     let directory: URL
     var message: ReaderMessage
     let plainOnly: Bool

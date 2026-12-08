@@ -353,6 +353,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// sidebar's first reload, to order it against an explicit choice.
     var beforeDefaultChoice: (@MainActor () async -> Void)?
 
+    /// Tests stand a fake in for the core as message windows' reader
+    /// source, to hold a note save while the content retires.
+    var messageReaderSource: (any ReaderSource)?
+
     /// File → Import…, once the core is up.
     func beginImport() {
         guard backups.canWrite else { return }
@@ -1118,7 +1122,8 @@ extension MainWindowController: MessageWindowCommands {
             return MessageWindowController(
                 occurrenceId: id,
                 reader: ReaderViewController(
-                    model: ReaderModel(source: bridge, preferred: .sanitizedHtml), memory: memory,
+                    model: ReaderModel(source: messageReaderSource ?? bridge, preferred: .sanitizedHtml),
+                    memory: memory,
                     appearance: appearanceModel),
                 markRead: backups.canWrite ? MarkReadTimer(source: bridge) : nil,
                 target: flagTargets(for: [id])?.first,
