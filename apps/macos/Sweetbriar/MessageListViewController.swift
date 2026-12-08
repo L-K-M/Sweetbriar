@@ -332,12 +332,20 @@ final class MessageListViewController: NSViewController {
     /// by the reopened results: it would count the failure and the wait
     /// for the click.
     private func reopen(_ spec: WindowSpec) {
-        focusesListOnInstall = false
+        // The keyboard stays where it is: in the list if the failed one
+        // held it, as Escape from Search leaves it, and elsewhere if not.
+        focusesListOnInstall = listHoldsKeyboard
         if let shownSearchTicket { latency.cancel(.search, key: shownSearchTicket) }
         shownSearchTicket = nil
         let ticket = tickets.next()
         pendingReselection = pendingReselection.map { (ticket: ticket, ids: $0.ids) }
         open(spec, ticket: ticket)
+    }
+
+    /// Whether the keyboard is in the installed list.
+    private var listHoldsKeyboard: Bool {
+        guard let list, let responder = view.window?.firstResponder as? NSView else { return false }
+        return responder.isDescendant(of: list)
     }
 
     /// Start opening `spec` for `ticket`. The status line says it is
@@ -702,7 +710,7 @@ final class MessageListViewController: NSViewController {
             text = Self.unavailableText(indexControls.coverage, failure: indexControls.readError)
         } else if let openError {
             text = "Couldn't open this list: \(openError.localizedDescription)"
-        } else if let lastError = model?.lastError {
+        } else if !opening, let lastError = model?.lastError {
             text = "Couldn't read this list: \(lastError.localizedDescription)"
         } else if opening, (model?.count ?? 0) == 0 {
             text = "Opening…"
@@ -712,7 +720,9 @@ final class MessageListViewController: NSViewController {
             text = nil
         }
         statusLabel.stringValue = text ?? ""
-        let failed = !standalone && (openError != nil || model?.lastError != nil)
+        // While a choice opens, `model` can still be the list it replaces,
+        // and that list's read failure isn't this one's.
+        let failed = !standalone && (openError != nil || (!opening && model?.lastError != nil))
         retryButton.isHidden = !failed
         let welcome = shouldShowWelcome()
         isShowingWelcome = welcome
