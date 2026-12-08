@@ -202,7 +202,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         closed = false
         if listPane?.pane != .drafts && listPane?.pane != .outBox {
             reader?.select(messageList?.list?.selectedIDs ?? [])
+            // The reader shows the message again, so the pending mark
+            // is armed again: a message that stayed unread while the
+            // window was closed is read now (spec/08 "Reader").
+            armPendingMark()
         }
+    }
+
+    /// Arm the pending mark for the message the reader shows (spec/08
+    /// "Reader" Marking read): one Proton row, the one shown. A
+    /// multi-row selection, another kind's row or an archive that
+    /// cannot be written leaves nothing pending.
+    private func armPendingMark() {
+        markRead?.show(Self.pendingMarkTarget(targets: backups.canWrite ? flagTargets : nil))
+    }
+
+    /// The pending mark's target: the one shown row, when that is what
+    /// is selected.
+    static func pendingMarkTarget(targets: [FlagTarget]?) -> FlagTarget? {
+        guard let targets, targets.count == 1 else { return nil }
+        return targets.first
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -437,8 +456,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             // One shown Proton row may be marked read; anything else,
             // or an archive that can't be written, ends a pending mark
             // (spec/08 "Reader").
-            let targets = self.backups.canWrite ? self.flagTargets : nil
-            self.markRead?.show(targets?.count == 1 ? targets?.first : nil)
+            self.armPendingMark()
             self.refreshWindowFlags()
             self.refreshMailboxFlags()
         }
