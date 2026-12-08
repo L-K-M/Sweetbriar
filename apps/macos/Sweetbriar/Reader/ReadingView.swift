@@ -53,9 +53,44 @@ final class ReadingView: NSTextView {
         fatalError("ReadingView is built in code")
     }
 
-    /// Show the document's rendered text.
+    /// The document the view shows, kept so a change of text size can
+    /// render it again without fetching it.
+    private var document: ReadingDocument?
+
+    /// The body font size the reader shows now, in points.
+    private var textSize: CGFloat = NSFont.systemFontSize
+
+    /// Show the document's rendered text at the reader's text size.
     func show(_ document: ReadingDocument) {
-        textStorage?.setAttributedString(ReadingRenderer.attributedString(for: document))
+        self.document = document
+        textStorage?.setAttributedString(
+            ReadingRenderer.attributedString(for: document, size: textSize))
+    }
+
+    /// Show the document again at `size`: the reader's text size, in
+    /// points. The document is the one already shown.
+    func applyTextSize(_ size: CGFloat) {
+        guard size != textSize else { return }
+        textSize = size
+        font = QuoteDepth.bodyFont(size: size)
+        guard let document else { return }
+        textStorage?.setAttributedString(
+            ReadingRenderer.attributedString(for: document, size: size))
+    }
+
+    /// The body font, and with it the measure: a wider font needs a
+    /// wider column to keep the same number of characters per line.
+    override var font: NSFont? {
+        didSet { applyReaderMeasure() }
+    }
+
+    /// Keep the measure when the pane's width changes. The width comes
+    /// from the frame, so the measure is set there and not in the
+    /// layout pass: setting the inset during a layout would ask for
+    /// another one.
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        applyReaderMeasure()
     }
 
     /// Drop the shown document.
