@@ -491,6 +491,7 @@ func closingEveryMessageWindowHandsBackReadersThatAwaitTheirNoteSave() async thr
     let controller = windows.open(42) {
         MessageWindowController(occurrenceId: 42, reader: reader, markRead: nil, target: nil)
     }
+    defer { windows.closeAll(.drop) }
     let deadline = ContinuousClock.now + .seconds(5)
     while reader.shownSubject == nil, ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(10))
@@ -500,7 +501,7 @@ func closingEveryMessageWindowHandsBackReadersThatAwaitTheirNoteSave() async thr
     #expect(reader.noteEditor.isEditing)
     reader.noteEditor.text = "Typed in a message window"
 
-    let readers = windows.closeAll()
+    let readers = windows.closeAll(.save)
     #expect(readers.count == 1 && readers.first === reader)
     var retired = false
     let retirement = Task { @MainActor in
@@ -514,6 +515,38 @@ func closingEveryMessageWindowHandsBackReadersThatAwaitTheirNoteSave() async thr
     await gate.open()
     await retirement.value
     #expect(saved == ["Typed in a message window"])
+}
+
+/// A close-time note save that fails is not started again once
+/// `closeAndWait` has awaited it: the failure puts the confirmed note
+/// back, and another commit would start a write nothing awaits, which
+/// the archive could close under.
+@Test @MainActor
+func aFailedClosingNoteSaveIsNotStartedAgainAfterTheAwait() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    var attempts = 0
+    source.setNoteHandler = { _ in
+        attempts += 1
+        throw CoreFailure.internalError(detail: "writes are refused")
+    }
+    let reader = ReaderViewController(model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    let windows = MessageWindows()
+    let controller = windows.open(9_044) {
+        MessageWindowController(occurrenceId: 9_044, reader: reader, markRead: nil, target: nil)
+    }
+    defer { windows.closeAll(.drop) }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while reader.shownSubject == nil, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(reader.shownSubject != nil)
+    #expect(controller.window?.makeFirstResponder(reader.noteEditor.textView) == true)
+    reader.noteEditor.text = "Never stored"
+
+    await reader.closeAndWait()
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(attempts == 1, "the failed save was started again after the await")
 }
 
 /// A tag or note write re-renders the same message over the same

@@ -9,6 +9,17 @@ enum ReaderPage: Equatable {
     case up
 }
 
+/// What closing a reader does with a note still being edited.
+enum PendingNotes {
+    /// Saved, and awaited where the close awaits: the archive the note
+    /// was typed against stays, as on a quit.
+    case save
+    /// Dropped: a restore swapped the archive the note was typed
+    /// against, or the core closed, and no replaced-store content may
+    /// be saved back (spec/08 "Backups and restore").
+    case drop
+}
+
 @MainActor
 final class ReaderViewController: NSViewController {
     let model: ReaderModel
@@ -467,6 +478,16 @@ final class ReaderViewController: NSViewController {
 
     func close() {
         commitNoteDraft()
+        tearDown()
+    }
+
+    /// Drop a note still being edited, so neither a close nor the
+    /// editor's end of editing saves it (`PendingNotes.drop`).
+    func dropNoteDraft() {
+        noteDraft = nil
+    }
+
+    private func tearDown() {
         reads.retire()
         model.close()
         if isViewLoaded {
@@ -500,8 +521,8 @@ final class ReaderViewController: NSViewController {
         noteSent = (messageID, text)
         // The editor's own end-editing saves through `saveNote`; this
         // covers a first responder that does not resign at all, and is
-        // idempotent so a second call — `closeAndWait` commits before it
-        // tears down, `close` commits again — writes nothing.
+        // idempotent so a second call — the retirement's `close`, then
+        // its `closeAndWait` — writes nothing.
         self.noteDraft?.note = text
         closingGeneration &+= 1
         let generation = closingGeneration
@@ -527,10 +548,13 @@ final class ReaderViewController: NSViewController {
     func closeAndWait() async {
         // Commit and await the save before the teardown below: a task
         // created in `close` does not start until this returns, by
-        // which time `model.close()` has already run.
+        // which time `model.close()` has already run. The teardown
+        // doesn't commit again: a save that failed has put the
+        // confirmed note back, and another commit would start a write
+        // nothing awaits.
         commitNoteDraft()
         await closingNote?.value
-        close()
+        tearDown()
         await reads.waitForRetirement()
     }
 

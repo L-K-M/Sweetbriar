@@ -481,7 +481,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         await composeCues?.reset()
         await prototypeController?.closeAndAwaitModel()
         prototypeController = nil
-        await mainWindow?.retireContent()
+        await mainWindow?.retireContent(.drop)
         await appearance.reset()
         readingViewMemory.reset()
         if !terminating { await mainWindow?.rebuildAfterRestore() }
@@ -570,7 +570,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             await composeCues?.stopAndWait()
             await prototypeController?.closeAndAwaitModel()
             await newMailNotifier?.stop()
-            await mainWindow?.retireContent()
+            await mainWindow?.retireContent(.save)
             await appearance.reset()
             await session.shutdown()
             removePrivateRoots()

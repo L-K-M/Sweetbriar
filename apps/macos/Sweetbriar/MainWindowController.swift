@@ -213,7 +213,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Retire all old-context work before the shell opens any new handles.
-    func retireContent() async {
+    /// `notes` says what becomes of notes still being edited: a quit
+    /// saves them; after a restore's swap, or once the core has closed,
+    /// they are dropped.
+    func retireContent(_ notes: PendingNotes) async {
         if let retirement { await retirement.value; return }
         contentSerial &+= 1
         contentTasks.retire()
@@ -233,12 +236,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         windowFlags = nil
         mailboxFlags = nil
         pendingAccountReveal = nil
-        let windowReaders = messageWindows.closeAll()
+        let windowReaders = messageWindows.closeAll(notes)
         filing?.retire()
         filing = nil
         retireWritersForRestore()
         let list = messageList
         let reader = self.reader
+        if notes == .drop { reader?.dropNoteDraft() }
         reader?.close()
         sidebarModel = nil
         sidebar = nil
@@ -279,7 +283,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func rebuildAfterRestore() async {
-        await retireContent()
+        await retireContent(.drop)
         do {
             let bridge = try await session.bridge()
             guard !backups.isStopping else { return }
@@ -290,7 +294,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func archiveClosed() async {
-        await retireContent()
+        await retireContent(.drop)
         showArchiveStatus("The archive is closed. Quit and reopen Sweetbriar to settle the restore.")
     }
 
