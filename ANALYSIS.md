@@ -52,6 +52,23 @@ RUSTSEC-2026-0620 is no longer failing current CI.
 
 ---
 
+## December 8 review
+
+The review at `7d381104` traced the macOS list, search, reader, composer,
+settings, notifications and import paths alongside the Rust and Swift
+bridge code. In a Dark Mode walkthrough with a two-message synthetic
+import, the app opened both the import sheet and a message body. The
+819 × 470 pt window retained a reader about 318 pt wide. The toolbar
+collapsed Search to an icon and the title cut off the mailbox count.
+The compose window focused To, with the repeated identity messages
+described below. The walkthrough used the current Swift build with a
+December 6 Rust library. The focused reader tests and a second Dark
+Mode walkthrough of an HTML-only message used a rebuilt core.
+Light Mode, VoiceOver, real providers and latency budgets still need
+qualification.
+
+Pull requests #711, #712 carry the findings addressed in code.
+
 ## Important
 
 ### Complete the existing pilot gates
@@ -162,6 +179,12 @@ Sender Layout first when the sender has no Reading-view preference, with
 the toggle loading until ready. Keep remembered-sender behaviour and
 verify lease retirement on navigation.
 
+Measure acquisition and lease publication separately from semantic
+extraction. Compare cached text, cached HTML, large quoted mail and a
+gated fake acquisition. Record first-body p95 and skipped frames
+during an arrow-key burst. Keep message data and filesystem paths out
+of traces.
+
 ### No signatures
 
 Missing features — important
@@ -233,6 +256,27 @@ message windows (one pane). List both in `ShortcutCatalog`
 (`apps/macos/Sweetbriar/KeyboardShortcutHelp.swift`) and cover with
 `MainWindowChromeTests`.
 
+### Dark Mode can render unstyled HTML mail almost black on black
+
+Visual and layout — important
+
+An imported HTML-only fixture with two unstyled paragraphs rendered
+black text on a dark gray canvas in the 819 × 470 pt app window.
+The captured pixels were RGB 0 on RGB 40, about 1.4:1 contrast.
+[The reader's canvas style](apps/macos/Sweetbriar/Reader/HTMLReaderView.swift)
+sets the background only. PR #638 replaced the white default canvas
+with the window's backdrop and kept sender backgrounds intact.
+WebKit still supplies the default foreground.
+
+Specify when the reader may theme the sender layout in spec/08. Have
+the sanitizer report whether the content relies on author foreground
+or background colors before choosing a default color pair. Preserve
+sender colors and keep a readable fallback when the message specifies
+only a foreground or only a background. Check unstyled mail, explicit
+light and dark blocks, foreground-only and background-only declarations
+and nested quoted tables in both appearances. Keep the existing script
+and network blocking rules.
+
 ### Give the reader body a consistent share of the window
 
 Visual and layout — important
@@ -250,7 +294,10 @@ as a single line until used, and put many attachments behind an
 accessible disclosure. spec/08 requires both controls present, not
 large. Test 20 attachments, 12 tags and long addresses at the minimum
 pane width: a readable first body screen, a reachable attachment action
-and VoiceOver access to everything disclosed.
+and VoiceOver access to everything disclosed. In a 280–350 pt reader,
+align secondary metadata on shared insets and compare native
+rendition controls under inactive-window, keyboard-focus, Dark Mode
+and Increase Contrast states.
 
 ### Reader, Drafts and Out Box empty states are still bare
 
@@ -266,6 +313,19 @@ optional hint) for the reader, Drafts and Out Box, keeping "Opening…"
 and failures separate. Distinguish an empty mailbox, no selection and
 a zero-hit search with incomplete coverage. Test clean roots, an empty
 mailbox beside a full one, and an incomplete zero-hit search.
+
+### Explain how to recover a missing reader body
+
+Usability — important
+
+The reader has an error area and a body availability state, and the
+sidebar already knows when an account is paused or needs sign-in.
+Use those signals to explain whether mail is cached, pending download,
+or currently unavailable. Offer the concrete next action, such as Resume
+Sync or Retry Download, where the account can perform it. Preserve the
+existing body-acquisition rules. Test a cached message and a header-only
+message side by side in a fake paused or offline account, plus retry
+after recovery.
 
 ---
 
@@ -317,6 +377,23 @@ stack with no wrap, scroll or overflow control, so trailing chips cannot
 be reached by mouse, keyboard or VoiceOver.
 
 Fix: Wrap them, or add a trailing "+N" chip that lists every tag.
+
+### A delayed notification tap can override a later mailbox choice
+
+Bugs — nice-to-have
+
+`MainWindowController.revealPendingAccountInbox` suspends for a sidebar
+reload when the tapped account has no known destination. The task can
+then clear a newer pending reveal or select its old mailbox after the
+user navigates. The content serial only detects a rebuilt archive view.
+`SidebarModel.reload` also returns immediately when it coalesces behind
+another reload, so the caller can inspect stale sections.
+
+Give each navigation request a lifetime that ends on a newer tap or an
+explicit mailbox choice. Resolve an unknown destination after the
+relevant sidebar read completes. With a gated sidebar source, cover two
+taps, a tap followed by a sidebar click, and a tap during cold launch.
+A missing account should leave the user's current choice in place.
 
 ### The reader's note save repeats a navigation guard
 
@@ -478,19 +555,6 @@ for signature" on its `.cstemp`) and pass on the retry.
 Fix: Make the test targets sign ad hoc explicitly, or document the
 override that wins over the per-SDK setting in the AGENTS.md commands.
 
-### A plain `xcodebuild` needs `rustc` on PATH
-
-General issues — nice-to-have
-
-The "Bundle licence notices" build phase runs `scripts/bundle-notices.sh`,
-which calls `rustc --print sysroot`; without the toolchain on PATH the
-build fails with `rustc: command not found` (seen in two passes).
-`scripts/build.sh` finds the tools first; the AGENTS.md `xcodebuild`
-commands do not.
-
-Fix: Have the script locate rustup's toolchain as `build.sh` does, or
-document the PATH in AGENTS.md beside the commands.
-
 ### Say where the tools live
 
 General issues — nice-to-have
@@ -557,6 +621,12 @@ same four assertions in focused runs.
 Fix: Make the waits condition-based and the selection-colour test
 independent of the window's key state, or mark the focus-dependent tests
 as needing a foreground session.
+
+- `proton_sync::intents::tests::a_refresh_makes_intents_wait_and_they_run_after_the_listing`
+  timed out waiting for resync at `crates/sb-engine/src/proton_sync/intents/tests.rs:159`
+  under a concurrent full run on December 8. It passed in the first
+  full test run and in isolation. Reproduce under contention and
+  identify the missing readiness signal before changing the timeout.
 
 ### CI hygiene leads, not confirmed
 
@@ -683,17 +753,6 @@ exported as the intended cache key, but no cache exists.
 
 Fix: Derive the document from the already sanitised body HTML and
 memoise it per message, acquisition and `DOCUMENT_VERSION`.
-
-### View Source fetches the reading document it never shows
-
-Performance — nice-to-have
-
-`ReaderModel.load` starts and awaits `readingDocument(messageId:)`
-unconditionally, and View Source never uses the document, so it pays a
-core round trip and delays showing the raw bytes.
-
-Fix: Skip the document fetch when `isShowingSource` is set, and test a
-source toggle on a message with a slow reading document.
 
 ### Image bytes are copied twice during a render
 
@@ -1054,8 +1113,7 @@ Missing features — nice-to-have
 Deferred by spec rather than forgotten: remote-content loading in the
 reader, IDN and homoglyph warnings on link hover, per-tab window
 swatches, Save As… for attachments, and a jump-to-mailbox command
-palette. The reader's HTML canvas (see "An HTML message is a white
-rectangle in Dark Mode") also needs a spec line.
+palette. The reader's Dark Mode HTML canvas also needs a spec line.
 
 Fix: Give each a spec line before implementation.
 
@@ -1166,6 +1224,17 @@ Every saved view is a gear folder in the sidebar.
 Fix: Store a symbol or colour with the view's record (spec first),
 keeping rename and delete working.
 
+### Start a scoped sender search from the reader
+
+Missing features — nice-to-have
+
+Add “Find Mail from This Sender” to the reader's From address menu.
+Use the existing structured address formatter and the selected header
+address. Default to the receiving account's scope so work and personal
+mail stay distinct. Cover multiple From addresses, international
+addresses, starting from a saved view, and Escape restoring the
+original selection.
+
 ### Nothing teaches the search syntax
 
 Missing features — nice-to-have
@@ -1179,11 +1248,13 @@ presentation only.
 
 Missing features — nice-to-have
 
-There is no way to copy a link to the shown message, for example into
-Notes.
-
-Fix: A `sweetbriar:message/<id>` scheme with a resolver and an explicit
-missing-message state; decide whether a link may open another archive.
+Add “Copy Message Reference” for use in notes and other apps. Resolve a
+local link by archive and message identity across filing and safe
+restore. Show a missing-message state after deletion and a clear
+explanation for another archive. Decide whether to open a different
+archive before registering a URL handler. Keep URLs free of headers
+and credentials. Test duplicate Message-IDs, filing, deletion and
+restore at the resolver boundary before adding the menu command.
 
 ### No literal plain-text sending option
 
@@ -1361,17 +1432,6 @@ and Diagnostics (seen live).
 Fix: Move the per-account appearance into Accounts, or compare
 toolbar-style panes and grouped forms, keeping identifiers and flows.
 
-### The main window's minimum size leaves the reader 20 pt
-
-Visual and layout — nice-to-have
-
-`MainWindowController.minimumContentSize` is 800 × 420, with sidebar,
-list and reader minimums of 180, 320 and 280: 780, so at the minimum
-width the reader gets 20 pt.
-
-Fix: Raise the minimum, or collapse the sidebar first, so the reader
-keeps its 280 pt.
-
 ### Row heights can't follow larger text
 
 Visual and layout — nice-to-have
@@ -1473,6 +1533,17 @@ At the default list width the scope popup reads "All ac…" (seen live).
 Fix: Measure the supported widths and choose a readable scope
 presentation without hiding sort or search accessibility.
 
+### Give HTML Find enough room in a compact reader
+
+Visual and layout — nice-to-have
+
+`ReaderFindBar` requires at least 160 pt for its field before it lays
+out two step buttons, an inline result and Done. The reader can shrink
+to 280 pt. Capture a compact HTML message with Find open and a failed
+query. Let the field shrink first and give the result a second line if
+necessary. Verify longer localized text and Full Keyboard Access.
+Keep Next, Previous and Done visible and reachable.
+
 ### Search collapses to a button in a narrow toolbar
 
 Visual and layout — nice-to-have
@@ -1538,28 +1609,12 @@ Visual and layout — nice-to-have
 Sanitized HTML shows with WebKit defaults: small margins and an
 oversized blocked-image placeholder
 ([sanitizer](crates/sb-mime/src/render.rs),
-[reader](apps/macos/Sweetbriar/Reader/HTMLReaderView.swift)). The dark
-canvas has its own entry below.
+[reader](apps/macos/Sweetbriar/Reader/HTMLReaderView.swift)). The Dark Mode contrast defect is tracked under Important.
 
 Fix: Specify a restrained base font, spacing and overflow behaviour,
 keeping sender inline styles and the content-blocking boundary; test no
 styling, explicit colours, inline images and wide tables at the minimum
 pane width.
-
-### An HTML message is a white rectangle in Dark Mode
-
-Aesthetics and theming — nice-to-have
-
-PR #638 paints the web view's canvas with the window surface and injects
-a short `html,body` background, so a message with no background of its
-own is no longer a white rectangle in Dark Mode; a message's own
-background still wins. What remains is the spec line in 08 "Reader" and
-the narrower rule: inject the canvas only when the message sets neither
-a colour nor a background, so a message that sets only a text colour
-keeps a readable canvas.
-
-Fix: Add the spec line and have the sanitizer report whether the message
-sets a colour or a background.
 
 ### Account rail colours collide and monograms can be digits
 
@@ -1930,6 +1985,17 @@ Fix: Keep it clear of selection, drag, context-click targeting and the
 hand layout, and keep every action reachable from menu, swipe and
 keyboard.
 
+### Try the app with a temporary sample mailbox
+
+Ideas — nice-to-have
+
+Offer “Try Sample Mail” from the welcome view. Use a separate temporary
+archive or demo window with synthetic examples of plain replies, a
+newsletter, an attachment and quoted history. “Close Sample Mail”
+returns to the original archive. Start with an ephemeral sample and
+prove that its messages stay out of the owner's search, export, backup,
+notifications and sync state.
+
 ### Sender rhythm
 
 Ideas — nice-to-have
@@ -2163,6 +2229,13 @@ Fix: Specify privacy and semantics before any of them.
 - With fresh roots and `-ApplePersistenceIgnoreState YES` the main window
   opened at 1,180 × 760, its default content size, on `2ab99fe0`, not at
   its 800 × 420 minimum.
+- The licence bundling build phase puts rustup's bin directory on
+  PATH. Running `scripts/bundle-notices.sh` with only `/usr/bin:/bin`
+  in the inherited PATH copied the pinned Rust toolchain's notices.
+- The 800 pt main window minimum leaves about 20 pt of slack before
+  dividers after the 180, 320 and 280 pt pane minima. The 20 pt was
+  previously described as the entire reader width. The compact
+  walkthrough on `7d381104` kept the reader about 318 pt wide.
 - The reader collapses long To and Cc lists ("and 15 more", Show All
   Recipients) since #587, in the main reader too.
 - The human-verification token is per `Client`, and each account's sync
@@ -2215,8 +2288,7 @@ Fix: Specify privacy and semantics before any of them.
   first they fail with "the option `document-hidden-items` is only
   accepted on the nightly compiler". Wipe `target/check-layers` between
   toolchains.
-- A plain `xcodebuild` needs `rustc` on PATH (see that entry); with the
-  toolchain on PATH, `xcodebuild test -project apps/macos/Sweetbriar.xcodeproj
+- `xcodebuild test -project apps/macos/Sweetbriar.xcodeproj
   -scheme Sweetbriar -destination 'platform=macOS,arch=arm64'
   -only-testing:SweetbriarTests CODE_SIGN_IDENTITY=-` runs the app-hosted
   bundle in about 90 s. Swift Testing names need their parentheses in
@@ -2226,7 +2298,10 @@ Fix: Specify privacy and semantics before any of them.
   `dist/` in the Finder; the XcodeGen step can rewrite
   `apps/macos/Sweetbriar/Info.plist`, so restore it if it is dirty.
 - Paseo worktrees are not always exclusive: check `git reflog` and
-  `git status`, and use a private worktree for multi-branch work.
+  `git status`, and use a private worktree for multi-branch work. Give
+  each checkout its own Rust target directory. Concurrent builds in
+  one target directory reused an xtask binary rooted in a different
+  checkout and left a Rustdoc dependency unresolved.
 - Other agents' apps share the screen. App-hosted tests that need the
   foreground fail spuriously while another app holds it, and
   `desktop` clicks into an occluded window need `--foreground` or a
