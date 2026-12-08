@@ -9,6 +9,7 @@
 #if canImport(AppKit)
 import AppKit
 import SweetbriarBridge
+import Synchronization
 import Testing
 
 @Suite("the reader's text size")
@@ -97,15 +98,19 @@ struct ReaderTextSizeTests {
     @Test("a change is announced, so every reader takes it")
     func announced() {
         let size = ReaderTextSize(defaults: defaults())
-        var heard: [CGFloat] = []
+        // The observer's closure runs on another thread, so the sizes
+        // it hears are kept behind a lock.
+        let heard = Mutex<[CGFloat]>([])
         let token = NotificationCenter.default.addObserver(
             forName: ReaderTextSize.didChange, object: nil, queue: .main
         ) { note in
-            if let value = note.object as? CGFloat { heard.append(value) }
+            if let value = note.object as? CGFloat {
+                heard.withLock { $0.append(value) }
+            }
         }
         defer { NotificationCenter.default.removeObserver(token) }
         let chosen = size.bigger()
-        #expect(heard == [chosen])
+        #expect(heard.withLock { $0 } == [chosen])
     }
 
     @Test("the plain-text view takes the size as its font")
