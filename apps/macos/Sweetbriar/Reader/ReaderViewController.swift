@@ -59,6 +59,8 @@ final class ReaderViewController: NSViewController {
     /// shows. A tag or note write re-renders the same message over the
     /// same rendition; keeping the pane avoids a flicker, a scroll reset
     /// and an inline-image re-decode.
+    // A reader selection can present its body many times as the rendition changes.
+    private var onFirstBodyPresented: (() -> Void)?
     private var shownMessageID: Int64?
     private var shownRenditionToken: String?
     /// Loading and error notes, above the body.
@@ -132,6 +134,7 @@ final class ReaderViewController: NSViewController {
         }
         html.didShowBody = { [weak self] ticket in
             guard let self, ticket == model.navigationTicket, let id = model.occurrenceID else { return }
+            bodyPresented()
             latency.end(.openMessage, key: id, shownIn: html)
         }
         // Every reader takes the size, whichever window changed it:
@@ -316,8 +319,8 @@ final class ReaderViewController: NSViewController {
     }
 
     @discardableResult
-    func select(_ selection: Set<Int64>) -> Task<Void, Never> {
-        resetSelection(selection)
+    func select(_ selection: Set<Int64>, onBodyPresented: (() -> Void)? = nil) -> Task<Void, Never> {
+        resetSelection(selection, onBodyPresented: onBodyPresented)
         let ticket = model.navigationTicket
         return reads.run { [self] in
             guard ticket == model.navigationTicket else { return }
@@ -325,12 +328,13 @@ final class ReaderViewController: NSViewController {
         }
     }
 
-    func show(selection: Set<Int64>) async {
-        resetSelection(selection)
+    func show(selection: Set<Int64>, onBodyPresented: (() -> Void)? = nil) async {
+        resetSelection(selection, onBodyPresented: onBodyPresented)
         await loadSelection(selection)
     }
 
-    private func resetSelection(_ selection: Set<Int64>) {
+    private func resetSelection(_ selection: Set<Int64>, onBodyPresented: (() -> Void)?) {
+        self.onFirstBodyPresented = selection.count == 1 ? onBodyPresented : nil
         _ = view
         // A different selection drops an unsubmitted tag draft with it.
         if selection.count != 1 || selection.first != model.occurrenceID {
@@ -360,6 +364,17 @@ final class ReaderViewController: NSViewController {
         }
         latency.begin(.openMessage, replacing: id)
         status.stringValue = "Loading message…"
+    }
+
+    /// An explicit flag change can arrive before a selection's body loads.
+    func cancelBodyPresentationAction() {
+        onFirstBodyPresented = nil
+    }
+
+    private func bodyPresented() {
+        let action = onFirstBodyPresented
+        onFirstBodyPresented = nil
+        action?()
     }
 
     private func loadSelection(_ selection: Set<Int64>) async {
@@ -525,6 +540,7 @@ final class ReaderViewController: NSViewController {
     }
 
     func close() {
+        cancelBodyPresentationAction()
         commitNoteDraft()
         tearDown()
     }
@@ -675,6 +691,7 @@ final class ReaderViewController: NSViewController {
            let document = model.readingDocument {
             readingView.show(document)
             readingScroll.isHidden = false
+            bodyPresented()
             noteOpen(showingReading: true)
             return
         }
@@ -691,10 +708,12 @@ final class ReaderViewController: NSViewController {
             plainText.mode = .text
             plainText.text = text
             textScroll.isHidden = false
+            bodyPresented()
         case .source(_, let text):
             plainText.mode = .source
             plainText.text = text
             textScroll.isHidden = false
+            bodyPresented()
         case .unavailable(let error): showError(error)
         case .failed(let error): showError(error)
         case .loading:

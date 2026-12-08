@@ -73,15 +73,17 @@ final class MessageWindowController: NSWindowController, NSWindowDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// Show the message, then title the window and start its read mark.
+    /// Title the window from the loaded message. Start its read mark when the body is visible.
     func load() {
         loading = Task { [weak self] in
             guard let self else { return }
-            await reader.show(selection: [occurrenceId])
+            await reader.show(selection: [occurrenceId]) { [weak self] in
+                guard let self, !closed else { return }
+                markRead?.show(target)
+            }
             guard !closed, !Task.isCancelled else { return }
             window?.title = Self.title(reader.shownSubject)
             renderTint()
-            markRead?.show(target)
         }
     }
 
