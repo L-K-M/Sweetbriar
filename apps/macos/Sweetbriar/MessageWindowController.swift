@@ -184,6 +184,23 @@ final class MessageWindows {
     /// Where the next new window's top left goes, so one doesn't hide
     /// the last; zero leaves the first one centered.
     private var cascade = NSPoint.zero
+    /// Note saves started by windows the user closed, until each lands.
+    /// The window is gone at once, but a quit must not close the archive
+    /// under its save, so `retireContent` awaits these as well.
+    private var closedWindowSaves: [UInt64: Task<Void, Never>] = [:]
+    private var nextSaveID: UInt64 = 0
+
+    /// The note saves still running for windows already closed.
+    var noteSavesInFlight: [Task<Void, Never>] { Array(closedWindowSaves.values) }
+
+    /// Cancel the note saves still running for windows already closed,
+    /// at restore admission or after a swap (spec/08 "Backups and
+    /// restore"). A save that hasn't reached the core yet would wait out
+    /// the swap and land in the restored archive. One the core has
+    /// already begun runs to its end first, since the swap waits for it.
+    func cancelNoteSaves() {
+        for save in closedWindowSaves.values { save.cancel() }
+    }
 
     /// Bring `occurrenceId`'s window to the front, or open one that
     /// `make` builds.
@@ -202,6 +219,7 @@ final class MessageWindows {
         controller.onClose = { [weak self] closed in
             guard let self, controllers[closed.occurrenceId] === closed else { return }
             controllers[closed.occurrenceId] = nil
+            if let save = closed.reader.noteSaveInFlight { keep(save) }
         }
         controller.load()
         controller.showWindow(nil)
@@ -229,5 +247,15 @@ final class MessageWindows {
             controller.close()
         }
         return open.map(\.reader)
+    }
+
+    private func keep(_ save: Task<Void, Never>) {
+        nextSaveID &+= 1
+        let id = nextSaveID
+        closedWindowSaves[id] = save
+        Task { [weak self] in
+            await save.value
+            self?.closedWindowSaves[id] = nil
+        }
     }
 }

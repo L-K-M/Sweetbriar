@@ -14,9 +14,9 @@ enum PendingNotes {
     /// Saved, and awaited where the close awaits: the archive the note
     /// was typed against stays, as on a quit.
     case save
-    /// Dropped: a restore swapped the archive the note was typed
-    /// against, or the core closed, and no replaced-store content may
-    /// be saved back (spec/08 "Backups and restore").
+    /// Dropped: a restore was admitted or swapped the archive the note
+    /// was typed against, or the core closed, and no replaced-store
+    /// content may be saved back (spec/08 "Backups and restore").
     case drop
 }
 
@@ -40,6 +40,12 @@ final class ReaderViewController: NSViewController {
     private var noteSent: (messageID: Int64, text: String)?
     /// A note save `close` started, awaited by `closeAndWait`.
     private var closingNote: Task<Void, Never>?
+    /// Whether a restore is under way, from its admission to its
+    /// outcome. A close then saves no note: the save could wait out the
+    /// swap on the core's lock and land in the restored archive (spec/08
+    /// "Backups and restore"). Not `canWrite`, which a quit also clears
+    /// before its retirement saves the notes still being edited.
+    private let isRestoring: @MainActor () -> Bool
     /// Which commit owns `closingNote`: a commit made while one is in
     /// flight must not be cleared by the older task finishing.
     private var closingGeneration: UInt = 0
@@ -92,9 +98,11 @@ final class ReaderViewController: NSViewController {
             source: UnavailableReadingViewMemorySource()
         ),
         appearance: AppearanceModel? = nil,
-        latency: LatencyRecorder = .shared
+        latency: LatencyRecorder = .shared,
+        isRestoring: @escaping @MainActor () -> Bool = { false }
     ) {
         self.model = model
+        self.isRestoring = isRestoring
         self.appearance = appearance
         self.latency = latency
         self.opener = opener
@@ -510,7 +518,7 @@ final class ReaderViewController: NSViewController {
     /// because a task created inside `close` does not start until
     /// `close` has already closed the model.
     private func commitNoteDraft() {
-        guard let noteDraft, noteEditor.isEditing else { return }
+        guard let noteDraft, noteEditor.isEditing, !isRestoring() else { return }
         let messageID = noteDraft.messageId
         let text = noteEditor.text
         let confirmed = noteDraft.note ?? ""
@@ -544,6 +552,11 @@ final class ReaderViewController: NSViewController {
             }
         }
     }
+
+    /// The note save a close started, while it runs: a message window
+    /// goes away at once, and `MessageWindows` keeps its save for the
+    /// retirement to await or restore admission to cancel.
+    var noteSaveInFlight: Task<Void, Never>? { closingNote }
 
     func closeAndWait() async {
         // Commit and await the save before the teardown below: a task

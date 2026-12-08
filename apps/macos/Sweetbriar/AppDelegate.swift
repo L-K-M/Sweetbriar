@@ -115,7 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 self?.retireActivityWindow()
                 self?.composeCues?.freezeForRestore()
                 self?.settingsWindow?.retireEditor()
-                self?.mainWindow?.retireWritersForRestore()
+                self?.mainWindow?.retireWritersForRestore(.drop)
             },
             prepareRestore: { [weak self] in await self?.composeCues?.waitForRetirement() },
             didKeepArchive: { [weak self] in await self?.composeCues?.reset() },

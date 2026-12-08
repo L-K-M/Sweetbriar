@@ -239,7 +239,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let windowReaders = messageWindows.closeAll(notes)
         filing?.retire()
         filing = nil
-        retireWritersForRestore()
+        retireWritersForRestore(notes)
+        let closedWindowSaves = messageWindows.noteSavesInFlight
         let list = messageList
         let reader = self.reader
         if notes == .drop { reader?.dropNoteDraft() }
@@ -264,8 +265,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             await drafts?.waitForRetirement()
             await outBox?.waitForRetirement()
             // Notes typed in message windows save before the archive
-            // closes, like the main reader's below.
+            // closes, like the main reader's below, and so do those of
+            // windows the user closed earlier.
             for windowReader in windowReaders { await windowReader.closeAndWait() }
+            for save in closedWindowSaves { await save.value }
             await reader?.closeAndWait()
             await tasks.waitForRetirement()
         }
@@ -318,8 +321,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Fence UI writers before the native restore is scheduled. Reader/list
     /// queries remain usable during preparation; fresh actions can resume after
     /// a refusal, but retired dialogs and queued writes cannot cross the swap.
-    func retireWritersForRestore() {
+    /// `notes` covers the note saves of message windows already closed: a
+    /// quit's retirement awaits them; restore admission and a restore's
+    /// retirement cancel those that haven't reached the core.
+    func retireWritersForRestore(_ notes: PendingNotes) {
         writes.retire()
+        if notes == .drop { messageWindows.cancelNoteSaves() }
         imports?.retire()
         imports = nil
         signIn?.retire()
@@ -391,7 +398,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let reader = ReaderViewController(
             model: ReaderModel(source: bridge, preferred: .sanitizedHtml),
             memory: readingViewMemory.model(source: bridge),
-            appearance: appearanceModel
+            appearance: appearanceModel,
+            isRestoring: { policy.isRestoring }
         )
         self.reader = reader
         let drafts = DraftsListViewController(
@@ -1119,6 +1127,7 @@ extension MainWindowController: MessageWindowCommands {
     /// The row the list showed decides whether it is marked read.
     func openMessageWindow(_ id: Int64) {
         guard let bridge else { return }
+        let policy = backups
         // Built only for a new window; an open one just comes forward.
         messageWindows.open(id) {
             let memory = readingViewMemory.model(source: bridge)
@@ -1128,7 +1137,8 @@ extension MainWindowController: MessageWindowCommands {
                 reader: ReaderViewController(
                     model: ReaderModel(source: messageReaderSource ?? bridge, preferred: .sanitizedHtml),
                     memory: memory,
-                    appearance: appearanceModel),
+                    appearance: appearanceModel,
+                    isRestoring: { policy.isRestoring }),
                 markRead: backups.canWrite ? MarkReadTimer(source: bridge) : nil,
                 target: flagTargets(for: [id])?.first,
                 appearance: appearanceModel, cue: cues?.model(source: bridge))
