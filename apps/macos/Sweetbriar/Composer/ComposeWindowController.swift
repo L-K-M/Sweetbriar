@@ -337,7 +337,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             {
                 window?.makeFirstResponder(toRecipients.control)
             }
-            if movingFocusAfterRetry, window?.isKeyWindow == true,
+            if movingFocusAfterRetry, model.content != nil, window?.isKeyWindow == true,
                window?.firstResponder === window || window?.firstResponder === retryDraftButton
             {
                 if focusingRecipients {
