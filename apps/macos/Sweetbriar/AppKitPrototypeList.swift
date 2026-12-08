@@ -122,7 +122,7 @@ final class AppKitPrototypeList: NSView {
         self.selectionLoss = selectionLoss
         super.init(frame: .zero)
         buildTable()
-        NotificationCenter.default.addObserver(
+        NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(accessibilityOptionsChanged(_:)),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
         )
@@ -188,7 +188,7 @@ final class AppKitPrototypeList: NSView {
     }
 
     deinit {
-        NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
     /// One observer belongs to the list, not every pooled row cell.
