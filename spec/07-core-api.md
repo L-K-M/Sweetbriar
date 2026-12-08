@@ -432,10 +432,12 @@ async fn Core::shutdown(self);   // flush writer, release the lease
     active or idle cadence. It starts inactive.
   - `check_for_new_mail()` is a lifecycle signal too, for Mailbox → Get
     New Mail (08): no key, no receipt, nothing stored. It wakes every
-    account worker resting between polls, as a local change does (04),
-    so each syncs now rather than at its next poll. A call within 5 s
-    of one that woke them changes nothing, so a held key or repeated
-    presses can't stream polls at a server.
+    account worker resting between polls, as a local change does: a
+    Proton worker polls its events at once (04-sync-proton) and a
+    generic IMAP worker runs an INBOX pass, then its intents and body
+    queue (04-sync-imap "Pace"). A call within 5 s either side of one
+    that woke them changes nothing, so a held key or repeated presses
+    can't stream polls at a server.
 - **Identities (M4.1):** both commands take an idempotency key and
   return a receipt naming the identity.
   - `upsert_identity(params)` inserts or updates the identity its id
@@ -1393,7 +1395,9 @@ fn release_lease(lease_id: LeaseId);
   `withTaskCancellationHandler` and cancels the token when the task is
   cancelled; the core then stops at the next await point with
   `Cancelled`. UniFFI 0.32.2's generated Swift never cancels the Rust
-  future, so the token is the only cancel path.
+  future, so the token is the only cancel path. The lifecycle signals
+  `set_app_active` and `check_for_new_mail` take none: they raise a
+  signal and return, so there is nothing to cancel.
   - A query stops wherever it waits.
   - A command honours the token only until the core begins it. Once
     begun it runs to completion, so commands that already committed

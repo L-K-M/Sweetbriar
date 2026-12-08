@@ -2357,6 +2357,55 @@ fn get_new_mail_wakes_the_workers_at_most_once_per_interval() {
     assert!(woken(), "a local change still wakes them");
     assert!(jobs.check_for_new_mail(10_000 + CHECK_INTERVAL_MS));
     assert!(woken(), "the interval is over");
+    assert!(!jobs.check_for_new_mail(10_000 + CHECK_INTERVAL_MS - 2));
+    assert!(
+        !woken(),
+        "a press that lost the race for the lock is held too"
+    );
     assert!(jobs.check_for_new_mail(0));
     assert!(woken(), "a clock that moved back holds nothing");
+}
+
+/// The woken worker's INBOX pass alone: `woken_flag_script` without a
+/// change to store.
+fn woken_pass_script() -> Script {
+    let mut script = sync_script(Inbox::Listed);
+    let profile = Profile::bridge();
+    script.steps.extend([
+        Step::on(
+            Expect::command("UNSELECT"),
+            vec![Reply::ok("UNSELECT completed")],
+        ),
+        profile.examine_step("INBOX"),
+        profile.uid_search_step("INBOX"),
+        profile.fetch_flags_step("INBOX"),
+    ]);
+    script
+}
+
+/// spec/07 `check_for_new_mail` on a generic IMAP account: Get New Mail
+/// wakes a worker resting under an IDLE that never hints, and it runs
+/// an INBOX pass at once instead of at its next full pass, a quarter of
+/// an hour away.
+#[test]
+fn get_new_mail_runs_an_inbox_pass_on_a_resting_imap_worker() {
+    let scratch = ScratchDir::new("account-worker-get-new-mail");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![bridge_script(true), woken_pass_script()]).unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    eventually("the body and the idle", || {
+        acquired(&engine, &account) == 1 && commands(&server, "IDLE") >= 1
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let examined = commands(&server, "EXAMINE");
+
+    engine.check_for_new_mail();
+
+    eventually("the woken worker's INBOX pass", || {
+        commands(&server, "EXAMINE") > examined
+    });
+    assert_eq!(server.unexpected_count(), 0);
+    shutdown_promptly(engine);
 }
