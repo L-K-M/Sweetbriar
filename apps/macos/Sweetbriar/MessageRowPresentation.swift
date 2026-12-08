@@ -164,6 +164,12 @@ final class MessageRowFormatter {
     /// without reading `Calendar.current` per row.
     private let calendar = Calendar.autoupdatingCurrent
 
+    /// The instant row dates are told from. The app leaves this as the
+    /// current time; tests replace it to pin the day, and the list uses
+    /// the same provider when it re-labels rows after a day or
+    /// time-zone change (spec/08 "Message list").
+    var now: () -> Date = { Date() }
+
     init() {
         todayFormatter.dateFormat = DateFormatter.dateFormat(
             fromTemplate: "jmm", options: 0, locale: .current
@@ -346,7 +352,7 @@ extension MessageRowFormatter {
     /// `present` straight off a bridge `ListRow` — the convenience the
     /// lists call; kept behind `canImport` so this file type-checks
     /// without the framework on Linux.
-    func present(_ row: ListRow, now: Date = Date()) -> MessageRowContent {
+    func present(_ row: ListRow) -> MessageRowContent {
         present(
             sender: row.sender,
             subject: row.subject,
@@ -357,7 +363,7 @@ extension MessageRowFormatter {
             hasAttachments: row.hasAttachments,
             tags: row.tags,
             accountID: row.accountId,
-            now: now
+            now: now()
         )
     }
 }

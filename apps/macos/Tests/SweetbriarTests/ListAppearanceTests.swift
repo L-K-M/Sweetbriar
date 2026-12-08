@@ -54,6 +54,44 @@ struct ListAppearanceTests {
         }
     }
 
+    /// A day or time-zone change re-labels the visible rows: a date
+    /// shown as a time while it was today becomes a day-and-month after
+    /// midnight (spec/08 "Message list").
+    @Test func aCalendarChangeReformatsTheVisibleDates() async throws {
+        let dayOne = Date(timeIntervalSince1970: 1_700_000_000)
+        let dayTwo = dayOne.addingTimeInterval(24 * 60 * 60)
+        let formatter = MessageRowFormatter()
+        formatter.now = { dayOne }
+        let model = ListWindowModel(
+            source: OneRowSource(sortDate: Int64(dayOne.timeIntervalSince1970 * 1000)),
+            spec: .debugSynthetic, clock: ImmediateClock())
+        let list = AppKitPrototypeList(model: model, formatter: formatter)
+        try await model.open()
+        for _ in 0..<200 where model.row(at: 0) == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 120),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = list
+        defer { window.close() }
+        list.layoutSubtreeIfNeeded()
+        let table = try #require((list.listView as? NSScrollView)?.documentView as? NSTableView)
+        table.reloadData()
+        list.layoutSubtreeIfNeeded()
+        let first = try #require(
+            table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? MessageRowCellView)
+        first.layoutSubtreeIfNeeded()
+        let before = try #require(dateText(in: first))
+        formatter.now = { dayTwo }
+        list.calendarDidChange()
+        let after = try #require(
+            table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? MessageRowCellView)
+        after.layoutSubtreeIfNeeded()
+        #expect(dateText(in: after) != before)
+    }
+
     @Test func swipeActionsOfferTheContextMenuCommandsForTheClickTarget() async throws {
         let model = ListWindowModel(
             source: OneRowSource(), spec: .debugSynthetic, clock: ImmediateClock())
@@ -897,14 +935,27 @@ private actor TwoFlaggedRows: ListWindowSource, WindowEventSource {
     }
 }
 
+/// The visible date label's text: the only right-aligned, non-empty
+/// label in a cell whose account label is hidden.
+@MainActor
+private func dateText(in cell: MessageRowCellView) -> String? {
+    cell.subviews.compactMap { $0 as? NSTextField }
+        .first { $0.alignment == .right && !$0.isHidden && !$0.stringValue.isEmpty }?
+        .stringValue
+}
+
 private actor OneRowSource: ListWindowSource, WindowEventSource {
     private let accountID: String
+    private let sortDate: Int64
 
-    init(accountID: String = "account-1") { self.accountID = accountID }
+    init(accountID: String = "account-1", sortDate: Int64 = 0) {
+        self.accountID = accountID
+        self.sortDate = sortDate
+    }
 
     private var row: ListRow {
         ListRow(occurrenceId: 1, messageId: 1, accountId: accountID, mailboxId: 1,
-                sortDate: 0, sender: "Sender", subject: "Subject", snippet: "Snippet",
+                sortDate: sortDate, sender: "Sender", subject: "Subject", snippet: "Snippet",
                 unread: false, flagged: false, hasAttachments: false, tags: [])
     }
 

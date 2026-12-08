@@ -123,6 +123,7 @@ final class AppKitPrototypeList: NSView {
         super.init(frame: .zero)
         buildTable()
         observeClipView()
+        observeCalendarChanges()
         observeAppearance()
 
         // Pages land at most once per frame; reload just the rows of
@@ -184,9 +185,10 @@ final class AppKitPrototypeList: NSView {
     }
 
     /// The list is rebuilt on every mailbox choice, and the clip view's
-    /// bounds and frame observers are registered for `self`: without
-    /// this each swap leaves dangling entries in the shared notification
-    /// center (selector-based observers are not zero-weak).
+    /// bounds and frame observers — and the calendar-change observers —
+    /// are registered for `self`: without this each swap leaves dangling
+    /// entries in the shared notification center (selector-based
+    /// observers are not zero-weak).
     deinit {
         NotificationCenter.default.removeObserver(self)
     }
@@ -249,6 +251,33 @@ final class AppKitPrototypeList: NSView {
     @objc
     private func clipViewDidChange(_ notification: Notification) {
         pushVisibleRange()
+    }
+
+    /// Re-label rows when the day or the time zone changes: a row's
+    /// date is formatted when the row is configured, so a time-only
+    /// date would otherwise stay "14:00" after midnight, and a zone
+    /// change would leave stale times until the mailbox changed
+    /// (spec/08 "Message list").
+    private func observeCalendarChanges() {
+        let center = NotificationCenter.default
+        center.addObserver(
+            self, selector: #selector(calendarDidChange),
+            name: .NSCalendarDayChanged, object: nil
+        )
+        center.addObserver(
+            self, selector: #selector(calendarDidChange),
+            name: .NSSystemTimeZoneDidChange, object: nil
+        )
+    }
+
+    /// Re-run each visible row's formatter in place, keeping the
+    /// id-held selection. Internal so the app-hosted tests can drive
+    /// the path without waiting on a system notification.
+    @objc func calendarDidChange() {
+        restoringSelection = true
+        tableView.reloadData()
+        restoreSelection()
+        restoringSelection = false
     }
 
     /// The visible ranks into the model — the sole driver of reads.
