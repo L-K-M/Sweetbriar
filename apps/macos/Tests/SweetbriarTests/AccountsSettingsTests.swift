@@ -166,6 +166,57 @@ struct AccountsSettingsTests {
         #expect(model.loadError == nil)
     }
 
+    /// Settings starts a new load when an account is added. A replaced
+    /// load that answers after the newer one, with the list from before
+    /// the addition, lands nothing.
+    @Test func aReplacedLoadsLateListDoesNotLand() async throws {
+        let source = FakeAccountSettingsSource(accounts: [Self.account(state: .active)])
+        let model = AccountsSettingsModel(source: source)
+        await source.holdLists(2)
+        let replaced = Task { await model.load() }
+        try #require(await heldLists(1, in: source))
+        await source.add(Self.account(id: "imap-2", kind: .imap, state: .active, name: "Work"))
+        let newer = Task { await model.load() }
+        try #require(await heldLists(2, in: source))
+
+        await source.releaseLastList()
+        await newer.value
+        #expect(model.accounts.map(\.accountId) == ["proton-1", "imap-2"])
+        await source.releaseFirstList()
+        await replaced.value
+        #expect(model.accounts.map(\.accountId) == ["proton-1", "imap-2"], "the older list landed")
+        #expect(!model.isLoading)
+    }
+
+    /// A replaced load that ends while the newer one still reads leaves
+    /// the tab loading, rather than showing "No accounts available."
+    @Test func aReplacedLoadLeavesTheNewerOneLoading() async throws {
+        let source = FakeAccountSettingsSource(accounts: [])
+        let model = AccountsSettingsModel(source: source)
+        await source.holdLists(2)
+        let replaced = Task { await model.load() }
+        try #require(await heldLists(1, in: source))
+        let newer = Task { await model.load() }
+        try #require(await heldLists(2, in: source))
+
+        await source.releaseFirstList()
+        await replaced.value
+        #expect(model.isLoading, "the replaced load ended the newer one's loading state")
+        await source.releaseLastList()
+        await newer.value
+        #expect(!model.isLoading)
+    }
+
+    /// A previews read the core answers `CancellationError` (the load was
+    /// replaced or the tab went away) shows no error under the toggle.
+    @Test func aCancelledPreviewsReadShowsNoError() async {
+        let source = FakeAccountSettingsSource(accounts: [])
+        await source.setSettingsFailure(CancellationError())
+        let model = AccountsSettingsModel(source: source)
+        await model.load()
+        #expect(model.previewsError == nil)
+    }
+
     @Test func aCommandThatLandedSaysSoWhenTheListDoesNotRefresh() async {
         let account = Self.account(state: .active)
         let source = FakeAccountSettingsSource(accounts: [account])
@@ -246,6 +297,16 @@ struct AccountsSettingsTests {
     }
 }
 
+/// Wait until `count` list reads are held, or give up after 5 s.
+private func heldLists(_ count: Int, in source: FakeAccountSettingsSource) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while await source.heldListCount < count {
+        if ContinuousClock.now >= deadline { return false }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return true
+}
+
 private actor FakeAccountSettingsSource: AccountSettingsSource {
     enum Call: Equatable {
         case update(accountId: String, displayName: String)
@@ -267,6 +328,16 @@ private actor FakeAccountSettingsSource: AccountSettingsSource {
     }
 
     private var listFailure: (any Error)?
+    private var settingsFailure: (any Error)?
+    /// List reads still to hold, and those held: each takes the list as
+    /// it is called, then waits for a release, as a slow core read does.
+    private var listsToHold = 0
+    private var heldLists: [CheckedContinuation<Void, Never>] = []
+    var heldListCount: Int { heldLists.count }
+    func holdLists(_ count: Int) { listsToHold = count }
+    func releaseFirstList() { if !heldLists.isEmpty { heldLists.removeFirst().resume() } }
+    func releaseLastList() { heldLists.popLast()?.resume() }
+    func setSettingsFailure(_ failure: (any Error)?) { settingsFailure = failure }
 
     func setFailure(_ failure: (any Error)?) { self.failure = failure }
     func add(_ account: Account) { stored.append(account) }
@@ -278,7 +349,12 @@ private actor FakeAccountSettingsSource: AccountSettingsSource {
     func accounts() async throws -> [Account] {
         reads += 1
         if let listFailure { throw listFailure }
-        return stored
+        let listed = stored
+        if listsToHold > 0 {
+            listsToHold -= 1
+            await withCheckedContinuation { heldLists.append($0) }
+        }
+        return listed
     }
 
     func updateAccount(accountId: String, displayName: String) async throws -> Receipt {
@@ -321,7 +397,10 @@ private actor FakeAccountSettingsSource: AccountSettingsSource {
         }
     }
 
-    func settings() async throws -> [Setting] { settingsList }
+    func settings() async throws -> [Setting] {
+        if let settingsFailure { throw settingsFailure }
+        return settingsList
+    }
 
     func setSetting(key: String, value: String) async throws -> Receipt {
         calls.append(.setSetting(key: key, value: value))

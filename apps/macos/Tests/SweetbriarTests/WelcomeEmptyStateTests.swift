@@ -48,18 +48,11 @@ struct WelcomeEmptyStateTests {
     }
 
     /// With its third action, an IMAP account (spec/08 "IMAP account
-    /// setup"), the welcome is no wider than the narrowest list pane.
-    /// The link wraps rather than widen it, so this guards the buttons'
-    /// layout; the next test bounds the height the link adds.
-    @Test func theWholeWelcomeFitsTheNarrowestPane() {
-        let fitted = NSHostingController(rootView: WelcomeEmptyState(onAddAccount: {}, onImport: {}))
-            .sizeThatFits(in: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude))
-        #expect(fitted.width <= 320 + 0.5, "\(fitted)")
-    }
-
-    /// The height the other two tests leave open: at the main window's
-    /// minimum size, over a fresh archive, the welcome with its third
-    /// action still fits the list pane, so nothing is clipped.
+    /// setup"), the welcome still fits the list pane at the main
+    /// window's minimum size over a fresh archive, so nothing is
+    /// clipped. It is measured in a real window: the welcome's frame
+    /// takes whatever width it is offered, so sizing it alone can't
+    /// show an overflow.
     @Test func theWelcomeFitsTheListPaneAtTheMinimumWindowSize() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("sb-welcome-\(UUID().uuidString)")

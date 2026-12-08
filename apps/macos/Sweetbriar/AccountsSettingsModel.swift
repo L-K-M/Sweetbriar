@@ -27,6 +27,10 @@ final class AccountsSettingsModel {
     /// on; the read setting confirms it.
     private(set) var previewsEnabled = false
     private(set) var previewsError: String?
+    /// The latest `load`. Settings starts another when an account is
+    /// added, and a replaced load's late list, error or end must not land
+    /// over the newer one's.
+    private var loadGeneration: UInt64 = 0
 
     /// Called after a command lands, so the main window re-reads what
     /// names and shows the accounts (the sidebar, the window subtitle
@@ -94,28 +98,33 @@ final class AccountsSettingsModel {
 
     /// Read the account list and the previews setting.
     func load() async {
+        loadGeneration &+= 1
+        let generation = loadGeneration
         isLoading = true
         loadError = nil
-        defer { isLoading = false }
+        defer { if generation == loadGeneration { isLoading = false } }
         do {
-            accounts = try await source.accounts()
-        } catch is CancellationError {
-            // A newer load took over (Settings restarts its load when an
-            // account is added); its answer and errors are the ones shown.
-            return
+            let listed = try await source.accounts()
+            guard generation == loadGeneration else { return }
+            accounts = listed
         } catch {
-            loadError = error.localizedDescription
+            guard generation == loadGeneration else { return }
+            // A cancelled read (the tab went away) is no failure to show.
+            if !(error is CancellationError) { loadError = error.localizedDescription }
         }
         // The previews toggle reads its own setting, so a failed list
         // read doesn't leave it showing a default.
-        await loadPreviews()
+        await loadPreviews(for: generation)
     }
 
     /// Re-read the previews setting; a failure keeps the last value.
-    func loadPreviews() async {
+    /// For a `load`, nothing lands once a newer load has replaced it.
+    func loadPreviews(for generation: UInt64? = nil) async {
+        let current = { generation == nil || generation == self.loadGeneration }
         previewsError = nil
         do {
             let settings = try await source.settings()
+            guard current() else { return }
             guard let setting = settings.first(where: { $0.key == Self.previewsSettingKey }) else {
                 throw CoreFailure.internalError(
                     detail: "The \(Self.previewsSettingKey) setting is missing.")
@@ -128,6 +137,7 @@ final class AccountsSettingsModel {
                     detail: "The \(Self.previewsSettingKey) setting is neither on nor off.")
             }
         } catch {
+            guard current(), !(error is CancellationError) else { return }
             previewsError = error.localizedDescription
         }
     }
