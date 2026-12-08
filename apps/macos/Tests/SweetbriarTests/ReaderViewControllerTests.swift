@@ -453,6 +453,69 @@ func aNoteStillBeingEditedIsSavedWhenTheReaderCloses() async throws {
     #expect(saved == ["Typed and never committed"])
 }
 
+/// Holds a note save until the test opens it.
+private actor NoteSaveGate {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if opened { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        opened = true
+        let pending = waiters
+        waiters = []
+        for waiter in pending { waiter.resume() }
+    }
+}
+
+/// Closing every message window, as a restore or a quit does, starts
+/// the save of a note still being edited there and hands back the
+/// windows' readers. The main window's retirement awaits each one's
+/// `closeAndWait`, which must not return before that save lands:
+/// otherwise the archive can close under it.
+@Test @MainActor
+func closingEveryMessageWindowHandsBackReadersThatAwaitTheirNoteSave() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    let gate = NoteSaveGate()
+    var saved: [String] = []
+    source.setNoteHandler = { text in
+        await gate.wait()
+        saved.append(text)
+    }
+    let reader = ReaderViewController(model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    let windows = MessageWindows()
+    let controller = windows.open(42) {
+        MessageWindowController(occurrenceId: 42, reader: reader, markRead: nil, target: nil)
+    }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while reader.shownSubject == nil, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(reader.shownSubject != nil)
+    #expect(controller.window?.makeFirstResponder(reader.noteEditor.textView) == true)
+    #expect(reader.noteEditor.isEditing)
+    reader.noteEditor.text = "Typed in a message window"
+
+    let readers = windows.closeAll()
+    #expect(readers.count == 1 && readers.first === reader)
+    var retired = false
+    let retirement = Task { @MainActor in
+        for closed in readers { await closed.closeAndWait() }
+        retired = true
+    }
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(!retired, "the retirement finished while the note save was still held")
+    #expect(saved.isEmpty)
+
+    await gate.open()
+    await retirement.value
+    #expect(saved == ["Typed in a message window"])
+}
+
 /// A tag or note write re-renders the same message over the same
 /// rendition; the body pane must not be torn down and reloaded.
 @Test @MainActor

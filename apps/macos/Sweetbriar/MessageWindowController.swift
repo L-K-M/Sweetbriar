@@ -215,10 +215,15 @@ final class MessageWindows {
     }
 
     /// Close every window: the main window's content retires (spec/08
-    /// "Message window", Old archive).
-    func closeAll() {
+    /// "Message window", Old archive). Answers the closed windows'
+    /// readers: closing starts the save of a note still being edited,
+    /// and the retirement awaits each reader's `closeAndWait` so that
+    /// save lands before the archive closes.
+    @discardableResult
+    func closeAll() -> [ReaderViewController] {
         let open = Array(controllers.values)
         controllers = [:]
         for controller in open { controller.close() }
+        return open.map(\.reader)
     }
 }

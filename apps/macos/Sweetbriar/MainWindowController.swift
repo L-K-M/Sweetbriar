@@ -233,7 +233,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         windowFlags = nil
         mailboxFlags = nil
         pendingAccountReveal = nil
-        messageWindows.closeAll()
+        let windowReaders = messageWindows.closeAll()
         filing?.retire()
         filing = nil
         retireWritersForRestore()
@@ -259,6 +259,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             await list?.close()
             await drafts?.waitForRetirement()
             await outBox?.waitForRetirement()
+            // Notes typed in message windows save before the archive
+            // closes, like the main reader's below.
+            for windowReader in windowReaders { await windowReader.closeAndWait() }
             await reader?.closeAndWait()
             await tasks.waitForRetirement()
         }
