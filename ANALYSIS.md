@@ -40,6 +40,13 @@ and collapsed Search coverage fixes are open as PRs #702, #700, #699 and
 therefore removed; the remaining bare reader, Drafts and Out Box states
 stay in the backlog.
 
+The Mistral Vibe pass of `7d381104` (2026-12-08) reviewed the AppKit
+shell, the Swift bridge and the Rust hot paths against spec/08 and the
+core specs. Its quirks-mode reader finding and its un-removed clip-view
+observer finding are open as PRs #701 and #703, so those entries have
+left this file; the pane-focus, account-label, unread-badge and idea
+entries below are its remaining findings.
+
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
 
@@ -206,6 +213,25 @@ Waits on spec/08: its keyboard rules give the arrows to the list
 Down/Up scroll the body, as in Mail. Decide first whether the reader
 gives up its arrows (at the body's end, or always), or whether another
 key moves between messages while the reader has focus.
+
+### No keyboard way to move focus between the three panes
+
+Missing features — important
+
+The View menu carries ⌥⌘F (Search Mail, `MainMenu.swift`) and the
+Mailbox menu ⌘1–⌘4, but no command moves keyboard focus sidebar → list →
+reader; the only keyboard way back from a text field to the list is
+Escape in the search field (`MessageListViewController.searchCancelled`,
+`apps/macos/Sweetbriar/MessageListViewController.swift:369`). Full
+Keyboard Access reaches the panes with Tab, but a dedicated cycle is the
+idiomatic shortcut (Xcode's ⌘[ / ⌘], Safari's ⌃Tab).
+
+Fix: View → "Move Focus to Next Pane" (⌃Tab) and "…Previous Pane"
+(⇧⌃Tab), cycling the sidebar outline → list table → reader, handled in
+`MainWindowController` through the responder chain and disabled in
+message windows (one pane). List both in `ShortcutCatalog`
+(`apps/macos/Sweetbriar/KeyboardShortcutHelp.swift`) and cover with
+`MainWindowChromeTests`.
 
 ### Give the reader body a consistent share of the window
 
@@ -1357,6 +1383,22 @@ use 74 pt, so a larger system text size clips or overlaps labels.
 Fix: Its own step: measured text extents and a re-baselined list
 benchmark, not a tweak to the constants.
 
+### The sidebar's unread badge ignores the text size
+
+Visual and layout — nice-to-have
+
+`SidebarEntryCellView` pins the unread badge to a 16 pt height and 8 pt
+radius and sets the count in `smallSystemFontSize`
+(`apps/macos/Sweetbriar/SidebarViewController.swift:823-824`, `:839`,
+`:853`), so at larger Dynamic Type sizes the count can clip; the
+`.quaternaryLabelColor` fill is also low contrast on the source-list
+background.
+
+Fix: Size the badge to `max(16, scaled text height + 6)` off the text
+size category, and step the fill up (`.tertiaryLabelColor`) or use
+`.labelColor` text under Increase Contrast — the sidebar already observes
+`accessibilityDisplayOptionsDidChangeNotification`.
+
 ### The note placeholder is drawn by hand
 
 Visual and layout — nice-to-have
@@ -1531,6 +1573,23 @@ the first letter of the id's last `-` component, so `acct-2` renders "2".
 Fix: Assign palette slots by account order in the window, and fall back
 to the display name's first letter when the id component is not a
 letter.
+
+### Account disambiguation labels leak raw account ids
+
+Visual and layout — nice-to-have
+
+When two accounts share a display title,
+`SidebarViewController.accountLabel`
+(`apps/macos/Sweetbriar/SidebarViewController.swift:598`) disambiguates
+as `"<title> · <account id>"`, and the same raw id becomes the account
+label on rows in mixed lists
+(`MessageListViewController.accountLabel`,
+`apps/macos/Sweetbriar/MessageListViewController.swift:556`). The
+sidebar then shows an internal storage id, e.g. "Proton · synthetic-b".
+
+Fix: Use a short stable suffix (the id's first 6 characters, or the
+account's domain when present) in both places, and update
+`duplicateNamesHaveStableDistinctLabels` and friends.
 
 ### Reader attachments open on mouse-down
 
@@ -2013,6 +2072,49 @@ tutorial.
 
 Fix: Count menu uses locally, pulse off under Reduce Motion, and keep
 the "Keyboard Shortcuts…" reference as the source of truth.
+
+### "N new above" pill in the list
+
+Ideas — nice-to-have
+
+When new mail lands in the shown mailbox while the list is scrolled
+down, a slim pill pinned to the list's top edge ("3 new — jump to top")
+scrolls to rank 0 on click; iOS Mail has the equivalent. The pieces
+exist (`subscribeNewMail` → `NewMailNotifier`, the list's
+`scrollToRank`).
+
+### Sender photos from Contacts in the monogram
+
+Ideas — nice-to-have
+
+Rows draw a letter monogram; when macOS Contacts (with the user's
+permission) has a photo for the sender, draw it in the monogram disc
+instead, falling back to the letter.
+
+### A reader distraction-free toggle
+
+Ideas — nice-to-have
+
+Double-clicking the reader's header (or a toggle) collapses the header
+and attachments into a slim bar so the body takes the pane; a lighter
+companion to "Give the reader body a consistent share of the window".
+
+### Compose window tinted by its From identity
+
+Ideas — nice-to-have
+
+Reuse the compose-cue tint as a 2 pt window edge keyed off the draft's
+From identity (`AccountAppearance` tokens), so a glance at the window
+says which account the draft sends from.
+
+### ⌥Space marks read and advances in the list
+
+Ideas — nice-to-have
+
+With one row selected, Space pages the reader; ⌥Space would mark the
+row read and select the next — the classic triage gesture, through the
+existing `MessageTableView` command plumbing
+(`apps/macos/Sweetbriar/MessageTableView.swift:42`).
 
 ### Experiments worth a spike
 
