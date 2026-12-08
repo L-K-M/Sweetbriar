@@ -279,9 +279,12 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         self.preparation == preparation && ticket == currentTicket()
     }
 
-    /// A short style that paints the canvas the window's own surface. It
-    /// precedes the rendition, so a message's own `background` — inline or
-    /// later in the document — still wins.
+    /// The doctype and a short style that paint the canvas the window's own
+    /// surface. The doctype pins standards mode: the rendition is a body
+    /// fragment with no doctype of its own, and `loadHTMLString` without one
+    /// would render in quirks mode. The style precedes the rendition, so a
+    /// message's own `background` — inline or later in the document — still
+    /// wins.
     static func canvasStyle(_ appearance: NSAppearance) -> String {
         var hex = "#ffffff"
         appearance.performAsCurrentDrawingAppearance {
@@ -295,7 +298,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
                 Int((blue * 255).rounded())
             )
         }
-        return "<style>html,body{background:\(hex)}</style>"
+        return "<!DOCTYPE html><style>html,body{background:\(hex)}</style>"
     }
 
     /// Shared by the delegate and tests. Admit the exact initial body once;
