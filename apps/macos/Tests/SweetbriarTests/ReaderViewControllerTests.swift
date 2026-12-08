@@ -573,6 +573,28 @@ func aFailedClosingNoteSaveIsNotStartedAgainAfterTheAwait() async throws {
     #expect(failures.count == 1)
 }
 
+/// The tag field's Add button sits beside the field it commits, in a
+/// wide reader too: the field used to take the whole pane and strand
+/// the button at its far edge.
+@Test @MainActor
+func theTagAddButtonSitsBesideItsField() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    let controller = ReaderViewController(
+        model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    await controller.show(selection: [42])
+    controller.view.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+    controller.view.layoutSubtreeIfNeeded()
+    let row = try #require(controller.tagPicker.subviews.first as? NSStackView)
+    let field = try #require(row.arrangedSubviews.dropFirst().first)
+    let add = try #require(row.arrangedSubviews.last)
+    #expect(row.arrangedSubviews.count == 3, "chips, field, button")
+    #expect(field.frame.width <= 200)
+    #expect(add.frame.minX - field.frame.maxX <= 8, "the button follows the field")
+    #expect(add.frame.maxX < controller.tagPicker.bounds.width / 2)
+    controller.close()
+}
+
 /// A tag or note write re-renders the same message over the same
 /// rendition; the body pane must not be torn down and reloaded.
 @Test @MainActor
