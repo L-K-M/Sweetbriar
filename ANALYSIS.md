@@ -50,8 +50,9 @@ entries below are its remaining findings.
 A second friendly-wasp pass of `7d381104` (2026-12-08) read the
 native shell, the bridge models and the Rust hot paths, and drove a
 Debug build over a 240-message synthetic import. Its reader text size,
-its "Mark All as Read" and its re-armed pending mark are open as PRs
-#707, #713 and #714, so those entries have left this file. It also
+its reader measure, its "Mark All as Read" and its re-armed pending
+mark are open as PRs #707, #715, #713 and #714, so those entries have
+left this file. It also
 checked the observers the row cells and the list register and found
 them harmless on current macOS (see the verified non-bugs below), and
 left the reader's measure, the reader's header and the rows' hierarchy
@@ -1594,7 +1595,7 @@ The body stack is pinned to the pane with 12 pt insets and nothing else,
 so at a 1,180 pt window the plain-text body ran about 636 pt wide,
 roughly 110 characters per line.
 
-PR #715 gives the plain-text and the Reading view a measure of about 74
+PR #715 gives the plain-text and the Reading view a measure of about 75
 characters, centred, and the measure follows the reader's text size
 (PR #707). The HTML rendition keeps its own layout: a message with a
 fixed-width table would overflow a capped body rather than reflow, so
