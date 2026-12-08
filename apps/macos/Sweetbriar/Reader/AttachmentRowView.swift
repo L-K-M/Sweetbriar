@@ -27,9 +27,11 @@ struct AttachmentRowViewModel: Equatable {
 
     static func sizeText(_ bytes: UInt64?) -> String {
         guard let bytes else { return "damaged" }
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: Int64(clamping: bytes))
+        // The shared type method reuses one formatter; a per-row
+        // `ByteCountFormatter()` was rebuilt for every attachment on
+        // every metadata render.
+        return ByteCountFormatter.string(
+            fromByteCount: Int64(clamping: bytes), countStyle: .file)
     }
 
     /// The type symbol for a media type: an image, audio, video, PDF,
