@@ -34,6 +34,10 @@ final class PlainTextReaderView: NSTextView {
         }
     }
 
+    /// The body font size the reader shows now, in points. The reader
+    /// pushes the user's choice here (View → Bigger Text, ⌘+).
+    private var textSize: CGFloat = NSFont.systemFontSize
+
     /// The message's literal plain body, stored verbatim; setting it
     /// restyles for the current mode.
     var text: String {
@@ -44,10 +48,37 @@ final class PlainTextReaderView: NSTextView {
         }
     }
 
+    /// The body font size the reader shows now, in points.
+    var size: CGFloat { textSize }
+
+    /// Show the body at `size`: the reader's text size, in points. The
+    /// text itself never changes; only the type around it does.
+    func applyTextSize(_ size: CGFloat) {
+        guard size != textSize else { return }
+        textSize = size
+        font = QuoteDepth.bodyFont(size: size)
+        applyStyling()
+    }
+
     /// Whether the view still runs TextKit 2: `false` means a
     /// TextKit 1 API slipped in and forced compatibility mode.
     var isOnTextKit2: Bool {
         textLayoutManager != nil
+    }
+
+    /// The body font, and with it the measure: a wider font needs a
+    /// wider column to keep the same number of characters per line.
+    override var font: NSFont? {
+        didSet { applyReaderMeasure() }
+    }
+
+    /// Keep the measure when the pane's width changes. The width comes
+    /// from the frame, so the measure is set there and not in the
+    /// layout pass: setting the inset during a layout would ask for
+    /// another one.
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        applyReaderMeasure()
     }
 
     init() {
@@ -88,16 +119,18 @@ final class PlainTextReaderView: NSTextView {
 
     // MARK: display styling
 
-    /// The "View source" font.
-    static let sourceFont = NSFont.monospacedSystemFont(
-        ofSize: NSFont.systemFontSize, weight: .regular
-    )
+    /// The "View source" font at `size`.
+    static func sourceFont(size: CGFloat = NSFont.systemFontSize) -> NSFont {
+        NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+    }
 
     /// The attributes every character carries in the current mode,
     /// before quote styling lands on top in `.text`.
     private var baseAttributes: [NSAttributedString.Key: Any] {
         [
-            .font: mode == .text ? QuoteDepth.bodyFont : Self.sourceFont,
+            .font: mode == .text
+                ? QuoteDepth.bodyFont(size: textSize)
+                : Self.sourceFont(size: textSize),
             .foregroundColor: NSColor.textColor,
         ]
     }
@@ -134,7 +167,7 @@ final class PlainTextReaderView: NSTextView {
             }
             if line.depth > 0, lineRange.length > 0 {
                 storage.addAttributes(
-                    QuoteDepth.attributes(forDepth: line.depth),
+                    QuoteDepth.attributes(forDepth: line.depth, size: textSize),
                     range: source.paragraphRange(for: lineRange)
                 )
             }

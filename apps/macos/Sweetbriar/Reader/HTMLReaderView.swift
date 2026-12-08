@@ -216,6 +216,23 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         Task { @MainActor in await self.show(rendition, ticket: ticket) }
     }
 
+    /// The zoom the message's own layout is shown at, so the reader's
+    /// text size reaches HTML mail too (View → Bigger Text, ⌘+).
+    private var textZoom: CGFloat = 1
+
+    /// Show the message at `size`: the reader's text size, in points.
+    /// The message keeps its own layout; the zoom scales it, as a
+    /// browser's zoom does.
+    func applyTextSize(_ size: CGFloat) {
+        let zoom = ReaderTextSize.zoom(for: size)
+        guard zoom != textZoom else { return }
+        textZoom = zoom
+        webView.pageZoom = zoom
+    }
+
+    /// The zoom the message is shown at.
+    var zoom: CGFloat { textZoom }
+
     func clear(ticket: UInt64) {
         guard ticket == currentTicket() else { return }
         self.ticket = ticket
