@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import SweetbriarBridge
 import Testing
 @testable import Sweetbriar
@@ -196,6 +198,31 @@ struct AccountsSettingsTests {
             ])
     }
 
+    /// An account an Add Account sheet added on the main window shows
+    /// in an open Settings → Accounts: the refresh reads the list again.
+    @Test func aRefreshRereadsTheListTheOpenTabShows() async throws {
+        let source = FakeAccountSettingsSource(accounts: [Self.account(state: .active)])
+        let model = AccountsSettingsModel(source: source)
+        let refresh = AccountsRefresh()
+        let view = AccountsSettingsView(
+            model: model, diagnostics: DiagnosticsModel(source: NoDiagnostics()),
+            editor: ArchiveWriteTasks(), editorRevision: 0, onSignInAgain: { _ in },
+            refresh: refresh)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 500),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: view)
+        window.orderFront(nil)
+        defer { window.close() }
+        try #require(await listedEventually { model.accounts.count == 1 })
+
+        await source.add(Self.account(id: "imap-1", kind: .imap, state: .active, name: "Work"))
+        refresh.request()
+
+        try #require(await listedEventually { model.accounts.count == 2 })
+        #expect(await source.reads == 2)
+    }
+
     private static func account(
         id: String = "proton-1", kind: AccountKind = .proton,
         state: AccountState, name: String = "Owner"
@@ -231,6 +258,7 @@ private actor FakeAccountSettingsSource: AccountSettingsSource {
     private var listFailure: (any Error)?
 
     func setFailure(_ failure: (any Error)?) { self.failure = failure }
+    func add(_ account: Account) { stored.append(account) }
     func setListFailure(_ failure: (any Error)?) { listFailure = failure }
     func storePreviews(_ value: String) {
         settingsList = [Setting(key: "notifications.previews", value: value, isDefault: false)]
@@ -303,6 +331,20 @@ private actor FakeAccountSettingsSource: AccountSettingsSource {
     private static func receipt(_ command: String) -> Receipt {
         Receipt(command: command, resultJson: "{}", createdAtMs: 0)
     }
+}
+
+private struct NoDiagnostics: DiagnosticsSource {
+    func diagnosticsPackage(appVersion: String, osVersion: String) async throws -> String { "{}" }
+}
+
+@MainActor
+private func listedEventually(_ predicate: @MainActor () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !predicate() {
+        if ContinuousClock.now >= deadline || Task.isCancelled { return false }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return true
 }
 
 /// How many times a callback ran; a box, so a main-actor closure can

@@ -16,6 +16,7 @@ private final class SettingsSelection {
 final class AppearanceSettingsWindow: NSWindowController {
     private let selection = SettingsSelection()
     private let editor = ArchiveWriteTasks()
+    private let accountsRefresh = AccountsRefresh()
 
     init(
         session: CoreSession, shared: SharedAppearance, cues: SharedComposeCue,
@@ -34,7 +35,7 @@ final class AppearanceSettingsWindow: NSWindowController {
             session: session, shared: shared, cues: cues, backups: backups,
             selection: selection, editor: editor, onSignInAgain: onSignInAgain,
             onAddProtonAccount: onAddProtonAccount, onAddImapAccount: onAddImapAccount,
-            onAccountsChanged: onAccountsChanged
+            accountsRefresh: accountsRefresh, onAccountsChanged: onAccountsChanged
         ))
         super.init(window: window)
     }
@@ -42,6 +43,9 @@ final class AppearanceSettingsWindow: NSWindowController {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func select(_ tab: SettingsTab) { selection.tab = tab }
+
+    /// An account was added on the main window: Accounts lists it.
+    func reloadAccounts() { accountsRefresh.request() }
 
     func retireEditor() { editor.retire() }
 
@@ -63,6 +67,7 @@ private struct AppearanceSettingsLoader: View {
     let onSignInAgain: @MainActor (Account) -> Void
     let onAddProtonAccount: @MainActor () -> Void
     let onAddImapAccount: @MainActor () -> Void
+    let accountsRefresh: AccountsRefresh
     let onAccountsChanged: @MainActor () -> Void
     @State private var bridge: CoreBridge?
     @State private var model: BackupsModel?
@@ -108,7 +113,8 @@ private struct AppearanceSettingsLoader: View {
                                 appearance: shared.model(source: bridge),
                                 onSignInAgain: onSignInAgain,
                                 onAddProtonAccount: onAddProtonAccount,
-                                onAddImapAccount: onAddImapAccount
+                                onAddImapAccount: onAddImapAccount,
+                                refresh: accountsRefresh
                             )
                             .id(editor.revision)
                         } else {

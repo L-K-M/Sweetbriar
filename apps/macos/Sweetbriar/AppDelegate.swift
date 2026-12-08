@@ -143,6 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         composeWindows?.onWindowsChanged = { [weak mainWindow] in mainWindow?.draftsChanged() }
         self.mainWindow = mainWindow
         mainWindow.onOpenActivity = { [weak self] in self?.showActivity() }
+        mainWindow.onAccountAdded = { [weak self] in self?.settingsWindow?.reloadAccounts() }
         mainWindow.onComposeFromMessage = { [weak self] in self?.composeFromMessage($0) }
         mainWindow.showWindow(nil)
         mainWindow.start()

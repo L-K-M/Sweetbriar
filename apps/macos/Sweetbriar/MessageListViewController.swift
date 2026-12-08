@@ -29,7 +29,8 @@ final class MessageListViewController: NSViewController {
     private let formatter = MessageRowFormatter()
     private let appearance: AppearanceModel
     private let sidebar: SidebarModel
-    /// The welcome's actions: File → Add Proton Account… and Import….
+    /// The welcome's actions: File → Add Proton Account…, Import… and
+    /// Add IMAP Account….
     private let onAddAccount: @MainActor () -> Void
     private let onAddImapAccount: @MainActor () -> Void
     private let onImport: @MainActor () -> Void
