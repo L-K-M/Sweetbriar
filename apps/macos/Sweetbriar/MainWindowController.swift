@@ -201,7 +201,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard closed else { return }
         closed = false
         if listPane?.pane != .drafts && listPane?.pane != .outBox {
-            reader?.select(messageList?.list?.selectedIDs ?? [])
+            showReaderSelection(messageList?.list?.selectedIDs ?? [])
         }
     }
 
@@ -209,7 +209,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         closed = true
         // Dock reopen reuses this controller, so release without retiring its model.
         reader?.select([])
-        markRead?.show(nil)
+        markRead?.cancel()
     }
 
     /// Retire all old-context work before the shell opens any new handles.
@@ -229,7 +229,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         outBox?.retire()
         messageList?.onGeneration = nil
         messageList?.onSelectionChange = nil
-        markRead?.cancel()
+        cancelAutomaticRead()
         windowFlags = nil
         mailboxFlags = nil
         pendingAccountReveal = nil
@@ -407,7 +407,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             listPane?.show(.drafts)
             self.admitSearchField()
             self.reader?.select([])
-            self.markRead?.show(nil)
+            self.markRead?.cancel()
             drafts?.reload()
             self.updateTitle()
         }
@@ -416,7 +416,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             listPane?.show(.outBox)
             self.admitSearchField()
             self.reader?.select([])
-            self.markRead?.show(nil)
+            self.markRead?.cancel()
             outBox?.reload()
             self.updateTitle()
         }
@@ -433,12 +433,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         messageList.onSelectionChange = { [weak self] ids in
             guard let self, !closed, contentSerial == serial else { return }
             guard self.listPane?.pane == .messages else { return }
-            self.reader?.select(ids)
-            // One shown Proton row may be marked read; anything else,
-            // or an archive that can't be written, ends a pending mark
-            // (spec/08 "Reader").
-            let targets = self.backups.canWrite ? self.flagTargets : nil
-            self.markRead?.show(targets?.count == 1 ? targets?.first : nil)
+            self.showReaderSelection(ids)
             self.refreshWindowFlags()
             self.refreshMailboxFlags()
         }
@@ -800,6 +795,20 @@ extension MainWindowController: MessageFlagCommands {
         messageList?.list.flatMap { flagTargets(for: $0.selectedIDs) }
     }
 
+    /// Mark an unread Proton row only once its body is visible (spec/08 "Reader").
+    private func showReaderSelection(_ ids: Set<Int64>) {
+        markRead?.cancel()
+        reader?.select(ids) { [weak self] in
+            guard let self, !closed, backups.canWrite else { return }
+            markRead?.show(flagTargets(for: ids)?.first)
+        }
+    }
+
+    private func cancelAutomaticRead() {
+        reader?.cancelBodyPresentationAction()
+        markRead?.cancel()
+    }
+
     /// The same for `ids`, the rows a context click targets.
     private func flagTargets(for ids: Set<Int64>) -> [FlagTarget]? {
         guard listPane?.pane == .messages, let model = messageList?.model, !ids.isEmpty,
@@ -932,7 +941,7 @@ extension MainWindowController: MessageFlagCommands {
         }
         // Marking the shown message unread ends its pending mark, and
         // it stays unread until it is shown again.
-        if flag == .seen { markRead?.cancel() }
+        if flag == .seen { cancelAutomaticRead() }
         writes.run(revision: writes.revision) { [weak self] in
             let failures = await toggle.run(source: bridge)
             guard let self, let failure = failures.first, let window, !closed else { return }
@@ -943,7 +952,7 @@ extension MainWindowController: MessageFlagCommands {
     /// One call with the window's token; its direction comes from the
     /// core when it runs, so rows the list never loaded count too.
     private func toggleWindow(_ flag: MessageFlag, selection: MessageSelection, bridge: CoreBridge) {
-        if flag == .seen { markRead?.cancel() }
+        if flag == .seen { cancelAutomaticRead() }
         windowFlags = nil
         let toggle = WindowFlagToggle(flag: flag, selection: selection)
         writes.run(revision: writes.revision) { [weak self] in
@@ -959,7 +968,7 @@ extension MainWindowController: MessageFlagCommands {
     /// not all cached; the core reads the direction, so the evicted
     /// rows count too.
     private func toggleMailbox(_ flag: MessageFlag, selection: MessageSelection, bridge: CoreBridge) {
-        if flag == .seen { markRead?.cancel() }
+        if flag == .seen { cancelAutomaticRead() }
         mailboxFlags = nil
         let toggle = WindowFlagToggle(flag: flag, selection: selection)
         writes.run(revision: writes.revision) { [weak self] in
