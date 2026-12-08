@@ -530,6 +530,7 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   appearance: half a design on a dark canvas can leave dark text on a
   dark surface. Either way the base font is the system font at the
   plain-text reader's size, which any font the sender sets overrides.
+  The overscroll area uses the same canvas colour.
 - **Remote content** (images, CSS, fonts that would load automatically)
   is always blocked in the pilot. A "Load remote content" option, per
   message or per sender, is *later*: it needs a separate rendition and

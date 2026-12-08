@@ -206,14 +206,20 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// Re-resolve the canvas when Dark Mode or Increase Contrast changes.
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            webView.underPageBackgroundColor = NSColor.windowBackgroundColor
-        }
         // The loaded style has the old color baked in; re-load the body.
         let rendition = currentRendition
         let ticket = ticket
-        guard let rendition, ticket == currentTicket() else { return }
+        guard let rendition, ticket == currentTicket() else {
+            updateOverscroll(.adaptive)
+            return
+        }
         Task { @MainActor in await self.show(rendition, ticket: ticket) }
+    }
+
+    private func updateOverscroll(_ paint: CanvasPaint) {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            webView.underPageBackgroundColor = Self.canvasColor(for: paint)
+        }
     }
 
     /// The zoom the message's own layout is shown at, so the reader's
@@ -242,6 +248,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         initialNavigationPending = false
         currentRendition = nil
         webView.isHidden = true
+        updateOverscroll(.adaptive)
         webView.stopLoading()
         cidHandler.replace(with: nil, ticket: ticket)
         // The bar stays open across messages, as Safari's does across
@@ -270,6 +277,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
             }.value
             guard isPreparing(preparation, ticket: ticket) else { return }
             currentRendition = rendition
+            updateOverscroll(paint)
             let styled = Self.canvasStyle(effectiveAppearance, paint: paint) + html
             // Substitute data needs no file: exemption or WebKit file access.
             // The base is unique per selection; the body is supplied directly.
@@ -456,9 +464,16 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
+    /// The colour of the overscroll area around a body shown with
+    /// `paint`: the canvas its style paints, so a white page doesn't
+    /// rubber-band into the window's surface.
+    static func canvasColor(for paint: CanvasPaint) -> NSColor {
+        paint == .page ? .white : .windowBackgroundColor
+    }
+
     /// `color` as `#rrggbb` in sRGB, resolved for the current drawing
     /// appearance.
-    private static func hex(_ color: NSColor) -> String {
+    static func hex(_ color: NSColor) -> String {
         let resolved = color.usingColorSpace(.sRGB) ?? .black
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
         resolved.getRed(&red, green: &green, blue: &blue, alpha: nil)

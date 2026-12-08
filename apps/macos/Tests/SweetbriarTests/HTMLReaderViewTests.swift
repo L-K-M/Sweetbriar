@@ -317,9 +317,10 @@ func htmlReaderBodyReadErrorsAreReportedWithoutDisplayingHTML() async throws {
 }
 
 /// The rendition is a body fragment, so a body without colours of its own
-/// must carry the window's own surface rather than WebKit's default white.
+/// must carry the window's own surface rather than WebKit's default white,
+/// behind the body and in the overscroll area.
 @Test @MainActor
-func htmlReaderCanvasMatchesTheWindowSurface() {
+func htmlReaderCanvasMatchesTheWindowSurface() throws {
     let pane = HTMLReaderView(currentTicket: { 1 })
     // The under-page color is set, so the overscroll area is not white.
     #expect(pane.webView.underPageBackgroundColor != nil)
@@ -329,6 +330,21 @@ func htmlReaderCanvasMatchesTheWindowSurface() {
     #expect(style.hasPrefix("<!DOCTYPE html><style>:root{color-scheme:"))
     #expect(style.contains("html,body{background:#"))
     #expect(style.hasSuffix("</style>"))
+    // The overscroll colour is the canvas: the window's surface, or the
+    // white of a page.
+    #expect(HTMLReaderView.canvasColor(for: .adaptive) == NSColor.windowBackgroundColor)
+    #expect(HTMLReaderView.canvasColor(for: .page) == .white)
+    // The default text is solved for the surface: light on the dark one.
+    let dark = try #require(NSAppearance(named: .darkAqua))
+    let darkStyle = HTMLReaderView.canvasStyle(dark, paint: .adaptive)
+    var surface = "", text = ""
+    dark.performAsCurrentDrawingAppearance {
+        surface = HTMLReaderView.hex(NSColor.windowBackgroundColor)
+        text = HTMLReaderView.hex(NSColor.textColor)
+    }
+    #expect(darkStyle.contains(":root{color-scheme:dark}"))
+    #expect(darkStyle.contains("html,body{background:\(surface)}body{color:\(text);"))
+    #expect(surface != text)
 }
 
 /// Only a colour, background colour or background image the sanitizer
@@ -340,6 +356,9 @@ func htmlReaderCanvasMatchesTheWindowSurface() {
     #expect(View.canvasPaint(for: #"<p style="font-size:14px;font-weight:bold;">x</p>"#) == .adaptive)
     #expect(View.canvasPaint(for: #"<td style="border-color:red;border-top-color:blue;">x</td>"#) == .adaptive)
     #expect(View.canvasPaint(for: "<p>Set color:red; in a style attribute</p>") == .adaptive)
+    #expect(View.canvasPaint(for: "<p>Set your color: red and background: blue</p>") == .adaptive)
+    #expect(View.canvasPaint(
+        for: #"<a title="color: red > background" href="https://x.test">x</a>"#) == .adaptive)
     #expect(View.canvasPaint(for: #"<p style="font-size:14px;color:#222222;">x</p>"#) == .page)
     #expect(View.canvasPaint(for: #"<table style="background-color:#ffffff;">x</table>"#) == .page)
     #expect(View.canvasPaint(for: #"<p>a</p><div style="COLOR:red;">b</div>"#) == .page)
@@ -450,6 +469,85 @@ func theBaseFontIsTheSystemFontUnlessTheSenderSetsOne() async throws {
         html, appearance: .aqua,
         script: "getComputedStyle(document.querySelectorAll('p')[1]).fontFamily")
     #expect(sender == "Georgia")
+}
+
+/// The overscroll area takes the canvas the body is shown on: a body
+/// with colours of its own gets its white page around it, and a body
+/// with none keeps the window's surface in the appearance shown.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func theOverscrollAreaTakesTheCanvasColour() async throws {
+    let dark = try #require(NSAppearance(named: .darkAqua))
+    func overscrollColour(_ html: String) async throws -> String {
+        let pane = HTMLReaderView(currentTicket: { 1 })
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.appearance = dark
+        window.isReleasedWhenClosed = false
+        window.contentView = pane
+        defer { window.close() }
+        let rendition = try htmlFixture(html)
+        defer { try? FileManager.default.removeItem(at: rendition.directory) }
+        var failure: (any Error)?
+        pane.loadFailed = { _, error in failure = error }
+        await pane.show(rendition, ticket: 1)
+        try #require(await waitForHTML { !pane.webView.isHidden || failure != nil })
+        try #require(failure == nil)
+        var colour = ""
+        dark.performAsCurrentDrawingAppearance {
+            colour = pane.webView.underPageBackgroundColor.map(HTMLReaderView.hex) ?? ""
+        }
+        return colour
+    }
+    let page = try await overscrollColour(#"<p style="color:#222222;">Dark text</p>"#)
+    #expect(page == "#ffffff")
+    var surface = ""
+    dark.performAsCurrentDrawingAppearance { surface = HTMLReaderView.hex(NSColor.windowBackgroundColor) }
+    let adaptive = try await overscrollColour("<p>No colours</p>")
+    #expect(adaptive == surface)
+    #expect(surface != "#ffffff")
+}
+
+/// The reader's text size is the web view's zoom (View → Bigger Text),
+/// and it outlasts the canvas: the re-load a new appearance asks for,
+/// and the next message, keep it.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func theHTMLZoomOutlastsTheCanvasReload() async throws {
+    var ticket: UInt64 = 1
+    let pane = HTMLReaderView(currentTicket: { ticket })
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+        styleMask: [.titled], backing: .buffered, defer: false
+    )
+    window.isReleasedWhenClosed = false
+    window.contentView = pane
+    defer { window.close() }
+    let rendition = try htmlFixture("<p>Base</p>")
+    defer { try? FileManager.default.removeItem(at: rendition.directory) }
+    var failure: (any Error)?
+    pane.loadFailed = { _, error in failure = error }
+    await pane.show(rendition, ticket: ticket)
+    try #require(await waitForHTML { !pane.webView.isHidden || failure != nil })
+    try #require(failure == nil)
+
+    let zoom = ReaderTextSize.zoom(for: ReaderTextSize.defaultSize * 2)
+    #expect(zoom > 1)
+    pane.applyTextSize(ReaderTextSize.defaultSize * 2)
+    #expect(pane.zoom == zoom)
+    #expect(pane.webView.pageZoom == zoom)
+
+    // A new appearance re-loads the body with its canvas re-resolved.
+    let dark = pane.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    pane.appearance = NSAppearance(named: dark ? .aqua : .darkAqua)
+    try #require(await waitForHTML { pane.showCount == 2 && !pane.webView.isHidden })
+    #expect(pane.webView.pageZoom == zoom)
+
+    // So does the next message.
+    ticket = 2
+    await pane.show(rendition, ticket: ticket)
+    #expect(pane.showCount == 3)
+    #expect(pane.webView.pageZoom == zoom)
 }
 
 /// A table keeps the body's size: in quirks mode, which the fragment
