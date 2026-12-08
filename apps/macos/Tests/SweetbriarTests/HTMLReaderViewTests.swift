@@ -361,6 +361,23 @@ func htmlReaderCanvasMatchesTheWindowSurface() {
     #expect(View.canvasPaint(for: #"<!-- style="color:red;" --><p>x</p>"#) == .adaptive)
 }
 
+/// A colour's name inside a font family's CSS string, behind an escape
+/// or in a `url(…)` is part of a value, not a declaration: the
+/// serializer writes the string's quotes as `&quot;`, and a `;` inside
+/// it ends nothing. A real colour after a string still counts.
+@Test func htmlReaderCanvasPaintSkipsStringsAndEscapesInAStyle() {
+    typealias View = HTMLReaderView
+    #expect(View.canvasPaint(for: #"<p style="font-family:&quot;color:red&quot;;">x</p>"#) == .adaptive)
+    #expect(View.canvasPaint(for: #"<p style="font-family:&quot;a;color:red&quot;;">x</p>"#) == .adaptive)
+    #expect(View.canvasPaint(
+        for: #"<p style="font-family:&quot;a\&quot;;color:red&quot;;">x</p>"#) == .adaptive)
+    #expect(View.canvasPaint(
+        for: #"<p style="font-family:&quot;A&amp;B;color:red&quot;;">x</p>"#) == .adaptive)
+    #expect(View.canvasPaint(for: #"<p style="font-family:a\;color:red;">x</p>"#) == .adaptive)
+    #expect(View.canvasPaint(
+        for: #"<p style="font-family:&quot;Helvetica Neue&quot;,sans-serif;color:#222222;">x</p>"#) == .page)
+}
+
 /// An anchor without a destination is text, not a link, so it keeps
 /// the body's colour on the adaptive canvas.
 @Test(.timeLimit(.minutes(1))) @MainActor

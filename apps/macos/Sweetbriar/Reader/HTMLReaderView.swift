@@ -352,14 +352,49 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     /// Whether a serialized `style` value (`name:value;` pairs) sets a
-    /// colour or background.
+    /// colour or background. The value is attribute text: the serializer
+    /// writes `"` as `&quot;`, `&` as `&amp;` and a no-break space as
+    /// `&nbsp;`, so those are decoded back to the sanitizer's CSS first.
+    /// A font family may be a CSS string, so a `;` inside a string,
+    /// behind an escape or in a `url(…)` doesn't end a declaration.
     nonisolated private static func declaresColour(_ value: ArraySlice<UInt8>) -> Bool {
-        for declaration in value.split(separator: UInt8(ascii: ";")) {
-            let name = String(decoding: declaration.prefix { $0 != UInt8(ascii: ":") }, as: UTF8.self)
-                .trimmingCharacters(in: .whitespaces).lowercased()
-            if colourProperties.contains(name) { return true }
+        let css = Array(
+            String(decoding: value, as: UTF8.self)
+                .replacingOccurrences(of: "&quot;", with: "\"")
+                .replacingOccurrences(of: "&nbsp;", with: "\u{00A0}")
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .utf8)
+        var start = 0, index = 0, depth = 0
+        var openQuote: UInt8?
+        while index < css.count {
+            let byte = css[index]
+            if byte == UInt8(ascii: "\\") {
+                // An escape: the next byte is text, whatever it is.
+                index += 2
+                continue
+            }
+            if let quote = openQuote {
+                if byte == quote { openQuote = nil }
+            } else if byte == UInt8(ascii: "\"") || byte == UInt8(ascii: "'") {
+                openQuote = byte
+            } else if byte == UInt8(ascii: "(") {
+                depth += 1
+            } else if byte == UInt8(ascii: ")") {
+                depth = max(depth - 1, 0)
+            } else if byte == UInt8(ascii: ";"), depth == 0 {
+                if namesColour(css[start..<index]) { return true }
+                start = index + 1
+            }
+            index += 1
         }
-        return false
+        return namesColour(css[start...])
+    }
+
+    /// Whether a declaration's property is a colour or background.
+    nonisolated private static func namesColour(_ declaration: ArraySlice<UInt8>) -> Bool {
+        let name = String(decoding: declaration.prefix { $0 != UInt8(ascii: ":") }, as: UTF8.self)
+            .trimmingCharacters(in: .whitespaces).lowercased()
+        return colourProperties.contains(name)
     }
 
     /// The first index of `needle` in `bytes` at or after `start`.
