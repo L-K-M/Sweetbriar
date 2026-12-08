@@ -262,10 +262,8 @@ connection.
    - A target that isn't `present`, or a move source that no longer holds
      it, quarantines the intent (`epoch_change` for `epoch_stale`,
      otherwise `ambiguous_match`).
-   - **On startup and at each new session** (a reconnect after a
-     dropped connection), `in_flight` intents return to `pending` with
-     the reconcile-before-retry flag (step 4): only the account's worker
-     runs its intents, so one still `in_flight` was interrupted.
+   - **On startup,** `in_flight` intents return to `pending` with the
+     reconcile-before-retry flag (step 4).
 2. **Act** with the policy's command.
 3. **Interpret the response,** per operation:
    - **`set_flags`** (`UID STORE … FLAGS.SILENT`, which returns no flag
