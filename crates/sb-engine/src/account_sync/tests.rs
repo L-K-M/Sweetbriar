@@ -1274,15 +1274,32 @@ fn dropped_flag_script() -> Script {
 /// would hold back every later intent on its message.
 #[test]
 fn an_intent_a_dropped_session_interrupted_runs_in_the_next_session() {
+    interrupted_flag_change(false);
+}
+
+#[test]
+fn an_interrupted_flag_already_applied_is_not_sent_again() {
+    interrupted_flag_change(true);
+}
+
+fn interrupted_flag_change(already_applied: bool) {
     let scratch = ScratchDir::new("account-worker-recover");
     let secrets = Arc::new(FakeSecrets::new());
     // The probe; the first worker session; its IDLE watcher; then every
     // later session runs a pass and stores the change.
+    let mut resumed = flag_intent_script();
+    let flag_read =
+        Profile::bridge().confirm_flags_step("INBOX", if already_applied { "" } else { "\\Seen" });
+    let store = resumed.steps.len() - 2;
+    if already_applied {
+        resumed.steps.truncate(store);
+    }
+    resumed.steps.insert(store, flag_read);
     let server = FakeImapServer::serve(vec![
         bridge_script(true),
         dropped_flag_script(),
         dropped_flag_script(),
-        flag_intent_script(),
+        resumed,
     ])
     .unwrap();
     let engine = open(&scratch, &secrets);
@@ -1324,8 +1341,8 @@ fn an_intent_a_dropped_session_interrupted_runs_in_the_next_session() {
     });
     assert_eq!(
         commands(&server, "UID STORE"),
-        2,
-        "the dropped one and the rerun"
+        if already_applied { 1 } else { 2 },
+        "retry only when the live flag still disagrees"
     );
     assert_eq!(intents(&engine, &account).len(), 1);
     shutdown_promptly(engine);
@@ -1534,6 +1551,55 @@ fn interrupted_filing_script(command: &str, source_kept: bool) -> Script {
         .steps
         .push(Step::on(Expect::command("UID FETCH 7 UID"), source));
     script
+}
+
+#[test]
+fn a_copy_is_not_sent_when_its_evidence_write_fails() {
+    let scratch = ScratchDir::new("account-worker-copy-without-evidence");
+    let secrets = Arc::new(FakeSecrets::new());
+    let mut script = sync_script(Inbox::Listed);
+    let profile = Profile::bridge();
+    for _ in 0..8 {
+        script.steps.push(profile.select_step("INBOX"));
+        script.steps.extend(profile.identity_steps("INBOX"));
+    }
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        script,
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    let engine = open(&scratch, &secrets);
+    block_on(engine.resources().write(WritePriority::Sync, |tx| {
+        tx.execute_batch(
+            "CREATE TEMP TRIGGER refuse_copy_evidence
+             BEFORE UPDATE OF evidence_json ON main.intents
+             WHEN NEW.op = 'copy'
+             BEGIN SELECT RAISE(ABORT, 'test refuses the evidence write'); END;",
+        )
+        .unwrap();
+        Ok(())
+    }))
+    .unwrap();
+    let (occurrence, archive) = inbox_occurrence_and_archive(&engine, &account);
+    block_on(engine.add_label(
+        "copy-evidence-refused",
+        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
+        archive,
+    ))
+    .expect("the copy is planned");
+
+    eventually(
+        "the worker checks the target again or sends an unsafe copy",
+        || commands(&server, "SELECT INBOX") >= 2 || commands(&server, "UID COPY") > 0,
+    );
+    assert_eq!(commands(&server, "UID COPY"), 0);
+    shutdown_promptly(engine);
 }
 
 /// Reconcile before retry (spec/04 step 4): a copy a dropped session
