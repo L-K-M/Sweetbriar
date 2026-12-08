@@ -12,6 +12,8 @@ private final class PresentationSource: ReaderSource, @unchecked Sendable {
     /// Test hooks for the metadata writes; a handler may update `message`.
     var addTagHandler: (@MainActor (String) async throws -> Void)?
     var setNoteHandler: (@MainActor (String) async throws -> Void)?
+    /// Every note text the source was asked to store, in order.
+    var notes: [String] = []
 
     init(plainOnly: Bool = false) throws {
         self.plainOnly = plainOnly
@@ -58,6 +60,7 @@ private final class PresentationSource: ReaderSource, @unchecked Sendable {
     }
 
     func setNote(idempotencyKey: String, messageId: Int64, text: String) async throws -> Receipt {
+        notes.append(text)
         try await setNoteHandler?(text)
         return Receipt(command: "set_note", resultJson: "{}", createdAtMs: 0)
     }
@@ -422,6 +425,44 @@ func aFailedNoteSaveDoesNotShowItsErrorOverTheNextMessage() async throws {
     try? await Task.sleep(for: .milliseconds(500))
     #expect(controller.status.isHidden)
     controller.close()
+}
+
+/// A note still being edited when a message window closes is written
+/// by the synchronous close path — `MessageWindowController.windowWillClose`
+/// calls `reader.close()` — and the same call starts the main window's
+/// retirement. The model must stay open until that write lands.
+@Test @MainActor
+func aNoteEditedWhenTheWindowClosesIsSaved() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    let controller = ReaderViewController(
+        model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    await controller.show(selection: [42])
+    let window = NSWindow(contentViewController: controller)
+    window.makeFirstResponder(controller.noteEditor.textView)
+    try #require(controller.noteEditor.isEditing)
+    controller.noteEditor.text = "typed, never committed"
+    // What `windowWillClose` does, with the editor still first responder.
+    controller.close()
+    await controller.closeAndWait()
+    #expect(source.notes == ["typed, never committed"])
+}
+
+/// Closing without an edit writes nothing, and a save that fails puts
+/// the confirmed note back for a later open.
+@Test @MainActor
+func closingWithoutANoteEditWritesNothing() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    let controller = ReaderViewController(
+        model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    await controller.show(selection: [42])
+    let window = NSWindow(contentViewController: controller)
+    window.makeFirstResponder(controller.noteEditor.textView)
+    try #require(controller.noteEditor.isEditing)
+    controller.close()
+    await controller.closeAndWait()
+    #expect(source.notes.isEmpty)
 }
 
 /// A tag or note write re-renders the same message over the same
