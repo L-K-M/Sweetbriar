@@ -9,9 +9,11 @@
 import AppKit
 
 extension NSTextView {
-    /// The measure for a body size, in points: about 74 characters.
+    /// The measure for a body size, in points: about 75 characters of
+    /// the system font at that size (6.2 pt per character at 13 pt, so
+    /// 36 pt of measure per point of body size).
     static func readerMeasure(for size: CGFloat) -> CGFloat {
-        size * 33
+        size * 36
     }
 
     /// Keep the text column at the measure, centred in the pane: a
@@ -19,8 +21,9 @@ extension NSTextView {
     func applyReaderMeasure() {
         let width = bounds.width
         guard width > 0 else { return }
-        let size = font?.pointSize ?? NSFont.systemFontSize
-        let inset = max(0, (width - Self.readerMeasure(for: size)) / 2)
+        let size = font?.pointSize ?? 0
+        let body = size > 0 ? size : NSFont.systemFontSize
+        let inset = max(0, (width - Self.readerMeasure(for: body)) / 2)
         let wanted = NSSize(width: inset, height: textContainerInset.height)
         guard textContainerInset != wanted else { return }
         textContainerInset = wanted

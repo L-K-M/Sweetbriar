@@ -17,7 +17,7 @@ struct ReaderMeasureTests {
     /// The measure at a body size, in points.
     @Test("the measure follows the body size")
     func measure() {
-        #expect(NSTextView.readerMeasure(for: 13) == 429)
+        #expect(NSTextView.readerMeasure(for: 13) == 468)
         #expect(NSTextView.readerMeasure(for: 20) > NSTextView.readerMeasure(for: 13))
     }
 
