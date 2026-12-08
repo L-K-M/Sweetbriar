@@ -17,7 +17,7 @@ use super::{
     IntentEffect, IntentKind, QuarantineReason, parse_effect, parse_provider_key, parse_target,
 };
 use crate::schema::classify;
-use crate::sync::SyncedFlags;
+use crate::sync::{SyncedFlags, imap_account};
 use crate::{StoreError, list_rows};
 
 mod filing;
@@ -714,9 +714,9 @@ pub fn release_intents(
 /// every named `pending`, `parked` or `quarantined` intent becomes
 /// `cancelled`, and a `set_flags` intent's local effect is reverted on
 /// the message's current occurrences unless a later live intent changes
-/// the same flag. A filing intent's local effect is reverted where the
-/// message still shows it (spec/04-sync-proton "Intents and the
-/// mutation matrix"). All or nothing: a missing id is `NotFound`, an
+/// the same flag. A Proton filing intent's local effect is reverted where
+/// the message still shows it (spec/04-sync-proton "Intents and the
+/// mutation matrix"); a generic IMAP one has none (spec/04-sync-imap). All or nothing: a missing id is `NotFound`, an
 /// `in_flight` or terminal intent is `Conflict`, and nothing changes.
 pub fn cancel_intents(tx: &Transaction, intent_ids: &[String], now: i64) -> Result<(), StoreError> {
     let mut targets = Vec::with_capacity(intent_ids.len());
@@ -771,7 +771,7 @@ pub fn cancel_intents(tx: &Transaction, intent_ids: &[String], now: i64) -> Resu
                 .map_err(|e| classify(e, "revert a cancelled intent"))?;
                 touched.extend(occurrences);
             }
-        } else {
+        } else if !imap_account(tx, &row.account_id)? {
             touched.extend(filing::revert_filing(
                 tx,
                 &row.account_id,
@@ -781,6 +781,9 @@ pub fn cancel_intents(tx: &Transaction, intent_ids: &[String], now: i64) -> Resu
                 now,
             )?);
         }
+        // A generic IMAP filing intent applies no local effect (the
+        // destination UID is unknown until the server answers), so it
+        // has nothing to revert; its args are not Proton's either.
         tx.execute(
             "UPDATE intents SET state = 'cancelled', wait_reason = NULL,
              next_attempt_at = NULL, quarantine_reason = NULL, updated_at = ?2

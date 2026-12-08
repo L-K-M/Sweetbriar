@@ -2739,6 +2739,70 @@ fn imap_move_undo_cancels_a_move_not_yet_started() {
     assert_eq!(live, 0, "cancelling plans no inverse");
 }
 
+/// The Activity window's Cancel (spec/07 `cancel_intents`) ends an
+/// IMAP filing intent in any cancellable state. A generic IMAP filing
+/// intent applies no local effect, so there is nothing to revert and
+/// the message stays where the last sync saw it.
+#[test]
+fn cancel_ends_imap_filing_intents_without_a_local_revert() {
+    let (_scratch, store) = scratch();
+    let (inbox, archive) = filing_account(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, Some("pm-1"), "A"), header(2, Some("pm-2"), "B")],
+    )
+    .unwrap();
+    let first = occurrence_id(&store, inbox, 1);
+    let second = occurrence_id(&store, inbox, 2);
+    plan_filing(
+        &store,
+        vec![first, second],
+        Some(archive),
+        ImapFilingOp::Move,
+    )
+    .unwrap();
+    set_intent_state(&store, "filing-1", "quarantined");
+    let copy = sb_test_support::block_on(store.write(crate::WritePriority::User, move |tx| {
+        plan_imap_filing(
+            tx,
+            "a",
+            &[first],
+            Some(archive),
+            ImapFilingOp::Copy,
+            IntentOrigin::User,
+            NOW_MS,
+            &mut || "filing-copy".to_owned(),
+        )
+    }))
+    .unwrap();
+    assert_eq!(copy, vec!["filing-copy".to_owned()]);
+
+    let ids = vec![
+        "filing-0".to_owned(),
+        "filing-1".to_owned(),
+        "filing-copy".to_owned(),
+    ];
+    writing(&store, move |tx| {
+        crate::intents::cancel_intents(tx, &ids, NOW_MS + 1)
+    });
+
+    for id in ["filing-0", "filing-1", "filing-copy"] {
+        assert_eq!(intent(&store, id).4, "cancelled", "{id}");
+    }
+    let present: Vec<(i64, String)> = occurrences(&store, inbox)
+        .into_iter()
+        .map(|(uid, state, _)| (uid, state))
+        .collect();
+    assert_eq!(
+        present,
+        vec![(1, "present".to_owned()), (2, "present".to_owned())]
+    );
+    assert!(occurrences(&store, archive).is_empty());
+}
+
 #[test]
 fn imap_move_undo_plans_nothing_for_a_cancelled_move() {
     let (_scratch, store) = scratch();
