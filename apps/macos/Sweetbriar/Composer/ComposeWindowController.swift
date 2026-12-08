@@ -106,6 +106,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     }
     private var displayOptionsObserver: (any NSObjectProtocol)?
     private let preferredAccountId: String?
+    private let focusNewMessageRecipients: Bool
     private let sendSource: (any SendSource)?
     private let sendSettingsSource: (any SendSafetySettingsSource)?
     private let pasteSource: (any PasteConversionSource)?
@@ -274,6 +275,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         self.fenceSource = fenceSource
         catalogSource = source
         self.preferredAccountId = preferredAccountId
+        self.focusNewMessageRecipients = focusNewMessageRecipients
         let policy = ComposeSavePolicy(source: source, canWrite: canWrite)
         model = DraftModel(source: policy, draftId: draftId)
         publications = DraftAttachmentPublications(model: model, source: policy)
@@ -324,7 +326,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
 
     /// Read the draft again without replacing the window. A failed first
     /// read has no editable content, so Save cannot recover it.
-    private func startLoad(focusingRecipients: Bool) {
+    private func startLoad(focusingRecipients: Bool, movingFocusAfterRetry: Bool = false) {
         loadTask = Task { [self] in
             await model.load()
             render()
@@ -334,6 +336,15 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
                 window?.firstResponder === window
             {
                 window?.makeFirstResponder(toRecipients.control)
+            }
+            if movingFocusAfterRetry, window?.isKeyWindow == true,
+               window?.firstResponder === window || window?.firstResponder === retryDraftButton
+            {
+                if focusingRecipients {
+                    window?.makeFirstResponder(toRecipients.control)
+                } else {
+                    window?.makeFirstResponder(subjectField)
+                }
             }
             if model.content != nil, !isClosing, !finished { identityControls.startDiscovery() }
         }
@@ -1509,7 +1520,9 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         for field in recipientFields { field.control.isEditable = editable }
         saveButton.isEnabled = editable && canWrite() && !model.isSaving && model.conflict == nil
         retryDraftButton.isHidden = model.content != nil || model.failure == nil || model.isLoading
+            || isClosing || finished
         retryDraftButton.isEnabled = model.content == nil && model.failure != nil && !model.isLoading
+            && !isClosing && !finished
         attachmentControls.render()
         renderCrossAccountBanner()
         renderRecipientFence()
@@ -1607,9 +1620,9 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
 
     @objc private func retryDraft(_ sender: Any?) {
         guard model.content == nil, model.failure != nil, !model.isLoading,
-              retryDraftButton.isEnabled else { return }
+              retryDraftButton.isEnabled, !isClosing, !finished else { return }
         retryDraftButton.isEnabled = false
-        startLoad(focusingRecipients: false)
+        startLoad(focusingRecipients: focusNewMessageRecipients, movingFocusAfterRetry: true)
     }
 }
 
