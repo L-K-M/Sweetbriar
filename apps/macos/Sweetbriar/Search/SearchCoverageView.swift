@@ -29,6 +29,10 @@ final class SearchCoverageView: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        // The list collapses this strip to zero height. Its content keeps
+        // an intrinsic height, so the bottom pin must yield while hidden;
+        // clipping prevents that overflow from painting over the list.
+        clipsToBounds = true
 
         for label in [summary, details] {
             label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
@@ -91,11 +95,13 @@ final class SearchCoverageView: NSView {
         stack.edgeInsets = NSEdgeInsets(top: 6, left: Self.inset, bottom: 6, right: Self.inset)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
+        let bottom = stack.bottomAnchor.constraint(equalTo: bottomAnchor)
+        bottom.priority = .defaultHigh
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: topAnchor),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            bottom,
             // Long lines wrap or truncate inside the strip, never past it.
             header.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor, constant: -2 * Self.inset),
             detailStack.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor, constant: -2 * Self.inset),
