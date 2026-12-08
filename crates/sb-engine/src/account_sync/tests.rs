@@ -1623,6 +1623,58 @@ fn an_interrupted_move_whose_source_uid_is_gone_is_done_without_a_second_move() 
     shutdown_promptly(engine);
 }
 
+/// spec/04 step 4: a copy the server answered without `COPYUID` (no
+/// UIDPLUS) proves nothing about where it went, so the next attempt
+/// quarantines it rather than send `UID COPY` again.
+#[test]
+fn a_copy_answered_without_copyuid_is_quarantined_not_sent_again() {
+    let scratch = ScratchDir::new("account-worker-copy-no-copyuid");
+    let secrets = Arc::new(FakeSecrets::new());
+    let profile = Profile::bridge();
+    let mut script = sync_script(Inbox::Listed);
+    script.steps.push(profile.select_step("INBOX"));
+    script.steps.extend(profile.identity_steps("INBOX"));
+    script.steps.extend([
+        Step::on(
+            Expect::command("UID COPY 7 Archive"),
+            vec![Reply::ok("COPY completed")],
+        ),
+        // The same drain claims the intent again and selects INBOX anew.
+        Step::on(
+            Expect::command("UNSELECT"),
+            vec![Reply::ok("UNSELECT completed")],
+        ),
+        profile.select_step("INBOX"),
+    ]);
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        script,
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    let engine = open(&scratch, &secrets);
+    let (occurrence, archive) = inbox_occurrence_and_archive(&engine, &account);
+    block_on(engine.add_label(
+        "copy-no-copyuid-1",
+        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
+        archive,
+    ))
+    .expect("the copy is planned");
+
+    eventually("the copy is quarantined", || {
+        intents(&engine, &account)
+            .iter()
+            .any(|(state, op, _)| state == "quarantined" && op == "copy")
+    });
+    assert_eq!(commands(&server, "UID COPY"), 1, "never sent again");
+    shutdown_promptly(engine);
+}
+
 /// Every session's login drops: the account is offline, and its worker
 /// retries without ever reaching a session.
 fn unreachable_script() -> Script {
