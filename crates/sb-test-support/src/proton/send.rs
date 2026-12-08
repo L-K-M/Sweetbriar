@@ -508,6 +508,7 @@ pub(super) fn handle_send(
     headers: &hyper::HeaderMap,
     id: &str,
     body: &[u8],
+    send_reply: Option<(i64, Option<String>)>,
 ) -> Result<Response<Full<Bytes>>, io::Error> {
     let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
     let username = match authenticated(&mut state, headers) {
@@ -521,7 +522,7 @@ pub(super) fn handle_send(
         .cloned()
         .unwrap_or_default();
     let recorded: Vec<RecordedPackage> = packages.iter().map(record_package).collect();
-    let sent = {
+    let mut sent = {
         let account = state
             .accounts
             .get_mut(&username)
@@ -542,11 +543,20 @@ pub(super) fn handle_send(
         account.record(FakeEvent::message(id.to_owned(), 2, Some(clone)));
         json
     };
+    let mut code = 1000;
+    if let Some((reply_code, sent_id)) = send_reply {
+        code = reply_code;
+        if let Some(sent_id) = sent_id
+            && let Some(object) = sent.as_object_mut()
+        {
+            object.insert("ID".to_owned(), json!(sent_id));
+        }
+    }
     state.recorded_sends.push(RecordedSend {
         draft_id: id.to_owned(),
         packages: recorded,
     });
-    Ok(json_response(200, json!({"Code": 1000, "Sent": sent})))
+    Ok(json_response(200, json!({"Code": code, "Sent": sent})))
 }
 
 /// Records one package: its MIME type, scheme, body data packet, clear

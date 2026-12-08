@@ -123,12 +123,17 @@ where Proton differs.
   1 h), then retry. The value is delta-seconds or an HTTP-date in its
   IMF-fixdate form, read against the client's clock; a missing header
   waits 1 s and one in neither form, the obsolete date forms included,
-  60 s. Network errors back off exponentially from 1 s to 5 min, and,
-  as for IMAP, a session that hasn't completed a pass doesn't reset
-  the backoff. A request that may have reached Proton (a timeout, or a
-  connection lost after it was sent) is retried only when its method
-  is idempotent; a sign-in or refresh is never replayed. A request
-  holds its in-flight slot until its body has been read.
+  60 s. An attachment upload's 503 is the exception: a gateway can
+  answer it after Proton stored the upload, so it is an unknown
+  outcome, reported once its `Retry-After` has passed, even when its
+  body can't be read, and never resent, and the send's retry adopts the
+  upload from the draft (05 step 3). Network errors back off
+  exponentially from 1 s
+  to 5 min, and, as for IMAP, a session that hasn't completed a pass
+  doesn't reset the backoff. A request that may have reached Proton (a
+  timeout, or a connection lost after it was sent) is retried only when
+  its method is idempotent; a sign-in or refresh is never replayed. A
+  request holds its in-flight slot until its body has been read.
 - **Fault handling:** a response that doesn't decode is a failed request,
   never a partial observation. Nothing from it is applied.
 

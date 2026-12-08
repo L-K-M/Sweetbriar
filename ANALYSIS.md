@@ -330,42 +330,6 @@ be reached by mouse, keyboard or VoiceOver.
 
 Fix: Wrap them, or add a trailing "+N" chip that lists every tag.
 
-### A send counts as accepted on looser terms than spec/05 allows
-
-General issues — nice-to-have
-
-spec/05 step 5 accepts only "`Code` 1000 with the `Sent` message", and
-the sent message's id is the draft id; anything else is
-`outcome_unknown`. The shared `classify_reply`
-(`crates/sb-proton/src/send_transport.rs:640`) also accepts Code 1001
-(Proton's multi-response code), `send_packages` (`:625`) never compares
-`Sent.ID` with the draft id, and the worker matches `Ok(_)`
-(`crates/sb-engine/src/proton_send.rs:630`). A malformed or batch-shaped
-success would mark every recipient `sent`. Proton answers 1000 in
-practice: this is a safety-rule gap, not an observed failure.
-
-Fix: In `send_packages`, require Code 1000 and `Sent.ID == draft_id`,
-else return `OutcomeUnknown`, leaving the other send-transport calls on
-the shared classifier. Add fake-server tests for a 1001 reply and a
-mismatched id.
-
-### A 503 on an attachment upload may be replayed
-
-General issues — nice-to-have
-
-The client waits out a 429 or 503 and resends the same request whatever
-its method (`crates/sb-proton/src/client.rs:389`), and `upload_attachment`
-uses `Replies::Retry` (`crates/sb-proton/src/send_transport.rs:557`). If a
-gateway answered 503 after Proton stored the upload, the replay leaves
-two attachments on the draft while the worker records one; recorded
-uploads are reconciled only when an attempt is retried
-(`proton_send.rs:443`). A lead: it rests on 503 semantics the
-go-proton-api lane hasn't shown.
-
-Fix: Reproduce on the fake server first (store, then answer 503). If it
-reproduces, give the upload `Replies::NoReplay` for 503 so the next turn
-reconciles from the draft; a 429 stays replayable.
-
 ### Two message-row implementations are kept in step
 
 General issues — nice-to-have
