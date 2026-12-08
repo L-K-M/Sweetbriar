@@ -1392,16 +1392,14 @@ The body stack is pinned to the pane with 12 pt insets and nothing else,
 so at a 1,180 pt window the plain-text body ran about 636 pt wide,
 roughly 110 characters per line.
 
-Fix: Cap the measure at about 68 characters and centre it, as the
-placeholder is. The three renditions need it each in their own way: the
-plain-text and Reading views take it as a container inset (the text
-column centred in the pane), and the HTML rendition as a `max-width`
-and `margin: 0 auto` in the canvas style
-([HTML reader](apps/macos/Sweetbriar/Reader/HTMLReaderView.swift)). A
-message whose own layout is wider than the measure (a table with a
-fixed width) would then overflow rather than reflow, so the HTML case
-needs a decision, not only a style. The measure follows the reader's
-text size, so it is a step of about half the body size in points.
+PR #715 gives the plain-text and the Reading view a measure of about 74
+characters, centred, and the measure follows the reader's text size
+(PR #707). The HTML rendition keeps its own layout: a message with a
+fixed-width table would overflow a capped body rather than reflow, so
+that case needs a decision before it is capped.
+
+Fix: Decide the HTML case — cap the canvas and accept the overflow, or
+leave sender HTML alone and say so in the spec.
 
 ### The reader's header is a wall of labels
 
