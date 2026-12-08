@@ -47,6 +47,7 @@ public final class ComposeSendModel {
     private let closeAfterHold: CloseAfterHold
     private let confirmCrossAccount: ConfirmCrossAccount
     private let isCrossAccountAcknowledged: CrossAccountAcknowledged
+    private let now: @Sendable () -> ContinuousClock.Instant
     private let sleep: @Sendable (Duration) async throws -> Void
 
     /// The action's key and revision: a retry of the same action replays
@@ -69,6 +70,7 @@ public final class ComposeSendModel {
         closeAfterHold: @escaping CloseAfterHold = {},
         confirmCrossAccount: @escaping ConfirmCrossAccount = { _ in false },
         isCrossAccountAcknowledged: @escaping CrossAccountAcknowledged = { _ in false },
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.source = source
@@ -78,6 +80,7 @@ public final class ComposeSendModel {
         self.closeAfterHold = closeAfterHold
         self.confirmCrossAccount = confirmCrossAccount
         self.isCrossAccountAcknowledged = isCrossAccountAcknowledged
+        self.now = now
         self.sleep = sleep
     }
 
@@ -153,7 +156,7 @@ public final class ComposeSendModel {
     /// counting down in the core.
     @discardableResult
     public func undo() async -> Bool {
-        guard case .held(let attemptId, let remaining) = state else { return false }
+        guard case .held(let attemptId, _) = state, let holdDeadline else { return false }
         holdTask?.cancel()
         holdTask = nil
         if cancelAttemptId != attemptId {
@@ -183,10 +186,8 @@ public final class ComposeSendModel {
             // request may have taken longer than that: the countdown
             // then ends at once instead of starting over from the value
             // Undo was clicked at.
-            let deadline = holdDeadline
-            let left = deadline.map { max(0, Int((($0 - .now) / .seconds(1)).rounded(.up))) } ?? remaining
-            hold(attemptId, for: left, until: deadline)
-            if left > 0 {
+            hold(attemptId, until: holdDeadline)
+            if now() < holdDeadline {
                 undoError = (error as? CoreFailure)?.errorDescription ?? error.localizedDescription
             }
             return false
@@ -194,32 +195,36 @@ public final class ComposeSendModel {
     }
 
     private func beginHold(_ attemptId: String) async {
-        hold(attemptId, for: await currentUndoSeconds())
+        let seconds = await currentUndoSeconds()
+        hold(attemptId, until: now() + .seconds(seconds))
     }
 
-    private func hold(_ attemptId: String, for seconds: Int, until deadline: ContinuousClock.Instant? = nil) {
+    private func hold(_ attemptId: String, until deadline: ContinuousClock.Instant) {
         undoError = nil
-        holdDeadline = deadline ?? (.now + .seconds(seconds))
+        holdDeadline = deadline
         let sleep = sleep
-        let task = Task { [weak self] in
-            var remaining = seconds
-            while remaining > 0 {
-                guard !Task.isCancelled else { return }
-                self?.state = .held(attemptId: attemptId, remaining: remaining)
+        let now = now
+        state = .held(attemptId: attemptId, remaining: Self.secondsRemaining(deadline - now()))
+        holdTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let remaining = deadline - now()
+                guard remaining > .zero else { break }
+                self?.state = .held(attemptId: attemptId, remaining: Self.secondsRemaining(remaining))
                 do {
-                    try await sleep(.seconds(1))
+                    try await sleep(min(remaining, .seconds(1)))
                 } catch {
                     return
                 }
-                remaining -= 1
             }
             guard !Task.isCancelled, let self else { return }
             self.state = .idle
             self.clearAction()
             self.closeAfterHold()
         }
-        holdTask = task
-        state = .held(attemptId: attemptId, remaining: seconds)
+    }
+
+    private static func secondsRemaining(_ duration: Duration) -> Int {
+        max(0, Int((duration / .seconds(1)).rounded(.up)))
     }
 
     /// The window mirrors the attempt's hold from the setting read at
@@ -235,6 +240,7 @@ public final class ComposeSendModel {
     }
 
     private func clearAction() {
+        holdDeadline = nil
         undoError = nil
         sendKey = nil
         sendRevision = nil
