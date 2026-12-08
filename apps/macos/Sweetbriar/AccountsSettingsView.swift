@@ -43,8 +43,12 @@ struct AccountsSettingsView: View {
                     }
                 }
                 Menu("Add Account") {
+                    // File's commands, so they keep their identifiers
+                    // (spec/08 "Menus and commands").
                     Button("Proton Account…") { onAddProtonAccount() }
+                        .accessibilityIdentifier(MainMenuBuilder.ItemID.addProtonAccount.rawValue)
                     Button("IMAP Account…") { onAddImapAccount() }
+                        .accessibilityIdentifier(MainMenuBuilder.ItemID.addImapAccount.rawValue)
                 }
                 .fixedSize()
                 .accessibilityIdentifier("accounts-add")

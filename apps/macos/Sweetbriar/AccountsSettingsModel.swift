@@ -99,6 +99,10 @@ final class AccountsSettingsModel {
         defer { isLoading = false }
         do {
             accounts = try await source.accounts()
+        } catch is CancellationError {
+            // A newer load took over (Settings restarts its load when an
+            // account is added); its answer and errors are the ones shown.
+            return
         } catch {
             loadError = error.localizedDescription
         }

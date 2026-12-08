@@ -48,7 +48,9 @@ struct WelcomeEmptyStateTests {
     }
 
     /// With its third action, an IMAP account (spec/08 "IMAP account
-    /// setup"), the whole welcome still fits the narrowest list pane.
+    /// setup"), the welcome is no wider than the narrowest list pane.
+    /// The link wraps rather than widen it, so this guards the buttons'
+    /// layout; the next test bounds the height the link adds.
     @Test func theWholeWelcomeFitsTheNarrowestPane() {
         let fitted = NSHostingController(rootView: WelcomeEmptyState(onAddAccount: {}, onImport: {}))
             .sizeThatFits(in: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude))

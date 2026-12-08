@@ -155,6 +155,17 @@ struct AccountsSettingsTests {
         #expect(model.previewsError == nil)
     }
 
+    /// A load a newer one replaced leaves no error behind: Settings
+    /// restarts its load when an account is added, and the core answers
+    /// the replaced one `CancellationError`.
+    @Test func aCancelledListReadShowsNoError() async {
+        let source = FakeAccountSettingsSource(accounts: [])
+        await source.setListFailure(CancellationError())
+        let model = AccountsSettingsModel(source: source)
+        await model.load()
+        #expect(model.loadError == nil)
+    }
+
     @Test func aCommandThatLandedSaysSoWhenTheListDoesNotRefresh() async {
         let account = Self.account(state: .active)
         let source = FakeAccountSettingsSource(accounts: [account])
