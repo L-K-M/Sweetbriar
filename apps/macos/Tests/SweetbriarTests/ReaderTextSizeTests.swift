@@ -94,6 +94,20 @@ struct ReaderTextSizeTests {
         #expect(ReaderTextSize.zoom(for: 1) >= 0.5)
     }
 
+    @Test("a change is announced, so every reader takes it")
+    func announced() {
+        let size = ReaderTextSize(defaults: defaults())
+        var heard: [CGFloat] = []
+        let token = NotificationCenter.default.addObserver(
+            forName: ReaderTextSize.didChange, object: nil, queue: .main
+        ) { note in
+            if let value = note.object as? CGFloat { heard.append(value) }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        let chosen = size.bigger()
+        #expect(heard == [chosen])
+    }
+
     @Test("the plain-text view takes the size as its font")
     func plainTextFont() {
         let view = PlainTextReaderView()

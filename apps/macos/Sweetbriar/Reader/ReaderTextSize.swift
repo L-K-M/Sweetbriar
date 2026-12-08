@@ -23,8 +23,14 @@ final class ReaderTextSize {
     /// fresh install starts where the system's own text already is.
     static let sizes: [CGFloat] = [11, 12, 13, 14, 15, 16, 18, 20, 22, 24]
 
-    /// The size a fresh install shows: the system's own.
-    static let defaultSize: CGFloat = NSFont.systemFontSize
+    /// The size a fresh install shows: the system's own. Read live, so
+    /// a change of the system's text size is followed.
+    static var defaultSize: CGFloat { NSFont.systemFontSize }
+
+    /// Posted when the size changes, so every reader takes it: the
+    /// reader in the main window and the readers in the open message
+    /// windows show the same text.
+    static let didChange = Notification.Name("ch.lkmc.Sweetbriar.readerTextSizeDidChange")
 
     /// Where the size is kept between launches.
     static let defaultsKey = "ReaderTextSize"
@@ -78,11 +84,15 @@ final class ReaderTextSize {
     }
 
     /// Keep a size on the ladder: the one stored, or the nearest one.
+    /// A tie goes to the smaller step, so the text never grows by a
+    /// half step.
     static func nearest(to value: CGFloat) -> CGFloat {
-        guard let first = sizes.min(by: { abs($0 - value) < abs($1 - value) }) else {
-            return defaultSize
+        let nearest = sizes.min { lhs, rhs in
+            let left = abs(lhs - value)
+            let right = abs(rhs - value)
+            return left == right ? lhs < rhs : left < right
         }
-        return first
+        return nearest ?? defaultSize
     }
 
     /// The zoom the HTML rendition takes for `size`, so a message laid
@@ -93,8 +103,9 @@ final class ReaderTextSize {
         return min(max(size / defaultSize, 0.5), 2.5)
     }
 
-    /// Keep a size between launches.
+    /// Keep a size between launches, and tell the readers about it.
     private func store(_ size: CGFloat) {
         defaults.set(Double(size), forKey: Self.defaultsKey)
+        NotificationCenter.default.post(name: Self.didChange, object: size)
     }
 }
