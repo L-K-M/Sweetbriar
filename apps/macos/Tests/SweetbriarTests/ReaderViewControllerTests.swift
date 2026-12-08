@@ -602,3 +602,19 @@ func anExplicitReadChangeDisarmsThePendingBodyAction() async throws {
     #expect(reader.plainText.text == "Plain fallback body")
     #expect(presentations == 0)
 }
+
+@Test @MainActor
+func reopeningASelectionStartsAFreshBodyPresentation() async throws {
+    let fixture = try PresentationSource(plainOnly: true)
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let reader = ReaderViewController(model: ReaderModel(source: fixture, preferred: .sanitizedHtml))
+    defer { reader.close() }
+    var presentations = 0
+    let first = reader.select([42]) { presentations += 1 }
+    await reader.select([]).value
+    await first.value
+    #expect(presentations == 0)
+
+    await reader.select([42]) { presentations += 1 }.value
+    #expect(presentations == 1)
+}
