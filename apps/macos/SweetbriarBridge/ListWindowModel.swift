@@ -190,6 +190,11 @@ public final class ListWindowModel {
         return id
     }
 
+    /// What this window lists: a mailbox, the Unified Inbox, a search
+    /// or one of the other windows (spec/07 "Windows"). A command that
+    /// acts on the whole list asks for it.
+    public var windowSpec: WindowSpec { spec }
+
     // The bookkeeping below is invisible to Observation: only `ids`,
     // `generation`, `lastError` and each `Page`'s rows are observed,
     // so a page landing invalidates only its own rows' views — not
@@ -622,6 +627,16 @@ public final class ListWindowModel {
             selected.count > FilingSelection.explicitLimit, selected.count == ids.count,
             ids.allSatisfy(selected.contains)
         else { return nil }
+        return .window(windowId: windowId, generation: generation)
+    }
+
+    /// The window's own selection token: every row of the list at its
+    /// current generation. A command that acts on the whole list —
+    /// Message → Mark All as Read — takes it. An empty list has no
+    /// token: the core refuses a change over no messages, and a
+    /// command that would only be refused is no command.
+    public var wholeWindow: MessageSelection? {
+        guard !closed, let windowId, hasExactIndex, !ids.isEmpty else { return nil }
         return .window(windowId: windowId, generation: generation)
     }
 

@@ -163,6 +163,21 @@ extension MessageWindowController: ReaderCommands, NSMenuItemValidation {
         reader.toggleReadingViewFromMenu()
     }
 
+    /// View → Bigger Text (⌘+): the reader's text size.
+    @objc func biggerText(_ sender: Any?) {
+        reader.biggerText(sender)
+    }
+
+    /// View → Smaller Text (⌘-).
+    @objc func smallerText(_ sender: Any?) {
+        reader.smallerText(sender)
+    }
+
+    /// View → Actual Size (⌃0).
+    @objc func actualTextSize(_ sender: Any?) {
+        reader.actualTextSize(sender)
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(toggleMessageSource(_:)):
@@ -171,6 +186,10 @@ extension MessageWindowController: ReaderCommands, NSMenuItemValidation {
         case #selector(toggleReadingView(_:)):
             menuItem.state = reader.isShowingReadingView ? .on : .off
             return reader.canToggleReadingView
+        case #selector(MessageFlagCommands.markAllRead(_:)):
+            // A message window holds one message: the whole-list command
+            // belongs to the main window's list.
+            return false
         default:
             return true
         }
