@@ -299,20 +299,77 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// Whether the sanitized body sets a colour or background of its
     /// own. The sanitizer drops `<style>` and every colour attribute and
     /// re-serializes each kept `style` as `name:value;` pairs, so the
-    /// `style` values are the only place a colour can be.
+    /// `style` attribute values are the only place a colour can be.
+    ///
+    /// Only attributes inside tags are read. The rendition is html5ever's
+    /// serialization: text escapes `<` and `>` but keeps `"`, and an
+    /// attribute value is double-quoted with `"` escaped but may hold
+    /// `<` and `>`. So outside a quoted value every `<` opens a tag or a
+    /// comment, and inside a tag every `"` opens or closes a value; text
+    /// that mentions `style="` can neither fake a colour nor swallow the
+    /// quote that opens a real one.
     nonisolated static func canvasPaint(for html: String) -> CanvasPaint {
-        var rest = html[...]
-        while let opening = rest.firstRange(of: "style=\"") {
-            let value = rest[opening.upperBound...]
-            guard let closing = value.firstIndex(of: "\"") else { break }
-            for declaration in value[..<closing].split(separator: ";") {
-                let name = declaration.prefix { $0 != ":" }
-                    .trimmingCharacters(in: .whitespaces).lowercased()
-                if colourProperties.contains(name) { return .page }
+        let bytes = Array(html.utf8)
+        let quote = UInt8(ascii: "\""), open = UInt8(ascii: "<"), close = UInt8(ascii: ">")
+        let comment = Array("<!--".utf8), commentEnd = Array("-->".utf8)
+        let style = Array("style".utf8)
+        var index = 0
+        while index < bytes.count {
+            guard bytes[index] == open else {
+                index += 1
+                continue
             }
-            rest = value[value.index(after: closing)...]
+            if bytes[index...].starts(with: comment) {
+                index = Self.index(of: commentEnd, in: bytes, from: index + comment.count)
+                    .map { $0 + commentEnd.count } ?? bytes.count
+                continue
+            }
+            // A tag: its name, then attributes, up to a `>` outside a value.
+            index += 1
+            var name: [UInt8] = []
+            while index < bytes.count, bytes[index] != close {
+                let byte = bytes[index]
+                if byte == quote {
+                    let start = index + 1
+                    let end = bytes[start...].firstIndex(of: quote) ?? bytes.count
+                    if name == style, Self.declaresColour(bytes[start..<end]) { return .page }
+                    name = []
+                    index = end + 1
+                } else if byte == UInt8(ascii: "=") {
+                    index += 1
+                } else if byte == UInt8(ascii: " ") || byte == UInt8(ascii: "/") || byte < 0x20 {
+                    name = []
+                    index += 1
+                } else {
+                    // ASCII letters fold to lowercase; other bytes stay.
+                    name.append(byte >= 0x41 && byte <= 0x5a ? byte + 0x20 : byte)
+                    index += 1
+                }
+            }
+            index += 1
         }
         return .adaptive
+    }
+
+    /// Whether a serialized `style` value (`name:value;` pairs) sets a
+    /// colour or background.
+    nonisolated private static func declaresColour(_ value: ArraySlice<UInt8>) -> Bool {
+        for declaration in value.split(separator: UInt8(ascii: ";")) {
+            let name = String(decoding: declaration.prefix { $0 != UInt8(ascii: ":") }, as: UTF8.self)
+                .trimmingCharacters(in: .whitespaces).lowercased()
+            if colourProperties.contains(name) { return true }
+        }
+        return false
+    }
+
+    /// The first index of `needle` in `bytes` at or after `start`.
+    nonisolated private static func index(of needle: [UInt8], in bytes: [UInt8], from start: Int) -> Int? {
+        guard !needle.isEmpty, start <= bytes.count - needle.count else { return nil }
+        for candidate in start...(bytes.count - needle.count)
+        where bytes[candidate..<(candidate + needle.count)].elementsEqual(needle) {
+            return candidate
+        }
+        return nil
     }
 
     /// The doctype and the style that precede the rendition. The doctype
@@ -343,7 +400,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
             }
             return doctype + "<style>:root{color-scheme:\(dark ? "dark" : "light")}"
                 + "html,body{background:\(surface)}body{color:\(text);\(font)}"
-                + "a{color:\(link)}</style>"
+                + "a[href]{color:\(link)}</style>"
         }
     }
 

@@ -347,6 +347,34 @@ func htmlReaderCanvasMatchesTheWindowSurface() {
         for: #"<td style="background-image:url(&quot;sweetbriar-cid://t/1&quot;);">x</td>"#) == .page)
 }
 
+/// Only a `style` attribute inside a tag counts. Text keeps its quotes
+/// (the serializer escapes `<` and `>` there, not `"`), so prose that
+/// mentions `style="` can neither fake a colour nor swallow the quote
+/// that opens a real one; a value may hold `>` without ending its tag.
+@Test func htmlReaderCanvasPaintReadsOnlyStyleAttributes() {
+    typealias View = HTMLReaderView
+    #expect(View.canvasPaint(for: #"<p>Write style="color:red" in the tag</p>"#) == .adaptive)
+    #expect(View.canvasPaint(
+        for: #"<p>An unclosed style=" in prose</p><p style="color:#222222;">Dark</p>"#) == .page)
+    #expect(View.canvasPaint(for: #"<p title="color:red;">x</p>"#) == .adaptive)
+    #expect(View.canvasPaint(for: #"<a title="a > b" style="color:red;">x</a>"#) == .page)
+    #expect(View.canvasPaint(for: #"<!-- style="color:red;" --><p>x</p>"#) == .adaptive)
+}
+
+/// An anchor without a destination is text, not a link, so it keeps
+/// the body's colour on the adaptive canvas.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func onlyAnchorsWithADestinationTakeTheLinkColour() async throws {
+    let html = #"<p><a id="top">Top</a> <a href="https://example.invalid/">Site</a></p>"#
+    let colours = try await computedStyle(
+        html, appearance: .darkAqua,
+        script: "Array.from(document.querySelectorAll('a')).map(a => getComputedStyle(a).color).join('|')")
+    let parts = colours?.split(separator: "|").map(String.init) ?? []
+    try #require(parts.count == 2)
+    #expect(parts[0] == "rgb(255, 255, 255)")
+    #expect(parts[1] != parts[0])
+}
+
 /// Shows `html` in a pane under `appearance` and answers a computed style.
 @MainActor
 private func computedStyle(
