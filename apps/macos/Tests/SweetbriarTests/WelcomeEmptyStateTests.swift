@@ -45,5 +45,13 @@ struct WelcomeEmptyStateTests {
         #expect(narrow.width >= max(add, importing) - 0.5, "narrow \(narrow)")
         #expect(narrow.height > wide.height + 10, "narrow \(narrow) wide \(wide)")
     }
+
+    /// With its third action, an IMAP account (spec/08 "IMAP account
+    /// setup"), the whole welcome still fits the narrowest list pane.
+    @Test func theWholeWelcomeFitsTheNarrowestPane() {
+        let fitted = NSHostingController(rootView: WelcomeEmptyState(onAddAccount: {}, onImport: {}))
+            .sizeThatFits(in: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude))
+        #expect(fitted.width <= 320 + 0.5, "\(fitted)")
+    }
 }
 #endif

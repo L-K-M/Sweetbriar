@@ -21,6 +21,8 @@ final class AppearanceSettingsWindow: NSWindowController {
         session: CoreSession, shared: SharedAppearance, cues: SharedComposeCue,
         backups: SharedBackups,
         onSignInAgain: @escaping @MainActor (Account) -> Void,
+        onAddProtonAccount: @escaping @MainActor () -> Void = {},
+        onAddImapAccount: @escaping @MainActor () -> Void = {},
         onAccountsChanged: @escaping @MainActor () -> Void = {}
     ) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 680),
@@ -31,6 +33,7 @@ final class AppearanceSettingsWindow: NSWindowController {
         window.contentView = NSHostingView(rootView: AppearanceSettingsLoader(
             session: session, shared: shared, cues: cues, backups: backups,
             selection: selection, editor: editor, onSignInAgain: onSignInAgain,
+            onAddProtonAccount: onAddProtonAccount, onAddImapAccount: onAddImapAccount,
             onAccountsChanged: onAccountsChanged
         ))
         super.init(window: window)
@@ -58,6 +61,8 @@ private struct AppearanceSettingsLoader: View {
     @Bindable var selection: SettingsSelection
     let editor: ArchiveWriteTasks
     let onSignInAgain: @MainActor (Account) -> Void
+    let onAddProtonAccount: @MainActor () -> Void
+    let onAddImapAccount: @MainActor () -> Void
     let onAccountsChanged: @MainActor () -> Void
     @State private var bridge: CoreBridge?
     @State private var model: BackupsModel?
@@ -101,7 +106,9 @@ private struct AppearanceSettingsLoader: View {
                                 model: accountsModel, diagnostics: diagnosticsModel,
                                 editor: editor, editorRevision: editor.revision,
                                 appearance: shared.model(source: bridge),
-                                onSignInAgain: onSignInAgain
+                                onSignInAgain: onSignInAgain,
+                                onAddProtonAccount: onAddProtonAccount,
+                                onAddImapAccount: onAddImapAccount
                             )
                             .id(editor.revision)
                         } else {

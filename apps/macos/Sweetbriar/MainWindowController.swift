@@ -376,7 +376,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let messageList = MessageListViewController(bridge: bridge, sidebar: sidebarModel, appearance: appearanceModel,
                                                      writes: writes, canWrite: { policy.canWrite },
                                                      onAddAccount: { [weak self] in self?.beginProtonSignIn() },
-                                                     onImport: { [weak self] in self?.beginImport() })
+                                                     onImport: { [weak self] in self?.beginImport() },
+                                                     onAddImapAccount: { [weak self] in self?.beginImapAccountSetup() })
         let reader = ReaderViewController(
             model: ReaderModel(source: bridge, preferred: .sanitizedHtml),
             memory: readingViewMemory.model(source: bridge),

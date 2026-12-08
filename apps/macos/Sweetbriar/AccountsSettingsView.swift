@@ -12,6 +12,10 @@ struct AccountsSettingsView: View {
     /// The accounts' colors for each row's chip; nil keeps them neutral.
     var appearance: AppearanceModel?
     let onSignInAgain: @MainActor (Account) -> Void
+    /// File → Add Proton Account… and Add IMAP Account…, offered here
+    /// too: Settings → Accounts is where people look for them.
+    var onAddProtonAccount: @MainActor () -> Void = {}
+    var onAddImapAccount: @MainActor () -> Void = {}
 
     @State private var renaming: [String: String] = [:]
     @State private var disconnectCandidate: Account?
@@ -36,6 +40,12 @@ struct AccountsSettingsView: View {
                         accountRow(account)
                     }
                 }
+                Menu("Add Account") {
+                    Button("Proton Account…") { onAddProtonAccount() }
+                    Button("IMAP Account…") { onAddImapAccount() }
+                }
+                .fixedSize()
+                .accessibilityIdentifier("accounts-add")
                 if let commandError = model.commandError {
                     Text(commandError).foregroundStyle(.red)
                         .accessibilityIdentifier("accountCommandError")
