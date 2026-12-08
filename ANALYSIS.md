@@ -47,6 +47,16 @@ observer finding are open as PRs #701 and #703, so those entries have
 left this file; the pane-focus, account-label, unread-badge and idea
 entries below are its remaining findings.
 
+A second friendly-wasp pass of `7d381104` (2026-12-08) read the
+native shell, the bridge models and the Rust hot paths, and drove a
+Debug build over a 240-message synthetic import. Its reader text size,
+its "Mark All as Read" and its re-armed pending mark are open as PRs
+#707, #713 and #714, so those entries have left this file. It also
+checked the observers the row cells and the list register and found
+them harmless on current macOS (see the verified non-bugs below), and
+left the reader's measure, the reader's header and the rows' hierarchy
+below as its remaining findings.
+
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
 
@@ -1194,17 +1204,6 @@ filing.
 Fix: Hover timers or disclosure-on-drag in the outline view, keeping the
 drop-target rule and its refusal text.
 
-### Mark all as read
-
-Missing features — nice-to-have
-
-`set_flags` caps at 1,000 ids; a mailbox-wide mark-read needs a
-dedicated, preconditioned core intent rather than a shipped id list. A
-mass Proton mutation is what the breaker guards exist for.
-
-Fix: Spec first, with a confirmation naming the mailbox and count, undo
-through the filing undo path, and a read-only refusal.
-
 ### No menu-bar extra
 
 Missing features — nice-to-have
@@ -1374,17 +1373,6 @@ cannot be the default mail client.
 Fix: Declare document types for import and a `mailto:` handler that
 opens a compose window, once spec'd.
 
-### No reader text size control
-
-Missing features — nice-to-have
-
-Plain and Reading view have no larger, smaller and reset actions
-([plain text](apps/macos/Sweetbriar/Reader/PlainTextReaderView.swift),
-[reading renderer](apps/macos/Sweetbriar/Reader/ReadingRenderer.swift)).
-
-Fix: Standard actions over a bounded reader setting, preserving heading
-scale and code pitch; specify separately how they apply to sender HTML.
-
 ### The coverage summary is cut off in the list pane
 
 Visual and layout — nice-to-have
@@ -1405,7 +1393,47 @@ so at a 1,180 pt window the plain-text body ran about 636 pt wide,
 roughly 110 characters per line.
 
 Fix: Cap the measure at about 68 characters and centre it, as the
-placeholder is.
+placeholder is. The three renditions need it each in their own way: the
+plain-text and Reading views take it as a container inset (the text
+column centred in the pane), and the HTML rendition as a `max-width`
+and `margin: 0 auto` in the canvas style
+([HTML reader](apps/macos/Sweetbriar/Reader/HTMLReaderView.swift)). A
+message whose own layout is wider than the measure (a table with a
+fixed width) would then overflow rather than reflow, so the HTML case
+needs a decision, not only a style. The measure follows the reader's
+text size, so it is a step of about half the body size in points.
+
+### The reader's header is a wall of labels
+
+Visual and layout — nice-to-have
+
+`ReaderViewController` stacks the subject, the recipients button, the
+account chip, the tag picker, the note editor, the two rendition
+buttons, the remote-content notice, the attachments and the reading
+note in one vertical stack with 6 pt of spacing
+([details](apps/macos/Sweetbriar/Reader/ReaderViewController.swift)).
+Every one of them is a full-width row in the header area, so a message
+with attachments and a note reads as a form rather than a letter.
+
+Fix: Move the two rendition buttons and the remote-content notice into
+one trailing row — they are commands and a notice, not metadata — and
+let the attachment list collapse to a single "2 attachments"
+disclosure, so the subject and the sender carry the header.
+
+### The list's rows are three equal lines of text
+
+Aesthetics and theming — nice-to-have
+
+The row is sender and date, subject, snippet
+([row cell](apps/macos/Sweetbriar/AppKitPrototypeList.swift)): the
+subject is the same 13 pt as the sender and the snippet 12 pt in
+secondary colour, so the eye has no reason to land on the subject
+first. Mail gives the subject the weight and the sender the size.
+
+Fix: Give the subject the medium weight and the sender a slightly
+smaller size, keeping the unread bold in the sender. The change is a
+taste call, and the owner's list prototype decision already stands;
+this only nudges it.
 
 ### The message-row snippet sits flush against the row boundary
 
@@ -2275,6 +2303,14 @@ Fix: Specify privacy and semantics before any of them.
   (`apps/macos/Sweetbriar/MessageWindowController.swift:200`).
 - The row's text indent follows the marker's actual visibility since
   #610 (`contentX` from `showsMarker`).
+- A selector-based `NotificationCenter` registration does not outlive its
+  observer on current macOS: the centre holds the observer unowned and
+  drops the registration when it dies, so a post after the observer is
+  gone is a no-op rather than a message to freed memory. The row cells'
+  accessibility observer and the list's clip-view observers are
+  untidy, not a crash and not a growing leak (checked with a
+  standalone Foundation program). PRs #701 and #703 remove them
+  anyway.
 
 ## Notes for agents working on this Mac
 
@@ -2309,3 +2345,8 @@ Fix: Specify privacy and semantics before any of them.
 - SwiftUI builds no accessibility children for a hosting view without an
   assistive client, so app-hosted tests can't find SwiftUI controls by
   identifier; measure layout with `sizeThatFits` instead.
+- The generated `apps/macos/Sweetbriar.xcodeproj` lists the Swift files
+  as they were when XcodeGen last ran: after adding or removing a file
+  (or stashing one away), run
+  `xcodegen generate --spec apps/macos/project.yml` again, or the build
+  fails with "Build input file cannot be found".
