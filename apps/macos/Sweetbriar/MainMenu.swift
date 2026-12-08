@@ -120,6 +120,8 @@ final class MainMenuBuilder: NSObject {
         static let messageSource = command("messageSource")
         /// View → Reading View.
         static let readingView = command("readingView")
+        /// Message → Mark All as Read.
+        static let markAllRead = command("markAllRead")
         /// Edit → Find → Search Mail: the main window's toolbar search.
         static let searchMail = command("searchMail")
         /// Edit → Paste as Markdown… (spec/08 "Composer").
@@ -528,6 +530,13 @@ final class MainMenuBuilder: NSObject {
             "Star", action: #selector(MessageFlagCommands.toggleStar(_:)), key: "L")
         star.identifier = ItemID.toggleStar
         menu.addItem(star)
+        menu.addItem(.separator())
+        // The whole list, not the selection: every message in the
+        // mailbox the window shows.
+        let allRead = Self.item(
+            "Mark All as Read", action: #selector(MessageFlagCommands.markAllRead(_:)))
+        allRead.identifier = ItemID.markAllRead
+        menu.addItem(allRead)
         menu.addItem(.separator())
         addFilingItems(to: menu)
         item.submenu = menu
@@ -1066,6 +1075,8 @@ enum StandardTextMenus {
 @objc protocol MessageFlagCommands {
     func toggleRead(_ sender: Any?)
     func toggleStar(_ sender: Any?)
+    /// Every message in the shown list.
+    func markAllRead(_ sender: Any?)
 }
 
 /// The main window's filing commands (spec/08 "Keyboard filing").

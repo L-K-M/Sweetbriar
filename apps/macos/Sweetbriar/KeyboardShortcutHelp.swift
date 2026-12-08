@@ -83,6 +83,7 @@ enum ShortcutCatalog {
             ShortcutCatalogRow(action: "Forward", keys: "⇧⌘F"),
             ShortcutCatalogRow(action: "Mark as Read or Unread", keys: "⇧⌘U"),
             ShortcutCatalogRow(action: "Star or Unstar", keys: "⇧⌘L"),
+            ShortcutCatalogRow(action: "Mark All as Read", keys: ""),
             ShortcutCatalogRow(action: "Archive", keys: "⌃⌘A"),
             ShortcutCatalogRow(action: "Move to Trash", keys: "⌘⌫"),
             ShortcutCatalogRow(action: "Move to…", keys: "⇧⌘M"),

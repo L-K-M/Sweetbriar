@@ -929,6 +929,57 @@ extension MainWindowController: MessageFlagCommands {
     /// Message → Star or Unstar (⇧⌘L).
     @objc func toggleStar(_ sender: Any?) { toggle(.flagged) }
 
+    /// Message → Mark All as Read: every message in the shown list.
+    ///
+    /// The command needs a list that holds one Proton account's mail
+    /// (spec/07 "Flags"), and the shown list's own token, so rows the
+    /// list never loaded count too.
+    @objc func markAllRead(_ sender: Any?) {
+        guard backups.canWrite, let bridge, let model = messageList?.model,
+            let selection = model.wholeWindow, markAllReadAccount != nil
+        else { return NSSound.beep() }
+        markRead?.cancel()
+        writes.run(revision: writes.revision) { [weak self] in
+            do {
+                _ = try await bridge.setFlags(
+                    idempotencyKey: UUID().uuidString,
+                    selection: selection,
+                    add: [MessageFlag.seen.name],
+                    remove: []
+                )
+            } catch {
+                guard let self, let window = self.window, !self.closed else { return }
+                NSAlert(error: error).beginSheetModal(for: window) { _ in }
+            }
+        }
+    }
+
+    /// The Proton account "Mark All as Read" acts on, or nil when the
+    /// shown list holds more than one account's mail.
+    private var markAllReadAccount: String? {
+        guard backups.canWrite, listPane?.pane == .messages,
+            let model = messageList?.model, model.wholeWindow != nil else { return nil }
+        let shown: MarkAllRead.Shown
+        switch model.windowSpec {
+        case .mailbox:
+            guard let account = mailboxAccountId() else { return nil }
+            shown = .mailbox(account: account)
+        case .unified:
+            shown = .unified(accounts: unifiedInboxAccounts)
+        default:
+            return nil
+        }
+        return MarkAllRead.account(shown: shown, isProton: isProton)
+    }
+
+    /// The accounts whose Inbox the Unified Inbox gathers.
+    private var unifiedInboxAccounts: [String] {
+        (sidebarModel?.mailboxes ?? [:])
+            .filter { _, mailboxes in mailboxes.contains { $0.role == .inbox } }
+            .keys
+            .sorted()
+    }
+
     private func toggle(_ flag: MessageFlag, ids: Set<Int64>? = nil) {
         let wanted = ids ?? messageList?.list?.selectedIDs ?? []
         let targets = flagTargets(for: wanted)
@@ -995,6 +1046,12 @@ extension MainWindowController: MessageFlagCommands {
     func flagCommandState(
         _ action: Selector, ids: Set<Int64>? = nil
     ) -> (enabled: Bool, title: String)? {
+        switch action {
+        case #selector(markAllRead(_:)):
+            return (markAllReadAccount != nil, "Mark All as Read")
+        default:
+            break
+        }
         let targets = backups.canWrite ? (ids.map(flagTargets(for:)) ?? flagTargets) : nil
         let wanted = ids ?? messageList?.list?.selectedIDs ?? []
         let window = backups.canWrite && targets == nil

@@ -171,6 +171,10 @@ extension MessageWindowController: ReaderCommands, NSMenuItemValidation {
         case #selector(toggleReadingView(_:)):
             menuItem.state = reader.isShowingReadingView ? .on : .off
             return reader.canToggleReadingView
+        case #selector(MessageFlagCommands.markAllRead(_:)):
+            // A message window holds one message: the whole-list command
+            // belongs to the main window's list.
+            return false
         default:
             return true
         }
