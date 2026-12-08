@@ -327,9 +327,10 @@ pub(crate) fn start_account(
     let owner = Arc::clone(jobs);
     let threads = Arc::clone(threads);
     let opened = Arc::clone(opened);
+    let poll = jobs.poll_signal();
     let id = account_id.clone();
     let spawned = spawner.spawn_worker(move |worker| async move {
-        run_account(&worker, &id, stop, &threads, opened).await;
+        run_account(&worker, &id, stop, poll, &threads, opened).await;
         // A stopped or refused account has no live status (plan M2.7b2).
         worker.statuses().clear(&id);
         owner.release(&id);
@@ -403,6 +404,7 @@ async fn run_account(
     worker: &Worker,
     account_id: &str,
     stop: watch::Receiver<bool>,
+    poll: watch::Receiver<()>,
     threads: &Arc<ThreadRebuilds>,
     opened: Arc<ImapOpened>,
 ) {
@@ -461,6 +463,7 @@ async fn run_account(
         opened,
         idle: None,
         start_idle: &start_idle,
+        poll,
         threads,
     };
     let mut failure: Option<ImapError> = None;
@@ -581,7 +584,7 @@ async fn establish(
 
 /// Run sync passes on a live session while the account syncs: a
 /// full pass first and on `Schedule`'s cadence, an INBOX pass on each
-/// IDLE hint or poll. Each pass races the stop signal, so shutdown
+/// IDLE hint, poll or engine wake. Each pass races the stop signal, so shutdown
 /// never waits for a long backfill. The IDLE watcher starts after the
 /// first pass, so its session never competes with the initial sync.
 async fn serve(
@@ -599,11 +602,17 @@ async fn serve(
     // The watcher may be gone (no IDLE, or it could not start); then
     // its last state says nothing and the worker polls.
     let mut watching = true;
+    // Whether the engine can still wake the worker; it always can while
+    // the engine runs.
+    let mut wakeable = true;
     let mut completed_a_pass = false;
     loop {
         if !still_syncable(worker, account_id).await {
             return Served::Ended;
         }
+        // The pass starting now and the intents and bodies after it
+        // cover every wake so far; only a later one ends the rest.
+        carried.poll.borrow_and_update();
         let seen = carried
             .idle
             .as_mut()
@@ -694,6 +703,18 @@ async fn serve(
                         break;
                     }
                 }
+                // A local change or an opened body woke the account
+                // workers (spec/04 "Pace"): like an IDLE hint, it runs an
+                // INBOX pass now, then the intents and bodies, rather
+                // than at the next full pass, up to 15 minutes away
+                // while IDLE runs.
+                changed = carried.poll.changed(), if wakeable => {
+                    if changed.is_err() {
+                        wakeable = false;
+                    } else {
+                        break;
+                    }
+                }
                 () = stopped(stop.clone()) => return Served::Stopped,
             }
         }
@@ -741,6 +762,9 @@ struct Carried<'a> {
     opened: Arc<ImapOpened>,
     idle: Option<watch::Receiver<IdleState>>,
     start_idle: &'a (dyn Fn() -> watch::Receiver<IdleState> + Sync),
+    /// The engine's wake after a local change or an opened body
+    /// ([`AccountJobs::wake`]).
+    poll: watch::Receiver<()>,
     /// The engine's thread rebuilds, asked for after each pass.
     threads: &'a Arc<ThreadRebuilds>,
 }

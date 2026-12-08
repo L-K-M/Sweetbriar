@@ -1175,6 +1175,87 @@ fn a_planned_flag_change_reaches_the_server_once_and_is_confirmed() {
     shutdown_promptly(engine);
 }
 
+/// A session that runs a pass, rests under an IDLE that never hints
+/// (until the next full pass, a quarter of an hour away), and is then
+/// woken by a local flag change: an INBOX pass, then the change.
+fn woken_flag_script() -> Script {
+    let mut script = sync_script(Inbox::Listed);
+    let profile = Profile::bridge();
+    let unselect = || {
+        Step::on(
+            Expect::command("UNSELECT"),
+            vec![Reply::ok("UNSELECT completed")],
+        )
+    };
+    script.steps.extend([
+        unselect(),
+        profile.examine_step("INBOX"),
+        profile.uid_search_step("INBOX"),
+        profile.fetch_flags_step("INBOX"),
+        unselect(),
+        profile.select_step("INBOX"),
+    ]);
+    script.steps.extend(profile.identity_steps("INBOX"));
+    script
+        .steps
+        .push(profile.store_flag_step("INBOX", "\\Seen", false));
+    script.steps.push(profile.confirm_flags_step("INBOX", ""));
+    script
+}
+
+/// spec/04-sync-imap "Pace": a local change wakes a worker that rests
+/// while IDLE runs, as it wakes a Proton worker, rather than reaching
+/// the server at the next full pass. Opening an unfetched body takes
+/// the same wake.
+#[test]
+fn a_local_change_wakes_a_worker_resting_under_idle() {
+    let scratch = ScratchDir::new("account-worker-wake");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![bridge_script(true), woken_flag_script()]).unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    // The pass ends with the body queue; the watcher then idles without
+    // a hint, so the worker rests until its next full pass.
+    eventually("the body and the idle", || {
+        acquired(&engine, &account) == 1 && commands(&server, "IDLE") >= 1
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let occurrence: i64 = engine
+        .resources()
+        .read({
+            let account = account.clone();
+            move |tx| {
+                Ok(tx
+                    .query_row(
+                        "SELECT o.occurrence_id FROM occurrences o
+                         JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                         WHERE o.account_id = ?1 AND m.remote_name = 'INBOX' AND o.uid = 7",
+                        [account],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            }
+        })
+        .unwrap();
+    block_on(engine.set_flags(
+        "wake-flag-1",
+        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
+        Vec::new(),
+        vec!["\\Seen".to_owned()],
+    ))
+    .expect("the flag change is planned");
+
+    eventually("the woken worker runs the change", || {
+        intents(&engine, &account)
+            .iter()
+            .any(|(state, op, _)| state == "done" && op == "set_flags")
+    });
+    assert_eq!(commands(&server, "UID STORE"), 1);
+    assert_eq!(server.unexpected_count(), 0);
+    shutdown_promptly(engine);
+}
+
 /// A session that runs a pass and then files the shared message into
 /// Archive with `UID MOVE` (spec/04 "Generic IMAP policy").
 fn move_intent_script() -> Script {
