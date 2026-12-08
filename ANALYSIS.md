@@ -31,8 +31,17 @@ its fixes are open as PRs #694 (undo names), #695 (publication
 labels), #696 (import Later), #697 (date refresh) and #698 (attachment
 size formatter), so the four entries those cover have left this file.
 
-No blocking finding is open: the one the Opus review found, cargo-deny
-failing every PR on RUSTSEC-2026-0620, is PR #635.
+The independent friendly-wasp pass of `7d381104` (2026-12-08) reviewed
+the native shell, bridge models and Rust hot paths, and rendered a
+private Debug build over a two-message synthetic import in Dark Mode.
+Its draft-load retry, row-observer lifecycle, Local Archive empty state
+and collapsed Search coverage fixes are open as PRs #702, #700, #699 and
+#710. The Local Archive portion of the empty-state entry below is
+therefore removed; the remaining bare reader, Drafts and Out Box states
+stay in the backlog.
+
+No blocking finding is open. The earlier cargo-deny failure on
+RUSTSEC-2026-0620 is no longer failing current CI.
 
 ---
 
@@ -217,27 +226,20 @@ large. Test 20 attachments, 12 tags and long addresses at the minimum
 pane width: a readable first body screen, a reachable attachment action
 and VoiceOver access to everything disclosed.
 
-### Empty states don't say where the mail is
+### Reader, Drafts and Out Box empty states are still bare
 
 Usability — important
 
-After an import, the Unified Inbox is empty ("No messages") because
-roles aren't read from file names (spec/08 "Sidebar", by decision), and
-`SidebarModel.isFreshArchive` is false, so the welcome island (PR #577)
-doesn't show either. Seen live: 240 imported messages, an empty Unified
-Inbox, and nothing pointing at Local Archive. The reader's "No message
-selected", the sidebar's empty states and `AccountsSettingsView`'s "No
-accounts available." are bare text, and `MessageListViewController`'s
-`statusLabel` mixes loading, errors and emptiness
-(`MessageListViewController.swift:565`).
+The reader's "No message selected", the sidebar's empty states and
+`AccountsSettingsView`'s "No accounts available." are bare text. The
+Local Archive guidance after an import is handled by PR #699; these
+other states still lack a shared, actionable presentation.
 
-Fix: Make the empty Unified Inbox name the local archive and offer "Show
-Local Archive" when one holds mail. Use one shared empty-state view
-(tertiary symbol, title, one optional hint) for the list panes, reader,
-Drafts and Out Box, keeping "Opening…" and failures separate, and
-distinguish an empty mailbox, no selection and a zero-hit search with
-incomplete coverage. Test clean roots, an empty mailbox beside a full
-one, and an incomplete zero-hit search.
+Fix: Use one shared empty-state view (tertiary symbol, title, one
+optional hint) for the reader, Drafts and Out Box, keeping "Opening…"
+and failures separate. Distinguish an empty mailbox, no selection and
+a zero-hit search with incomplete coverage. Test clean roots, an empty
+mailbox beside a full one, and an incomplete zero-hit search.
 
 ---
 
@@ -279,41 +281,6 @@ Fix: Keep `KeyUnlock` typed in `restore_session`, settle the restore with
 `mark_session_refused` at once and revoke the refreshed session best
 effort. Test that only one `/auth/v4/refresh` follows the relaunch
 (`FakeProtonServer::requests`).
-
-### Row cells register accessibility observers they never remove
-
-Bugs — nice-to-have
-
-`MessageRowCellView.init` (`apps/macos/Sweetbriar/AppKitPrototypeList.swift`)
-observes `NSWorkspace.accessibilityDisplayOptionsDidChangeNotification`
-and no `deinit` removes it; cells live as long as the table's reuse pool.
-The identity strip had the same pattern; its observers are removed in
-PR #640.
-
-Fix: Check with a test that deallocates a window's table while
-registered. Modern AppKit zero-weakens selector observers, so if it is
-safe, record that here instead of changing code.
-
-### A failed initial draft load has no retry
-
-Bugs — nice-to-have
-
-The compose status advises "Try Save again" while Save is disabled, and
-nothing calls `model.load()` again.
-
-Fix: Add a Retry control, and reword the status when the content is nil.
-
-### The search coverage view logs conflicting constraints while hidden
-
-Bugs — nice-to-have
-
-The app-hosted import layout test logged conflicting vertical
-constraints in `apps/macos/Sweetbriar/Search/SearchCoverageView.swift`:
-its height was zero while its internal stack still required a bottom
-inset.
-
-Fix: Reproduce on the main window, make the hidden state compatible with
-the stack's constraints, and test hidden and visible coverage.
 
 ### Reader tag chips past 240 pt are clipped and unreachable
 
@@ -555,7 +522,11 @@ failed once in three full local gates on a loaded Mac. In the app-hosted
 bundle, `coreTokensContrastOnActualSelectedRows` and
 `validatedRecipientEditsPreserveNativeWholeSessionUndoAndRedo` each
 failed in one of several runs while another app held the foreground, and
-passed in the others.
+passed in the others. On 2026-12-08, untouched `9423cdde` also failed
+`loadingANewDraftPreservesExplicitBodyFocus`,
+`recipientTokenizationDoesNotDestroyNativeTypingUndo` and
+`validatedRecipientEditsPreserveNativeWholeSessionUndoAndRedo` with the
+same four assertions in focused runs.
 
 Fix: Make the waits condition-based and the selection-colour test
 independent of the window's key state, or mark the focus-dependent tests
