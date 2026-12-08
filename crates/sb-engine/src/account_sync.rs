@@ -417,6 +417,10 @@ async fn run_account(
     if !matches!(syncable, Ok(Ok(accounts)) if accounts.contains(&id)) {
         return;
     }
+    // Startup recovery (spec/04), before any session: an intent a crash
+    // left `in_flight` is `pending` again, and so can be undone or
+    // cancelled, even while the server can't be reached.
+    intents::recover(worker, account_id).await;
     let endpoint = worker
         .blocking(move |resources| resources.read(|tx| imap_endpoint(tx, &id)))
         .await;

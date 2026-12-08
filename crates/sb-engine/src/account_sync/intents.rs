@@ -25,11 +25,12 @@ use crate::policy::Policy;
 /// How many intents one drain runs before the pass runs again.
 const MAX_INTENTS_PER_DRAIN: usize = 8;
 
-/// Startup recovery for a new session (spec/04 "Intents and the
-/// mutation matrix"): only this worker runs the account's intents, so an
-/// `in_flight` one was interrupted by a dropped session or a crash and
-/// returns to `pending`, where the live target check reconciles it.
-/// Left `in_flight`, it would never be claimed again and would hold back
+/// Startup recovery, at the worker's start and at each new session
+/// (spec/04 "Intents and the mutation matrix"): only this worker runs
+/// the account's intents, so an `in_flight` one was interrupted by a
+/// dropped session or a crash and returns to `pending`. Its next run
+/// reconciles before it retries (step 4, in [`run_one`]). Left
+/// `in_flight`, it would never be claimed again and would hold back
 /// every later intent on its message.
 pub(super) async fn recover(worker: &Worker, account_id: &str) {
     let id = account_id.to_owned();
@@ -124,6 +125,29 @@ async fn run_one(
     if selection.uid_validity.get() != target.uidvalidity {
         quarantine(worker, &intent_id, QuarantineReason::EpochChange).await;
         return Ok(());
+    }
+    // Reconcile before retry (spec/04 step 4). A move or copy command
+    // that may have reached the server is never sent again without a
+    // `COPYUID` proving where it went, as a second one could copy the
+    // message twice: a dropped session, or a server that answered
+    // without `COPYUID`. A move whose source UID is gone is done;
+    // without the receipt, anything else is quarantined. Bridge's own
+    // check, a search of the destination for the provider key above the
+    // `uidnext` recorded before the action, isn't built (nothing records
+    // that `uidnext`), so a Bridge intent takes this generic rule too.
+    if let ImapIntentAction::Move { .. } | ImapIntentAction::Copy { .. } = claimed.action {
+        let phases = phases(claimed.evidence.as_deref());
+        let removes_source = matches!(claimed.action, ImapIntentAction::Move { .. });
+        if phases.sent {
+            if removes_source && !connection.uid_exists(uid).await?.observation {
+                finish(worker, &intent_id).await;
+                return Ok(());
+            }
+            if phases.copied.is_none() {
+                quarantine(worker, &intent_id, QuarantineReason::AmbiguousMatch).await;
+                return Ok(());
+            }
+        }
     }
     // The live target check, by policy (spec/04 step 1).
     if !live_target(policy, connection, &target, uid).await? {
