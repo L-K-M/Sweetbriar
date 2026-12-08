@@ -31,7 +31,7 @@ final class SearchCoverageView: NSView {
         super.init(frame: frame)
         // The list collapses this strip to zero height. Its content keeps
         // an intrinsic height, so the bottom pin must yield while hidden;
-        // clipping prevents that overflow from painting over the list.
+        // clipping keeps the overflowing content inside the strip.
         clipsToBounds = true
 
         for label in [summary, details] {
