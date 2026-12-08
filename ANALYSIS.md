@@ -25,6 +25,12 @@ Longcat2 pass's four open pull requests (#631, #645, #649 and #650)
 carry its fixes; the Longcat3 pass's open pull requests (#630, #638,
 #643, #647, #652, #653, #654, #655 and #656) carry its fixes.
 
+The DeepSeek V4.1 Flash pass of `7d381104` (2026-12-08) added the
+reader note-guard and attachment mouse-down findings and three ideas;
+its fixes are open as PRs #694 (undo names), #695 (publication
+labels), #696 (import Later), #697 (date refresh) and #698 (attachment
+size formatter), so the four entries those cover have left this file.
+
 No blocking finding is open: the one the Opus review found, cargo-deny
 failing every PR on RUSTSEC-2026-0620, is PR #635.
 
@@ -297,17 +303,6 @@ nothing calls `model.load()` again.
 
 Fix: Add a Retry control, and reword the status when the content is nil.
 
-### Date labels don't update across midnight or a time-zone change
-
-Bugs — nice-to-have
-
-Row dates are formatted when a row is configured, so "14:00" stays a
-time after midnight, and a zone change shows stale times, until the
-mailbox's generation changes.
-
-Fix: Reconfigure visible rows on `NSCalendarDayChanged` and
-`NSSystemTimeZoneDidChange`, and test an injected calendar boundary.
-
 ### The search coverage view logs conflicting constraints while hidden
 
 Bugs — nice-to-have
@@ -329,6 +324,17 @@ stack with no wrap, scroll or overflow control, so trailing chips cannot
 be reached by mouse, keyboard or VoiceOver.
 
 Fix: Wrap them, or add a trailing "+N" chip that lists every tag.
+
+### The reader's note save repeats a navigation guard
+
+General issues — nice-to-have
+
+`apps/macos/Sweetbriar/Reader/ReaderViewController.swift` (`saveNote`)
+checks `ticket == self.model.navigationTicket` twice in one `catch`,
+the second indented inside the first block and unreachable. Harmless
+today, but a duplicated state check is easy to let drift.
+
+Fix: Drop the redundant guard when the file is next touched.
 
 ### Two message-row implementations are kept in step
 
@@ -1555,18 +1561,18 @@ Fix: Assign palette slots by account order in the window, and fall back
 to the display name's first letter when the id component is not a
 letter.
 
-### "Close" on a ready import reads like "Cancel"
+### Reader attachments open on mouse-down
 
 Usability — nice-to-have
 
-At "Ready to import" the sheet shows Cancel Import, Close and Import
-(`apps/macos/Sweetbriar/ImportSheetController.swift:208`). Close only
-detaches the sheet: the job waits for confirmation, and the sheet
-returns at the next launch (`ImportCoordinator.reattach`). Seen live.
+`apps/macos/Sweetbriar/Reader/AttachmentRowView.swift:190`
+(`mouseDown(with:)`) calls `onOpen?()` on press, so a press-and-drag
+that starts on a row and ends elsewhere still opens the attachment.
+The row advertises a button role, and buttons act on click-up inside
+their bounds.
 
-Fix: Before the import starts, label it "Later" with a short note that
-the import stays ready; keep "Close" while running and "Done" when
-finished.
+Fix: Open in `mouseUp` only while the pointer is still inside
+`bounds`, and test a synthetic press-move-release.
 
 ### Reply attributions quote the time in UTC
 
@@ -1679,26 +1685,6 @@ deliberate choice that protects native typing history
 
 Fix: Explore earlier feedback only if focus, marked text and undo stay
 intact; keep the end-edit test.
-
-### Bold and Italic undo entries have no action name
-
-Usability — nice-to-have
-
-`apps/macos/Sweetbriar/Composer/ComposerTextView.swift:175` never calls
-`setActionName`, unlike every other composer command, so Edit shows a
-bare "Undo".
-
-Fix: Name them "Bold" and "Italic".
-
-### Publication buttons aren't labelled per attachment
-
-Usability — nice-to-have
-
-`apps/macos/Sweetbriar/Composer/ComposeAttachmentControls.swift:277` sets
-only an identifier on Cancel and Dismiss, so with several publications
-in flight VoiceOver cannot tell which row a button belongs to.
-
-Fix: Label each with its file name.
 
 ### The reader gives no note-saved cue
 
@@ -2022,6 +2008,40 @@ domain, never by an account colour, so account colours keep their
 meaning.
 
 Fix: Prototype.
+
+### An "On this day" line from your own archive
+
+Ideas — nice-to-have
+
+On the anniversary of a milestone in the archive's own history (the
+first import, the account added), a single quiet line above an empty
+Unified Inbox points at one message from that day. Purely local,
+opt-in, gone on the first scroll.
+
+Fix: Prototype from the store's import records and list generations;
+spec the retention and the opt-in.
+
+### Draft age fades a row
+
+Ideas — nice-to-have
+
+Drafts and Out Box rows take a subtle warm-to-cool tint by age, so a
+stale draft reads as stale without a badge or a new column.
+
+Fix: Prototype from the row's `updated` date; compare both appearances
+and Increase Contrast.
+
+### A shortcut cheat sheet that learns
+
+Ideas — nice-to-have
+
+After the same command is chosen from the menu a few times, its
+shortcut pulses briefly in the menu item — a local, opt-out nudge that
+teaches the shortcut where the command already is, not an overlay
+tutorial.
+
+Fix: Count menu uses locally, pulse off under Reduce Motion, and keep
+the "Keyboard Shortcuts…" reference as the source of truth.
 
 ### Experiments worth a spike
 
