@@ -716,8 +716,9 @@ pub fn release_intents(
 /// the message's current occurrences unless a later live intent changes
 /// the same flag. A Proton filing intent's local effect is reverted where
 /// the message still shows it (spec/04-sync-proton "Intents and the
-/// mutation matrix"); a generic IMAP one has none (spec/04-sync-imap). All or nothing: a missing id is `NotFound`, an
-/// `in_flight` or terminal intent is `Conflict`, and nothing changes.
+/// mutation matrix"); a generic IMAP one has none (spec/02). All or
+/// nothing: a missing id is `NotFound`, an `in_flight` or terminal
+/// intent is `Conflict`, and nothing changes.
 pub fn cancel_intents(tx: &Transaction, intent_ids: &[String], now: i64) -> Result<(), StoreError> {
     let mut targets = Vec::with_capacity(intent_ids.len());
     for intent_id in intent_ids {

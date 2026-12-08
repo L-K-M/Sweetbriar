@@ -1347,7 +1347,10 @@ CREATE INDEX intents_runnable ON intents(account_id, state, next_attempt_at);
 
 - An intent row is written **in the same transaction** as the local
   effect: the occurrence's flags flip, or the message shows in its new
-  mailbox.
+  mailbox. A generic IMAP filing intent (`move`, `copy`,
+  `delete_to_trash`; M5) has none: the destination's UID is unknown
+  until the server answers, so the message shows where the last sync saw
+  it until the next sync, and cancelling the intent reverts nothing.
 - **States:**
   - `parked`: the intent failed N times or hit a terminal error; it shows
     on the health surface.

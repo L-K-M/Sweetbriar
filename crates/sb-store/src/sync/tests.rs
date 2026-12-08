@@ -2739,24 +2739,44 @@ fn imap_move_undo_cancels_a_move_not_yet_started() {
     assert_eq!(live, 0, "cancelling plans no inverse");
 }
 
-/// The Activity window's Cancel (spec/07 `cancel_intents`) ends an
-/// IMAP filing intent in any cancellable state. A generic IMAP filing
-/// intent applies no local effect, so there is nothing to revert and
+/// The Activity window's Cancel (spec/07 `cancel_intents`) ends a
+/// generic IMAP move, copy or delete_to_trash in each cancellable
+/// state: pending, parked and quarantined. A generic IMAP filing intent
+/// applies no local effect (spec/02), so there is nothing to revert and
 /// the message stays where the last sync saw it.
 #[test]
 fn cancel_ends_imap_filing_intents_without_a_local_revert() {
     let (_scratch, store) = scratch();
-    let (inbox, archive) = filing_account(&store);
+    reconcile(
+        &store,
+        "a",
+        vec![
+            mailbox("INBOX", MailboxKind::Folder, Some(MailboxRole::Inbox)),
+            mailbox("Archive", MailboxKind::Folder, None),
+            mailbox("Trash", MailboxKind::Folder, Some(MailboxRole::Trash)),
+        ],
+    );
+    let inbox = mailbox_id(&store, "a", "INBOX");
+    let archive = mailbox_id(&store, "a", "Archive");
+    let trash = mailbox_id(&store, "a", "Trash");
+    for mailbox in [inbox, archive, trash] {
+        writing(&store, move |tx| check_epoch(tx, "a", mailbox, EPOCH));
+    }
     commit(
         &store,
         inbox,
         None,
-        3,
-        vec![header(1, Some("pm-1"), "A"), header(2, Some("pm-2"), "B")],
+        4,
+        vec![
+            header(1, Some("pm-1"), "A"),
+            header(2, Some("pm-2"), "B"),
+            header(3, Some("pm-3"), "C"),
+        ],
     )
     .unwrap();
     let first = occurrence_id(&store, inbox, 1);
     let second = occurrence_id(&store, inbox, 2);
+    let third = occurrence_id(&store, inbox, 3);
     plan_filing(
         &store,
         vec![first, second],
@@ -2764,6 +2784,7 @@ fn cancel_ends_imap_filing_intents_without_a_local_revert() {
         ImapFilingOp::Move,
     )
     .unwrap();
+    set_intent_state(&store, "filing-0", "parked");
     set_intent_state(&store, "filing-1", "quarantined");
     let copy = sb_test_support::block_on(store.write(crate::WritePriority::User, move |tx| {
         plan_imap_filing(
@@ -2779,17 +2800,32 @@ fn cancel_ends_imap_filing_intents_without_a_local_revert() {
     }))
     .unwrap();
     assert_eq!(copy, vec!["filing-copy".to_owned()]);
+    let trashed = sb_test_support::block_on(store.write(crate::WritePriority::User, move |tx| {
+        plan_imap_filing(
+            tx,
+            "a",
+            &[third],
+            None,
+            ImapFilingOp::DeleteToTrash,
+            IntentOrigin::User,
+            NOW_MS,
+            &mut || "filing-trash".to_owned(),
+        )
+    }))
+    .unwrap();
+    assert_eq!(trashed, vec!["filing-trash".to_owned()]);
 
     let ids = vec![
         "filing-0".to_owned(),
         "filing-1".to_owned(),
         "filing-copy".to_owned(),
+        "filing-trash".to_owned(),
     ];
     writing(&store, move |tx| {
         crate::intents::cancel_intents(tx, &ids, NOW_MS + 1)
     });
 
-    for id in ["filing-0", "filing-1", "filing-copy"] {
+    for id in ["filing-0", "filing-1", "filing-copy", "filing-trash"] {
         assert_eq!(intent(&store, id).4, "cancelled", "{id}");
     }
     let present: Vec<(i64, String)> = occurrences(&store, inbox)
@@ -2798,9 +2834,14 @@ fn cancel_ends_imap_filing_intents_without_a_local_revert() {
         .collect();
     assert_eq!(
         present,
-        vec![(1, "present".to_owned()), (2, "present".to_owned())]
+        vec![
+            (1, "present".to_owned()),
+            (2, "present".to_owned()),
+            (3, "present".to_owned())
+        ]
     );
     assert!(occurrences(&store, archive).is_empty());
+    assert!(occurrences(&store, trash).is_empty());
 }
 
 /// The Activity window reads parked and quarantined intents through
