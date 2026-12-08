@@ -192,7 +192,7 @@ final class MessageRowFormatter {
     ) -> MessageRowContent {
         let shownSender = Self.display(sender, fallback: "(no sender)")
         let shownSubject = Self.display(subject, fallback: "(no subject)")
-        let shownSnippet = Self.display(snippet, fallback: "")
+        let shownSnippet = Self.singleLine(snippet)
         let date = dateString(dateMilliseconds, now: now)
         return MessageRowContent(
             sender: shownSender,
@@ -267,6 +267,15 @@ final class MessageRowFormatter {
             return thisYearFormatter.string(from: date)
         }
         return olderFormatter.string(from: date)
+    }
+
+    /// The snippet as one line. The core keeps a snippet's line breaks
+    /// (HTML blocks and plain-text lines stay apart), but the row draws
+    /// it in a one-line field that stops at the first break, which left
+    /// only a greeting such as "Hi Robin," on every row. Each run of
+    /// whitespace, line breaks included, becomes one space.
+    static func singleLine(_ snippet: String) -> String {
+        snippet.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     /// A trimmed-empty field draws as `fallback`, so a row never

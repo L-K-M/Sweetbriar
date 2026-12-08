@@ -114,6 +114,25 @@ struct MessageRowPresentationTests {
         #expect(content.monogram == "A")
     }
 
+    /// The core keeps a snippet's line breaks (HTML blocks and plain
+    /// lines stay apart), but a row draws it on one line, which stops
+    /// at the first break: "Hi Robin," and nothing after it.
+    @Test("a snippet reads as one line: breaks and runs of spaces become one space")
+    func snippetIsOneLine() {
+        let formatter = MessageRowFormatter()
+        func snippet(_ stored: String) -> String {
+            formatter.present(
+                sender: "Sender", subject: "Subject", snippet: stored,
+                dateMilliseconds: 0, unread: false, flagged: false,
+                hasAttachments: false, tags: [], accountID: "synthetic-a"
+            ).snippet
+        }
+        #expect(snippet("Hi Robin,\n\nThanks for the draft.\r\n  It reads\twell. ")
+            == "Hi Robin, Thanks for the draft. It reads well.")
+        #expect(snippet("\n\nAfter blank lines") == "After blank lines")
+        #expect(snippet(" \n\t ") == "")
+    }
+
     @Test("tags cap at the visible count and report the collapsed rest")
     func tagOverflow() {
         let formatter = MessageRowFormatter()
