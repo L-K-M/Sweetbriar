@@ -44,8 +44,10 @@ final class MessageListViewController: NSViewController {
     private let openingTasks = ArchiveViewTasks()
 
     private let statusLabel = NSTextField(labelWithString: "")
-    /// Offered while a read failure is the status line's message: the
-    /// failed pages are otherwise only retried by a scroll gesture.
+    /// Offered while a failure is the status line's message: it opens a
+    /// list that couldn't open again, and asks again for pages that
+    /// failed to read, which are otherwise only retried by a scroll
+    /// gesture.
     private let retryButton = NSButton(
         title: "Try Again", target: nil, action: nil
     )
@@ -233,7 +235,7 @@ final class MessageListViewController: NSViewController {
         retryButton.isHidden = true
         retryButton.translatesAutoresizingMaskIntoConstraints = false
         retryButton.target = self
-        retryButton.action = #selector(retryFailedPages(_:))
+        retryButton.action = #selector(tryAgain(_:))
         retryButton.setAccessibilityIdentifier("listRetry")
         content.addSubview(retryButton)
         welcomeView.translatesAutoresizingMaskIntoConstraints = false
@@ -319,10 +321,46 @@ final class MessageListViewController: NSViewController {
         focusesListOnInstall = false
         search.navigated(to: spec)
         shownSearchTicket = searchTicket
-        standalone = false
-        indexControls.stopPolling()
         let ticket = tickets.next()
         rememberSelection(across: spec, ticket: ticket)
+        open(spec, ticket: ticket)
+    }
+
+    /// Open the shown list again after its open failed (Try Again). It
+    /// is the same choice, so a selection Search set aside for it still
+    /// comes back. A search's latency span is dropped rather than ended
+    /// by the reopened results: it would count the failure and the wait
+    /// for the click.
+    private func reopen(_ spec: WindowSpec) {
+        // The keyboard stays where it is: in the list if the failed one
+        // held it, as Escape from Search leaves it, and elsewhere if not.
+        // On Try Again itself it moves to the list, as the button hides.
+        focusesListOnInstall = listHoldsKeyboard || retryHoldsKeyboard
+        if let shownSearchTicket { latency.cancel(.search, key: shownSearchTicket) }
+        shownSearchTicket = nil
+        let ticket = tickets.next()
+        pendingReselection = pendingReselection.map { (ticket: ticket, ids: $0.ids) }
+        open(spec, ticket: ticket)
+    }
+
+    /// Whether the keyboard is in the installed list.
+    private var listHoldsKeyboard: Bool {
+        guard let list, let responder = view.window?.firstResponder as? NSView else { return false }
+        return responder.isDescendant(of: list)
+    }
+
+    /// Whether the keyboard is on Try Again, which Full Keyboard Access
+    /// can tab to. The button hides once pressed, so the keyboard must
+    /// go somewhere usable: the list.
+    private var retryHoldsKeyboard: Bool {
+        view.window?.firstResponder === retryButton
+    }
+
+    /// Start opening `spec` for `ticket`. The status line says it is
+    /// opening at once: a failure of the last open no longer applies.
+    private func open(_ spec: WindowSpec, ticket: Int) {
+        standalone = false
+        indexControls.stopPolling()
         shownSpec = spec
         choiceSerial += 1
         shownAtForBenchmark = CACurrentMediaTime()
@@ -330,6 +368,7 @@ final class MessageListViewController: NSViewController {
         landedAtForBenchmark = nil
         openedAtForBenchmark = nil
         opening = true
+        openError = nil
         updateStatus()
         updateCoverage()
         // Take the ticket at the user/field choice, before scheduling can reorder it.
@@ -679,7 +718,7 @@ final class MessageListViewController: NSViewController {
             text = Self.unavailableText(indexControls.coverage, failure: indexControls.readError)
         } else if let openError {
             text = "Couldn't open this list: \(openError.localizedDescription)"
-        } else if let lastError = model?.lastError {
+        } else if !opening, let lastError = model?.lastError {
             text = "Couldn't read this list: \(lastError.localizedDescription)"
         } else if opening, (model?.count ?? 0) == 0 {
             text = "Opening…"
@@ -689,7 +728,9 @@ final class MessageListViewController: NSViewController {
             text = nil
         }
         statusLabel.stringValue = text ?? ""
-        let failed = !standalone && openError == nil && model?.lastError != nil
+        // While a choice opens, `model` can still be the list it replaces,
+        // and that list's read failure isn't this one's.
+        let failed = !standalone && (openError != nil || (!opening && model?.lastError != nil))
         retryButton.isHidden = !failed
         let welcome = shouldShowWelcome()
         isShowingWelcome = welcome
@@ -707,11 +748,18 @@ final class MessageListViewController: NSViewController {
         onCountChange?(counted ? model?.count : nil)
     }
 
-    /// Ask for the pages that failed to read again (spec/08: a failure
-    /// is a state, not a dead end).
-    @objc private func retryFailedPages(_ sender: NSButton) {
+    /// Open the list again when it couldn't open, or ask for the pages
+    /// that failed to read again (spec/08: a failure is a state, not a
+    /// dead end).
+    @objc private func tryAgain(_ sender: NSButton) {
+        if openError != nil, let shownSpec {
+            reopen(shownSpec)
+            return
+        }
+        let keyboardOnRetry = retryHoldsKeyboard
         model?.retryFailedPages()
         updateStatus()
+        if keyboardOnRetry, retryButton.isHidden { list?.focus() }
     }
 
     /// The welcome belongs only over an empty Unified Inbox in a fresh
