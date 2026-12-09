@@ -12,6 +12,12 @@ struct AccountsSettingsView: View {
     /// The accounts' colors for each row's chip; nil keeps them neutral.
     var appearance: AppearanceModel?
     let onSignInAgain: @MainActor (Account) -> Void
+    /// File → Add Proton Account… and Add IMAP Account…, offered here
+    /// too: Settings → Accounts is where people look for them.
+    var onAddProtonAccount: @MainActor () -> Void = {}
+    var onAddImapAccount: @MainActor () -> Void = {}
+    /// Reads the list again when an account is added on the main window.
+    var refresh: AccountsRefresh?
 
     @State private var renaming: [String: String] = [:]
     @State private var disconnectCandidate: Account?
@@ -36,6 +42,16 @@ struct AccountsSettingsView: View {
                         accountRow(account)
                     }
                 }
+                Menu("Add Account") {
+                    // File's commands, so they keep their identifiers
+                    // (spec/08 "Menus and commands").
+                    Button("Proton Account…") { onAddProtonAccount() }
+                        .accessibilityIdentifier(MainMenuBuilder.ItemID.addProtonAccount.rawValue)
+                    Button("IMAP Account…") { onAddImapAccount() }
+                        .accessibilityIdentifier(MainMenuBuilder.ItemID.addImapAccount.rawValue)
+                }
+                .fixedSize()
+                .accessibilityIdentifier("accounts-add")
                 if let commandError = model.commandError {
                     Text(commandError).foregroundStyle(.red)
                         .accessibilityIdentifier("accountCommandError")
@@ -58,7 +74,7 @@ struct AccountsSettingsView: View {
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .task { await model.load() }
+        .task(id: refresh?.revision ?? 0) { await model.load() }
         .sheet(isPresented: $showDiagnostics) {
             DiagnosticsSheet(model: diagnostics)
         }
@@ -183,4 +199,15 @@ struct AccountsSettingsView: View {
         }
         admissionError = nil
     }
+}
+
+/// Asks an open Settings → Accounts to read the account list again.
+/// Both Add Account sheets run on the main window, so an account they
+/// add would otherwise appear here only once the tab is shown anew.
+@MainActor
+@Observable
+final class AccountsRefresh {
+    private(set) var revision: UInt64 = 0
+
+    func request() { revision &+= 1 }
 }

@@ -122,7 +122,12 @@ final class AppKitPrototypeList: NSView {
         self.selectionLoss = selectionLoss
         super.init(frame: .zero)
         buildTable()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(accessibilityOptionsChanged(_:)),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
+        )
         observeClipView()
+        observeCalendarChanges()
         observeAppearance()
 
         // Pages land at most once per frame; reload just the rows of
@@ -183,12 +188,19 @@ final class AppKitPrototypeList: NSView {
         fatalError("AppKitPrototypeList is built in code")
     }
 
-    /// The list is rebuilt on every mailbox choice, and the clip view's
-    /// bounds and frame observers are registered for `self`: without
-    /// this each swap leaves dangling entries in the shared notification
-    /// center (selector-based observers are not zero-weak).
     deinit {
         NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
+    /// One observer belongs to the list, so only visible cells refresh.
+    @objc private func accessibilityOptionsChanged(_ notification: Notification) {
+        let visible = tableView.rows(in: tableView.visibleRect)
+        for offset in 0..<visible.length {
+            let row = visible.location + offset
+            (tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? MessageRowCellView)?
+                .accessibilityOptionsChanged()
+        }
     }
 
     /// One `.plain`-style column, header hidden, fixed `rowHeight` of
@@ -249,6 +261,36 @@ final class AppKitPrototypeList: NSView {
     @objc
     private func clipViewDidChange(_ notification: Notification) {
         pushVisibleRange()
+    }
+
+    /// Re-label rows when the day or the time zone changes: a row's
+    /// date is formatted when the row is configured, so a time-only
+    /// date would otherwise stay "14:00" after midnight, and a zone
+    /// change would leave stale times until the mailbox changed
+    /// (spec/08 "Message list").
+    private func observeCalendarChanges() {
+        let center = NotificationCenter.default
+        center.addObserver(
+            self, selector: #selector(calendarDidChange),
+            name: .NSCalendarDayChanged, object: nil
+        )
+        center.addObserver(
+            self, selector: #selector(calendarDidChange),
+            name: .NSSystemTimeZoneDidChange, object: nil
+        )
+    }
+
+    /// Re-run each visible row's formatter in place, keeping the
+    /// id-held selection. System notifications may arrive off the main thread.
+    @objc nonisolated private func calendarDidChange() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            formatter.refreshCalendar()
+            restoringSelection = true
+            tableView.reloadData()
+            restoreSelection()
+            restoringSelection = false
+        }
     }
 
     /// The visible ranks into the model — the sole driver of reads.
@@ -730,10 +772,6 @@ final class MessageRowCellView: NSTableCellView {
     init(showsAccountMarker: Bool) {
         self.showsAccountMarker = showsAccountMarker
         super.init(frame: .zero)
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(contrastDidChange),
-            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
-        )
 
         rail.wantsLayer = true
         for view in [railMarker, railLeftEdge, railRightEdge] {
@@ -809,7 +847,10 @@ final class MessageRowCellView: NSTableCellView {
         fatalError("MessageRowCellView is built in code")
     }
 
-    @objc private func contrastDidChange() { applyLayerColors() }
+    func accessibilityOptionsChanged() {
+        applyLayerColors()
+        needsDisplay = true
+    }
 
     /// Layout math runs in `bounds`, top-first.
     override var isFlipped: Bool { true }
