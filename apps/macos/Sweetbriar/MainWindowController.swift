@@ -69,7 +69,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var contentTasks = ArchiveViewTasks()
     private var contentSerial: UInt64 = 0
     private var retirement: Task<Void, Never>?
-    private let statusLabel = NSTextField(labelWithString: "Opening the archive…")
+    /// Wrapping, so a long failure reason isn't clipped (as the list
+    /// pane's status line used to be).
+    private let statusLabel = NSTextField(wrappingLabelWithString: "Opening the archive…")
     private(set) var sidebarModel: SidebarModel?
     private(set) var sidebar: SidebarViewController?
     private(set) var messageList: MessageListViewController?
@@ -388,6 +390,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                      writes: writes, canWrite: { policy.canWrite },
                                                      onAddAccount: { [weak self] in self?.beginProtonSignIn() },
                                                      onImport: { [weak self] in self?.beginImport() },
+                                                     onShowLocalArchive: { [weak self] in self?.showLocalArchive() },
                                                      onAddImapAccount: { [weak self] in self?.beginImapAccountSetup() })
         let reader = ReaderViewController(
             model: ReaderModel(source: bridge, preferred: .sanitizedHtml),
@@ -665,6 +668,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// the rows' account chips.
     func accountsChanged() {
         reloadSidebar()
+    }
+
+    /// An empty Unified Inbox after an import leads to the local archive
+    /// rather than leaving the user at a bare "No messages".
+    private func showLocalArchive() {
+        guard let sidebar, let entry = sidebarModel?.localArchiveEntry else { return }
+        sidebar.choose(entryID: entry.id)
     }
 
     /// Re-read the sidebar: an import changed what it lists.

@@ -828,6 +828,64 @@ struct ListAppearanceTests {
         #expect(!controller.isShowingWelcome)
     }
 
+    @Test func localArchiveHintFollowsSidebarReloadsAndStaysOutOfOtherStates() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = CoreConfig(dataRoot: root.appendingPathComponent("data").path,
+                                cacheRoot: root.appendingPathComponent("cache").path)
+        let bridge = try await CoreBridge.open(
+            config: config, snapshots: FrameBatcher<[Setting]>(clock: ImmediateClock()) { _ in })
+        let source = ImportedSidebarSource()
+        let sidebar = SidebarModel(source: source)
+        await sidebar.reload()
+        let controller = MessageListViewController(
+            bridge: bridge, sidebar: sidebar,
+            appearance: AppearanceModel(source: bridge), clock: ImmediateClock())
+        controller.show(.unified(.inbox))
+        for _ in 0..<500 where controller.model?.hasExactIndex != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.isShowingWelcome)
+        #expect(!controller.isShowingLocalArchiveHint)
+
+        await source.importMailbox()
+        await sidebar.reload()
+        #expect(controller.isShowingLocalArchiveHint)
+        #expect(!controller.isShowingWelcome)
+        controller.view.frame = NSRect(x: 0, y: 0, width: 600, height: 300)
+        controller.view.layoutSubtreeIfNeeded()
+        #expect(controller.localArchiveEmpty.frame.width <= 460.5)
+        #expect(controller.localArchiveEmpty.frame.minX >= 19.5)
+
+        controller.searchModelForBenchmark.updateText("subject:no-match")
+        for _ in 0..<500 {
+            if case .search? = controller.shownSpec, controller.model?.hasExactIndex == true { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!controller.isShowingLocalArchiveHint)
+
+        controller.show(.flagged)
+        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<500 where controller.model?.hasExactIndex != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!controller.isShowingLocalArchiveHint)
+
+        controller.show(.unified(.inbox))
+        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<500 where controller.model?.hasExactIndex != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.isShowingLocalArchiveHint)
+        await source.failReads()
+        await sidebar.reload()
+        #expect(!controller.isShowingLocalArchiveHint)
+        #expect(!controller.isShowingWelcome)
+
+        await controller.close()
+        await bridge.shutdown()
+    }
+
     @Test func narrowRowsKeepEveryChipInsideTheRow() {
         let content = MessageRowFormatter().present(
             sender: "Sender", subject: "Subject", snippet: "Snippet",
@@ -931,6 +989,56 @@ struct ListAppearanceTests {
 
 private struct ImmediateClock: FrameClock {
     func nextFrame() async { try? await Task.sleep(for: .milliseconds(1)) }
+}
+
+private actor ImportedSidebarSource: SidebarSource {
+    private var imported = false
+    private var fails = false
+    private let account = Account(
+        accountId: "local", kind: .local, displayName: "Local Archive",
+        state: .active, stateReason: nil, sortOrder: 0)
+
+    func importMailbox() { imported = true }
+    func failReads() { fails = true }
+
+    func accounts() async throws -> [Account] {
+        if fails { throw CoreFailure.unavailable(reason: "The sidebar read failed.") }
+        return [account]
+    }
+
+    func mailboxes(accountId: String) async throws -> Mailboxes {
+        let boxes = imported ? [Mailbox(
+            mailboxId: 1, accountId: account.accountId, name: "Imported", delimiter: nil,
+            role: nil, kind: .folder, selectable: true, total: 1, unread: 1)] : []
+        return Mailboxes(generation: imported ? 1 : 0, mailboxes: boxes)
+    }
+
+    func savedViews() async throws -> [SavedView] { [] }
+    func upsertSavedView(idempotencyKey: String, params: SavedViewParams) async throws -> Receipt {
+        throw CoreFailure.unavailable(reason: "unused")
+    }
+    func deleteSavedView(idempotencyKey: String, viewId: String) async throws -> Receipt {
+        throw CoreFailure.unavailable(reason: "unused")
+    }
+}
+
+/// A list whose window can't be opened, with a reason long enough to
+/// need more than one line in a 320 pt pane.
+private struct FailingListSource: ListWindowSource {
+    static let reason = "the archive is being restored from a backup and cannot be read yet"
+    func openWindow(spec: WindowSpec, anchor: SweetbriarBridge.Anchor, limit: UInt32) async throws -> ListWindow {
+        throw CoreFailure.unavailable(reason: Self.reason)
+    }
+    func readWindow(id: UInt64, generation: UInt64, anchor: SweetbriarBridge.Anchor, limit: UInt32) async throws -> ListWindow {
+        throw CoreFailure.unavailable(reason: Self.reason)
+    }
+    func windowIDs(id: UInt64) async throws -> WindowIDs {
+        throw CoreFailure.unavailable(reason: Self.reason)
+    }
+    func closeWindow(id: UInt64) async {}
+    func windowEvents(id: UInt64) async throws -> any WindowEventSource {
+        throw CoreFailure.unavailable(reason: Self.reason)
+    }
 }
 
 private struct TwoSidebarAccounts: SidebarSource {
@@ -1058,5 +1166,45 @@ private final class SurfaceView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         background.setFill()
         bounds.fill()
+    }
+}
+
+/// The list pane's status line (spec/08 "Message list"): a failure
+/// reason longer than the pane wraps instead of being clipped.
+@Suite("List status line")
+@MainActor
+struct ListStatusLineTests {
+    @Test func aLongListFailureWrapsInTheStatusLine() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = CoreConfig(dataRoot: root.appendingPathComponent("data").path,
+                                cacheRoot: root.appendingPathComponent("cache").path)
+        let batcher = FrameBatcher<[Setting]>(clock: ImmediateClock()) { _ in }
+        let bridge = try await CoreBridge.open(config: config, snapshots: batcher)
+        let sidebar = SidebarModel(source: TwoSidebarAccounts())
+        await sidebar.reload()
+        let appearance = SharedAppearance().model(source: TwoAccountAppearanceSource())
+        let controller = MessageListViewController(
+            bridge: bridge, sidebar: sidebar, appearance: appearance,
+            listSource: FailingListSource(), clock: ImmediateClock())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 420),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = controller
+        defer { window.close() }
+        controller.show(.flagged)
+        for _ in 0..<300 where !controller.statusLabel.stringValue.contains("Couldn't") {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.statusLabel.stringValue.contains(FailingListSource.reason))
+        controller.view.layoutSubtreeIfNeeded()
+        #expect(controller.statusLabel.maximumNumberOfLines == 0)
+        let frame = controller.statusLabel.frame
+        #expect(frame.minX >= 0 && frame.maxX <= controller.view.bounds.maxX,
+                "label \(frame) in \(controller.view.bounds)")
+        // Three lines of the title3 font, where a single-line label
+        // would be about twenty points tall.
+        #expect(controller.statusLabel.frame.height > 40)
+        await controller.close()
     }
 }
