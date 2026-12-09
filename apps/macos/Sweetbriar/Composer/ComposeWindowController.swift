@@ -25,6 +25,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         labels: ["Plain", "Markdown"], trackingMode: .selectOne,
         target: nil, action: nil)
     private let saveButton = NSButton(title: "Save", target: nil, action: nil)
+    private let retryDraftButton = NSButton(title: "Retry Draft", target: nil, action: nil)
     let sendButton = NSButton(title: "Send", target: nil, action: nil)
     private let undoSendButton = NSButton(title: "Undo Send", target: nil, action: nil)
     private let sendStatusLabel = NSTextField(wrappingLabelWithString: "")
@@ -105,6 +106,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     }
     private var displayOptionsObserver: (any NSObjectProtocol)?
     private let preferredAccountId: String?
+    private let focusNewMessageRecipients: Bool
     private let sendSource: (any SendSource)?
     private let sendSettingsSource: (any SendSafetySettingsSource)?
     private let pasteSource: (any PasteConversionSource)?
@@ -273,6 +275,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         self.fenceSource = fenceSource
         catalogSource = source
         self.preferredAccountId = preferredAccountId
+        self.focusNewMessageRecipients = focusNewMessageRecipients
         let policy = ComposeSavePolicy(source: source, canWrite: canWrite)
         model = DraftModel(source: policy, draftId: draftId)
         publications = DraftAttachmentPublications(model: model, source: policy)
@@ -317,19 +320,34 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         observeSend()
         observeAppearance()
         observeCue()
+        startLoad(focusingRecipients: focusNewMessageRecipients)
+        startFenceRereads()
+    }
+
+    /// Read the draft again without replacing the window. A failed first
+    /// read has no editable content, so Save cannot recover it.
+    private func startLoad(focusingRecipients: Bool, movingFocusAfterRetry: Bool = false) {
         loadTask = Task { [self] in
             await model.load()
             render()
             // The window can still own focus when the To field becomes
             // editable. A control that already has focus keeps it.
-            if focusNewMessageRecipients, window.isKeyWindow, toRecipients.control.isEditable,
-                window.firstResponder === window
+            if focusingRecipients, window?.isKeyWindow == true, toRecipients.control.isEditable,
+                window?.firstResponder === window
             {
-                window.makeFirstResponder(toRecipients.control)
+                window?.makeFirstResponder(toRecipients.control)
             }
-            if !isClosing, !finished { identityControls.startDiscovery() }
+            if movingFocusAfterRetry, model.content != nil, window?.isKeyWindow == true,
+               window?.firstResponder === window || window?.firstResponder === retryDraftButton
+            {
+                if focusingRecipients {
+                    window?.makeFirstResponder(toRecipients.control)
+                } else {
+                    window?.makeFirstResponder(subjectField)
+                }
+            }
+            if model.content != nil, !isClosing, !finished { identityControls.startDiscovery() }
         }
-        startFenceRereads()
     }
 
     required init?(coder: NSCoder) { fatalError("ComposeWindowController is built in code") }
@@ -406,6 +424,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         saveButton.target = self
         saveButton.action = #selector(saveNow)
         saveButton.setAccessibilityIdentifier("composeSave")
+        retryDraftButton.target = self
+        retryDraftButton.action = #selector(retryDraft(_:))
+        retryDraftButton.setAccessibilityIdentifier("composeRetryDraft")
+        retryDraftButton.isHidden = true
         abandonButton.target = self
         abandonButton.action = #selector(confirmAbandon)
         keepBothButton.target = self
@@ -440,8 +462,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         sendStatusLabel.setAccessibilityIdentifier("composeSendStatus")
         sendStatusLabel.textColor = .secondaryLabelColor
         let controls = NSStackView(views: [
-            modeControl, attachmentControls.attachButton, saveButton, sendButton, keepBothButton,
-            abandonButton,
+            modeControl, attachmentControls.attachButton, saveButton, retryDraftButton, sendButton,
+            keepBothButton, abandonButton,
         ])
         controls.spacing = 8
         let scroll = editorScroll
@@ -1497,6 +1519,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         modeControl.isEnabled = editable && externalEdit == nil
         for field in recipientFields { field.control.isEditable = editable }
         saveButton.isEnabled = editable && canWrite() && !model.isSaving && model.conflict == nil
+        retryDraftButton.isHidden = model.content != nil || model.failure == nil || model.isLoading
+            || isClosing || finished
+        retryDraftButton.isEnabled = model.content == nil && model.failure != nil && !model.isLoading
+            && !isClosing && !finished
         attachmentControls.render()
         renderCrossAccountBanner()
         renderRecipientFence()
@@ -1563,7 +1589,9 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
                 : "Another window saved this draft. Your text remains here. Keep Both saves it as a new draft in its own window, or explicitly close without saving."
         } else if let failure = model.failure {
             statusLabel.stringValue =
-                "Draft error: \(failure.localizedDescription) Try Save again, keep editing, or explicitly close without saving."
+                model.content == nil
+                ? "Couldn't load the draft: \(failure.localizedDescription) Retry Draft, or close this window."
+                : "Draft error: \(failure.localizedDescription) Try Save again, keep editing, or explicitly close without saving."
         } else if identityControls.isDeciding {
             statusLabel.stringValue = "Choose Keep Text or Append Signature. From has not changed."
         } else if let problem = identityControls.model.problem ?? identityControls.problem {
@@ -1588,6 +1616,13 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         } else {
             statusLabel.stringValue = "Saved"
         }
+    }
+
+    @objc private func retryDraft(_ sender: Any?) {
+        guard model.content == nil, model.failure != nil, !model.isLoading,
+              retryDraftButton.isEnabled, !isClosing, !finished else { return }
+        retryDraftButton.isEnabled = false
+        startLoad(focusingRecipients: focusNewMessageRecipients, movingFocusAfterRetry: true)
     }
 }
 

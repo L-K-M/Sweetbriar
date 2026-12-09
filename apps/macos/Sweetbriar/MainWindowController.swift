@@ -367,6 +367,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// "Activity / account health").
     var onOpenActivity: (@MainActor () -> Void)?
     var onNoteSaveFailure: (@MainActor (any Error) -> Void)?
+    /// A sign-in or the IMAP setup sheet added an account; Settings →
+    /// Accounts re-reads its list.
+    var onAccountAdded: (@MainActor () -> Void)?
     var onComposeFromMessage: (@MainActor (DraftSource) -> Void)?
 
     /// Tests hold the default Unified Inbox choice here, after the
@@ -403,7 +406,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let messageList = MessageListViewController(bridge: bridge, sidebar: sidebarModel, appearance: appearanceModel,
                                                      writes: writes, canWrite: { policy.canWrite },
                                                      onAddAccount: { [weak self] in self?.beginProtonSignIn() },
-                                                     onImport: { [weak self] in self?.beginImport() })
+                                                     onImport: { [weak self] in self?.beginImport() },
+                                                     onAddImapAccount: { [weak self] in self?.beginImapAccountSetup() })
         let reader = ReaderViewController(
             model: ReaderModel(source: bridge, preferred: .sanitizedHtml),
             memory: readingViewMemory.model(source: bridge),
@@ -606,6 +610,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             owner.onAdded = { [weak self] in
                 guard let self, contentSerial == serial else { return }
                 reloadSidebar()
+                onAccountAdded?()
             }
             signIn = owner
         }
@@ -616,6 +621,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             owner.onAdded = { [weak self] in
                 guard let self, contentSerial == serial else { return }
                 reloadSidebar()
+                onAccountAdded?()
             }
             imapSetup = owner
         }

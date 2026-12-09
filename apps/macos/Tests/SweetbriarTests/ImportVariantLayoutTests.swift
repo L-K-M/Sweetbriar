@@ -76,5 +76,17 @@ struct ImportVariantLayoutTests {
         #expect(label.toolTip?.contains(mailbox) == true)
         #expect(label.toolTip?.contains("/tmp/mail.mbox") == true)
     }
+
+    /// The dismiss button names its state: "Later" while the import is
+    /// only ready, "Close" while it runs, "Done" when it finishes
+    /// (spec/08).
+    @Test func theDismissButtonNamesItsState() {
+        #expect(
+            ImportSheetController.closeButtonTitle(state: .awaitingConfirmation, finished: false)
+                == "Later")
+        #expect(ImportSheetController.closeButtonTitle(state: .running, finished: false) == "Close")
+        #expect(ImportSheetController.closeButtonTitle(state: .completed, finished: true) == "Done")
+        #expect(ImportSheetController.closeButtonTitle(state: nil, finished: false) == "Close")
+    }
 }
 #endif

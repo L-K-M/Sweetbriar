@@ -12,6 +12,13 @@ import Testing
 
 @Suite("the Markdown formatting edit")
 struct MarkdownFormattingTests {
+    /// The command's name on the undo stack, as the other composer
+    /// commands name theirs (spec/08 Composer).
+    @Test func theCommandNamesItsUndoStep() {
+        #expect(MarkdownFormatting.Marker.strong.actionName == "Bold")
+        #expect(MarkdownFormatting.Marker.emphasis.actionName == "Italic")
+    }
+
     /// The edit `marker` computes for `selections` in `text`.
     private func edit(
         _ marker: MarkdownFormatting.Marker = .strong,
