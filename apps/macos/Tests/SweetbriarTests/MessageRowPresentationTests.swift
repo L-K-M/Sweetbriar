@@ -203,7 +203,7 @@ struct MessageRowPresentationTests {
 
     }
 
-    @Test("the date rule keeps three buckets without swapping a formatter")
+    @Test("the date rule's buckets stay distinct")
     func dateBuckets() {
         let formatter = MessageRowFormatter()
         let now = Date(timeIntervalSince1970: 1_760_000_000)
@@ -221,5 +221,45 @@ struct MessageRowPresentationTests {
         #expect(today.date != thisYear.date)
         #expect(thisYear.date != older.date)
         #expect(today.date != older.date)
+    }
+
+    @Test("yesterday and the last week read as words")
+    func dateWordsForTheLastWeek() throws {
+        let formatter = MessageRowFormatter()
+        let calendar = Calendar.current
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        func day(_ daysAgo: Int) throws -> Date {
+            try #require(calendar.date(byAdding: .day, value: -daysAgo, to: now))
+        }
+        func date(_ daysAgo: Int) throws -> String {
+            formatter.present(
+                sender: "Ada", subject: "Hi", snippet: "",
+                dateMilliseconds: Int64(try day(daysAgo).timeIntervalSince1970 * 1_000),
+                unread: false, flagged: false, hasAttachments: false,
+                tags: [], accountID: "synthetic-a", now: now
+            ).date
+        }
+        func formatted(_ template: String, _ date: Date) -> String {
+            let formatter = DateFormatter()
+            formatter.dateFormat = DateFormatter.dateFormat(
+                fromTemplate: template, options: 0, locale: .current)
+            return formatter.string(from: date)
+        }
+        #expect(try date(0) == formatted("jmm", now))
+        #expect(try date(1) == "Yesterday")
+        for daysAgo in 2...6 {
+            #expect(try date(daysAgo) == formatted("EEE", try day(daysAgo)))
+        }
+        // A week back is a date again, and so is anything older.
+        #expect(try date(7) == formatted("dMMM", try day(7)))
+        #expect(try date(60) == formatted("dMMM", try day(60)))
+        // A message dated ahead of the clock is no word.
+        let ahead = try #require(calendar.date(byAdding: .day, value: 2, to: now))
+        #expect(formatter.present(
+            sender: "Ada", subject: "Hi", snippet: "",
+            dateMilliseconds: Int64(ahead.timeIntervalSince1970 * 1_000),
+            unread: false, flagged: false, hasAttachments: false,
+            tags: [], accountID: "synthetic-a", now: now
+        ).date == formatted("dMMM", ahead))
     }
 }

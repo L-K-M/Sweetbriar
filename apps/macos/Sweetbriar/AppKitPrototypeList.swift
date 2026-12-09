@@ -127,6 +127,7 @@ final class AppKitPrototypeList: NSView {
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
         )
         observeClipView()
+        observeCalendarChanges()
         observeAppearance()
 
         // Pages land at most once per frame; reload just the rows of
@@ -260,6 +261,36 @@ final class AppKitPrototypeList: NSView {
     @objc
     private func clipViewDidChange(_ notification: Notification) {
         pushVisibleRange()
+    }
+
+    /// Re-label rows when the day or the time zone changes: a row's
+    /// date is formatted when the row is configured, so a time-only
+    /// date would otherwise stay "14:00" after midnight, and a zone
+    /// change would leave stale times until the mailbox changed
+    /// (spec/08 "Message list").
+    private func observeCalendarChanges() {
+        let center = NotificationCenter.default
+        center.addObserver(
+            self, selector: #selector(calendarDidChange),
+            name: .NSCalendarDayChanged, object: nil
+        )
+        center.addObserver(
+            self, selector: #selector(calendarDidChange),
+            name: .NSSystemTimeZoneDidChange, object: nil
+        )
+    }
+
+    /// Re-run each visible row's formatter in place, keeping the
+    /// id-held selection. System notifications may arrive off the main thread.
+    @objc nonisolated private func calendarDidChange() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            formatter.refreshCalendar()
+            restoringSelection = true
+            tableView.reloadData()
+            restoreSelection()
+            restoringSelection = false
+        }
     }
 
     /// The visible ranks into the model — the sole driver of reads.
