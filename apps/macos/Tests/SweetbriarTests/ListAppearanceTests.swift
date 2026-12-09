@@ -38,7 +38,7 @@ struct ListAppearanceTests {
     /// Twelve- and 24-hour times, day-month in either order and numeric
     /// dates must all draw whole.
     @Test func theTrailingDateDrawsWithoutTruncation() throws {
-        for date in ["14:00", "2:34 PM", "30 Nov", "Nov 30", "26.11.2024", "11/26/2024"] {
+        for date in ["14:00", "2:34 PM", "30 Nov", "Nov 30", "26.11.2024", "11/26/2024", "Yesterday", "Wed"] {
             var row = content
             row.date = date
             let cell = MessageRowCellView(showsAccountMarker: false)
@@ -52,6 +52,73 @@ struct ListAppearanceTests {
             // The column stays as narrow as before for short dates.
             #expect(field.frame.width <= 84, "\(date)")
         }
+    }
+
+    /// A day or time-zone change re-labels the visible rows: a date
+    /// shown as a time while it was today becomes a day-and-month after
+    /// midnight (spec/08 "Message list").
+    @Test func aCalendarChangeReformatsTheVisibleDates() async throws {
+        let dayOne = Date(timeIntervalSince1970: 1_700_000_000)
+        let dayTwo = dayOne.addingTimeInterval(24 * 60 * 60)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let formatter = MessageRowFormatter(currentCalendar: { calendar })
+        formatter.now = { dayOne }
+        let model = ListWindowModel(
+            source: OneRowSource(sortDate: Int64(dayOne.timeIntervalSince1970 * 1000)),
+            spec: .debugSynthetic, clock: ImmediateClock())
+        let list = AppKitPrototypeList(model: model, formatter: formatter)
+        try await model.open()
+        for _ in 0..<200 where model.row(at: 0) == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 120),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = list
+        defer { window.close() }
+        list.layoutSubtreeIfNeeded()
+        let table = try #require((list.listView as? NSScrollView)?.documentView as? NSTableView)
+        table.reloadData()
+        list.layoutSubtreeIfNeeded()
+        let first = try #require(
+            table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? MessageRowCellView)
+        first.layoutSubtreeIfNeeded()
+        let before = try #require(dateText(in: first))
+        func shownDate() -> String? {
+            let cell = table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? MessageRowCellView
+            cell?.layoutSubtreeIfNeeded()
+            return cell.flatMap(dateText(in:))
+        }
+
+        formatter.now = { dayTwo }
+        NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil)
+        for _ in 0..<200 where shownDate() == before {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(shownDate() == "Yesterday")
+
+        formatter.now = { dayOne }
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 7_200))
+        NotificationCenter.default.post(name: .NSSystemTimeZoneDidChange, object: nil)
+        for _ in 0..<200 where shownDate() == "Yesterday" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let localTime = DateFormatter()
+        localTime.timeZone = calendar.timeZone
+        localTime.setLocalizedDateFormatFromTemplate("jmm")
+        #expect(shownDate() == localTime.string(from: dayOne))
+    }
+
+    @Test func theDateColumnGrowsBeforeItReachesItsCap() {
+        let font = NSFont.systemFont(ofSize: 12)
+        let time = MessageRowCellView.dateColumnWidth(for: "12:34", font: font)
+        let dayAndMonth = MessageRowCellView.dateColumnWidth(for: "26 Nov", font: font)
+        let fullDate = MessageRowCellView.dateColumnWidth(for: "2024-11-26", font: font)
+        #expect(time <= dayAndMonth)
+        #expect(dayAndMonth < fullDate)
+        #expect(fullDate <= 84)
     }
 
     @Test func swipeActionsOfferTheContextMenuCommandsForTheClickTarget() async throws {
@@ -171,6 +238,47 @@ struct ListAppearanceTests {
     @Test func theFillAlphaAnswersIncreaseContrast() {
         #expect(HoverRowView.fillAlpha(increaseContrast: false) == 0.05)
         #expect(HoverRowView.fillAlpha(increaseContrast: true) == 0.14)
+    }
+
+    @Test func accessibilityRefreshUpdatesAnExistingRowWithoutReconfiguringIt() throws {
+        let cell = MessageRowCellView(showsAccountMarker: true)
+        cell.frame = NSRect(x: 0, y: 0, width: 300, height: MessageRowMetrics.pitch)
+        cell.contrastOptions = { (false, false) }
+        cell.configure(content: content, account: account, accountLabel: "Work", usesAppearance: true)
+        cell.layoutSubtreeIfNeeded()
+        let normal = try render(cell)
+
+        cell.contrastOptions = { (true, false) }
+        cell.accessibilityOptionsChanged()
+        let increased = try render(cell)
+        #expect(normal.tiffRepresentation != increased.tiffRepresentation)
+    }
+
+    @Test func theListObservesTheWorkspaceAccessibilityNotificationCenter() async throws {
+        let model = ListWindowModel(
+            source: OneRowSource(), spec: .debugSynthetic, clock: ImmediateClock())
+        let list = AppKitPrototypeList(model: model, formatter: MessageRowFormatter())
+        list.frame = NSRect(x: 0, y: 0, width: 300, height: MessageRowMetrics.pitch)
+        try await model.open()
+        for _ in 0..<200 where model.row(at: 0) == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let table = try #require((list.listView as? NSScrollView)?.documentView as? NSTableView)
+        table.reloadData()
+        let cell = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? MessageRowCellView)
+        var increased = false
+        cell.contrastOptions = { (increased, false) }
+        cell.configure(content: content, account: account, accountLabel: "Work", usesAppearance: true)
+        cell.layoutSubtreeIfNeeded()
+        let normal = try render(cell)
+
+        increased = true
+        NSWorkspace.shared.notificationCenter.post(
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: NSWorkspace.shared)
+        let contrasted = try render(cell)
+        #expect(normal.tiffRepresentation != contrasted.tiffRepresentation)
+        await model.close()
     }
 
     @Test func flaggedControllerShowsBothAccountsAndSurvivesAppearanceReset() async throws {
@@ -897,14 +1005,27 @@ private actor TwoFlaggedRows: ListWindowSource, WindowEventSource {
     }
 }
 
+/// The visible date label's text: the only right-aligned, non-empty
+/// label in a cell whose account label is hidden.
+@MainActor
+private func dateText(in cell: MessageRowCellView) -> String? {
+    cell.subviews.compactMap { $0 as? NSTextField }
+        .first { $0.alignment == .right && !$0.isHidden && !$0.stringValue.isEmpty }?
+        .stringValue
+}
+
 private actor OneRowSource: ListWindowSource, WindowEventSource {
     private let accountID: String
+    private let sortDate: Int64
 
-    init(accountID: String = "account-1") { self.accountID = accountID }
+    init(accountID: String = "account-1", sortDate: Int64 = 0) {
+        self.accountID = accountID
+        self.sortDate = sortDate
+    }
 
     private var row: ListRow {
         ListRow(occurrenceId: 1, messageId: 1, accountId: accountID, mailboxId: 1,
-                sortDate: 0, sender: "Sender", subject: "Subject", snippet: "Snippet",
+                sortDate: sortDate, sender: "Sender", subject: "Subject", snippet: "Snippet",
                 unread: false, flagged: false, hasAttachments: false, tags: [])
     }
 

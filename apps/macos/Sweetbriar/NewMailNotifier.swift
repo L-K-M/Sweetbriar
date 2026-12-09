@@ -151,6 +151,16 @@ final class NewMailNotifier {
     func handle(_ mail: NewMail) async {
         // Compose windows reread their recipient check (spec/08).
         NotificationCenter.default.post(name: .sweetbriarMailArrived, object: nil)
+        if !authorized {
+            // The first call may prompt; once the user decided, the
+            // call only reports the current decision, so a later
+            // grant in System Settings takes effect without a relaunch.
+            // Asked before anything is read: a user who denied
+            // notifications pays no core reads per arrival, and a first
+            // prompt isn't delayed behind them.
+            authorized = await poster.requestAuthorization()
+        }
+        guard authorized else { return }
         let previewEnabled = await previewsEnabled()
         var preview: MessagePreview?
         if previewEnabled, mail.messageIds.count == 1 {
@@ -159,13 +169,6 @@ final class NewMailNotifier {
         let accountName = await accountName(for: mail.accountId)
         let text = NewMailNotificationText.make(
             accountName: accountName, mail: mail, preview: preview)
-        if !authorized {
-            // The first call may prompt; once the user decided, the
-            // call only reports the current decision, so a later
-            // grant in System Settings takes effect without a relaunch.
-            authorized = await poster.requestAuthorization()
-        }
-        guard authorized else { return }
         await poster.post(text)
     }
 

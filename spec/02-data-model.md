@@ -1347,7 +1347,10 @@ CREATE INDEX intents_runnable ON intents(account_id, state, next_attempt_at);
 
 - An intent row is written **in the same transaction** as the local
   effect: the occurrence's flags flip, or the message shows in its new
-  mailbox.
+  mailbox. A generic IMAP filing intent (`move`, `copy`,
+  `delete_to_trash`; M5) has none: the destination's UID is unknown
+  until the server answers, so the message shows where the last sync saw
+  it until the next sync, and cancelling the intent reverts nothing.
 - **States:**
   - `parked`: the intent failed N times or hit a terminal error; it shows
     on the health surface.
@@ -1367,10 +1370,14 @@ CREATE INDEX intents_runnable ON intents(account_id, state, next_attempt_at);
     - `set_flags`: `{"v":1,"add":[…],"remove":[…]}`;
     - `move` and `copy`: `{"v":1,"to_mailbox_id":N}`; `copy` adds a
       label (04). A Proton `move` (M5) adds `"from_mailbox_id":N`, or
-      `null` for a message without a folder;
+      `null` for a message without a folder. A generic IMAP `move` or
+      `copy` (M5) is `{"v":1,"source_mailbox_id":N,"destination_mailbox_id":N}`,
+      and the health surface reads its destination as the target
+      mailbox;
     - `delete_to_trash`: `{"v":1}`, with the destination resolved when
       the intent runs; a Proton one (M5) adds `"from_mailbox_id":N` or
-      `null` likewise;
+      `null` likewise, and a generic IMAP one names
+      `"source_mailbox_id"` and `"destination_mailbox_id"`;
     - `remove_label` (Proton, M5): `{"v":1,"from_mailbox_id":N}`, the
       user label's mailbox.
   - **Proton (M3.1):** `target_json` is `{"v":1,"occurrence_ids":[…],
