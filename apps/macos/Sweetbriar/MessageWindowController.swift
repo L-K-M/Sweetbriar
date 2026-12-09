@@ -134,6 +134,11 @@ final class MessageWindowController: NSWindowController, NSWindowDelegate {
         return subject
     }
 
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        reader.prepareNoteForClose()
+        return true
+    }
+
     /// Closing cancels a pending mark and drops what the reader still
     /// loads (spec/08 "Message window").
     func windowWillClose(_ notification: Notification) {
@@ -205,6 +210,23 @@ final class MessageWindows {
     /// Where the next new window's top left goes, so one doesn't hide
     /// the last; zero leaves the first one centered.
     private var cascade = NSPoint.zero
+    /// Note saves started by windows the user closed, until each lands.
+    /// The window is gone at once, but a quit must not close the archive
+    /// under its save, so `retireContent` awaits these as well.
+    private var closedWindowSaves: [UInt64: Task<Void, Never>] = [:]
+    private var nextSaveID: UInt64 = 0
+
+    /// The note saves still running for windows already closed.
+    var noteSavesInFlight: [Task<Void, Never>] { Array(closedWindowSaves.values) }
+
+    /// Cancel the note saves still running for windows already closed,
+    /// at restore admission or after a swap (spec/08 "Backups and
+    /// restore"). A save that hasn't reached the core yet would wait out
+    /// the swap and land in the restored archive. One the core has
+    /// already begun runs to its end first, since the swap waits for it.
+    func cancelNoteSaves() {
+        for save in closedWindowSaves.values { save.cancel() }
+    }
 
     /// Bring `occurrenceId`'s window to the front, or open one that
     /// `make` builds.
@@ -223,6 +245,7 @@ final class MessageWindows {
         controller.onClose = { [weak self] closed in
             guard let self, controllers[closed.occurrenceId] === closed else { return }
             controllers[closed.occurrenceId] = nil
+            if let save = closed.reader.noteSaveInFlight { keep(save) }
         }
         controller.load()
         controller.showWindow(nil)
@@ -236,10 +259,32 @@ final class MessageWindows {
     }
 
     /// Close every window: the main window's content retires (spec/08
-    /// "Message window", Old archive).
-    func closeAll() {
+    /// "Message window", Old archive). `notes` says whether a note still
+    /// being edited is saved or dropped. Answers the closed windows'
+    /// readers: closing starts the save of a note being kept, and the
+    /// retirement awaits each reader's `closeAndWait` so that save lands
+    /// before the archive closes.
+    @discardableResult
+    func closeAll(_ notes: PendingNotes) -> [ReaderViewController] {
         let open = Array(controllers.values)
         controllers = [:]
-        for controller in open { controller.close() }
+        for controller in open {
+            switch notes {
+            case .save: controller.reader.prepareNoteForClose()
+            case .drop: controller.reader.dropNoteDraft()
+            }
+            controller.close()
+        }
+        return open.map(\.reader)
+    }
+
+    private func keep(_ save: Task<Void, Never>) {
+        nextSaveID &+= 1
+        let id = nextSaveID
+        closedWindowSaves[id] = save
+        Task { [weak self] in
+            await save.value
+            self?.closedWindowSaves[id] = nil
+        }
     }
 }

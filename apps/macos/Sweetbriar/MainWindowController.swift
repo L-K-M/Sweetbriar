@@ -221,7 +221,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Retire all old-context work before the shell opens any new handles.
-    func retireContent() async {
+    /// `notes` says what becomes of notes still being edited: a quit
+    /// saves them; after a restore's swap, or once the core has closed,
+    /// they are dropped.
+    func retireContent(_ notes: PendingNotes) async {
         if let retirement { await retirement.value; return }
         contentSerial &+= 1
         contentTasks.retire()
@@ -241,12 +244,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         windowFlags = nil
         mailboxFlags = nil
         pendingAccountReveal = nil
-        messageWindows.closeAll()
+        let windowReaders = messageWindows.closeAll(notes)
         filing?.retire()
         filing = nil
-        retireWritersForRestore()
+        retireWritersForRestore(notes)
+        let closedWindowSaves = messageWindows.noteSavesInFlight
         let list = messageList
         let reader = self.reader
+        if notes == .drop { reader?.dropNoteDraft() }
         reader?.close()
         sidebarModel = nil
         sidebar = nil
@@ -267,6 +272,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             await list?.close()
             await drafts?.waitForRetirement()
             await outBox?.waitForRetirement()
+            // Notes typed in message windows save before the archive
+            // closes, like the main reader's below, and so do those of
+            // windows the user closed earlier.
+            for windowReader in windowReaders { await windowReader.closeAndWait() }
+            for save in closedWindowSaves { await save.value }
             await reader?.closeAndWait()
             await tasks.waitForRetirement()
         }
@@ -284,7 +294,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func rebuildAfterRestore() async {
-        await retireContent()
+        await retireContent(.drop)
         do {
             let bridge = try await session.bridge()
             guard !backups.isStopping else { return }
@@ -295,7 +305,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func archiveClosed() async {
-        await retireContent()
+        await retireContent(.drop)
         showArchiveStatus("The archive is closed. Quit and reopen Sweetbriar to settle the restore.")
     }
 
@@ -319,8 +329,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Fence UI writers before the native restore is scheduled. Reader/list
     /// queries remain usable during preparation; fresh actions can resume after
     /// a refusal, but retired dialogs and queued writes cannot cross the swap.
-    func retireWritersForRestore() {
+    /// `notes` covers the note saves of message windows already closed: a
+    /// quit's retirement awaits them; restore admission and a restore's
+    /// retirement cancel those that haven't reached the core.
+    func retireWritersForRestore(_ notes: PendingNotes) {
         writes.retire()
+        if notes == .drop { messageWindows.cancelNoteSaves() }
         imports?.retire()
         imports = nil
         signIn?.retire()
@@ -352,6 +366,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// The sidebar's health row asks for the Activity window (spec/08
     /// "Activity / account health").
     var onOpenActivity: (@MainActor () -> Void)?
+    var onNoteSaveFailure: (@MainActor (any Error) -> Void)?
     /// A sign-in or the IMAP setup sheet added an account; Settings →
     /// Accounts re-reads its list.
     var onAccountAdded: (@MainActor () -> Void)?
@@ -360,6 +375,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Tests hold the default Unified Inbox choice here, after the
     /// sidebar's first reload, to order it against an explicit choice.
     var beforeDefaultChoice: (@MainActor () async -> Void)?
+
+    /// Tests stand a fake in for the core as message windows' reader
+    /// source, to hold a note save while the content retires.
+    var messageReaderSource: (any ReaderSource)?
 
     /// File → Import…, once the core is up.
     func beginImport() {
@@ -392,7 +411,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let reader = ReaderViewController(
             model: ReaderModel(source: bridge, preferred: .sanitizedHtml),
             memory: readingViewMemory.model(source: bridge),
-            appearance: appearanceModel
+            appearance: appearanceModel,
+            isRestoring: { policy.isRestoring },
+            reportClosingNoteError: { [weak self] in self?.onNoteSaveFailure?($0) }
         )
         self.reader = reader
         let drafts = DraftsListViewController(
@@ -1188,6 +1209,7 @@ extension MainWindowController: MessageWindowCommands {
     /// The row the list showed decides whether it is marked read.
     func openMessageWindow(_ id: Int64) {
         guard let bridge else { return }
+        let policy = backups
         // Built only for a new window; an open one just comes forward.
         messageWindows.open(id) {
             let memory = readingViewMemory.model(source: bridge)
@@ -1195,8 +1217,11 @@ extension MainWindowController: MessageWindowCommands {
             return MessageWindowController(
                 occurrenceId: id,
                 reader: ReaderViewController(
-                    model: ReaderModel(source: bridge, preferred: .sanitizedHtml), memory: memory,
-                    appearance: appearanceModel),
+                    model: ReaderModel(source: messageReaderSource ?? bridge, preferred: .sanitizedHtml),
+                    memory: memory,
+                    appearance: appearanceModel,
+                    isRestoring: { policy.isRestoring },
+                    reportClosingNoteError: { [weak self] in self?.onNoteSaveFailure?($0) }),
                 markRead: backups.canWrite ? MarkReadTimer(source: bridge) : nil,
                 target: flagTargets(for: [id])?.first,
                 appearance: appearanceModel, cue: cues?.model(source: bridge))

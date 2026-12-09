@@ -115,7 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 self?.retireActivityWindow()
                 self?.composeCues?.freezeForRestore()
                 self?.settingsWindow?.retireEditor()
-                self?.mainWindow?.retireWritersForRestore()
+                self?.mainWindow?.retireWritersForRestore(.drop)
             },
             prepareRestore: { [weak self] in await self?.composeCues?.waitForRetirement() },
             didKeepArchive: { [weak self] in await self?.composeCues?.reset() },
@@ -142,6 +142,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                                               composeCommands: menuBuilder)
         composeWindows?.onWindowsChanged = { [weak mainWindow] in mainWindow?.draftsChanged() }
         self.mainWindow = mainWindow
+        mainWindow.onNoteSaveFailure = { [weak self] error in
+            guard let self else { return }
+            presentError("Couldn't save the note", error, blocking: terminating)
+        }
         mainWindow.onOpenActivity = { [weak self] in self?.showActivity() }
         mainWindow.onAccountAdded = { [weak self] in self?.settingsWindow?.reloadAccounts() }
         mainWindow.onComposeFromMessage = { [weak self] in self?.composeFromMessage($0) }
@@ -492,7 +496,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         await composeCues?.reset()
         await prototypeController?.closeAndAwaitModel()
         prototypeController = nil
-        await mainWindow?.retireContent()
+        await mainWindow?.retireContent(.drop)
         await appearance.reset()
         readingViewMemory.reset()
         if !terminating { await mainWindow?.rebuildAfterRestore() }
@@ -512,14 +516,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         readingViewMemory.reset()
     }
 
-    /// Debug failures surface as an alert — a sheet when a window can
-    /// host it, modal otherwise.
-    private func presentError(_ title: String, _ error: any Error) {
+    /// A sheet when a window can host it. During quit, show the error
+    /// before replying to AppKit's termination request.
+    private func presentError(_ title: String, _ error: any Error, blocking: Bool = false) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = error.localizedDescription
         alert.alertStyle = .warning
-        if let keyWindow = NSApplication.shared.keyWindow {
+        if !blocking, let keyWindow = NSApplication.shared.keyWindow {
             alert.beginSheetModal(for: keyWindow, completionHandler: nil)
         } else {
             _ = alert.runModal()
@@ -581,7 +585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             await composeCues?.stopAndWait()
             await prototypeController?.closeAndAwaitModel()
             await newMailNotifier?.stop()
-            await mainWindow?.retireContent()
+            await mainWindow?.retireContent(.save)
             await appearance.reset()
             await session.shutdown()
             removePrivateRoots()
