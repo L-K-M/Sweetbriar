@@ -12,7 +12,7 @@ rust-version.workspace = true
 # toolchain output, never Rust source — and serde+toml read
 # layers.toml.
 [dependencies]
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 toml = "=1.1.8"
 # The check-ffi lint reads UniFFI's own metadata (the same
