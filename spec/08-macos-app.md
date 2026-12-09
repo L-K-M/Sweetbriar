@@ -1112,8 +1112,9 @@ and the undo toast offers **Undo** for 10 s.
     stays open across messages;
   - **View:** Show or Hide Sidebar (⌃⌘S), Message Source (⌥⌘U), Reading
     View (⌥⌘R), the toolbar items and Enter Full Screen;
-  - **Mailbox:** Inbox, Flagged, Drafts (local) and Out Box (⌘1–⌘4),
-    chosen as a sidebar click chooses them;
+  - **Mailbox:** Get New Mail (⇧⌘N, 07 `check_for_new_mail`), then
+    Inbox, Flagged, Drafts (local) and Out Box (⌘1–⌘4), chosen as a
+    sidebar click chooses them;
   - **Message:** Send (⇧⌘D), Open in New Window (⌘O), Reply (⌘R), Reply
     All (⇧⌘R), Forward (⇧⌘F), then the flag and filing commands;
   - **Format:** Make Plain Text or Make Markdown (⇧⌘T), Bold, Italic;

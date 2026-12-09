@@ -197,6 +197,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             },
             onAddProtonAccount: { [weak self] in self?.addProtonAccount() },
             onAddImapAccount: { [weak self] in self?.addImapAccount() },
+            onGetNewMail: { [weak self] in
+                Task { @MainActor in await self?.checkForNewMail() }
+            },
             onSettings: { [weak self] in self?.showSettings() },
             onShowActivity: { [weak self] in self?.showActivity() },
             onShowShortcuts: { [weak self] in self?.showShortcutHelp() },
@@ -290,6 +293,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     @objc private func applicationDidResignActive() {
         Task { @MainActor in await self.reportAppActive(false) }
+    }
+
+    /// Mailbox → Get New Mail (spec/07 `check_for_new_mail`): a
+    /// lifecycle signal like the active state, so a failure is only
+    /// logged; the accounts' own health shows what their sync does.
+    private func checkForNewMail() async {
+        guard let session else { return }
+        do {
+            let bridge = try await session.bridge()
+            try await bridge.checkForNewMail()
+        } catch {
+            print("check_for_new_mail: \(error.localizedDescription)")
+        }
     }
 
     private func reportAppActive(_ active: Bool) async {

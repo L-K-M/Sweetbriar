@@ -412,15 +412,6 @@ fn run_connection(
         if command.tag.is_some() {
             conn.last_tag.clone_from(&command.tag);
         }
-        shared
-            .received
-            .lock()
-            .expect("received")
-            .push(ReceivedCommand {
-                conn: index,
-                line: command.line,
-            });
-
         let position = steps
             .iter()
             .position(|step| step.expect.matches(&command.tokens));
@@ -431,6 +422,17 @@ fn run_connection(
                 script.fallback.clone()
             }
         };
+
+        // A test waiting on the trace can safely check the unexpected
+        // count as soon as it sees this command.
+        shared
+            .received
+            .lock()
+            .expect("received")
+            .push(ReceivedCommand {
+                conn: index,
+                line: command.line,
+            });
 
         // Consecutive response bytes go out in one write: a real
         // server emits a multi-line answer as one segment, and a

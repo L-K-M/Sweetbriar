@@ -665,6 +665,14 @@ impl Core {
     pub fn set_app_active(&self, active: bool) {
         self.engine().set_app_active(active);
     }
+
+    /// `check_for_new_mail()` (spec/07 "Account management"): a
+    /// lifecycle signal like `set_app_active`. Every account worker
+    /// resting between polls syncs now; a call within 5 s of one that
+    /// woke them changes nothing.
+    pub fn check_for_new_mail(&self) {
+        self.engine().check_for_new_mail();
+    }
 }
 
 #[cfg(test)]

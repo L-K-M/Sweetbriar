@@ -263,6 +263,35 @@ private final class MessageMenuProbe {
     var forwardRuns = 0
 }
 
+@Suite("mailbox commands", .serialized)
+@MainActor
+struct MailboxMenuTests {
+    @Test("Get New Mail is the Mailbox menu's first command, ⇧⌘N, always enabled")
+    func getNewMail() throws {
+        var checks = 0
+        let builder = MainMenuBuilder(
+            onFillSynthetic: {}, onShowPrototype: {}, onImplementationChanged: { _ in },
+            onRunBenchmark: {}, onRunStoreBenchmark: {}, onRunSearchBenchmark: {},
+            isBenchmarkEnabled: { true }, onShowComposerProbe: {}, onImport: {},
+            onGetNewMail: { checks += 1 },
+            isWriteEnabled: { false })
+        let menu = builder.makeMainMenu()
+        let mailbox = try #require(
+            menu.items.compactMap(\.submenu).first { $0.title == "Mailbox" })
+        let item = try #require(mailbox.items.first)
+
+        #expect(item.title == "Get New Mail")
+        #expect(item.identifier == MainMenuBuilder.ItemID.getNewMail)
+        // An uppercase key equivalent implies Shift: ⇧⌘N.
+        #expect(item.keyEquivalent == "N")
+        #expect(item.keyEquivalentModifierMask == .command)
+        // It writes nothing, so a read-only archive still checks.
+        #expect(builder.validateMenuItem(item))
+        #expect(NSApp.sendAction(try #require(item.action), to: builder, from: item))
+        #expect(checks == 1)
+    }
+}
+
 @Suite("message commands", .serialized)
 @MainActor
 struct MessageMenuTests {

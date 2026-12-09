@@ -2004,3 +2004,87 @@ fn unretried_failures_name_their_pause() {
     );
     assert_eq!(super::connection_pause(&ImapError::Malformed), None);
 }
+
+/// Get New Mail wakes every resting worker at once, then not again for
+/// `CHECK_INTERVAL_MS`, so a held key can't stream polls at a server
+/// (spec/07 `check_for_new_mail`). A local change's wake is never held.
+#[test]
+fn get_new_mail_wakes_the_workers_at_most_once_per_interval() {
+    use crate::account_sync::{AccountJobs, CHECK_INTERVAL_MS};
+
+    let jobs = AccountJobs::default();
+    let mut poll = jobs.poll_signal();
+    let mut woken = || {
+        let changed = poll.has_changed().unwrap();
+        poll.borrow_and_update();
+        changed
+    };
+
+    assert!(jobs.check_for_new_mail(10_000));
+    assert!(woken(), "the first check wakes the workers");
+    assert!(!jobs.check_for_new_mail(10_000 + CHECK_INTERVAL_MS - 1));
+    assert!(!woken(), "a repeat inside the interval changes nothing");
+    jobs.wake();
+    assert!(woken(), "a local change still wakes them");
+    assert!(jobs.check_for_new_mail(10_000 + CHECK_INTERVAL_MS));
+    assert!(woken(), "the interval is over");
+    assert!(!jobs.check_for_new_mail(10_000 + CHECK_INTERVAL_MS - 2));
+    assert!(
+        !woken(),
+        "a press that lost the race for the lock is held too"
+    );
+    assert!(jobs.check_for_new_mail(0));
+    assert!(woken(), "a clock that moved back holds nothing");
+}
+
+/// The woken worker's INBOX pass alone: `woken_flag_script` without a
+/// change to store.
+const FLAG_SWEEP: &str = "UID FETCH 1:* (UID FLAGS)";
+
+fn woken_pass_script() -> Script {
+    let mut script = sync_script(Inbox::Listed);
+    let profile = Profile::bridge();
+    let mut sweep = profile.fetch_flags_step("INBOX");
+    sweep.expect = Expect::command(FLAG_SWEEP);
+    script.steps.extend([
+        Step::on(
+            Expect::command("UNSELECT"),
+            vec![Reply::ok("UNSELECT completed")],
+        ),
+        profile.examine_step("INBOX"),
+        profile.uid_search_step("INBOX"),
+        sweep,
+    ]);
+    script
+}
+
+/// spec/07 `check_for_new_mail` on an IMAP account: Get New Mail wakes
+/// a worker resting under an IDLE that never hints, and it runs an
+/// INBOX pass at once instead of at its next full pass, a quarter of an
+/// hour away. The account is a Bridge one, as in the other worker
+/// tests; the wake sits in the session loop both IMAP policies share.
+#[test]
+fn get_new_mail_runs_an_inbox_pass_on_a_resting_imap_worker() {
+    let scratch = ScratchDir::new("account-worker-get-new-mail");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![bridge_script(true), woken_pass_script()]).unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    eventually("the body and the idle", || {
+        acquired(&engine, &account) == 1 && commands(&server, "IDLE") >= 1
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let examined = commands(&server, "EXAMINE");
+    let fetched = commands(&server, FLAG_SWEEP);
+
+    engine.check_for_new_mail();
+
+    // The pass ends with its flag sweep, so every command it sent has
+    // been checked against the script.
+    eventually("the woken worker's INBOX pass", || {
+        commands(&server, "EXAMINE") > examined && commands(&server, FLAG_SWEEP) > fetched
+    });
+    assert_eq!(server.unexpected_count(), 0);
+    shutdown_promptly(engine);
+}

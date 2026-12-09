@@ -43,6 +43,10 @@ use idle::{IdleState, Schedule};
 /// fault): the reconnect backoff's own ceiling.
 const RESTART_DELAY: Duration = Duration::from_secs(5 * 60);
 
+/// How long after a `check_for_new_mail` that woke the workers another
+/// one changes nothing (spec/07).
+const CHECK_INTERVAL_MS: i64 = 5_000;
+
 /// The first wait before reconnecting after a session that failed
 /// before completing a pass; it doubles up to [`RESTART_DELAY`], the
 /// reconnect backoff's own range (spec/04: 1 s to 5 min).
@@ -92,6 +96,9 @@ pub(crate) struct AccountJobs {
     /// Raised to make every waiting worker sync now rather than at its
     /// next poll (spec/04-sync-proton "Sync loop" step 2).
     poll: watch::Sender<()>,
+    /// When `check_for_new_mail` last woke the workers, in the engine
+    /// clock's milliseconds.
+    last_check: Mutex<Option<i64>>,
     /// Whether the app is active, for the Proton event poll's cadence
     /// (spec/04 "Sync loop" step 2, spec/07 `set_app_active`). It
     /// starts inactive, the slower cadence.
@@ -150,6 +157,30 @@ impl AccountJobs {
     /// or a body the user opened, spec/04 "Sync loop" step 2).
     pub(crate) fn wake(&self) {
         self.poll.send_replace(());
+    }
+
+    /// `check_for_new_mail()` (spec/07): wake every resting worker, at
+    /// most once per [`CHECK_INTERVAL_MS`], so a held key or repeated
+    /// presses don't become a stream of polls. A time within the
+    /// interval either side of the last check is held: two presses
+    /// racing for the lock can take their times out of order. A clock
+    /// that moved back further doesn't hold the next check. Answers
+    /// whether it woke them.
+    pub(crate) fn check_for_new_mail(&self, now_ms: i64) -> bool {
+        {
+            let mut last = self
+                .last_check
+                .lock()
+                .expect("the last check's time poisoned");
+            let recent =
+                last.is_some_and(|at| now_ms.abs_diff(at) < CHECK_INTERVAL_MS.unsigned_abs());
+            if recent {
+                return false;
+            }
+            *last = Some(now_ms);
+        }
+        self.wake();
+        true
     }
 
     /// Wake every account worker between polls (test seam).

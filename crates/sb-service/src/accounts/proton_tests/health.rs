@@ -162,6 +162,33 @@ async fn the_poll_cadence_follows_the_app_active_signal() {
     );
 }
 
+/// Get New Mail polls at once, without waiting out the 2-min idle
+/// interval, and a repeat within 5 s polls nothing more (spec/07
+/// `check_for_new_mail`).
+#[tokio::test]
+async fn get_new_mail_polls_at_once_and_holds_a_repeat() {
+    let h = setup(vec![TestAccount::new(USER, PASSWORD)]).await;
+    let (_id, state) = begin(&h, "get-new-mail").await;
+    let id = account_id(&state);
+    listed(&h.core, &id).await;
+
+    let polls = || event_requests(&h.server).len();
+    until(|| polls() >= 1, "the first poll").await;
+    settled().await;
+
+    h.core.check_for_new_mail();
+    until(|| polls() >= 2, "the poll Get New Mail asked for").await;
+    settled().await;
+    h.core.check_for_new_mail();
+    settled().await;
+    assert_eq!(polls(), 2, "a repeat within 5 s polled again");
+
+    advance_clock(&h, 5 * 1000).await;
+    assert_eq!(polls(), 2, "polled before the 2-min idle interval");
+    h.core.check_for_new_mail();
+    until(|| polls() >= 3, "the poll after the interval").await;
+}
+
 #[tokio::test]
 async fn human_verification_and_a_refused_app_identity_need_attention() {
     for (status, code, reason) in [

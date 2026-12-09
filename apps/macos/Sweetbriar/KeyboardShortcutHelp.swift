@@ -73,6 +73,7 @@ enum ShortcutCatalog {
             ShortcutCatalogRow(action: "Enter Full Screen", keys: "⌃⌘F"),
         ]),
         ShortcutCatalogSection(title: "Mailbox", rows: [
+            ShortcutCatalogRow(action: "Get New Mail", keys: "⇧⌘N"),
             ShortcutCatalogRow(action: "Inbox", keys: "⌘1"),
             ShortcutCatalogRow(action: "Flagged", keys: "⌘2"),
             ShortcutCatalogRow(action: "Drafts (local)", keys: "⌘3"),

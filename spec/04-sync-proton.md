@@ -180,7 +180,8 @@ its label id appended, as in "Travel (l1)" for the label with id
       the pending cursor becomes the event cursor in the same
       transaction that records the listing complete.
 2. **Events:** poll the cursor every 30 s while the app is active and
-   every 2 min otherwise, and immediately after a local mutation. Fetch
+   every 2 min otherwise, and immediately after a local mutation or Get
+   New Mail (07 `check_for_new_mail`). Fetch
    until `More` is 0, applying each response in one transaction with
    its new cursor. A response past the write budget (03) is applied in
    chunks, the cursor moving with the last; each change carries the
