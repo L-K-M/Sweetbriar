@@ -424,6 +424,28 @@ func aFailedNoteSaveDoesNotShowItsErrorOverTheNextMessage() async throws {
     controller.close()
 }
 
+/// The tag field's Add button sits beside the field it commits, in a
+/// wide reader too: the field used to take the whole pane and strand
+/// the button at its far edge.
+@Test @MainActor
+func theTagAddButtonSitsBesideItsField() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    let controller = ReaderViewController(
+        model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    await controller.show(selection: [42])
+    controller.view.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+    controller.view.layoutSubtreeIfNeeded()
+    let row = try #require(controller.tagPicker.subviews.first as? NSStackView)
+    let field = try #require(row.arrangedSubviews.dropFirst().first)
+    let add = try #require(row.arrangedSubviews.last)
+    #expect(row.arrangedSubviews.count == 3, "chips, field, button")
+    #expect(field.frame.width <= 200)
+    #expect(add.frame.minX - field.frame.maxX <= 8, "the button follows the field")
+    #expect(add.frame.maxX < controller.tagPicker.bounds.width / 2)
+    controller.close()
+}
+
 /// A tag or note write re-renders the same message over the same
 /// rendition; the body pane must not be torn down and reloaded.
 @Test @MainActor
@@ -524,4 +546,97 @@ func spacePagesTheReaderFromTheReaderBackdrop() throws {
     _ = controller.view
     #expect(controller.backdrop.onPage != nil)
     controller.close()
+}
+
+private actor ReaderReadFlags: MessageFlagsSource {
+    private(set) var readMarks = 0
+
+    func setFlags(
+        idempotencyKey: String, selection: MessageSelection, add: [String], remove: [String]
+    ) async throws -> String? {
+        readMarks += 1
+        return nil
+    }
+
+    func selectionFlags(selection: MessageSelection) async throws -> SelectionFlags {
+        SelectionFlags(count: 1, unread: 1, flagged: 0)
+    }
+
+    func settings() async throws -> [Setting] {
+        [Setting(key: "reader.mark_read", value: "immediately", isDefault: false)]
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func messageWindowMarksReadOnlyWhenItDisplaysABody(bodyAvailable: Bool) async throws {
+    let fixture = try PresentationSource(plainOnly: true)
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let source: any ReaderSource = bodyAvailable ? fixture : UnfetchedSource(inner: fixture)
+    let reader = ReaderViewController(model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    let flags = ReaderReadFlags()
+    let timer = MarkReadTimer(source: flags)
+    let controller = MessageWindowController(
+        occurrenceId: 42, reader: reader, markRead: timer,
+        target: FlagTarget(occurrenceId: 42, accountId: fixture.message.accountId, unread: true, flagged: false)
+    )
+    let window = try #require(controller.window)
+    window.title = "Loading fixture"
+    defer { controller.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: window)) }
+    controller.load()
+    let deadline = ContinuousClock.now + .seconds(5)
+    while window.title == "Loading fixture", ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(window.title != "Loading fixture")
+    await timer.pendingTask?.value
+    #expect(await flags.readMarks == (bodyAvailable ? 1 : 0))
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func htmlReaderReportsPresentationOnceAndAfterNavigation() async throws {
+    let fixture = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let reader = ReaderViewController(model: ReaderModel(source: fixture, preferred: .sanitizedHtml))
+    defer { reader.close() }
+    var bodyWasVisible: [Bool] = []
+    await reader.show(selection: [42]) {
+        bodyWasVisible.append(!reader.html.webView.isHiddenOrHasHiddenAncestor)
+    }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while bodyWasVisible.isEmpty, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(bodyWasVisible == [true])
+    await reader.setSource(true)
+    #expect(bodyWasVisible == [true])
+}
+
+@Test @MainActor
+func anExplicitReadChangeDisarmsThePendingBodyAction() async throws {
+    let fixture = try PresentationSource(plainOnly: true)
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let reader = ReaderViewController(model: ReaderModel(source: fixture, preferred: .sanitizedHtml))
+    defer { reader.close() }
+    var presentations = 0
+    let loading = reader.select([42]) { presentations += 1 }
+    reader.cancelBodyPresentationAction()
+    await loading.value
+    #expect(reader.plainText.text == "Plain fallback body")
+    #expect(presentations == 0)
+}
+
+@Test @MainActor
+func reopeningASelectionStartsAFreshBodyPresentation() async throws {
+    let fixture = try PresentationSource(plainOnly: true)
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let reader = ReaderViewController(model: ReaderModel(source: fixture, preferred: .sanitizedHtml))
+    defer { reader.close() }
+    var presentations = 0
+    let first = reader.select([42]) { presentations += 1 }
+    await reader.select([]).value
+    await first.value
+    #expect(presentations == 0)
+
+    await reader.select([42]) { presentations += 1 }.value
+    #expect(presentations == 1)
 }

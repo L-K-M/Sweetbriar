@@ -65,6 +65,22 @@ struct NewMailNotificationTests {
         }
     }
 
+    /// A user who denied notifications pays no core reads per arrival:
+    /// authorization is settled before the previews setting, the
+    /// message headers and the account are read.
+    @Test func aDeniedAuthorizationReadsNothingFromTheCore() async {
+        let source = FakeNewMailSource(
+            settings: Self.previews("on"), accounts: [Self.account()], message: Self.message())
+        let poster = FakePoster(grants: [false])
+        let notifier = NewMailNotifier(source: source, poster: poster)
+
+        await notifier.handle(Self.mail(count: 1))
+        #expect(await poster.notifications.isEmpty, "denied: nothing posts")
+        #expect(await source.settingsReads == 0)
+        #expect(await source.accountsReads == 0)
+        #expect(await source.messageReads == 0)
+    }
+
     @Test func aDeniedAuthorizationIsReadAgainOnTheNextArrival() async {
         let source = FakeNewMailSource(
             settings: Self.previews("off"), accounts: [Self.account()], message: nil)
@@ -261,6 +277,12 @@ private actor FakeNewMailSource: NewMailSource {
     func setSettingsError(_ error: (any Error)?) { settingsError = error }
     func setMessageError(_ error: (any Error)?) { messageError = error }
 
+    /// How often each read was asked for, so a test can see that a
+    /// denied authorization costs none of them.
+    private(set) var settingsReads = 0
+    private(set) var accountsReads = 0
+    private(set) var messageReads = 0
+
     func subscribeNewMail() async throws -> any NewMailStream {
         guard let stream else {
             throw CoreFailure.unavailable(reason: "no stream in this fixture")
@@ -269,13 +291,18 @@ private actor FakeNewMailSource: NewMailSource {
     }
 
     func settings() async throws -> [Setting] {
+        settingsReads += 1
         if let settingsError { throw settingsError }
         return settingsList
     }
 
-    func accounts() async throws -> [Account] { accountsList }
+    func accounts() async throws -> [Account] {
+        accountsReads += 1
+        return accountsList
+    }
 
     func getMessage(messageId: Int64) async throws -> ReaderMessage {
+        messageReads += 1
         if let messageError { throw messageError }
         guard let message else { throw CoreFailure.notFound(what: "message") }
         return message
