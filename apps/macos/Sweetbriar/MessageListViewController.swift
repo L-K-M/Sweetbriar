@@ -45,11 +45,9 @@ final class MessageListViewController: NSViewController {
     private var tickets = InstallTickets()
     private let openingTasks = ArchiveViewTasks()
 
-    private let statusLabel = NSTextField(labelWithString: "")
-    /// Offered while a failure is the status line's message: it opens a
-    /// list that couldn't open again, and asks again for pages that
-    /// failed to read, which are otherwise only retried by a scroll
-    /// gesture.
+    // Wrap long failure reasons within the list pane. Tests read its frame.
+    let statusLabel = NSTextField(wrappingLabelWithString: "")
+    /// Try again after a failed open, or retry pages that failed to read.
     private let retryButton = NSButton(
         title: "Try Again", target: nil, action: nil
     )
