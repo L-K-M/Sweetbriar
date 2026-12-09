@@ -11,6 +11,8 @@ import AppKit
 final class ReaderFindBar: NSView, NSSearchFieldDelegate {
     /// Find `string`, forwards or backwards from the current match.
     var onFind: ((_ string: String, _ backwards: Bool) -> Void)?
+    /// The query was cleared while editing.
+    var onClearQuery: (() -> Void)?
     /// Done, or Escape in the field.
     var onClose: (() -> Void)?
 
@@ -99,7 +101,7 @@ final class ReaderFindBar: NSView, NSSearchFieldDelegate {
     // Typing searches forwards from the current match, as Safari does.
     func controlTextDidChange(_ notification: Notification) {
         guard !field.stringValue.isEmpty else {
-            clearResult()
+            onClearQuery?()
             return
         }
         onFind?(field.stringValue, false)
