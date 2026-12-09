@@ -316,18 +316,251 @@ func htmlReaderBodyReadErrorsAreReportedWithoutDisplayingHTML() async throws {
     #expect(pane.webView.url == nil)
 }
 
-/// The rendition is a body fragment, so the canvas must carry the window's
-/// own surface rather than WebKit's default white.
+/// The rendition is a body fragment, so a body without colours of its own
+/// must carry the window's own surface rather than WebKit's default white,
+/// behind the body and in the overscroll area.
 @Test @MainActor
-func htmlReaderCanvasMatchesTheWindowSurface() {
+func htmlReaderCanvasMatchesTheWindowSurface() throws {
     let pane = HTMLReaderView(currentTicket: { 1 })
     // The under-page color is set, so the overscroll area is not white.
     #expect(pane.webView.underPageBackgroundColor != nil)
-    let style = HTMLReaderView.canvasStyle(NSApp.effectiveAppearance)
+    let style = HTMLReaderView.canvasStyle(NSApp.effectiveAppearance, paint: .adaptive)
     // The doctype comes first, so the loaded document is standards mode,
     // not quirks: a doctype anywhere else in the string would be ignored.
-    #expect(style.hasPrefix("<!DOCTYPE html><style>html,body{background:#"))
+    #expect(style.hasPrefix("<!DOCTYPE html><style>:root{color-scheme:"))
+    #expect(style.contains("html,body{background:#"))
     #expect(style.hasSuffix("</style>"))
+    // The overscroll colour is the canvas: the window's surface, or the
+    // white of a page.
+    #expect(HTMLReaderView.canvasColor(for: .adaptive) == NSColor.windowBackgroundColor)
+    #expect(HTMLReaderView.canvasColor(for: .page) == .white)
+    // The default text is solved for the surface: light on the dark one.
+    let dark = try #require(NSAppearance(named: .darkAqua))
+    let darkStyle = HTMLReaderView.canvasStyle(dark, paint: .adaptive)
+    var surface = "", text = ""
+    dark.performAsCurrentDrawingAppearance {
+        surface = HTMLReaderView.hex(NSColor.windowBackgroundColor)
+        text = HTMLReaderView.hex(NSColor.textColor)
+    }
+    #expect(darkStyle.contains(":root{color-scheme:dark}"))
+    #expect(darkStyle.contains("html,body{background:\(surface)}body{color:\(text);"))
+    #expect(surface != text)
+}
+
+/// Only a colour, background colour or background image the sanitizer
+/// kept in a `style` attribute makes a body "coloured"; borders, fonts and
+/// text that merely mentions CSS don't (spec/08 "Reader", "Canvas").
+@Test func htmlReaderCanvasPaintFollowsTheBodysOwnColours() {
+    typealias View = HTMLReaderView
+    #expect(View.canvasPaint(for: "<p>Plain</p>") == .adaptive)
+    #expect(View.canvasPaint(for: #"<p style="font-size:14px;font-weight:bold;">x</p>"#) == .adaptive)
+    #expect(View.canvasPaint(for: #"<td style="border-color:red;border-top-color:blue;">x</td>"#) == .adaptive)
+    #expect(View.canvasPaint(for: "<p>Set color:red; in a style attribute</p>") == .adaptive)
+    #expect(View.canvasPaint(for: "<p>Set your color: red and background: blue</p>") == .adaptive)
+    #expect(View.canvasPaint(
+        for: #"<a title="color: red > background" href="https://x.test">x</a>"#) == .adaptive)
+    #expect(View.canvasPaint(for: #"<p style="font-size:14px;color:#222222;">x</p>"#) == .page)
+    #expect(View.canvasPaint(for: #"<table style="background-color:#ffffff;">x</table>"#) == .page)
+    #expect(View.canvasPaint(for: #"<p>a</p><div style="COLOR:red;">b</div>"#) == .page)
+    #expect(View.canvasPaint(
+        for: #"<td style="background-image:url(&quot;sweetbriar-cid://t/1&quot;);">x</td>"#) == .page)
+}
+
+/// Only a `style` attribute inside a tag counts. Text keeps its quotes
+/// (the serializer escapes `<` and `>` there, not `"`), so prose that
+/// mentions `style="` can neither fake a colour nor swallow the quote
+/// that opens a real one; a value may hold `>` without ending its tag.
+@Test func htmlReaderCanvasPaintReadsOnlyStyleAttributes() {
+    typealias View = HTMLReaderView
+    #expect(View.canvasPaint(for: #"<p>Write style="color:red" in the tag</p>"#) == .adaptive)
+    #expect(View.canvasPaint(
+        for: #"<p>An unclosed style=" in prose</p><p style="color:#222222;">Dark</p>"#) == .page)
+    #expect(View.canvasPaint(for: #"<p title="color:red;">x</p>"#) == .adaptive)
+    #expect(View.canvasPaint(for: #"<a title="a > b" style="color:red;">x</a>"#) == .page)
+    #expect(View.canvasPaint(for: #"<!-- style="color:red;" --><p>x</p>"#) == .adaptive)
+}
+
+/// A colour's name inside a font family's CSS string, behind an escape
+/// or in a `url(…)` is part of a value, not a declaration: the
+/// serializer writes the string's quotes as `&quot;`, and a `;` inside
+/// it ends nothing. A real colour after a string still counts.
+@Test func htmlReaderCanvasPaintSkipsStringsAndEscapesInAStyle() {
+    typealias View = HTMLReaderView
+    #expect(View.canvasPaint(for: #"<p style="font-family:&quot;color:red&quot;;">x</p>"#) == .adaptive)
+    #expect(View.canvasPaint(for: #"<p style="font-family:&quot;a;color:red&quot;;">x</p>"#) == .adaptive)
+    #expect(View.canvasPaint(
+        for: #"<p style="font-family:&quot;a\&quot;;color:red&quot;;">x</p>"#) == .adaptive)
+    #expect(View.canvasPaint(
+        for: #"<p style="font-family:&quot;A&amp;B;color:red&quot;;">x</p>"#) == .adaptive)
+    #expect(View.canvasPaint(for: #"<p style="font-family:a\;color:red;">x</p>"#) == .adaptive)
+    #expect(View.canvasPaint(
+        for: #"<p style="font-family:&quot;Helvetica Neue&quot;,sans-serif;color:#222222;">x</p>"#) == .page)
+}
+
+/// An anchor without a destination is text, not a link, so it keeps
+/// the body's colour on the adaptive canvas.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func onlyAnchorsWithADestinationTakeTheLinkColour() async throws {
+    let html = #"<p><a id="top">Top</a> <a href="https://example.invalid/">Site</a></p>"#
+    let colours = try await computedStyle(
+        html, appearance: .darkAqua,
+        script: "Array.from(document.querySelectorAll('a')).map(a => getComputedStyle(a).color).join('|')")
+    let parts = colours?.split(separator: "|").map(String.init) ?? []
+    try #require(parts.count == 2)
+    #expect(parts[0] == "rgb(255, 255, 255)")
+    #expect(parts[1] != parts[0])
+}
+
+/// Shows `html` in a pane under `appearance` and answers a computed style.
+@MainActor
+private func computedStyle(
+    _ html: String, appearance: NSAppearance.Name, script: String
+) async throws -> String? {
+    let pane = HTMLReaderView(currentTicket: { 1 })
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+        styleMask: [.titled], backing: .buffered, defer: false
+    )
+    window.appearance = NSAppearance(named: appearance)
+    window.contentView = pane
+    defer { window.close() }
+    let rendition = try htmlFixture(html)
+    defer { try? FileManager.default.removeItem(at: rendition.directory) }
+    var failure: (any Error)?
+    pane.loadFailed = { _, error in failure = error }
+    await pane.show(rendition, ticket: 1)
+    try #require(await waitForHTML { !pane.webView.isHidden || failure != nil })
+    try #require(failure == nil)
+    return try await pane.webView.evaluateJavaScript(script) as? String
+}
+
+/// In Dark Mode a body with no colour of its own reads as the app's text:
+/// WebKit's default black text on the dark canvas was unreadable.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func anUncolouredBodyReadsLightOnTheDarkCanvas() async throws {
+    let color = try await computedStyle(
+        "<p>No colours</p>", appearance: .darkAqua,
+        script: "getComputedStyle(document.querySelector('p')).color")
+    #expect(color == "rgb(255, 255, 255)")
+}
+
+/// A body that sets its own text colour keeps it, on a white page in
+/// either appearance, so dark text never lands on a dark canvas.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func aColouredBodyKeepsAWhitePageInDarkMode() async throws {
+    let html = #"<p style="color:#222222;">Dark text</p>"#
+    let page = try await computedStyle(
+        html, appearance: .darkAqua, script: "getComputedStyle(document.body).backgroundColor")
+    #expect(page == "rgb(255, 255, 255)")
+    let text = try await computedStyle(
+        html, appearance: .darkAqua, script: "getComputedStyle(document.querySelector('p')).color")
+    #expect(text == "rgb(34, 34, 34)")
+}
+
+/// The base font is the system font, not WebKit's Times; a font the
+/// sender sets still wins.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func theBaseFontIsTheSystemFontUnlessTheSenderSetsOne() async throws {
+    let html = #"<p>Base</p><p style="font-family:Georgia;">Sender</p>"#
+    let base = try await computedStyle(
+        html, appearance: .aqua, script: "getComputedStyle(document.querySelector('p')).fontFamily")
+    #expect(base?.contains("system") == true)
+    let sender = try await computedStyle(
+        html, appearance: .aqua,
+        script: "getComputedStyle(document.querySelectorAll('p')[1]).fontFamily")
+    #expect(sender == "Georgia")
+}
+
+/// The overscroll area takes the canvas the body is shown on: a body
+/// with colours of its own gets its white page around it, and a body
+/// with none keeps the window's surface in the appearance shown.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func theOverscrollAreaTakesTheCanvasColour() async throws {
+    let dark = try #require(NSAppearance(named: .darkAqua))
+    func overscrollColour(_ html: String) async throws -> String {
+        let pane = HTMLReaderView(currentTicket: { 1 })
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.appearance = dark
+        window.isReleasedWhenClosed = false
+        window.contentView = pane
+        defer { window.close() }
+        let rendition = try htmlFixture(html)
+        defer { try? FileManager.default.removeItem(at: rendition.directory) }
+        var failure: (any Error)?
+        pane.loadFailed = { _, error in failure = error }
+        await pane.show(rendition, ticket: 1)
+        try #require(await waitForHTML { !pane.webView.isHidden || failure != nil })
+        try #require(failure == nil)
+        var colour = ""
+        dark.performAsCurrentDrawingAppearance {
+            colour = pane.webView.underPageBackgroundColor.map(HTMLReaderView.hex) ?? ""
+        }
+        return colour
+    }
+    let page = try await overscrollColour(#"<p style="color:#222222;">Dark text</p>"#)
+    #expect(page == "#ffffff")
+    var surface = ""
+    dark.performAsCurrentDrawingAppearance { surface = HTMLReaderView.hex(NSColor.windowBackgroundColor) }
+    let adaptive = try await overscrollColour("<p>No colours</p>")
+    #expect(adaptive == surface)
+    #expect(surface != "#ffffff")
+}
+
+/// The reader's text size is the web view's zoom (View → Bigger Text),
+/// and it outlasts the canvas: the re-load a new appearance asks for,
+/// and the next message, keep it.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func theHTMLZoomOutlastsTheCanvasReload() async throws {
+    var ticket: UInt64 = 1
+    let pane = HTMLReaderView(currentTicket: { ticket })
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+        styleMask: [.titled], backing: .buffered, defer: false
+    )
+    window.isReleasedWhenClosed = false
+    window.contentView = pane
+    defer { window.close() }
+    let rendition = try htmlFixture("<p>Base</p>")
+    defer { try? FileManager.default.removeItem(at: rendition.directory) }
+    var failure: (any Error)?
+    pane.loadFailed = { _, error in failure = error }
+    await pane.show(rendition, ticket: ticket)
+    try #require(await waitForHTML { !pane.webView.isHidden || failure != nil })
+    try #require(failure == nil)
+
+    let zoom = ReaderTextSize.zoom(for: ReaderTextSize.defaultSize * 2)
+    #expect(zoom > 1)
+    pane.applyTextSize(ReaderTextSize.defaultSize * 2)
+    #expect(pane.zoom == zoom)
+    #expect(pane.webView.pageZoom == zoom)
+
+    // A new appearance re-loads the body with its canvas re-resolved.
+    let dark = pane.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    pane.appearance = NSAppearance(named: dark ? .aqua : .darkAqua)
+    try #require(await waitForHTML { pane.showCount == 2 && !pane.webView.isHidden })
+    #expect(pane.webView.pageZoom == zoom)
+
+    // So does the next message.
+    ticket = 2
+    await pane.show(rendition, ticket: ticket)
+    #expect(pane.showCount == 3)
+    #expect(pane.webView.pageZoom == zoom)
+}
+
+/// A table keeps the body's size: in quirks mode, which the fragment
+/// would be without the doctype, a table restarts at 16 px.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func tablesKeepTheBaseFontSize() async throws {
+    let html = "<p>Text</p><table><tr><td>Cell</td></tr></table>"
+    let paragraph = try await computedStyle(
+        html, appearance: .aqua, script: "getComputedStyle(document.querySelector('p')).fontSize")
+    let cell = try await computedStyle(
+        html, appearance: .aqua, script: "getComputedStyle(document.querySelector('td')).fontSize")
+    #expect(paragraph == "\(Int(NSFont.systemFontSize))px")
+    #expect(cell == paragraph)
 }
 
 /// Edit → Find reaches an HTML body (spec/08 "Reader"): WKWebView answers

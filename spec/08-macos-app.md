@@ -522,6 +522,17 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
     shown message: every selection change takes a new ticket, and
     every body, resource, link and error completion checks it before
     it shows anything; a stale lease is released.
+- **Canvas:** the rendition is a body fragment, so the reader paints
+  what WebKit's defaults would leave to chance. A body that declares no
+  colour or background of its own (no `color`, `background-color` or
+  `background-image` survives sanitizing) is shown as the app's own
+  text: the window's surface, the label and link colours of the current
+  appearance. A body that declares any of them is shown as the sender
+  drew it, on a white page in a light colour scheme, in either
+  appearance: half a design on a dark canvas can leave dark text on a
+  dark surface. Either way the base font is the system font at the
+  plain-text reader's size, which any font the sender sets overrides.
+  The overscroll area uses the same canvas colour.
 - **Remote content** (images, CSS, fonts that would load automatically)
   is always blocked in the pilot. A "Load remote content" option, per
   message or per sender, is *later*: it needs a separate rendition and
