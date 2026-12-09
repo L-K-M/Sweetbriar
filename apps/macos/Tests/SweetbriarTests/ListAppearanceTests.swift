@@ -173,6 +173,47 @@ struct ListAppearanceTests {
         #expect(HoverRowView.fillAlpha(increaseContrast: true) == 0.14)
     }
 
+    @Test func accessibilityRefreshUpdatesAnExistingRowWithoutReconfiguringIt() throws {
+        let cell = MessageRowCellView(showsAccountMarker: true)
+        cell.frame = NSRect(x: 0, y: 0, width: 300, height: MessageRowMetrics.pitch)
+        cell.contrastOptions = { (false, false) }
+        cell.configure(content: content, account: account, accountLabel: "Work", usesAppearance: true)
+        cell.layoutSubtreeIfNeeded()
+        let normal = try render(cell)
+
+        cell.contrastOptions = { (true, false) }
+        cell.accessibilityOptionsChanged()
+        let increased = try render(cell)
+        #expect(normal.tiffRepresentation != increased.tiffRepresentation)
+    }
+
+    @Test func theListObservesTheWorkspaceAccessibilityNotificationCenter() async throws {
+        let model = ListWindowModel(
+            source: OneRowSource(), spec: .debugSynthetic, clock: ImmediateClock())
+        let list = AppKitPrototypeList(model: model, formatter: MessageRowFormatter())
+        list.frame = NSRect(x: 0, y: 0, width: 300, height: MessageRowMetrics.pitch)
+        try await model.open()
+        for _ in 0..<200 where model.row(at: 0) == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let table = try #require((list.listView as? NSScrollView)?.documentView as? NSTableView)
+        table.reloadData()
+        let cell = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? MessageRowCellView)
+        var increased = false
+        cell.contrastOptions = { (increased, false) }
+        cell.configure(content: content, account: account, accountLabel: "Work", usesAppearance: true)
+        cell.layoutSubtreeIfNeeded()
+        let normal = try render(cell)
+
+        increased = true
+        NSWorkspace.shared.notificationCenter.post(
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: NSWorkspace.shared)
+        let contrasted = try render(cell)
+        #expect(normal.tiffRepresentation != contrasted.tiffRepresentation)
+        await model.close()
+    }
+
     @Test func flaggedControllerShowsBothAccountsAndSurvivesAppearanceReset() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
