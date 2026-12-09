@@ -50,6 +50,10 @@ final class TagPickerView: NSView {
             row.topAnchor.constraint(equalTo: topAnchor),
             row.bottomAnchor.constraint(equalTo: bottomAnchor),
             field.widthAnchor.constraint(greaterThanOrEqualToConstant: 80),
+            // The field takes what is left of the row, so without a cap
+            // it spans the whole reader and strands the button that
+            // commits it at the far edge.
+            field.widthAnchor.constraint(lessThanOrEqualToConstant: 200),
             chips.widthAnchor.constraint(lessThanOrEqualToConstant: 240),
         ])
         setAccessibilityIdentifier("readerTag.picker")

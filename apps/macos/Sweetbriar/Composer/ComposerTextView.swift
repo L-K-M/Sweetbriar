@@ -270,6 +270,9 @@ final class ComposerTextView: NSTextView {
             textStorage.endEditing()
         }
         didChangeText()
+        // One named undo step per command, as Paste as Markdown and
+        // Insert Image name theirs (spec/08 Composer).
+        undoManager?.setActionName(marker.actionName)
         breakUndoCoalescing()
 
         if !edit.selections.isEmpty {

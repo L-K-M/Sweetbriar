@@ -207,10 +207,26 @@ final class ImportSheetController: NSViewController {
         confirmButton.isEnabled = session.canConfirm
         cancelButton.isHidden = finished || job == nil
         cancelButton.isEnabled = !session.cancelling
-        closeButton.title = finished ? "Done" : "Close"
+        closeButton.title = Self.closeButtonTitle(state: state, finished: finished)
+        // Before the import starts, "Later" is the honest word: closing
+        // only detaches the sheet, and the durable job waits for the
+        // next launch (spec/08). Once it runs, Close is the sheet's own
+        // dismissal; when it finishes, Done.
+        closeButton.setAccessibilityHelp(
+            state == .awaitingConfirmation
+                ? "The import stays ready and continues after you reopen the sheet."
+                : nil)
         // Closing only detaches the sheet; the durable job continues
         // (spec/08), so Escape may always take it.
         closeButton.keyEquivalent = finished ? "\r" : "\u{1b}"
+    }
+
+    /// The dismiss button's title for the current state (spec/08):
+    /// "Done" once finished, "Later" while the import is only ready,
+    /// "Close" while it runs.
+    static func closeButtonTitle(state: ImportJobState?, finished: Bool) -> String {
+        if finished { return "Done" }
+        return state == .awaitingConfirmation ? "Later" : "Close"
     }
 
     private static func headline(_ state: ImportJobState?) -> String {
