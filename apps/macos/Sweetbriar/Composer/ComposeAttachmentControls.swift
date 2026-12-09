@@ -283,12 +283,15 @@ final class ComposeAttachmentControls: NSObject {
                 label = "Attaching \(publication.filename)…"
             }
             let id = publication.id
-            let dismiss = ActionButton(title: publication.failure == nil ? "Cancel" : "Dismiss") {
+            let failed = publication.failure != nil
+            let dismiss = ActionButton(title: failed ? "Dismiss" : "Cancel") {
                 [weak self] in
                 self?.publications.dismiss(id)
                 self?.render()
             }
             dismiss.setAccessibilityIdentifier("composeDismissAttachment-\(publication.filename)")
+            dismiss.setAccessibilityLabel(
+                Self.publicationButtonLabel(filename: publication.filename, failed: failed))
             rows.append(row(label: label, button: dismiss))
         }
         list.setViews(rows, in: .top)
@@ -309,6 +312,14 @@ final class ComposeAttachmentControls: NSObject {
     static func rowLabel(of attachment: DraftAttachment) -> String {
         let name = filename(of: attachment)
         return attachment.contentId == nil ? name : "\(name) (Inline)"
+    }
+
+    /// The accessibility label for a publication row's Cancel/Dismiss
+    /// button. Every row's title is "Cancel" or "Dismiss", so without
+    /// the file name VoiceOver cannot tell several in-flight
+    /// publications apart (spec/08 "Attachments").
+    static func publicationButtonLabel(filename: String, failed: Bool) -> String {
+        failed ? "Dismiss failed attachment \(filename)" : "Cancel attaching \(filename)"
     }
 
     static func filename(of attachment: DraftAttachment) -> String {
