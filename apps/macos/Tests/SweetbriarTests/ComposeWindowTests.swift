@@ -35,6 +35,9 @@ private actor ComposeTestSource: ComposeSource {
     private var failure: CoreFailure?
     private var parseHold: (text: String, gate: ComposeGate)?
     private(set) var parsed: [String] = []
+    private var draftFailures = 0
+    private(set) var draftReads = 0
+    func failDraftReads(_ count: Int) { draftFailures = count }
     func holdParse(_ text: String, gate: ComposeGate) { parseHold = (text, gate) }
     private(set) var creates = 0
     private(set) var createdIds: [String] = []
@@ -63,6 +66,11 @@ private actor ComposeTestSource: ComposeSource {
     }
     func draft(id: String) async throws -> Draft {
         await draftGate?.wait()
+        draftReads += 1
+        if draftFailures > 0 {
+            draftFailures -= 1
+            throw CoreFailure.unavailable(reason: "The draft read failed.")
+        }
         return try await bridge.draft(id: id)
     }
     func composeCue() async throws -> ComposeCueMode { try await bridge.composeCue() }
@@ -376,6 +384,44 @@ struct ComposeWindowTests {
             await controller.waitForLoad()
             #expect(controller.textView.isEditable)
             #expect(window.firstResponder === controller.textView)
+        }
+    }
+
+    @Test func aFailedFirstDraftLoadCanBeRetriedInTheSameWindow() async throws {
+        try await withComposeFixture { fixture in
+            let draft = try await fixture.source.createDraft(
+                idempotencyKey: UUID().uuidString, source: .new)
+            await fixture.source.failDraftReads(2)
+            let controller = ComposeWindowController(source: fixture.source, draftId: draft.draftId)
+            fixture.controllers.append(controller)
+            await controller.waitForLoad()
+            #expect(controller.model.content == nil)
+            #expect(controller.model.failure != nil)
+
+            let content = try #require(controller.window?.contentView)
+            let save = try #require(firstComposeView(NSButton.self, in: content) {
+                $0.accessibilityIdentifier() == "composeSave"
+            })
+            #expect(!save.isEnabled)
+            let retry = try #require(firstComposeView(NSButton.self, in: content) {
+                $0.accessibilityIdentifier() == "composeRetryDraft"
+            })
+            #expect(retry.isEnabled)
+            retry.performClick(nil)
+            try #require(await composeEventually {
+                await fixture.source.draftReads == 2 && controller.model.failure != nil
+                    && !controller.model.isLoading
+            })
+            #expect(retry.isEnabled)
+            #expect(controller.statusLabel.stringValue.contains("Couldn't load the draft"))
+            #expect(controller.statusLabel.stringValue.contains("Retry Draft"))
+            retry.performClick(nil)
+            try #require(await composeEventually { controller.model.content != nil })
+            #expect(save.isEnabled)
+            let visibleRetry = firstComposeView(NSButton.self, in: content) {
+                $0.accessibilityIdentifier() == "composeRetryDraft" && !$0.isHidden
+            }
+            #expect(visibleRetry == nil)
         }
     }
 

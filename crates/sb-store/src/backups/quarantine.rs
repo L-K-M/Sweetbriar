@@ -113,6 +113,7 @@ fn authorize(ctx: AuthContext<'_>) -> Authorization {
                 | ("import_jobs", "state")
                 | ("intents", "state" | "quarantine_reason")
                 | ("send_attempts", "state")
+                | ("send_recipients", "state")
                 | (
                     "backup_generations",
                     "state"
@@ -357,6 +358,13 @@ fn apply_inner(conn: &mut Connection, input: &Quarantine<'_>) -> Result<(), Stor
          WHERE provider <> 'local_archive'",
         "UPDATE OR ABORT import_jobs NOT INDEXED SET state='failed' WHERE state IN ('inventory','awaiting_confirmation','running')",
         "UPDATE OR ABORT intents NOT INDEXED SET state='quarantined', quarantine_reason='restore' WHERE state IN ('pending','in_flight','parked')",
+        // Before the attempts move: their recipients follow spec/05's
+        // outcome_unknown rule, so Mark as sent and Proton's evidence
+        // find them.
+        "UPDATE OR ABORT send_recipients NOT INDEXED SET state='unknown'
+         WHERE state IN ('pending','rcpt_accepted')
+           AND attempt_id IN (SELECT attempt_id FROM send_attempts NOT INDEXED
+                              WHERE state IN ('held','queued','submitting'))",
         "UPDATE OR ABORT send_attempts NOT INDEXED SET state='outcome_unknown' WHERE state IN ('held','queued','submitting')",
         "UPDATE OR ABORT backup_generations NOT INDEXED SET state='failed' WHERE state='in_progress'",
         "DELETE FROM object_pins NOT INDEXED WHERE pin_kind IN ('backup_in_progress','reservation')",
@@ -1088,6 +1096,15 @@ mod tests {
             let id = format!("revision-{i}");
             conn.execute("INSERT INTO draft_revisions (revision_id,draft_id,seq,account_id,identity_id,compose_format,subject,to_json,cc_json,bcc_json,body_source,attachments_json,created_at) SELECT ?1,draft_id,?2,account_id,identity_id,'plain','','[]','[]','[]','','[]',0 FROM draft_revisions LIMIT 1", params![id, i as i64 + 2]).unwrap();
             conn.execute("INSERT INTO send_attempts (attempt_id,draft_id,revision_id,account_id,config_generation,identity_id,mime_sha256,message_id_header,envelope_from,state,sent_copy,created_at,updated_at) SELECT ?1,draft_id,revision_id,account_id,1,identity_id,'sha','<m@x>','a@b',?1,'pending',0,0 FROM draft_revisions WHERE revision_id=?2", params![state, id]).unwrap();
+            // One recipient in every state, named after it.
+            for recipient in RECIPIENT_STATES {
+                conn.execute(
+                    "INSERT INTO send_recipients (attempt_id,canonical,address,kind,state)
+                     VALUES (?1,?2,?2,'to',?2)",
+                    params![state, recipient],
+                )
+                .unwrap();
+            }
         }
         // After the intents, which copy every generic_imap account.
         for state in ["active", "paused", "needs_attention", "disconnected"] {
@@ -1195,14 +1212,37 @@ mod tests {
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(
-                actual,
-                if ["held", "queued", "submitting"].contains(&state) {
-                    "outcome_unknown"
-                } else {
-                    state
-                }
-            );
+            let live = ["held", "queued", "submitting"].contains(&state);
+            assert_eq!(actual, if live { "outcome_unknown" } else { state });
+            // spec/05 "On outcome_unknown": an accepted recipient, or
+            // one whose reply was never recorded, becomes `unknown`;
+            // the rest keep their state. Mark as sent then finds them.
+            for recipient in RECIPIENT_STATES {
+                let actual: String = conn
+                    .query_row(
+                        "SELECT state FROM send_recipients WHERE attempt_id=?1 AND canonical=?2",
+                        [state, recipient],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let open = ["pending", "rcpt_accepted"].contains(&recipient);
+                assert_eq!(
+                    actual,
+                    if live && open { "unknown" } else { recipient },
+                    "{state} attempt, {recipient} recipient"
+                );
+            }
         }
     }
+
+    /// Every `send_recipients.state` (spec/02).
+    const RECIPIENT_STATES: [&str; 7] = [
+        "pending",
+        "rcpt_accepted",
+        "rejected_permanent",
+        "rejected_transient",
+        "sent",
+        "unsent",
+        "unknown",
+    ];
 }
