@@ -29,8 +29,10 @@ final class MessageListViewController: NSViewController {
     private let formatter = MessageRowFormatter()
     private let appearance: AppearanceModel
     private let sidebar: SidebarModel
-    /// The welcome's actions: File → Add Proton Account… and Import….
+    /// The welcome's actions: File → Add Proton Account…, Import… and
+    /// Add IMAP Account….
     private let onAddAccount: @MainActor () -> Void
+    private let onAddImapAccount: @MainActor () -> Void
     private let onImport: @MainActor () -> Void
     private var clock: DisplayLinkClock?
     private(set) var model: ListWindowModel?
@@ -54,7 +56,8 @@ final class MessageListViewController: NSViewController {
     /// The first-run welcome, shown over an empty Unified Inbox while
     /// the archive is still fresh (no account, no imported mail).
     private lazy var welcomeView = NSHostingView(
-        rootView: WelcomeEmptyState(onAddAccount: onAddAccount, onImport: onImport)
+        rootView: WelcomeEmptyState(
+            onAddAccount: onAddAccount, onImport: onImport, onAddImapAccount: onAddImapAccount)
     )
     /// Whether the welcome is covering the list now; tests read it.
     private(set) var isShowingWelcome = false
@@ -146,7 +149,8 @@ final class MessageListViewController: NSViewController {
          writes: ArchiveWriteTasks? = nil, canWrite: @escaping @MainActor () -> Bool = { true },
          latency: LatencyRecorder = .shared,
          onAddAccount: @escaping @MainActor () -> Void = {},
-         onImport: @escaping @MainActor () -> Void = {}) {
+         onImport: @escaping @MainActor () -> Void = {},
+         onAddImapAccount: @escaping @MainActor () -> Void = {}) {
         self.bridge = bridge
         self.latency = latency
         self.listSource = listSource ?? bridge
@@ -157,6 +161,7 @@ final class MessageListViewController: NSViewController {
         self.sidebar = sidebar
         self.onAddAccount = onAddAccount
         self.onImport = onImport
+        self.onAddImapAccount = onAddImapAccount
         let model = SearchFieldModel(parser: bridge, label: { reference in
             switch reference {
             case .account(let id): return sidebar.sections.first { $0.id == id }?.title

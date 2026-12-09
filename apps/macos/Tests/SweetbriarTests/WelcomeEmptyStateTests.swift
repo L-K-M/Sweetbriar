@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import SweetbriarBridge
 import Testing
 
 #if canImport(Sweetbriar)
@@ -45,5 +46,62 @@ struct WelcomeEmptyStateTests {
         #expect(narrow.width >= max(add, importing) - 0.5, "narrow \(narrow)")
         #expect(narrow.height > wide.height + 10, "narrow \(narrow) wide \(wide)")
     }
+
+    /// With its third action, an IMAP account (spec/08 "IMAP account
+    /// setup"), the welcome still fits the list pane at the main
+    /// window's minimum size over a fresh archive, so nothing is
+    /// clipped. It is measured in a real window: the welcome's frame
+    /// takes whatever width it is offered, so sizing it alone can't
+    /// show an overflow.
+    @Test func theWelcomeFitsTheListPaneAtTheMinimumWindowSize() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sb-welcome-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bridge = try await CoreBridge.open(
+            config: CoreConfig(dataRoot: root.appendingPathComponent("data").path,
+                               cacheRoot: root.appendingPathComponent("cache").path),
+            snapshots: FrameBatcher<[Setting]>(clock: WelcomeFrames()) { _ in })
+        let appearance = SharedAppearance()
+        let controller = MainWindowController(
+            session: CoreSession { bridge }, appearance: appearance,
+            backups: SharedBackups(didRestore: {}, didClose: {}),
+            readingViewMemory: SharedReadingViewMemory())
+        controller.start()
+        let window = controller.window
+        window?.setContentSize(MainWindowController.minimumContentSize)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while controller.messageList?.isShowingWelcome != true, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        window?.layoutIfNeeded()
+        let host = window?.contentView.flatMap(welcomeHost(in:))
+        let ideal = host.map { host in
+            NSHostingController(rootView: WelcomeEmptyState(onAddAccount: {}, onImport: {})
+                .fixedSize(horizontal: false, vertical: true))
+                .sizeThatFits(in: CGSize(width: host.frame.width, height: .greatestFiniteMagnitude))
+        }
+        await controller.retireContent()
+        await appearance.reset()
+        window?.close()
+        await bridge.shutdown()
+
+        let pane = try #require(host?.frame.size, "the welcome never showed")
+        let needed = try #require(ideal)
+        #expect(needed.height <= pane.height + 0.5, "welcome \(needed) in pane \(pane)")
+    }
+}
+
+private struct WelcomeFrames: FrameClock {
+    func nextFrame() async { await Task.yield() }
+}
+
+/// The hosting view that shows the welcome, under `view`.
+@MainActor
+private func welcomeHost(in view: NSView) -> NSView? {
+    if String(describing: type(of: view)).contains("WelcomeEmptyState") { return view }
+    for subview in view.subviews {
+        if let found = welcomeHost(in: subview) { return found }
+    }
+    return nil
 }
 #endif
