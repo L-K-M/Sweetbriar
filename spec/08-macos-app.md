@@ -28,7 +28,7 @@ Rests on research [08-macos-ui](../research/08-macos-ui.md),
 | **Main window** (one or more) | Sidebar \| message list \| reader, as an `NSSplitViewController` |
 | **Message window** | A standalone reader for one message (Message window, below) |
 | **Compose window** | One per draft |
-| **Settings** | SwiftUI: accounts (rename, pause and resume, disconnect, sign in again, notification previews; M2.7), appearance, sending safety, backups |
+| **Settings** | SwiftUI: accounts (add a Proton or IMAP account, rename, pause and resume, disconnect, sign in again, notification previews; M2.7), appearance, sending safety, backups |
 | **Activity / account health** | SwiftUI: per-account state and condition with "Sign in again" where it applies, coverage and, for a Proton account, "Proton messages synced" with each mailbox's count against Proton's (04-sync-proton "Coverage"), breaker events with Accept and Keep, parked and quarantined intents, the Recovery list, and the Out Box (M2.7; the Out Box with M4.4, intent actions with M3.1) |
 | **Import report** | Results of an import job (09) |
 
@@ -201,7 +201,9 @@ conversation; the Bridge account sheet is no longer offered.
 ## IMAP account setup (M2.18)
 
 File → Add IMAP Account… opens a sheet driving 07's `add_imap_account`
-for a server other than Proton.
+for a server other than Proton. Settings → Accounts' Add Account menu
+(Proton Account…, IMAP Account…) and a link under the first-run
+welcome's two actions open the same sheets.
 
 - **The sheet says plainly** that Sweetbriar reads and files mail on
   the account and that sending stays with Proton accounts.

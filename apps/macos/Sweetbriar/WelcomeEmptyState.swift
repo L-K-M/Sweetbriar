@@ -1,13 +1,16 @@
 // The first-run empty state (list pane): a fresh archive shows the
 // unified inbox with no rows and no guidance. This island offers the
-// two ways forward, both existing commands, and stays out of the way
-// once an account or imported mail exists.
+// ways forward, all existing commands (a Proton account first, then
+// import, then another IMAP server), and stays out of the way once an
+// account or imported mail exists.
 
 import SwiftUI
 
 struct WelcomeEmptyState: View {
     var onAddAccount: @MainActor () -> Void
     var onImport: @MainActor () -> Void
+    /// File → Add IMAP Account…: a server other than Proton.
+    var onAddImapAccount: @MainActor () -> Void = {}
 
     var body: some View {
         VStack(spacing: 20) {
@@ -29,7 +32,14 @@ struct WelcomeEmptyState: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 460)
             }
-            WelcomeActions(onAddAccount: onAddAccount, onImport: onImport)
+            VStack(spacing: 10) {
+                WelcomeActions(onAddAccount: onAddAccount, onImport: onImport)
+                // Quieter than the two actions: Proton is the account
+                // Sweetbriar is built around, and IMAP accounts can't send.
+                Button("Add IMAP Account…") { Task { @MainActor in onAddImapAccount() } }
+                    .buttonStyle(.link)
+                    .accessibilityIdentifier("welcomeAddImapAccount")
+            }
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
