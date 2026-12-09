@@ -23,7 +23,7 @@ sb-test-support = { version = "0.0.1", path = "../sb-test-support" }
 # The go-proton-api lane (M2.17): the driver's JSON line, the dev
 # server's PEM certificate, and Proton's production SRP modulus
 # verifier, all already pinned workspace-wide.
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 rustls = { version = "=0.23.46", default-features = false, features = [
     "ring",
     "std",

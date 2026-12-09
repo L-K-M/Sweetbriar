@@ -7162,9 +7162,9 @@ Used by:
 - `rustix 1.1.6` — <https://github.com/bytecodealliance/rustix>
 - `rustversion 1.0.23` — <https://github.com/dtolnay/rustversion>
 - `semver 1.0.28` — <https://github.com/dtolnay/semver>
-- `serde 1.0.229` — <https://github.com/serde-rs/serde>
-- `serde_core 1.0.229` — <https://github.com/serde-rs/serde>
-- `serde_derive 1.0.229` — <https://github.com/serde-rs/serde>
+- `serde 1.0.230` — <https://github.com/serde-rs/serde>
+- `serde_core 1.0.230` — <https://github.com/serde-rs/serde>
+- `serde_derive 1.0.230` — <https://github.com/serde-rs/serde>
 - `serde_json 1.0.157` — <https://github.com/serde-rs/json>
 - `serde_repr 0.1.21` — <https://github.com/dtolnay/serde-repr>
 - `servo_arc 0.4.3` — <https://github.com/servo/stylo>
