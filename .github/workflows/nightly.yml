@@ -207,7 +207,7 @@ jobs:
           rustup show
           rustc -Vv
           echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-fuzz@0.13.2,cargo-deny@0.20.2
       - name: Check the fuzz dependency graph
