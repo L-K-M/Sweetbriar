@@ -1595,7 +1595,9 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
                 letter: letter, palette: palette,
                 snapshot: SendOffSnapshot.capture(
                     content, rect: area, background: window.backgroundColor ?? .windowBackgroundColor),
-                logo: strip.logo, holdSeconds: seconds, reduceMotion: reduceMotion()))
+                logo: strip.logo, holdSeconds: seconds, reduceMotion: reduceMotion(),
+                textScale: EnvelopeArt.textScale(
+                    bodyPointSize: NSFont.preferredFont(forTextStyle: .body).pointSize)))
         overlay.onUndo = { [weak self] in self?.undoSend() }
         overlay.playSound = { SendOffSound.shared.play($0) }
         overlay.translatesAutoresizingMaskIntoConstraints = false

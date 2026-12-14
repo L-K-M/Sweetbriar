@@ -28,6 +28,10 @@ final class SendOffView: NSView, NSMenuItemValidation {
         /// Reduce Motion: dissolves instead of folding, turning and
         /// sliding.
         var reduceMotion: Bool
+        /// The system text size over its default
+        /// (`EnvelopeArt.textScale`): larger text grows the envelope
+        /// and its lettering.
+        var textScale: CGFloat = 1
     }
 
     enum Phase: Equatable {
@@ -282,13 +286,15 @@ final class SendOffView: NSView, NSMenuItemValidation {
 
     /// The envelope's size for a letter of `size`: three quarters of the
     /// window wide, and shaped like the folded packet within an
-    /// envelope's usual range.
-    static func envelopeSize(for size: CGSize) -> CGSize {
+    /// envelope's usual range. Larger text asks for a larger envelope,
+    /// as far as the window allows.
+    static func envelopeSize(for size: CGSize, textScale: CGFloat = 1) -> CGSize {
         let panelHeight = size.height / CGFloat(panelCount(for: size))
         let packetAspect = panelHeight > 0 ? size.width / panelHeight : 2.2
         let aspects = EnvelopeArt.Geometry.aspects
         let aspect = min(aspects.upperBound, max(aspects.lowerBound, packetAspect))
-        var width = min(560, max(340, size.width * 0.74))
+        let scale = max(1, textScale)
+        var width = min(560 * scale, max(340 * scale, size.width * 0.74 * scale))
         width = min(width, max(120, size.width - 48))
         var height = width / aspect
         // Leave room below for the status line and Undo Send.
@@ -332,7 +338,7 @@ final class SendOffView: NSView, NSMenuItemValidation {
         stage.sublayerTransform = perspective
         root.addSublayer(stage)
 
-        let envelopeSize = Self.envelopeSize(for: bounds.size)
+        let envelopeSize = Self.envelopeSize(for: bounds.size, textScale: scene.textScale)
         envelopeFrame = Self.envelopeFrame(in: bounds, size: envelopeSize)
         geometry = EnvelopeArt.Geometry(size: envelopeSize)
 
@@ -478,7 +484,8 @@ final class SendOffView: NSView, NSMenuItemValidation {
         envelopeFace.frame = packet.bounds
         envelopeFace.isDoubleSided = false
         envelopeFace.contents = EnvelopeArt.image(
-            letter: scene.letter, palette: scene.palette, size: size, scale: scale, logo: scene.logo)
+            letter: scene.letter, palette: scene.palette, size: size, scale: scale, logo: scene.logo,
+            textScale: scene.textScale)
         envelopeFace.cornerRadius = geometry.cornerRadius
         envelopeFace.masksToBounds = true
         // It starts facing away: the letter's back shows first.

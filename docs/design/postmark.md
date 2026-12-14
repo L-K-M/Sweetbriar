@@ -1,8 +1,8 @@
 # Postmark: the send-off
 
-A design note for one prototype, on branch `design/postmark-send`. It is
-a proposal, not a specified feature: spec/08 "Composer" still describes
-sending as it ships today.
+The design note behind the send-off. spec/08 "Composer" specifies it;
+this note keeps the reasoning, the alternatives and what changed along
+the way.
 
 Sweetbriar exists so that mail leaves from the account you meant. Three
 ideas for making that feel like something, then the one that was built.
@@ -154,7 +154,28 @@ answer.
   Send's help carries the hint about Space instead.
 - The Out Box, the list and filing are untouched. A postmark on Out Box
   rows was tempting and would have spread the idea thin.
-- Before this ships: revise spec/08, lay the envelope out for
-  right-to-left scripts and larger text, check it on a Retina display
-  (this one was 1x), and have someone listen to the sounds, which I
-  could only measure.
+
+## Before it shipped
+
+The prototype's open items, and what became of them:
+
+- spec/08 "Composer" now describes the send-off, and the Debug menu
+  section the demo.
+- Right-to-left names. A Hebrew or Arabic name beside an address, a
+  "·" or other names let the bidirectional algorithm reorder the line,
+  so names are wrapped in first-strong isolates; text without
+  right-to-left characters is untouched. The ring's lettering was
+  drawn glyph by glyph from characters, which broke Arabic joining and
+  reversed Hebrew. It is now shaped as one line first and its glyphs
+  are set around the ring in visual order, without tracking between
+  joined letters.
+- Larger text. The envelope and its lettering grow with the body text
+  size, up to 1.5 times. Every layout is checked for overlap: when
+  the lines don't fit, the other recipients' line goes before the type
+  shrinks, and addresses go last. A test lays out every window size
+  and text size and asserts that no line crosses another, the stamp
+  or the postmark.
+- Retina. Tests draw the envelope at 2x and measure the ink at 2x, but
+  this Mac's display is 1x, so nobody has looked at it on a Retina
+  screen yet.
+- The sounds were measured, and are still unheard by a person.

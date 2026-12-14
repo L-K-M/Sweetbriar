@@ -175,6 +175,33 @@ private func palette(
         #expect(letter().attachmentLine == nil)
         #expect(letter().senderDomain == "northfieldsurvey.example")
     }
+
+    @Test func aRightToLeftNameKeepsItsOwnDirectionOnTheEnvelope() {
+        let hebrew = party("נדיה ברנדט", "nadia@brandt.example")
+        let arabic = party("ليلى حداد", "layla@haddad.example")
+        let mixed = letter(to: [jonas, hebrew, tomas, arabic])
+        // Each right-to-left name is one isolated run among the others;
+        // Latin names print exactly as before.
+        #expect(
+            mixed.othersLine(fits: { _ in true })
+                == "\u{2068}נדיה ברנדט\u{2069}, Tomás Okafor, \u{2068}ليلى حداد\u{2069}")
+        #expect(
+            letter(to: [jonas, hebrew]).othersLine(fits: { _ in true })
+                == "\u{2068}נדיה ברנדט\u{2069} <nadia@brandt.example>")
+        // VoiceOver hears the names as they are written.
+        #expect(!mixed.accessibilityLabel.contains("\u{2068}"))
+        #expect(!mixed.announcement(seconds: 7).contains("\u{2068}"))
+    }
+
+    @Test func onlyRightToLeftTextIsIsolated() {
+        #expect(BidiText.containsRightToLeft("עבודה"))
+        #expect(BidiText.containsRightToLeft("عمل"))
+        #expect(BidiText.containsRightToLeft("Work עבודה"))
+        #expect(!BidiText.containsRightToLeft("Tomás Okafor"))
+        #expect(!BidiText.containsRightToLeft("仕事 🧗"))
+        #expect(BidiText.isolated("Work") == "Work")
+        #expect(BidiText.isolated("עבודה") == "\u{2068}עבודה\u{2069}")
+    }
 }
 
 @Suite @MainActor struct SendOffPaletteTests {
@@ -476,6 +503,54 @@ private func palette(
         #expect(Array(data.prefix(8)) == [255, 255, 255, 255, 0, 0, 0, 255])
         #expect(Array(data.suffix(8)) == [255, 255, 255, 255, 255, 255, 255, 255])
     }
+
+    private let ringFont = NSFont.systemFont(ofSize: 11, weight: .bold, width: .condensed)
+
+    @Test func aRightToLeftNameOnTheRingReadsInItsOwnDirection() {
+        // Seen from the left, a Hebrew name's last letter comes first.
+        let hebrew = PostmarkDie.ringLine("עבודה", font: ringFont)
+        #expect(hebrew.glyphs.map(\.stringIndex) == [4, 3, 2, 1, 0])
+        #expect(PostmarkDie.ringLine("WORK", font: ringFont).glyphs.map(\.stringIndex) == [0, 1, 2, 3])
+    }
+
+    @Test func joinedLettersStayJoinedOnTheRing() throws {
+        let word = "عمل"
+        let shaped = PostmarkDie.ringLine(word, font: ringFont).glyphs
+            .sorted { $0.stringIndex < $1.stringIndex }.map(\.id)
+        let alone = try word.map { try #require(PostmarkDie.ringLine(String($0), font: ringFont).glyphs.first?.id) }
+        // Set together, the letters take their joining forms; set one by
+        // one, as the ring once did, each showed its isolated form.
+        #expect(shaped.count == 3)
+        #expect(shaped != alone)
+    }
+
+    @Test func latinCapitalsAreTrackedAndJoiningScriptsAreNot() {
+        func plain(_ string: String) -> CGFloat {
+            CGFloat(
+                CTLineGetTypographicBounds(
+                    CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: [.font: ringFont])),
+                    nil, nil, nil))
+        }
+        // Between letters only: three gaps in four letters.
+        #expect(abs(PostmarkDie.ringLine("WORK", font: ringFont).width - plain("WORK") - 3 * 11 * 0.09) < 0.05)
+        #expect(abs(PostmarkDie.ringLine("عمل", font: ringFont).width - plain("عمل")) < 0.01)
+    }
+
+    @Test func aLongRightToLeftNameIsCutAtItsOwnEnd() throws {
+        let hebrew = String(repeating: "חברת הטיפוס של ריברסייד ", count: 4)
+        let die = try #require(
+            PostmarkDie.coverage(
+                text: PostmarkText(top: hebrew, bottom: "", time: "22:24", day: "13 DEC", year: "2026"),
+                cancellation: .bars, height: 104, scale: 2))
+        // The name still inks the ring, cut short rather than run round it.
+        var ring = 0
+        for row in 0..<die.height {
+            for column in 0..<die.height where die.bytes[row * die.width + column] > 127 { ring += 1 }
+        }
+        #expect(ring > 2_000)
+        let cut = PostmarkDie.ringLine(hebrew, font: ringFont).truncated(to: 120, font: ringFont)
+        #expect(cut.width <= 120.5)
+    }
 }
 
 @Suite @MainActor struct EnvelopeArtTests {
@@ -546,6 +621,78 @@ private func palette(
             }
         }
     }
+
+    /// A letter that crowds every block: long names, five recipients,
+    /// attachments and a long subject.
+    private let crowded = SendOffLetter(
+        accountName: "Riverside Climbing Club", monogram: "R",
+        sender: party("Alexandra Montgomery-Fitzwilliam", "alexandra.montgomery-fitzwilliam@riversideclimbing.example"),
+        recipients: [bookings, jonas, nadia, tomas, nameless],
+        subject: "Committee minutes and the spring timetable for the indoor wall", attachmentCount: 3,
+        struckAt: struck, seed: 1)
+
+    @Test func theLetteringNeverOverlapsAtAnyTextSize() {
+        let colors = palette(blueTokens, .wash, light)
+        // The compose window's smallest content, its usual size, a tall
+        // one and a large one.
+        let windows = [
+            CGSize(width: 600, height: 400), CGSize(width: 700, height: 566), CGSize(width: 782, height: 885),
+            CGSize(width: 1100, height: 900),
+        ]
+        for window in windows {
+            for textScale in [1, 1.15, 1.3, 1.5] as [CGFloat] {
+                let geometry = EnvelopeArt.Geometry(size: SendOffView.envelopeSize(for: window, textScale: textScale))
+                let lines = EnvelopeArt.lettering(
+                    letter: crowded, palette: colors, geometry: geometry, textScale: textScale)
+                let at: Comment = "a \(window) window at \(textScale)"
+                #expect(EnvelopeArt.fits(lines, geometry: geometry), at)
+                // Who it is from, who gets it and what it is about stay.
+                for role in [EnvelopeArt.Line.Role.account, .lead, .subject] {
+                    #expect(lines.contains { $0.role == role }, at)
+                }
+                // Lines give way in order: the others first, then the
+                // addressee's address, then the sender's.
+                let roles = Set(lines.map(\.role))
+                if roles.contains(.leadAddress) || roles.contains(.senderAddress) {
+                    #expect(roles.contains(.leadAddress) || !roles.contains(.senderAddress), at)
+                }
+                if roles.contains(.others) { #expect(roles.contains(.leadAddress), at) }
+            }
+        }
+        // At the usual size and text, nothing gives way.
+        let usual = EnvelopeArt.Geometry(size: SendOffView.envelopeSize(for: CGSize(width: 700, height: 566)))
+        let roles = Set(EnvelopeArt.lettering(letter: crowded, palette: colors, geometry: usual).map(\.role))
+        #expect(roles == [.account, .sender, .senderAddress, .lead, .leadAddress, .others, .attachments, .subject])
+    }
+
+    @Test func largerTextLettersTheEnvelopeLarger() throws {
+        let colors = palette(blueTokens, .wash, light)
+        func lead(_ textScale: CGFloat) -> CGFloat? {
+            let geometry = EnvelopeArt.Geometry(
+                size: SendOffView.envelopeSize(for: CGSize(width: 700, height: 566), textScale: textScale))
+            return EnvelopeArt.lettering(letter: letter(), palette: colors, geometry: geometry, textScale: textScale)
+                .first { $0.role == .lead }?.font.pointSize
+        }
+        let usual = try #require(lead(1))
+        let larger = try #require(lead(1.3))
+        #expect(larger > usual * 1.2)
+        // The system's text size, over its default of 13 points.
+        #expect(EnvelopeArt.textScale(bodyPointSize: 13) == 1)
+        #expect(EnvelopeArt.textScale(bodyPointSize: 11) == 1)
+        #expect(abs(EnvelopeArt.textScale(bodyPointSize: 16) - 16 / 13) < 0.0001)
+        #expect(EnvelopeArt.textScale(bodyPointSize: 30) == 1.5)
+    }
+
+    @Test func theEnvelopeIsDrawnAtTheDisplaysScale() throws {
+        let size = CGSize(width: 520, height: 236)
+        for scale in [1, 2] as [CGFloat] {
+            let image = try #require(
+                EnvelopeArt.image(
+                    letter: letter(), palette: palette(blueTokens, .wash, light), size: size, scale: scale, logo: nil))
+            #expect(image.width == Int(size.width * scale))
+            #expect(image.height == Int(size.height * scale))
+        }
+    }
 }
 
 @Suite @MainActor struct SendOffGeometryTests {
@@ -574,6 +721,18 @@ private func palette(
                 #expect(frame.minY >= 80)
             }
         }
+    }
+
+    @Test func largerTextGrowsTheEnvelopeWithinTheWindow() {
+        for window in [CGSize(width: 600, height: 430), CGSize(width: 700, height: 566), CGSize(width: 1100, height: 900)] {
+            let usual = SendOffView.envelopeSize(for: window)
+            let larger = SendOffView.envelopeSize(for: window, textScale: 1.3)
+            #expect(larger.width >= usual.width)
+            #expect(larger.width <= window.width - 48)
+            #expect(larger.height <= window.height - 120)
+        }
+        let roomy = CGSize(width: 1100, height: 900)
+        #expect(SendOffView.envelopeSize(for: roomy, textScale: 1.3).width > SendOffView.envelopeSize(for: roomy).width)
     }
 
     @Test func aTallerEnvelopeKeepsItsPostmarkAndItsReturnAddress() {

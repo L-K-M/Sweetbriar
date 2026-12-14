@@ -216,37 +216,37 @@ enum PostmarkDie {
         _ string: String, size: CGFloat, weight: NSFont.Weight, center: CGPoint, bandStart: CGFloat,
         band: CGFloat, upper: Bool, widest: CGFloat, in context: CGContext
     ) -> CGFloat {
-        var characters = Array(string)
-        guard !characters.isEmpty else { return 0 }
+        guard !string.isEmpty else { return 0 }
         var font = dieFont(size, weight)
-
-        func layout() -> (widths: [CGFloat], tracking: CGFloat, radius: CGFloat, span: CGFloat) {
-            let tracking = font.pointSize * 0.09
-            let widths = characters.map { (String($0) as NSString).size(withAttributes: attributes(font)).width }
-            let total = widths.reduce(0, +) + tracking * CGFloat(max(0, widths.count - 1))
+        func ring(_ font: NSFont) -> (radius: CGFloat, measured: CGFloat) {
             let inset = (band - font.capHeight) / 2
             let radius = upper ? bandStart + inset : bandStart + band - inset
             // Measure the span where the glyphs are narrowest packed: at
             // their inner edge.
-            let measured = upper ? radius : radius - font.capHeight
-            return (widths, tracking, radius, total / max(1, measured))
+            return (radius, upper ? radius : radius - font.capHeight)
+        }
+        var placed = ring(font)
+        var line = ringLine(string, font: font)
+        var span = line.width / max(1, placed.measured)
+        if span > widest {
+            font = dieFont(max(size * 0.6, size * widest / span), weight)
+            placed = ring(font)
+            line = ringLine(string, font: font)
+            span = line.width / max(1, placed.measured)
+        }
+        if span > widest {
+            line = line.truncated(to: widest * placed.measured, font: font)
+            span = line.width / max(1, placed.measured)
         }
 
-        var placed = layout()
-        if placed.span > widest {
-            font = dieFont(max(size * 0.6, size * widest / placed.span), weight)
-            placed = layout()
-        }
-        while placed.span > widest, characters.count > 2 {
-            characters.removeLast(characters.last == "…" ? 2 : 1)
-            characters.append("…")
-            placed = layout()
-        }
-
-        let measured = upper ? placed.radius : placed.radius - font.capHeight
-        var cursor = -placed.span / 2
-        for (character, width) in zip(characters, placed.widths) {
-            let angle = cursor + width / 2 / measured
+        // Glyphs are drawn straight into the die's context, in its one
+        // ink, with no text matrix left over from the date's drawing.
+        context.setFillColor(gray: 1, alpha: 1)
+        context.textMatrix = .identity
+        for glyph in line.glyphs {
+            // The glyph's middle, in radians from the top (or bottom) of
+            // the ring.
+            let angle = (glyph.x + glyph.advance / 2 - line.width / 2) / max(1, placed.measured)
             context.saveGState()
             if upper {
                 context.translateBy(
@@ -257,12 +257,84 @@ enum PostmarkDie {
                     x: center.x + placed.radius * sin(angle), y: center.y - placed.radius * cos(angle))
                 context.rotate(by: angle)
             }
-            (String(character) as NSString).draw(
-                at: CGPoint(x: -width / 2, y: font.descender), withAttributes: attributes(font))
+            var id = glyph.id
+            var origin = CGPoint(x: -glyph.advance / 2, y: 0)
+            CTFontDrawGlyphs(glyph.font, &id, &origin, 1, context)
             context.restoreGState()
-            cursor += (width + placed.tracking) / measured
         }
-        return placed.span
+        return span
+    }
+
+    /// A ring's text, shaped and ordered as one line: each glyph with
+    /// its left edge along the line, in the order it is seen. A name in
+    /// a right-to-left script reads in its own direction, and letters
+    /// that join stay joined, as they would not if each character were
+    /// set alone.
+    struct RingLine {
+        struct Glyph {
+            var id: CGGlyph
+            var font: CTFont
+            var x: CGFloat
+            var advance: CGFloat
+            /// Where in the string the glyph came from, in UTF-16 units.
+            var stringIndex: Int
+        }
+
+        var line: CTLine
+        var glyphs: [Glyph]
+        var width: CGFloat
+
+        init(_ line: CTLine, font: NSFont) {
+            self.line = line
+            width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            var glyphs: [Glyph] = []
+            for run in (CTLineGetGlyphRuns(line) as? [CTRun]) ?? [] {
+                // The run's own font: a character the die's face lacks
+                // comes from another.
+                let runFont = (CTRunGetAttributes(run) as? [NSAttributedString.Key: Any])?[.font] as? NSFont ?? font
+                let count = CTRunGetGlyphCount(run)
+                var ids = [CGGlyph](repeating: 0, count: count)
+                var positions = [CGPoint](repeating: .zero, count: count)
+                var advances = [CGSize](repeating: .zero, count: count)
+                var indices = [CFIndex](repeating: 0, count: count)
+                CTRunGetGlyphs(run, CFRange(location: 0, length: 0), &ids)
+                CTRunGetPositions(run, CFRange(location: 0, length: 0), &positions)
+                CTRunGetAdvances(run, CFRange(location: 0, length: 0), &advances)
+                CTRunGetStringIndices(run, CFRange(location: 0, length: 0), &indices)
+                for index in 0..<count {
+                    glyphs.append(
+                        Glyph(
+                            id: ids[index], font: runFont as CTFont, x: positions[index].x,
+                            advance: advances[index].width,
+                            stringIndex: indices[index]))
+                }
+            }
+            // Runs come in visual order already; within one, glyphs keep
+            // their positions, which is the order they are seen in.
+            self.glyphs = glyphs.sorted { $0.x < $1.x }
+        }
+
+        /// The line cut with an ellipsis at its end to fit `width` points.
+        func truncated(to width: CGFloat, font: NSFont) -> RingLine {
+            let token = CTLineCreateWithAttributedString(
+                NSAttributedString(string: "…", attributes: [.font: font]))
+            guard let cut = CTLineCreateTruncatedLine(line, Double(width), .end, token) else { return self }
+            return RingLine(cut, font: font)
+        }
+    }
+
+    /// `string` set for the ring in `font`. Latin capitals are tracked
+    /// out as a die is cut; a right-to-left script is set as it is
+    /// written, since spacing would pull joined letters apart.
+    static func ringLine(_ string: String, font: NSFont) -> RingLine {
+        let text = NSMutableAttributedString(string: string, attributes: [.font: font])
+        let length = (string as NSString).length
+        if !BidiText.containsRightToLeft(string), length > 0 {
+            // Between letters only: none after the last.
+            let last = (string as NSString).rangeOfComposedCharacterSequence(at: length - 1).location
+            text.addAttribute(.kern, value: font.pointSize * 0.09, range: NSRange(location: 0, length: last))
+        }
+        return RingLine(CTLineCreateWithAttributedString(text), font: font)
     }
 }
 

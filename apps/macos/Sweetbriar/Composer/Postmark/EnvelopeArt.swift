@@ -54,9 +54,11 @@ enum EnvelopeArt {
         var returnAddressWidth: CGFloat { die.minX - margin - measure * 0.05 }
     }
 
-    /// The envelope at `size` points and `scale` pixels a point.
+    /// The envelope at `size` points and `scale` pixels a point, its
+    /// lettering at `textScale` (see `lettering`).
     static func image(
-        letter: SendOffLetter, palette: SendOffPalette, size: CGSize, scale: CGFloat, logo: NSImage?
+        letter: SendOffLetter, palette: SendOffPalette, size: CGSize, scale: CGFloat, logo: NSImage?,
+        textScale: CGFloat = 1
     ) -> CGImage? {
         let pixelsWide = Int((size.width * scale).rounded())
         let pixelsHigh = Int((size.height * scale).rounded())
@@ -68,14 +70,16 @@ enum EnvelopeArt {
         context.scaleBy(x: scale, y: scale)
         let previous = NSGraphicsContext.current
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-        draw(letter: letter, palette: palette, geometry: Geometry(size: size), logo: logo, in: context)
+        draw(
+            letter: letter, palette: palette, geometry: Geometry(size: size), logo: logo, textScale: textScale,
+            in: context)
         NSGraphicsContext.current = previous
         return context.makeImage()
     }
 
     private static func draw(
         letter: SendOffLetter, palette: SendOffPalette, geometry: Geometry, logo: NSImage?,
-        in context: CGContext
+        textScale: CGFloat, in context: CGContext
     ) {
         let size = geometry.size
         let bounds = CGRect(origin: .zero, size: size)
@@ -91,80 +95,9 @@ enum EnvelopeArt {
         drawStamp(palette: palette, rect: geometry.stamp, in: context)
         drawPaperFinish(bounds: bounds, dark: palette.isDark, in: context)
 
-        // Type scales with the envelope, within what stays readable.
-        let unit = min(1.15, max(0.82, size.width / 520))
-        let margin = geometry.margin
-        let ink = palette.ink
-
-        // Return address, top left: who this is from.
-        // The account is named in plain type, as the identity strip
-        // names it: the postmark's ring is too small to carry it alone.
-        let returnWidth = geometry.returnAddressWidth
-        var top = size.height - margin
-        let nameFont = lettering(12.5 * unit, .semibold)
-        let heading =
-            letter.sender.name.isEmpty ? letter.accountName : "\(letter.accountName) · \(letter.sender.name)"
-        if letter.sender.name.isEmpty || width(of: heading, in: nameFont) <= returnWidth {
-            top = drawLine(
-                heading, font: nameFont, color: ink, x: margin, top: top, width: returnWidth,
-                truncation: .byTruncatingTail)
-        } else {
-            // Too long for one line: the account keeps the first to
-            // itself, so its name is never the part cut short.
-            top = drawLine(
-                letter.accountName, font: nameFont, color: ink, x: margin, top: top, width: returnWidth,
-                truncation: .byTruncatingTail)
-            top = drawLine(
-                letter.sender.name, font: lettering(12.5 * unit, .regular), color: ink, x: margin, top: top,
-                width: returnWidth, truncation: .byTruncatingTail)
+        for line in lettering(letter: letter, palette: palette, geometry: geometry, textScale: textScale) {
+            draw(line)
         }
-        _ = drawLine(
-            letter.sender.address, font: .systemFont(ofSize: 12 * unit, weight: .regular),
-            color: ink.withAlphaComponent(0.82), x: margin, top: top, width: returnWidth,
-            truncation: .byTruncatingMiddle)
-
-        // Addressee, lower middle: who gets it.
-        let addresseeX = size.width * 0.30
-        let addresseeWidth = size.width - addresseeX - margin
-        top = size.height * 0.50
-        if let lead = letter.recipients.first {
-            // The first recipient in full, as an envelope is addressed.
-            top = drawLine(
-                lead.label, font: lettering(18 * unit, .medium), color: ink, x: addresseeX, top: top,
-                width: addresseeWidth, truncation: lead.name.isEmpty ? .byTruncatingMiddle : .byTruncatingTail)
-            if !lead.name.isEmpty {
-                top = drawLine(
-                    lead.address, font: .systemFont(ofSize: 13 * unit, weight: .regular),
-                    color: ink.withAlphaComponent(0.82), x: addresseeX, top: top, width: addresseeWidth,
-                    truncation: .byTruncatingMiddle)
-            }
-            top -= 3 * unit
-            // Everyone else shares one line: three lines are what fit
-            // between the postmark and the subject at every size.
-            let othersFont = NSFont.systemFont(ofSize: 12.5 * unit, weight: .regular)
-            if let others = letter.othersLine(fits: { width(of: $0, in: othersFont) <= addresseeWidth }) {
-                _ = drawLine(
-                    others, font: othersFont, color: ink.withAlphaComponent(0.82), x: addresseeX, top: top,
-                    width: addresseeWidth, truncation: .byTruncatingTail)
-            }
-        }
-
-        // Subject, along the bottom: what it is about.
-        let small = NSFont.systemFont(ofSize: 12 * unit, weight: .regular)
-        let lineHeight = ceil(small.ascender - small.descender + small.leading)
-        var subjectWidth = size.width - margin * 2
-        if let attachments = letter.attachmentLine {
-            let width = width(of: attachments, in: small)
-            _ = drawLine(
-                attachments, font: small, color: ink.withAlphaComponent(0.82),
-                x: size.width - margin - width, top: margin + lineHeight, width: width,
-                truncation: .byTruncatingTail)
-            subjectWidth -= width + 16 * unit
-        }
-        _ = drawLine(
-            letter.subjectLine, font: lettering(12.5 * unit, .medium),
-            color: letter.subject.isEmpty ? ink.withAlphaComponent(0.82) : ink, x: margin,
-            top: margin + lineHeight, width: subjectWidth, truncation: .byTruncatingTail)
         context.restoreGState()
 
         if let edge = palette.outline {
@@ -176,6 +109,165 @@ enum EnvelopeArt {
             context.setLineWidth(1.5)
             context.strokePath()
         }
+    }
+
+    /// One line of the envelope's lettering, placed: its line box in
+    /// points from the envelope's bottom-left corner.
+    struct Line: Equatable {
+        /// What the line says, which also decides what gives way first
+        /// when the lettering doesn't fit.
+        enum Role: Equatable {
+            case account, sender, senderAddress, lead, leadAddress, others, attachments, subject
+        }
+
+        var role: Role
+        var text: String
+        var font: NSFont
+        var color: NSColor
+        var frame: CGRect
+        var truncation: NSLineBreakMode
+    }
+
+    /// The system text size over its default: 1 at the default, more
+    /// for larger text, never less (spec/08 "Sending").
+    static func textScale(bodyPointSize: CGFloat) -> CGFloat {
+        min(1.5, max(1, bodyPointSize / 13))
+    }
+
+    /// The envelope's lettering: who it is from at the top left, who
+    /// gets it in the lower middle, and the subject along the bottom.
+    /// Type scales with the envelope, within what stays readable, and
+    /// with `textScale`. Lines never overlap each other, the stamp or the
+    /// postmark: when they would, the other recipients' line goes first,
+    /// then the type steps back toward the default size, then the
+    /// addressee's and the sender's addresses go.
+    static func lettering(
+        letter: SendOffLetter, palette: SendOffPalette, geometry: Geometry, textScale: CGFloat = 1
+    ) -> [Line] {
+        let scale = max(1, textScale)
+        let usual = min(1.15, max(0.82, geometry.size.width / 520))
+        let largest = min(1.15, max(0.82, geometry.size.width / (520 * scale))) * scale
+        var units: [CGFloat] = []
+        var unit = largest
+        while unit > usual + 0.001 {
+            units.append(unit)
+            unit *= 0.95
+        }
+        units.append(usual)
+        typealias Attempt = (unit: CGFloat, dropping: Set<Line.Role>)
+        var tries: [Attempt] = []
+        for unit in units {
+            tries.append((unit, []))
+            tries.append((unit, [.others]))
+        }
+        tries.append((usual, [.others, .leadAddress]))
+        tries.append((usual, [.others, .leadAddress, .senderAddress]))
+        var lines: [Line] = []
+        for attempt in tries {
+            lines = place(letter, palette: palette, geometry: geometry, unit: attempt.unit, dropping: attempt.dropping)
+            if fits(lines, geometry: geometry) { return lines }
+        }
+        return lines
+    }
+
+    /// Whether every line lies on the envelope, clear of the stamp, the
+    /// postmark and every other line.
+    static func fits(_ lines: [Line], geometry: Geometry) -> Bool {
+        let bounds = CGRect(origin: .zero, size: geometry.size)
+        for (index, line) in lines.enumerated() {
+            guard bounds.contains(line.frame), !line.frame.intersects(geometry.stamp),
+                !line.frame.intersects(geometry.die)
+            else { return false }
+            for other in lines[(index + 1)...] where line.frame.intersects(other.frame) { return false }
+        }
+        return true
+    }
+
+    private static func place(
+        _ letter: SendOffLetter, palette: SendOffPalette, geometry: Geometry, unit: CGFloat,
+        dropping: Set<Line.Role>
+    ) -> [Line] {
+        let size = geometry.size
+        let margin = geometry.margin
+        let ink = palette.ink
+        let soft = ink.withAlphaComponent(0.82)
+        var lines: [Line] = []
+        var top = size.height - margin
+        func add(
+            _ role: Line.Role, _ text: String, _ font: NSFont, _ color: NSColor, x: CGFloat, width: CGFloat,
+            _ truncation: NSLineBreakMode
+        ) {
+            let height = lineHeight(font)
+            defer { top -= height + 1 }
+            guard !text.isEmpty, width > 8 else { return }
+            lines.append(
+                Line(
+                    role: role, text: text, font: font, color: color,
+                    frame: CGRect(x: x, y: top - height, width: width, height: height), truncation: truncation))
+        }
+
+        // Return address, top left: who this is from. The account is
+        // named in plain type, as the identity strip names it: the
+        // postmark's ring is too small to carry it alone.
+        let returnWidth = geometry.returnAddressWidth
+        let nameFont = lettering(12.5 * unit, .semibold)
+        let account = BidiText.isolated(letter.accountName)
+        let sender = BidiText.isolated(letter.sender.name)
+        let heading = letter.sender.name.isEmpty ? account : "\(account) · \(sender)"
+        if letter.sender.name.isEmpty || width(of: heading, in: nameFont) <= returnWidth {
+            add(.account, heading, nameFont, ink, x: margin, width: returnWidth, .byTruncatingTail)
+        } else {
+            // Too long for one line: the account keeps the first to
+            // itself, so its name is never the part cut short.
+            add(.account, account, nameFont, ink, x: margin, width: returnWidth, .byTruncatingTail)
+            add(.sender, sender, lettering(12.5 * unit, .regular), ink, x: margin, width: returnWidth, .byTruncatingTail)
+        }
+        if !dropping.contains(.senderAddress) {
+            add(
+                .senderAddress, letter.sender.address, .systemFont(ofSize: 12 * unit, weight: .regular), soft,
+                x: margin, width: returnWidth, .byTruncatingMiddle)
+        }
+
+        // Addressee, lower middle: who gets it.
+        let addresseeX = size.width * 0.30
+        let addresseeWidth = size.width - addresseeX - margin
+        top = size.height * 0.50
+        if let lead = letter.recipients.first {
+            // The first recipient in full, as an envelope is addressed.
+            add(
+                .lead, lead.printedLabel, lettering(18 * unit, .medium), ink, x: addresseeX, width: addresseeWidth,
+                lead.name.isEmpty ? .byTruncatingMiddle : .byTruncatingTail)
+            if !lead.name.isEmpty, !dropping.contains(.leadAddress) {
+                add(
+                    .leadAddress, lead.address, .systemFont(ofSize: 13 * unit, weight: .regular), soft,
+                    x: addresseeX, width: addresseeWidth, .byTruncatingMiddle)
+            }
+            top -= 3 * unit
+            // Everyone else shares one line: three lines are what fit
+            // between the postmark and the subject at every size.
+            let othersFont = NSFont.systemFont(ofSize: 12.5 * unit, weight: .regular)
+            if !dropping.contains(.others),
+                let others = letter.othersLine(fits: { width(of: $0, in: othersFont) <= addresseeWidth })
+            {
+                add(.others, others, othersFont, soft, x: addresseeX, width: addresseeWidth, .byTruncatingTail)
+            }
+        }
+
+        // Subject, along the bottom: what it is about.
+        let small = NSFont.systemFont(ofSize: 12 * unit, weight: .regular)
+        let bottomRow = margin + lineHeight(small)
+        var subjectWidth = size.width - margin * 2
+        if let attachments = letter.attachmentLine {
+            let wide = width(of: attachments, in: small)
+            top = bottomRow
+            add(.attachments, attachments, small, soft, x: size.width - margin - wide, width: wide, .byTruncatingTail)
+            subjectWidth -= wide + 16 * unit
+        }
+        top = bottomRow
+        add(
+            .subject, letter.subjectLine, lettering(12.5 * unit, .medium), letter.subject.isEmpty ? soft : ink,
+            x: margin, width: subjectWidth, .byTruncatingTail)
+        return lines
     }
 
     /// Names and the subject are lettered in the system serif, as on a
@@ -191,21 +283,22 @@ enum EnvelopeArt {
         ceil((string as NSString).size(withAttributes: [.font: font]).width)
     }
 
-    /// Draw one line whose top edge is at `top`; answers the next line's
-    /// top.
-    private static func drawLine(
-        _ string: String, font: NSFont, color: NSColor, x: CGFloat, top: CGFloat, width: CGFloat,
-        truncation: NSLineBreakMode
-    ) -> CGFloat {
-        let height = ceil(font.ascender - font.descender + font.leading)
-        guard !string.isEmpty, width > 8 else { return top - height }
+    private static func lineHeight(_ font: NSFont) -> CGFloat {
+        ceil(font.ascender - font.descender + font.leading)
+    }
+
+    /// Draw one placed line. Every line starts at its box's left edge,
+    /// so the address block keeps one edge whatever script each line is
+    /// in; a right-to-left line keeps its own direction within it, and
+    /// is shortened at its own end.
+    private static func draw(_ line: Line) {
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = truncation
-        (string as NSString).draw(
-            with: CGRect(x: x, y: top - height, width: width, height: height),
-            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-            attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
-        return top - height - 1
+        paragraph.lineBreakMode = line.truncation
+        paragraph.alignment = .left
+        paragraph.baseWritingDirection = .natural
+        (line.text as NSString).draw(
+            with: line.frame, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+            attributes: [.font: line.font, .foregroundColor: line.color, .paragraphStyle: paragraph])
     }
 
     /// The stamp's perforation bite, and the frame its device sits in.

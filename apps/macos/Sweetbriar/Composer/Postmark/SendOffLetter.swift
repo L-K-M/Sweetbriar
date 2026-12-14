@@ -1,8 +1,7 @@
 // The send-off (docs/design/postmark.md): while the core holds a send
 // for its undo window, the compose window shows the letter as an
 // addressed, postmarked envelope instead of a frozen editor. This file
-// holds what the envelope says and the colors it is made of. Nothing
-// here draws.
+// holds what the envelope says. Nothing here draws.
 
 import AppKit
 import SweetbriarBridge
@@ -22,6 +21,15 @@ struct SendOffLetter: Equatable {
         /// The shortest thing to call this party: the name, or the
         /// address of someone who has none.
         var label: String { name.isEmpty ? address : name }
+
+        /// `line` as the envelope prints it: a name in a right-to-left
+        /// script keeps its own direction beside the address.
+        var printedLine: String {
+            name.isEmpty ? address : "\(BidiText.isolated(name)) <\(address)>"
+        }
+
+        /// `label` as the envelope prints it.
+        var printedLabel: String { BidiText.isolated(label) }
     }
 
     var accountName: String
@@ -82,12 +90,13 @@ struct SendOffLetter: Equatable {
     /// allows it; several are named, as many as fit, and the rest are
     /// counted: "Nadia Brandt, Tomás Okafor and 2 more". The first
     /// recipient is never dropped from this line, so the count is never
-    /// the only thing it says.
+    /// the only thing it says. Names in right-to-left scripts are
+    /// isolated, so each keeps its direction among the others.
     func othersLine(fits: (String) -> Bool) -> String? {
         let others = recipients.dropFirst().map { $0 }
         guard let first = others.first else { return nil }
-        if others.count == 1 { return fits(first.line) ? first.line : first.label }
-        let names = others.map(\.label)
+        if others.count == 1 { return fits(first.printedLine) ? first.printedLine : first.printedLabel }
+        let names = others.map(\.printedLabel)
         let everyone = names.joined(separator: ", ")
         if fits(everyone) { return everyone }
         func counted(_ shown: Int) -> String {
@@ -161,6 +170,34 @@ struct SendOffLetter: Equatable {
     }
 }
 
+/// Right-to-left text on the envelope. A line that joins a name to
+/// other text ("Work · <name>", "<name> <address>", a list of names)
+/// would let the bidirectional algorithm reorder the parts around a
+/// Hebrew or Arabic name; a first-strong isolate keeps the name one run
+/// in its own direction. Text without right-to-left characters is left
+/// exactly as it was.
+enum BidiText {
+    static func isolated(_ text: String) -> String {
+        guard containsRightToLeft(text) else { return text }
+        return "\u{2068}\(text)\u{2069}"
+    }
+
+    /// Whether `text` has a character of a right-to-left script:
+    /// Hebrew, Arabic, Syriac, Thaana, N'Ko and their neighbors in the
+    /// Basic Multilingual Plane, their presentation forms, and the
+    /// supplementary planes' right-to-left blocks.
+    static func containsRightToLeft(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF, 0x10800...0x10FFF, 0x1E800...0x1EFFF:
+                true
+            default:
+                false
+            }
+        }
+    }
+}
+
 /// A small deterministic generator: the strike and the ink's grain must
 /// not change when a window redraws.
 struct SplitMix64 {
@@ -179,116 +216,5 @@ struct SplitMix64 {
     /// A value in 0..<1.
     mutating func unit() -> CGFloat {
         CGFloat(next() >> 11) / CGFloat(1 << 53)
-    }
-}
-
-/// The envelope's colors. They are the sending identity's own tokens,
-/// so paper, ink and stamp keep the contrast the core solved (spec/08
-/// "Colors"): the foreground reaches 4.5:1 on the strip fill, and the
-/// marker's ink 4.5:1 on the marker.
-struct SendOffPalette: Equatable {
-    /// The envelope's stock: the identity strip's fill.
-    var paper: NSColor
-    /// Addresses and the postmark.
-    var ink: NSColor
-    /// The postage stamp: the account marker, with its monogram's ink.
-    var stamp: NSColor
-    var stampInk: NSColor
-    /// What the envelope lies on: Color Wash's stops, else the window's
-    /// own background.
-    var deskTop: NSColor
-    var deskBottom: NSColor
-    /// The envelope's edge under Increase Contrast and Differentiate
-    /// Without Color.
-    var outline: NSColor?
-    var isDark: Bool
-
-    /// The least contrast at which the postmark still shows on the
-    /// stamp: WCAG's measure for a graphic.
-    static let leastOverprintContrast: CGFloat = 3
-
-    /// The postmark's ink where it crosses the stamp. White ink shows on
-    /// a dark envelope but not on a bright stamp, so there the mark
-    /// takes the stamp's own ink, which the core solved against the
-    /// marker. The paper's ink is kept where it still stands out from
-    /// the stamp once it has dried, which is thinner than it went on.
-    var overprintInk: NSColor {
-        Self.contrast(Self.dried(ink, over: stamp), stamp) >= Self.leastOverprintContrast ? ink : stampInk
-    }
-
-    /// The mark's ink on the paper once dry: it goes on darker than it
-    /// stays.
-    var driedInk: NSColor { ink.withAlphaComponent(isDark ? 0.94 : 0.84) }
-
-    /// A dried stroke of `ink` as it looks on an opaque `surface`.
-    static func dried(_ ink: NSColor, over surface: NSColor) -> NSColor {
-        let alpha = ink.usingColorSpace(.sRGB)?.alphaComponent ?? 1
-        return flattened(ink.withAlphaComponent(alpha * InkPlate.driedStrength), over: surface)
-    }
-
-    /// `top` as it looks over an opaque `bottom`: the system's label
-    /// color is translucent.
-    static func flattened(_ top: NSColor, over bottom: NSColor) -> NSColor {
-        guard let a = top.usingColorSpace(.sRGB), let b = bottom.usingColorSpace(.sRGB) else { return top }
-        let alpha = a.alphaComponent
-        return NSColor(
-            srgbRed: a.redComponent * alpha + b.redComponent * (1 - alpha),
-            green: a.greenComponent * alpha + b.greenComponent * (1 - alpha),
-            blue: a.blueComponent * alpha + b.blueComponent * (1 - alpha), alpha: 1)
-    }
-
-    /// The WCAG contrast ratio of two colors, taken as opaque sRGB.
-    static func contrast(_ first: NSColor, _ second: NSColor) -> CGFloat {
-        func luminance(_ color: NSColor) -> CGFloat {
-            guard let srgb = color.usingColorSpace(.sRGB) else { return 0 }
-            func linear(_ value: CGFloat) -> CGFloat {
-                value <= 0.03928 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
-            }
-            return 0.2126 * linear(srgb.redComponent) + 0.7152 * linear(srgb.greenComponent)
-                + 0.0722 * linear(srgb.blueComponent)
-        }
-        let lighter = max(luminance(first), luminance(second))
-        let darker = min(luminance(first), luminance(second))
-        return (lighter + 0.05) / (darker + 0.05)
-    }
-
-    @MainActor
-    static func resolve(
-        content: IdentityStripView.Content, mode: ComposeCueMode?, appearance: NSAppearance,
-        increaseContrast: Bool, differentiate: Bool
-    ) -> SendOffPalette {
-        let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        var window = NSColor.white
-        var page = NSColor.white
-        var label = NSColor.black
-        appearance.performAsCurrentDrawingAppearance {
-            window = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? window
-            page = NSColor.textBackgroundColor.usingColorSpace(.sRGB) ?? page
-            label = NSColor.labelColor.usingColorSpace(.sRGB) ?? label
-        }
-        guard case .identity(_, _, let tokens) = content else {
-            // No resolved identity sends nothing; this is a neutral
-            // envelope for a preview without one.
-            return SendOffPalette(
-                paper: page, ink: label, stamp: label, stampInk: page, deskTop: window,
-                deskBottom: window, outline: increaseContrast || differentiate ? label : nil, isDark: dark)
-        }
-        let variant = dark ? tokens.dark : tokens.light
-        let edged = increaseContrast || differentiate
-        if mode == .minimal {
-            // Minimal reduces only the color: the stamp stays the one
-            // colored part, as the strip's monogram does.
-            return SendOffPalette(
-                paper: page, ink: label, stamp: appearanceColor(variant.markerSrgb),
-                stampInk: appearanceColor(variant.markerInkSrgb), deskTop: window, deskBottom: window,
-                outline: edged ? label : nil, isDark: dark)
-        }
-        let washed = mode == .wash && !increaseContrast
-        return SendOffPalette(
-            paper: appearanceColor(variant.stripSrgb), ink: appearanceColor(variant.foregroundSrgb),
-            stamp: appearanceColor(variant.markerSrgb), stampInk: appearanceColor(variant.markerInkSrgb),
-            deskTop: washed ? appearanceColor(variant.washTopSrgb) : window,
-            deskBottom: washed ? appearanceColor(variant.washBottomSrgb) : window,
-            outline: edged ? appearanceColor(variant.outlineSrgb) : nil, isDark: dark)
     }
 }
