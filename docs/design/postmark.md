@@ -190,7 +190,10 @@ filing" describes it, changed by a review of the draft and by looking:
 - A bundle leaves when its account's call is answered rather than
   waiting 40% of the way: the calls run one account after another. One
   without an answer after a second fades where it waits.
-- A refused bundle falls without words; the sheet says why.
+- A refused bundle carries no reason; the sheet says why.
+- Cards lift once the selection is read, a moment after the key: only
+  then are the accounts' order and shares known, offscreen rows
+  included.
 - No hang under the palette: it showed the selection twice and moved
   two things for one choice. Move to… flies when Return files.
 - The landing row's dip is a pulse drawn over the window, since the
