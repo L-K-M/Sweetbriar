@@ -369,18 +369,26 @@ private func letter(
 
     @Test func aLongRightToLeftNameIsCutAtItsOwnEnd() throws {
         let hebrew = String(repeating: "חברת הטיפוס של ריברסייד ", count: 4)
-        let die = try #require(
-            PostmarkDie.coverage(
-                text: PostmarkText(top: hebrew, bottom: "", time: "22:24", day: "13 DEC", year: "2026"),
-                cancellation: .bars, height: 104, scale: 2))
-        // The name still inks the ring, cut short rather than run round it.
-        var ring = 0
-        for row in 0..<die.height {
-            for column in 0..<die.height where die.bytes[row * die.width + column] > 127 { ring += 1 }
+        func ring(_ top: String) throws -> Int {
+            let die = try #require(
+                PostmarkDie.coverage(
+                    text: PostmarkText(top: top, bottom: "", time: "22:24", day: "13 DEC", year: "2026"),
+                    cancellation: .bars, height: 104, scale: 2))
+            var inked = 0
+            for row in 0..<die.height {
+                for column in 0..<die.height where die.bytes[row * die.width + column] > 127 { inked += 1 }
+            }
+            return inked
         }
-        #expect(ring > 2_000)
+        // The name still inks the ring: well beyond the rings alone.
+        #expect(try ring(hebrew) > ring("") + 400)
+        // Cut short rather than run round it, and at its own end: the
+        // line keeps the name's first letter and loses its last.
         let cut = PostmarkDie.ringLine(hebrew, font: ringFont).truncated(to: 120, font: ringFont)
+        let kept = Set(cut.glyphs.map(\.stringIndex))
         #expect(cut.width <= 120.5)
+        #expect(kept.contains(0))
+        #expect(!kept.contains((hebrew as NSString).length - 2))
     }
 }
 #endif
