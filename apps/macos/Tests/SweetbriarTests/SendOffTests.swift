@@ -1,5 +1,5 @@
-// The send-off (docs/design/postmark.md): what the envelope says and
-// how its postmark dries.
+// The send-off (docs/design/postmark.md): what the envelope says, the
+// colors it is made of, how it is drawn and how its postmark dries.
 
 #if canImport(Sweetbriar)
 @testable import Sweetbriar
@@ -9,6 +9,42 @@ import AppKit
 import Foundation
 import SweetbriarBridge
 import Testing
+
+// The core's own tokens for four palette colors
+// (`SrgbColor::derive_tokens`). Orange is here for its bright Dark Mode
+// marker, which white ink does not show on.
+private let blueTokens = AppearanceTokens(
+    light: AppearanceVariant(
+        markerSrgb: "#0072b2", stripSrgb: "#b7ddfd", foregroundSrgb: "#000000", outlineSrgb: "#005b90",
+        washTopSrgb: "#daeeff", washBottomSrgb: "#f6fbff", markerInkSrgb: "#ffffff"),
+    dark: AppearanceVariant(
+        markerSrgb: "#1a7ebe", stripSrgb: "#04314e", foregroundSrgb: "#ffffff", outlineSrgb: "#98d1ff",
+        washTopSrgb: "#142b3d", washBottomSrgb: "#151b21", markerInkSrgb: "#000000"))
+private let greenTokens = AppearanceTokens(
+    light: AppearanceVariant(
+        markerSrgb: "#008b65", stripSrgb: "#b3e5ce", foregroundSrgb: "#000000", outlineSrgb: "#006549",
+        washTopSrgb: "#d3f4e5", washBottomSrgb: "#f3fdf8", markerInkSrgb: "#000000"),
+    dark: AppearanceVariant(
+        markerSrgb: "#009e73", stripSrgb: "#003726", foregroundSrgb: "#ffffff", outlineSrgb: "#67e1b2",
+        washTopSrgb: "#0f3023", washBottomSrgb: "#141d19", markerInkSrgb: "#000000"))
+private let vermilionTokens = AppearanceTokens(
+    light: AppearanceVariant(
+        markerSrgb: "#c55600", stripSrgb: "#faccb6", foregroundSrgb: "#000000", outlineSrgb: "#903d00",
+        washTopSrgb: "#ffe5d9", washBottomSrgb: "#fff9f6", markerInkSrgb: "#000000"),
+    dark: AppearanceVariant(
+        markerSrgb: "#d55e00", stripSrgb: "#49210a", foregroundSrgb: "#ffffff", outlineSrgb: "#ffbb98",
+        washTopSrgb: "#3b2215", washBottomSrgb: "#211915", markerInkSrgb: "#000000"))
+private let orangeTokens = AppearanceTokens(
+    light: AppearanceVariant(
+        markerSrgb: "#a26e00", stripSrgb: "#eed3ac", foregroundSrgb: "#000000", outlineSrgb: "#754f00",
+        washTopSrgb: "#fbe8ce", washBottomSrgb: "#fff9f1", markerInkSrgb: "#000000"),
+    dark: AppearanceVariant(
+        markerSrgb: "#e69f00", stripSrgb: "#3f2900", foregroundSrgb: "#ffffff", outlineSrgb: "#ffbf56",
+        washTopSrgb: "#35260d", washBottomSrgb: "#1f1a13", markerInkSrgb: "#000000"))
+private let everyTokens = [blueTokens, greenTokens, vermilionTokens, orangeTokens]
+
+@MainActor private let light = NSAppearance(named: .aqua)!
+@MainActor private let dark = NSAppearance(named: .darkAqua)!
 
 private func party(_ name: String, _ address: String) -> SendOffLetter.Party {
     SendOffLetter.Party(name: name, address: address)
@@ -32,6 +68,29 @@ private func letter(
         sender: party("Mara Lindqvist", "mara.lindqvist@northfieldsurvey.example"), recipients: recipients,
         subject: subject, attachmentCount: attachments, struckAt: struck,
         seed: SendOffLetter.seed(for: attempt))
+}
+
+/// "#rrggbb" for an opaque color.
+private func hex(_ color: NSColor) -> String {
+    guard let srgb = color.usingColorSpace(.sRGB) else { return "?" }
+    func byte(_ value: CGFloat) -> Int { Int((value * 255).rounded()) }
+    return String(
+        format: "#%02x%02x%02x", byte(srgb.redComponent), byte(srgb.greenComponent), byte(srgb.blueComponent))
+}
+
+/// `top` as it looks over `bottom`: system label colors are translucent.
+private func flattened(_ top: NSColor, over bottom: NSColor) -> NSColor {
+    SendOffPalette.flattened(top, over: bottom)
+}
+
+@MainActor
+private func palette(
+    _ tokens: AppearanceTokens, _ mode: ComposeCueMode?, _ appearance: NSAppearance,
+    increaseContrast: Bool = false, differentiate: Bool = false
+) -> SendOffPalette {
+    SendOffPalette.resolve(
+        content: .identity(label: "Work", monogram: "W", tokens: tokens), mode: mode, appearance: appearance,
+        increaseContrast: increaseContrast, differentiate: differentiate)
 }
 
 @Suite struct SendOffLetterTests {
@@ -140,6 +199,114 @@ private func letter(
         #expect(!BidiText.containsRightToLeft("仕事 🧗"))
         #expect(BidiText.isolated("Work") == "Work")
         #expect(BidiText.isolated("עבודה") == "\u{2068}עבודה\u{2069}")
+    }
+}
+
+@Suite @MainActor struct SendOffPaletteTests {
+    @Test func colorWashMakesTheEnvelopeOfTheStripAndTheDeskOfTheWash() {
+        let colors = palette(blueTokens, .wash, light)
+        #expect(hex(colors.paper) == "#b7ddfd")
+        #expect(hex(colors.ink) == "#000000")
+        #expect(hex(colors.stamp) == "#0072b2")
+        #expect(hex(colors.stampInk) == "#ffffff")
+        #expect(hex(colors.deskTop) == "#daeeff")
+        #expect(hex(colors.deskBottom) == "#f6fbff")
+        #expect(colors.outline == nil)
+        #expect(!colors.isDark)
+    }
+
+    @Test func darkModeTakesTheDarkTokens() {
+        let colors = palette(blueTokens, .wash, dark)
+        #expect(hex(colors.paper) == "#04314e")
+        #expect(hex(colors.ink) == "#ffffff")
+        #expect(hex(colors.stamp) == "#1a7ebe")
+        #expect(hex(colors.deskTop) == "#142b3d")
+        #expect(colors.isDark)
+    }
+
+    @Test func standardAndStrongKeepTheEnvelopeButNotTheWash() {
+        for mode in [ComposeCueMode.standard, .strong] {
+            let colors = palette(greenTokens, mode, light)
+            #expect(hex(colors.paper) == "#b3e5ce")
+            #expect(hex(colors.deskTop) != "#d3f4e5")
+            #expect(hex(colors.deskTop) == hex(colors.deskBottom))
+        }
+    }
+
+    @Test func minimalLeavesOnlyTheStampColored() {
+        let colors = palette(vermilionTokens, .minimal, light)
+        #expect(hex(colors.paper) != "#faccb6")
+        #expect(hex(colors.stamp) == "#c55600")
+        #expect(hex(colors.stampInk) == "#000000")
+        #expect(hex(colors.deskTop) == hex(colors.deskBottom))
+    }
+
+    @Test func increaseContrastDropsTheWashAndEdgesTheEnvelope() {
+        let contrasted = palette(blueTokens, .wash, light, increaseContrast: true)
+        #expect(hex(contrasted.deskTop) != "#daeeff")
+        #expect(contrasted.outline.map(hex) == "#005b90")
+
+        // Differentiate Without Color edges it too, and keeps the wash.
+        let differentiated = palette(blueTokens, .wash, light, differentiate: true)
+        #expect(hex(differentiated.deskTop) == "#daeeff")
+        #expect(differentiated.outline != nil)
+    }
+
+    @Test func anEnvelopeWithoutAnIdentityIsNeutral() {
+        let colors = SendOffPalette.resolve(
+            content: .unavailable(label: "No sending identity"), mode: .wash, appearance: light,
+            increaseContrast: false, differentiate: false)
+        #expect(hex(colors.deskTop) == hex(colors.deskBottom))
+        #expect(SendOffPalette.contrast(flattened(colors.ink, over: colors.paper), colors.paper) >= 4.5)
+    }
+
+    @Test func everyEnvelopeKeepsItsInkReadable() {
+        for tokens in everyTokens {
+            for appearance in [light, dark] {
+                for mode in [ComposeCueMode.wash, .standard, .strong, .minimal] {
+                    let colors = palette(tokens, mode, appearance)
+                    let ink = flattened(colors.ink, over: colors.paper)
+                    // Addresses on the paper, the monogram on the stamp,
+                    // and the mark where it crosses the stamp.
+                    #expect(SendOffPalette.contrast(ink, colors.paper) >= 4.5)
+                    #expect(SendOffPalette.contrast(colors.stampInk, colors.stamp) >= 4.5)
+                    // The mark is judged as it ends up: dry, and thinner
+                    // than it went on.
+                    let least = SendOffPalette.leastOverprintContrast
+                    let onPaper = SendOffPalette.dried(colors.driedInk, over: colors.paper)
+                    #expect(SendOffPalette.contrast(onPaper, colors.paper) >= least)
+                    let onStamp = SendOffPalette.contrast(
+                        SendOffPalette.dried(colors.overprintInk, over: colors.stamp), colors.stamp)
+                    #expect(
+                        onStamp >= least,
+                        "\(hex(colors.overprintInk)) dries to \(onStamp) on \(hex(colors.stamp)), \(mode)")
+                }
+            }
+        }
+    }
+
+    @Test func aStampTheInkWouldBeLostOnIsCrossedInItsOwnInk() {
+        // Black ink still shows on the green stamp once dry, and stays.
+        let green = palette(greenTokens, .wash, light)
+        #expect(hex(green.overprintInk) == hex(green.ink))
+        // White ink would be lost on Dark Mode's orange, so the mark
+        // crosses that stamp in the stamp's black.
+        let orange = palette(orangeTokens, .wash, dark)
+        #expect(SendOffPalette.contrast(orange.ink, orange.stamp) < SendOffPalette.leastOverprintContrast)
+        #expect(hex(orange.overprintInk) == "#000000")
+        // Black shows on the blue stamp while wet but not once it has
+        // dried, so there the mark is the stamp's white from the start.
+        let blue = palette(blueTokens, .minimal, light)
+        #expect(
+            SendOffPalette.contrast(flattened(blue.ink, over: blue.stamp), blue.stamp)
+                >= SendOffPalette.leastOverprintContrast)
+        #expect(hex(blue.overprintInk) == "#ffffff")
+    }
+
+    @Test func contrastIsWcagsRatio() {
+        #expect(abs(SendOffPalette.contrast(.white, .black) - 21) < 0.01)
+        #expect(abs(SendOffPalette.contrast(.black, .white) - 21) < 0.01)
+        #expect(SendOffPalette.contrast(.white, .white) == 1)
     }
 }
 
@@ -389,6 +556,87 @@ private func letter(
         #expect(cut.width <= 120.5)
         #expect(kept.contains(0))
         #expect(!kept.contains((hebrew as NSString).length - 2))
+    }
+}
+
+@Suite @MainActor struct EnvelopeArtTests {
+    private let geometry = EnvelopeArt.Geometry(size: CGSize(width: 520, height: 236))
+
+    /// Rows of premultiplied RGBA, as `EnvelopeArt` draws them.
+    private func pixels(of image: CGImage) throws -> (rows: Int, columns: Int, at: (Int, Int) -> [UInt8]) {
+        let data = try #require(image.dataProvider?.data as Data?)
+        let stride = image.bytesPerRow
+        return (
+            image.height, image.width,
+            { row, column in Array(data[(row * stride + column * 4)..<(row * stride + column * 4 + 4)]) }
+        )
+    }
+
+    @Test func theStampsMonogramKeepsAClearanceInTheStampsColor() throws {
+        // Dark Mode's vermilion: a black "W" on a stamp the mark crosses
+        // in black too, so only the clearance keeps the two apart.
+        let colors = palette(vermilionTokens, .wash, dark)
+        #expect(hex(colors.overprintInk) == hex(colors.stampInk))
+        let image = try #require(
+            EnvelopeArt.stampDevice(letter: letter(), palette: colors, geometry: geometry, scale: 2, logo: nil))
+        #expect(image.width == Int((geometry.stamp.width * 2).rounded()))
+        #expect(image.height == Int((geometry.stamp.height * 2).rounded()))
+        let picture = try pixels(of: image)
+
+        var ink = 0
+        var clearance = 0
+        for row in 0..<picture.rows {
+            for column in 0..<picture.columns {
+                let pixel = picture.at(row, column)
+                guard pixel[3] == 255 else { continue }
+                if pixel[0] < 30, pixel[1] < 30, pixel[2] < 30 {
+                    ink += 1
+                    // Nothing see-through within two pixels of the
+                    // letter: the cancellation cannot touch it.
+                    for (dy, dx) in [(-2, 0), (2, 0), (0, -2), (0, 2), (-2, -2), (2, 2), (-2, 2), (2, -2)] {
+                        let (y, x) = (row + dy, column + dx)
+                        guard (0..<picture.rows).contains(y), (0..<picture.columns).contains(x) else {
+                            Issue.record("the monogram reaches the stamp's edge")
+                            return
+                        }
+                        #expect(picture.at(y, x)[3] > 200, "ink at \(column),\(row) has nothing around it")
+                    }
+                } else if abs(Int(pixel[0]) - 0xd5) < 12, abs(Int(pixel[1]) - 0x5e) < 12, pixel[2] < 12 {
+                    clearance += 1
+                }
+            }
+        }
+        #expect(ink > 200)
+        #expect(clearance > 200)
+        // The rest of the stamp is left to the envelope beneath.
+        #expect(picture.at(0, 0)[3] == 0)
+        #expect(picture.at(picture.rows - 1, picture.columns - 1)[3] == 0)
+    }
+
+    @Test func aStampWithoutAMonogramHasNoDevice() throws {
+        var blank = letter()
+        blank.monogram = ""
+        let image = try #require(
+            EnvelopeArt.stampDevice(
+                letter: blank, palette: palette(blueTokens, .wash, light), geometry: geometry, scale: 1, logo: nil))
+        let picture = try pixels(of: image)
+        for row in 0..<picture.rows {
+            for column in 0..<picture.columns where picture.at(row, column)[3] != 0 {
+                Issue.record("a blank stamp drew something at \(column),\(row)")
+                return
+            }
+        }
+    }
+
+    @Test func theEnvelopeIsDrawnAtTheDisplaysScale() throws {
+        let size = CGSize(width: 520, height: 236)
+        for scale in [1, 2] as [CGFloat] {
+            let image = try #require(
+                EnvelopeArt.image(
+                    letter: letter(), palette: palette(blueTokens, .wash, light), size: size, scale: scale, logo: nil))
+            #expect(image.width == Int(size.width * scale))
+            #expect(image.height == Int(size.height * scale))
+        }
     }
 }
 #endif
