@@ -676,6 +676,28 @@ extension AppKitPrototypeList: PrototypeList {
     }
 }
 
+extension AppKitPrototypeList {
+    /// The rows of `ids` on screen, top to bottom, as Bundles lift them
+    /// (spec/08 "Keyboard filing"): each one's account and words, and its
+    /// frame in window coordinates cut to what the list shows.
+    func flightCards(for ids: Set<Int64>) -> [FilingFlight.Card] {
+        guard !ids.isEmpty else { return [] }
+        let shown = scrollView.contentView.documentVisibleRect
+        var cards: [FilingFlight.Card] = []
+        for rank in visibleRanks {
+            guard let row = model.row(at: rank), ids.contains(row.occurrenceId) else { continue }
+            let rect = tableView.rect(ofRow: rank).intersection(shown)
+            guard !rect.isEmpty else { continue }
+            let content = formatter.present(row)
+            cards.append(
+                FilingFlight.Card(
+                    accountId: row.accountId, frame: tableView.convert(rect, to: nil), sender: content.sender,
+                    subject: content.subject))
+        }
+        return cards
+    }
+}
+
 // MARK: - The row cell
 
 /// The reused cell. Every subview is created once and framed by hand

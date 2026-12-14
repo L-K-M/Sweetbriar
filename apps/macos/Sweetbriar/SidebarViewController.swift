@@ -416,6 +416,26 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
         return nil
     }
 
+    /// Where a Bundles flight comes down for `mailbox` (spec/08 "Keyboard
+    /// filing"), in window coordinates: its row and its account's
+    /// heading wherever they lie, nil when collapsed away or not listed,
+    /// and the part of the sidebar on screen, nil while it is hidden.
+    func landingRects(for mailbox: Mailbox) -> (row: CGRect?, heading: CGRect?, visible: CGRect?) {
+        guard view.window != nil, !view.isHiddenOrHasHiddenAncestor, outlineView.visibleRect.width >= 1
+        else { return (nil, nil, nil) }
+        let section = nodes.first { $0.section.id == mailbox.accountId }
+        let entry = section?.entries.first {
+            !$0.isHealth && model.mailbox(forEntry: $0.entry.id)?.mailboxId == mailbox.mailboxId
+        }
+        func rect(of item: Any?) -> CGRect? {
+            guard let item else { return nil }
+            let row = outlineView.row(forItem: item)
+            guard row >= 0 else { return nil }
+            return outlineView.convert(outlineView.rect(ofRow: row), to: nil)
+        }
+        return (rect(of: entry), rect(of: section), outlineView.convert(outlineView.visibleRect, to: nil))
+    }
+
     private func recordDisclosure(_ notification: Notification, expanded: Bool) {
         guard !reloadingSections, let node = notification.userInfo?["NSObject"] as? SectionNode else { return }
         var collapsed = Set(defaults.stringArray(forKey: Self.collapsedSectionsKey) ?? [])

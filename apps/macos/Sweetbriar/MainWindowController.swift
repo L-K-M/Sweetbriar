@@ -499,6 +499,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         sidebar.dropTarget = filing
         messageList.contextActions = { [weak self] ids in self?.contextActions(for: ids) ?? [] }
         messageList.filingUndoManager = filing.undoManager
+        // Bundles fly over the panes and under the toast (spec/08
+        // "Keyboard filing"); the overlay takes no clicks.
+        let flight = FilingFlightView()
+        flight.split = split.splitView
+        root.view.addSubview(flight)
+        NSLayoutConstraint.activate([
+            flight.topAnchor.constraint(equalTo: root.view.topAnchor),
+            flight.leadingAnchor.constraint(equalTo: root.view.leadingAnchor),
+            flight.trailingAnchor.constraint(equalTo: root.view.trailingAnchor),
+            flight.bottomAnchor.constraint(equalTo: root.view.bottomAnchor),
+        ])
+        filing.flightView = flight
+        filing.landingRects = { [weak sidebar] mailbox in
+            sidebar?.landingRects(for: mailbox) ?? (nil, nil, nil)
+        }
         root.view.addSubview(filing.toastView)
         NSLayoutConstraint.activate([
             filing.toastView.centerXAnchor.constraint(equalTo: root.view.centerXAnchor),

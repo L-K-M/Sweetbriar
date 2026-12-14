@@ -127,6 +127,12 @@ private func selection(_ parts: (String, [Int64])...) -> FilingSelection {
     })
 }
 
+/// What `perform` told the shell, in order.
+@MainActor
+private final class Heard {
+    var outcomes: [FilingPartOutcome] = []
+}
+
 @MainActor
 private func filingModel(_ source: FakeFilingSource, _ sleep: ToastSleep) -> FilingModel {
     FilingModel(source: source, sleep: { duration in
@@ -177,6 +183,44 @@ struct FilingModelTests {
         #expect(await source.calls == [.trash([3])])
         #expect(model.toast?.message == "Moved 1 message to Trash")
         await sleep.release()
+    }
+
+    /// Bundles fly or fall on each account's answer as it comes, and
+    /// the toast keeps each filed account's share (spec/08).
+    @Test func eachAccountsAnswerIsHeardAsItComes() async throws {
+        let source = FakeFilingSource()
+        await source.refuse(3, with: .invalidInput(field: "selection", message: "messages can't move"))
+        let sleep = ToastSleep()
+        let model = filingModel(source, sleep)
+        let heard = Heard()
+
+        let failures = await model.perform(
+            .archive, on: selection(("a", [1, 2]), ("b", [3]), ("local", [4])), mailboxes: directory
+        ) { heard.outcomes.append($0) }
+
+        #expect(failures.map(\.accountId) == ["b", "local"])
+        #expect(
+            heard.outcomes == [
+                .filed(accountId: "a", count: 2), .refused(accountId: "b"), .refused(accountId: "local"),
+            ])
+        let toast = try #require(model.toast)
+        #expect(toast.parts == [FilingToast.Part(accountId: "a", count: 2)])
+        await sleep.release()
+    }
+
+    /// A refusal before any call answers for no account.
+    @Test func aRefusalBeforeAnyCallIsHeardByNoAccount() async {
+        let source = FakeFilingSource()
+        let model = filingModel(source, ToastSleep())
+        let heard = Heard()
+
+        let failures = await model.perform(
+            .move(to: work), on: selection(("a", [1]), ("b", [3])), mailboxes: directory
+        ) { heard.outcomes.append($0) }
+
+        #expect(failures.map(\.accountId) == [nil])
+        #expect(heard.outcomes.isEmpty)
+        #expect(await source.calls.isEmpty)
     }
 
     @Test func anActionThatChangedNothingShowsNoToast() async {
