@@ -18,6 +18,7 @@ scripts/build.sh          # macOS: build Sweetbriar.app into dist/ (--help for o
 scripts/build.sh --install  # also replace /Applications/Sweetbriar.app
 bash scripts/test-build-install.sh  # test --install against a fake macOS toolchain
 uv run --with pillow==13.0.0 python -I scripts/app-icon.py  # regenerate the app icon
+bash scripts/send-off-sounds.sh  # regenerate the send-off sounds (needs ffmpeg)
 ```
 
 The dedicated `SweetbriarBackups` Xcode scheme runs M1.8j7's six
@@ -46,6 +47,12 @@ needs macOS.
 derives `apps/macos/Sweetbriar/Assets.xcassets/AppIcon.appiconset` from
 it; commit the master and the regenerated set together, and never edit
 the derived PNGs by hand.
+
+`media-sources/send-off` holds the CC0 recordings behind the send-off's
+sounds (spec/08 "Composer", docs/design/postmark.md), with their source
+and licence. `scripts/send-off-sounds.sh` cuts
+`apps/macos/Sweetbriar/Composer/Postmark/send-off-*.caf` from them;
+commit a changed master and the regenerated files together.
 
 `check-layers` reads rustdoc's unstable JSON output, so it needs the
 pinned nightly toolchain:
