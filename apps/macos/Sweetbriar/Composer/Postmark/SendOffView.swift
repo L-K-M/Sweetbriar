@@ -924,6 +924,7 @@ final class SendOffView: NSView, NSMenuItemValidation {
             guard phase == .held, pullStart == nil, scene.snapshot != nil, builtSize == bounds.size else { return }
         }
         isPeeking = peeking
+        window?.invalidateCursorRects(for: self)
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.12)
         peek.opacity = peeking ? 1 : 0
@@ -1007,9 +1008,10 @@ final class SendOffView: NSView, NSMenuItemValidation {
         CATransaction.commit()
     }
 
+    /// The open hand offers the pull, which a peek doesn't take.
     override func resetCursorRects() {
         super.resetCursorRects()
-        if phase == .held { addCursorRect(envelopeFrame, cursor: .openHand) }
+        if phase == .held, !isPeeking { addCursorRect(envelopeFrame, cursor: .openHand) }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -1062,6 +1064,10 @@ final class SendOffView: NSView, NSMenuItemValidation {
         let point = convert(event.locationInWindow, from: nil)
         if phase == .held, start.y - point.y >= Self.pullThreshold {
             requestUndo()
+            // While the undo is asked for, the envelope rests where
+            // "Undoing Send…" can be read; one already returning
+            // doesn't.
+            settleEnvelope()
             return
         }
         settleEnvelope()
