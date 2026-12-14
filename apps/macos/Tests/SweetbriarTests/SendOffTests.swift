@@ -877,7 +877,11 @@ struct SendOffWindowTests {
         #expect(envelope.validateMenuItem(item))
         #expect(item.title == "Undo Send")
 
-        envelope.undo(item)
+        // Edit → Undo goes to the first responder, the envelope, before
+        // the window's own undo manager could take it.
+        let window = try #require(controller.window)
+        #expect(window.firstResponder === envelope)
+        #expect(window.firstResponder?.tryToPerform(#selector(EditUndoCommands.undo(_:)), with: item) == true)
         try #require(await sendOffEventually { controller.sendOff == nil })
         #expect(await source.cancelled == 1)
         #expect(!envelope.validateMenuItem(item))
@@ -1165,6 +1169,27 @@ struct SendOffWindowTests {
         _ = await controller.closeAndWait()
     }
 
+    /// A pull far enough to ask for Undo Send puts the status line and
+    /// Undo Send back, so a slow undo reads "Undoing Send…".
+    @Test func aPullThatUndoesBringsTheStatusLineBack() async throws {
+        let source = SendOffDemoSource(cue: .wash, undoSeconds: 30)
+        let controller = try await makeWindow(source)
+        controller.sendButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff?.phase == .held })
+        let envelope = try #require(controller.sendOff)
+
+        envelope.mouseDown(with: try mouse(.leftMouseDown, on: envelope))
+        envelope.mouseDragged(with: try mouse(.leftMouseDragged, on: envelope, down: 70))
+        #expect(envelope.statusLabel.alphaValue == 0)
+        envelope.mouseUp(with: try mouse(.leftMouseUp, on: envelope, down: 70))
+        #expect(envelope.statusLabel.alphaValue == 1)
+        #expect(envelope.undoButton.alphaValue == 1)
+
+        try #require(await sendOffEventually { controller.sendOff == nil })
+        #expect(await source.cancelled == 1)
+        _ = await controller.closeAndWait()
+    }
+
     @Test func anEnvelopeCaughtWhileItSpringsBackFollowsTheHand() async throws {
         let source = SendOffDemoSource(cue: .wash, undoSeconds: 30)
         let controller = try await makeWindow(source, reduceMotion: false)
@@ -1198,6 +1223,9 @@ struct SendOffWindowTests {
         try #require(await sendOffEventually { controller.sendOff?.phase == .held })
         let envelope = try #require(controller.sendOff)
         #expect(!envelope.scene.reduceMotion)
+        // With the letter's picture taken, Undo Send unfolds it rather
+        // than dissolving to it.
+        #expect(envelope.scene.snapshot != nil)
 
         // Pulling is asked for with the mouse; here Escape's button.
         #expect(envelope.undoButton.keyEquivalent == "\u{1b}")
