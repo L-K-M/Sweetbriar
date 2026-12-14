@@ -1,5 +1,6 @@
 // The send-off (docs/design/postmark.md): what the envelope says, the
-// colors it is made of, how it is drawn and how its postmark dries.
+// colors it is made of, how it is drawn, how its postmark dries and
+// how the envelope fits its window.
 
 #if canImport(Sweetbriar)
 @testable import Sweetbriar
@@ -628,6 +629,67 @@ private func palette(
         }
     }
 
+    /// A letter that crowds every block: long names, five recipients,
+    /// attachments and a long subject.
+    private let crowded = SendOffLetter(
+        accountName: "Riverside Climbing Club", monogram: "R",
+        sender: party("Alexandra Montgomery-Fitzwilliam", "alexandra.montgomery-fitzwilliam@riversideclimbing.example"),
+        recipients: [bookings, jonas, nadia, tomas, nameless],
+        subject: "Committee minutes and the spring timetable for the indoor wall", attachmentCount: 3,
+        struckAt: struck, seed: 1)
+
+    @Test func theLetteringNeverOverlapsAtAnyTextSize() {
+        let colors = palette(blueTokens, .wash, light)
+        // The compose window's smallest content, its usual size, a tall
+        // one and a large one.
+        let windows = [
+            CGSize(width: 600, height: 400), CGSize(width: 700, height: 566), CGSize(width: 782, height: 885),
+            CGSize(width: 1100, height: 900),
+        ]
+        for window in windows {
+            for textScale in [1, 1.15, 1.3, 1.5] as [CGFloat] {
+                let geometry = EnvelopeArt.Geometry(size: SendOffView.envelopeSize(for: window, textScale: textScale))
+                let lines = EnvelopeArt.lettering(
+                    letter: crowded, palette: colors, geometry: geometry, textScale: textScale)
+                let at: Comment = "a \(window) window at \(textScale)"
+                #expect(EnvelopeArt.fits(lines, geometry: geometry), at)
+                // Who it is from, who gets it and what it is about stay.
+                for role in [EnvelopeArt.Line.Role.account, .lead, .subject] {
+                    #expect(lines.contains { $0.role == role }, at)
+                }
+                // Lines give way in order: the others first, then the
+                // addressee's address, then the sender's.
+                let roles = Set(lines.map(\.role))
+                if roles.contains(.leadAddress) || roles.contains(.senderAddress) {
+                    #expect(roles.contains(.leadAddress) || !roles.contains(.senderAddress), at)
+                }
+                if roles.contains(.others) { #expect(roles.contains(.leadAddress), at) }
+            }
+        }
+        // At the usual size and text, nothing gives way.
+        let usual = EnvelopeArt.Geometry(size: SendOffView.envelopeSize(for: CGSize(width: 700, height: 566)))
+        let roles = Set(EnvelopeArt.lettering(letter: crowded, palette: colors, geometry: usual).map(\.role))
+        #expect(roles == [.account, .sender, .senderAddress, .lead, .leadAddress, .others, .attachments, .subject])
+    }
+
+    @Test func largerTextLettersTheEnvelopeLarger() throws {
+        let colors = palette(blueTokens, .wash, light)
+        func lead(_ textScale: CGFloat) -> CGFloat? {
+            let geometry = EnvelopeArt.Geometry(
+                size: SendOffView.envelopeSize(for: CGSize(width: 700, height: 566), textScale: textScale))
+            return EnvelopeArt.lettering(letter: letter(), palette: colors, geometry: geometry, textScale: textScale)
+                .first { $0.role == .lead }?.font.pointSize
+        }
+        let usual = try #require(lead(1))
+        let larger = try #require(lead(1.3))
+        #expect(larger > usual * 1.2)
+        // The system's text size, over its default of 13 points.
+        #expect(EnvelopeArt.textScale(bodyPointSize: 13) == 1)
+        #expect(EnvelopeArt.textScale(bodyPointSize: 11) == 1)
+        #expect(abs(EnvelopeArt.textScale(bodyPointSize: 16) - 16 / 13) < 0.0001)
+        #expect(EnvelopeArt.textScale(bodyPointSize: 30) == 1.5)
+    }
+
     @Test func theEnvelopeIsDrawnAtTheDisplaysScale() throws {
         let size = CGSize(width: 520, height: 236)
         for scale in [1, 2] as [CGFloat] {
@@ -636,6 +698,80 @@ private func palette(
                     letter: letter(), palette: palette(blueTokens, .wash, light), size: size, scale: scale, logo: nil))
             #expect(image.width == Int(size.width * scale))
             #expect(image.height == Int(size.height * scale))
+        }
+    }
+}
+
+@Suite @MainActor struct SendOffGeometryTests {
+    @Test func aLetterFoldsInTwoOrInThree() {
+        #expect(SendOffView.panelCount(for: CGSize(width: 680, height: 566)) == 2)
+        #expect(SendOffView.panelCount(for: CGSize(width: 1200, height: 400)) == 2)
+        #expect(SendOffView.panelCount(for: CGSize(width: 600, height: 900)) == 3)
+        #expect(SendOffView.panelCount(for: CGSize(width: 600, height: 2400)) == 3)
+        #expect(SendOffView.panelCount(for: .zero) == 2)
+    }
+
+    @Test func theEnvelopeFitsTheWindowAndLeavesRoomForUndoSend() {
+        for width in stride(from: CGFloat(600), through: 1800, by: 150) {
+            for height in stride(from: CGFloat(366), through: 1100, by: 105) {
+                let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+                let size = SendOffView.envelopeSize(for: bounds.size)
+                let frame = SendOffView.envelopeFrame(in: bounds, size: size)
+
+                #expect(size.width <= 560)
+                #expect(size.width <= width - 48)
+                #expect(size.height <= height - 120)
+                #expect(size.width / size.height > 1.9 && size.width / size.height < 2.4)
+                #expect(bounds.contains(frame))
+                #expect(abs(frame.midX - bounds.midX) <= 0.5)
+                // The status line and Undo Send sit under it.
+                #expect(frame.minY >= 80)
+            }
+        }
+    }
+
+    @Test func largerTextGrowsTheEnvelopeWithinTheWindow() {
+        for window in [CGSize(width: 600, height: 430), CGSize(width: 700, height: 566), CGSize(width: 1100, height: 900)] {
+            let usual = SendOffView.envelopeSize(for: window)
+            let larger = SendOffView.envelopeSize(for: window, textScale: 1.3)
+            #expect(larger.width >= usual.width)
+            #expect(larger.width <= window.width - 48)
+            #expect(larger.height <= window.height - 120)
+        }
+        let roomy = CGSize(width: 1100, height: 900)
+        #expect(SendOffView.envelopeSize(for: roomy, textScale: 1.3).width > SendOffView.envelopeSize(for: roomy).width)
+    }
+
+    @Test func aTallerEnvelopeKeepsItsPostmarkAndItsReturnAddress() {
+        // A tall compose window gets a taller envelope. Its stamp and
+        // postmark stay the size they are on the usual one, so the
+        // sender's address keeps its room beside them.
+        let usual = EnvelopeArt.Geometry(size: SendOffView.envelopeSize(for: CGSize(width: 782, height: 566)))
+        let taller = EnvelopeArt.Geometry(size: SendOffView.envelopeSize(for: CGSize(width: 782, height: 885)))
+        #expect(taller.size.width == usual.size.width)
+        #expect(taller.size.height > usual.size.height + 40)
+
+        #expect(taller.stamp.size == usual.stamp.size)
+        #expect(taller.die.size == usual.die.size)
+        #expect(abs(taller.returnAddressWidth - usual.returnAddressWidth) < 0.001)
+        // Both hang from the top right corner by the same margins.
+        #expect(abs(taller.stamp.maxX - usual.stamp.maxX) < 0.001)
+        #expect(abs((taller.size.height - taller.stamp.maxY) - (usual.size.height - usual.stamp.maxY)) < 0.001)
+        #expect(abs(taller.margin - usual.margin) < 0.001)
+    }
+
+    @Test func aLargerLetterFoldsAsTheUsualOneDoes() {
+        // Half the compose window at its usual size sets the look: a
+        // panel swinging toward the reader grows by about a third.
+        let usualPanel: CGFloat = 283
+        let usual = SendOffView.eyeDistance(forPanelHeight: usualPanel)
+        #expect(usual == 1100)
+        #expect(SendOffView.eyeDistance(forPanelHeight: 215) == usual)
+        // A taller panel is seen from farther away, so it grows no more
+        // than that.
+        for height in [300, 348, 442, 600, 1200] as [CGFloat] {
+            let eye = SendOffView.eyeDistance(forPanelHeight: height)
+            #expect(eye / (eye - height) <= usual / (usual - usualPanel) + 0.0001, "a \(height) pt panel looms")
         }
     }
 }
