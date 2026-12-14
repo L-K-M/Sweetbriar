@@ -80,6 +80,20 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     private var washBelowReplyLine: NSLayoutConstraint?
     /// What Send shows now; nil is the plain Send.
     private(set) var sendAsAccount: ComposeCuePresentation.SendAsAccount?
+    /// The header rows and the editor, hidden while a send-off covers
+    /// them.
+    private var contentStack: NSStackView?
+    /// The envelope a held send shows in place of the frozen editor
+    /// (docs/design/postmark.md); nil while there is none.
+    private(set) var sendOff: SendOffView?
+    /// The envelope is unfolding or leaving; no new one starts meanwhile.
+    private var sendOffIsLeaving = false
+    /// What had the keyboard when Send was asked for, and what was
+    /// selected there if it was a field; Undo Send gives both back.
+    private weak var sendOffFocus: NSView?
+    private var sendOffSelection: NSRange?
+    /// Reduce Motion, read when a send-off begins; tests replace it.
+    var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     /// The recipient check (spec/08 "Recipient check"): its source, the
     /// current revision's answer, a banner per blocked recipient and the
     /// not-ready note.
@@ -125,7 +139,18 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
                 return try await self.settlePendingSaveForSend()
             },
             closeAfterHold: { [weak self] in
-                Task { @MainActor [weak self] in _ = await self?.closeAndWait() }
+                // Claim the envelope before the state change is observed,
+                // so it leaves instead of unfolding.
+                let leaving = self?.beginSendOffDeparture()
+                Task { @MainActor [weak self] in
+                    await leaving?.depart()
+                    guard let self else { return }
+                    // A close that fails keeps the window: show it again,
+                    // whether or not its envelope had room to leave.
+                    if !(await closeAndWait()), let overlay = sendOff {
+                        removeSendOff(overlay, cancelled: false)
+                    }
+                }
             },
             confirmCrossAccount: { [weak self] notice in
                 await self?.confirmCrossAccountSend(notice) ?? false
@@ -507,6 +532,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         washView.isHidden = true
         content.addSubview(washView)
         content.addSubview(stack)
+        contentStack = stack
         window.contentView = content
         // Halfway into the stack's spacing under the last header row.
         washBelowSubject = washView.topAnchor.constraint(
@@ -716,7 +742,19 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         // The menu and keyboard reach this too: admit exactly what the
         // button's enabled state admits.
         guard canSendNow else { return }
+        // The freeze that follows takes the keyboard from a field, so
+        // note where it is now.
+        sendOffFocus = focusedView()
+        sendOffSelection = (sendOffFocus as? NSTextField)?.currentEditor()?.selectedRange
         Task { [self] in _ = await sendModel?.send() }
+    }
+
+    /// The view with the keyboard; a field editor stands in for its
+    /// field.
+    private func focusedView() -> NSView? {
+        guard let responder = window?.firstResponder else { return nil }
+        if let editor = responder as? NSTextView, editor.isFieldEditor { return editor.delegate as? NSView }
+        return responder as? NSView
     }
 
     @objc private func undoSend() {
@@ -1353,6 +1391,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     private var canSendNow: Bool {
         guard let content = model.content, let sendModel, !sendModel.isBusy, canWrite(), !finished,
             !isClosing,
+            // An envelope still on stage is a send still ending: one
+            // admitted now would be held with no envelope of its own,
+            // or behind a window that is about to close.
+            sendOff == nil,
             abandonAlert == nil, !identityControls.isDeciding, !model.isSaving, model.conflict == nil,
             model.draft?.state == .editing,
             let identity = identityControls.model.selectedIdentity,
@@ -1490,7 +1532,9 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             return
         }
         switch sendModel.state {
-        case .held(_, let remaining):
+        // An envelope carries the countdown and Undo Send itself; this
+        // bar is what a hold shows without one.
+        case .held(_, let remaining) where sendOff == nil:
             sendBar.isHidden = false
             undoSendButton.isHidden = false
             undoSendButton.isEnabled = true
@@ -1504,6 +1548,129 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         default:
             sendBar.isHidden = true
         }
+    }
+
+    /// Show a held send as its postmarked envelope, and take the
+    /// envelope away when the hold ends one way or the other
+    /// (docs/design/postmark.md). Without a resolved identity there is
+    /// no envelope, and the status line above carries the countdown.
+    private func renderSendOff() {
+        guard let sendModel else { return }
+        switch sendModel.state {
+        case .held(let attemptId, let remaining):
+            if sendOff == nil, !sendOffIsLeaving { presentSendOff(attemptId: attemptId, seconds: remaining) }
+            sendOff?.update(remaining: remaining, undoError: sendModel.undoError, isUndoing: false)
+        case .sending:
+            // An Undo Send in flight: the attempt is still held.
+            sendOff?.update(remaining: nil, undoError: nil, isUndoing: true)
+        case .idle:
+            if sendOff != nil, !sendOffIsLeaving { endSendOff(returningLetter: true) }
+        case .failed:
+            // Undo came too late. The letter is on its way, so the
+            // envelope leaves; it never unfolds mail that is being sent.
+            if sendOff != nil, !sendOffIsLeaving { endSendOff(returningLetter: false) }
+        }
+    }
+
+    private func presentSendOff(attemptId: String, seconds: Int) {
+        guard !finished, !isClosing, let window, let content = window.contentView, let stack = contentStack,
+            let draft = model.content, let identity = identityControls.model.selectedIdentity,
+            case .identity(_, let monogram, _) = identityStrip.strip.content
+        else { return }
+        let strip = identityStrip.strip
+        let options = displayOptions()
+        let contrast = strip.contrastOptions()
+        let palette = SendOffPalette.resolve(
+            content: strip.content,
+            mode: ComposeCuePresentation.renderedMode(
+                cue?.mode, increaseContrast: options.increaseContrast,
+                reduceTransparency: options.reduceTransparency),
+            appearance: strip.effectiveAppearance, increaseContrast: contrast.increase,
+            differentiate: contrast.differentiate)
+        let letter = SendOffLetter(identity: identity, monogram: monogram, content: draft, attemptId: attemptId)
+        // Everything below the title bar is the letter that folds.
+        let area = content.convert(window.contentLayoutRect, from: nil)
+        let overlay = SendOffView(
+            scene: SendOffView.Scene(
+                letter: letter, palette: palette,
+                snapshot: SendOffSnapshot.capture(
+                    content, rect: area, background: window.backgroundColor ?? .windowBackgroundColor),
+                logo: strip.logo, holdSeconds: seconds, reduceMotion: reduceMotion(),
+                textScale: EnvelopeArt.textScale(
+                    bodyPointSize: NSFont.preferredFont(forTextStyle: .body).pointSize)))
+        overlay.onUndo = { [weak self] in self?.undoSend() }
+        overlay.playSound = { SendOffSound.shared.play($0) }
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(overlay)
+        NSLayoutConstraint.activate([
+            overlay.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            overlay.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            NSLayoutConstraint(
+                item: overlay, attribute: .top, relatedBy: .equal, toItem: window.contentLayoutGuide,
+                attribute: .top, multiplier: 1, constant: 0),
+        ])
+        if sendOffFocus == nil { sendOffFocus = focusedView() }
+        stack.isHidden = true
+        sendOff = overlay
+        window.makeFirstResponder(overlay)
+        overlay.arrive()
+        announceRoute(letter.announcement(seconds: seconds))
+    }
+
+    /// The hold ended: hand the envelope to its departure, so the state
+    /// change that follows doesn't also unfold it. Answers the envelope
+    /// to send off, or nil when there is nothing to animate.
+    private func beginSendOffDeparture() -> SendOffView? {
+        guard let overlay = sendOff, !sendOffIsLeaving else { return nil }
+        // Claimed even when nothing will move. The model is `idle` after
+        // an undo and after the hold alike; only this tells them apart,
+        // and a letter that went must never unfold or be called cancelled.
+        sendOffIsLeaving = true
+        // A window already closing takes its envelope with it.
+        guard !finished, !isClosing else { return nil }
+        return overlay
+    }
+
+    private func endSendOff(returningLetter: Bool) {
+        guard let overlay = sendOff else { return }
+        sendOffIsLeaving = true
+        Task { @MainActor [weak self] in
+            if returningLetter { await overlay.returnLetter() } else { await overlay.depart() }
+            self?.removeSendOff(overlay, cancelled: returningLetter)
+        }
+    }
+
+    /// Put the editor back where the envelope was, with the keyboard
+    /// where it had been.
+    private func removeSendOff(_ overlay: SendOffView, cancelled: Bool) {
+        guard sendOff === overlay else { return }
+        contentStack?.isHidden = false
+        overlay.removeFromSuperview()
+        sendOff = nil
+        sendOffIsLeaving = false
+        let focus = sendOffFocus
+        let selection = sendOffSelection
+        sendOffFocus = nil
+        sendOffSelection = nil
+        guard !finished, !isClosing, let window else { return }
+        // Re-enable the editor first: a field still frozen refuses the
+        // keyboard.
+        render()
+        let wanted = focus.flatMap { $0.window === window ? $0 : nil } ?? textView
+        if !window.makeFirstResponder(wanted) { window.makeFirstResponder(textView) }
+        // A field takes the keyboard with everything selected, where one
+        // keystroke would replace it all. Give it the selection it had,
+        // or the caret at its end when that is no longer known.
+        if let field = wanted as? NSTextField, let editor = field.currentEditor() {
+            let length = editor.string.utf16.count
+            if let selection, NSMaxRange(selection) <= length {
+                editor.selectedRange = selection
+            } else {
+                editor.selectedRange = NSRange(location: length, length: 0)
+            }
+        }
+        if cancelled { announceRoute("Send cancelled. Editing restored.") }
     }
 
     private func render(routeChanged: Bool = false) {
@@ -1528,6 +1695,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         renderRecipientFence()
         renderExternalEditBanner()
         renderReplyLine()
+        // The envelope first: it pictures the window before the status
+        // bar below could change the layout, and that bar then leaves
+        // the countdown to it.
+        renderSendOff()
         renderSendChrome()
         abandonButton.isEnabled = !isClosing && !finished && keepingBoth == nil
         keepBothButton.isHidden = model.conflict == nil || openCopy == nil

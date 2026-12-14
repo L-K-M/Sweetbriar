@@ -1,6 +1,7 @@
 // The send-off (docs/design/postmark.md): what the envelope says, the
-// colors it is made of, how it is drawn, how its postmark dries and
-// how the envelope fits its window.
+// colors it is made of, how its postmark dries, and how a compose window
+// shows a held send as an envelope, takes it back on Undo Send and lets
+// it go when the hold ends.
 
 #if canImport(Sweetbriar)
 @testable import Sweetbriar
@@ -775,4 +776,437 @@ private func palette(
         }
     }
 }
+
+#if canImport(Sweetbriar)
+@MainActor
+private final class Announcements {
+    var messages: [String] = []
+}
+
+@MainActor
+private func sendOffEventually(seconds: Int = 10, _ predicate: @MainActor () async -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(seconds)
+    while !(await predicate()) {
+        if ContinuousClock.now >= deadline { return false }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return true
+}
+
+@MainActor
+private func isIdle(_ controller: ComposeWindowController) -> Bool {
+    if case .idle = controller.sendModel?.state { return true }
+    return false
+}
+
+@Suite(.serialized, .timeLimit(.minutes(1))) @MainActor
+struct SendOffWindowTests {
+    /// The demo's Work reply in a compose window that is ready to send.
+    private func makeWindow(
+        _ source: SendOffDemoSource, heard: Announcements = Announcements(), reduceMotion: Bool = true
+    ) async throws -> ComposeWindowController {
+        let controller = await SendOffDemo.makeWindow(source: source, turn: 0) { heard.messages.append($0) }
+        controller.reduceMotion = { reduceMotion }
+        controller.showWindow(nil)
+        try #require(await sendOffEventually { controller.sendButton.isEnabled })
+        return controller
+    }
+
+    @Test func everySoundIsInTheApp() {
+        for cue in SendOffSound.Cue.allCases {
+            #expect(
+                Bundle.main.url(forResource: cue.resource, withExtension: "caf") != nil,
+                "\(cue.resource).caf is missing from the app")
+        }
+    }
+
+    @Test func aHeldSendIsAnEnvelopeAndUndoSendBringsTheEditorBack() async throws {
+        let source = SendOffDemoSource(cue: .wash, undoSeconds: 30)
+        let heard = Announcements()
+        let controller = try await makeWindow(source, heard: heard)
+        controller.window?.makeFirstResponder(controller.textView)
+        controller.textView.setSelectedRange(NSRange(location: 3, length: 0))
+
+        controller.sendButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff != nil })
+        let envelope = try #require(controller.sendOff)
+
+        // The envelope stands where the editor was and has the keyboard.
+        #expect(controller.textView.isHiddenOrHasHiddenAncestor)
+        #expect(controller.window?.firstResponder === envelope)
+        #expect(envelope.statusLabel.stringValue == "Sending in 30 s")
+        #expect(
+            envelope.envelopeElement.accessibilityLabel()
+                == "Envelope from Mara Lindqvist <mara.lindqvist@northfieldsurvey.example>, Work. "
+                + "To Jonas Weber <jonas.weber@halvorsen-partners.example> and 1 more. "
+                + "Subject: Re: Site visit on Thursday")
+        #expect(envelope.scene.letter.accountName == "Work")
+        #expect(envelope.scene.snapshot != nil)
+        #expect(
+            heard.messages.last
+                == "Sending as Work, mara.lindqvist@northfieldsurvey.example, to Jonas Weber "
+                + "<jonas.weber@halvorsen-partners.example> and 1 more, in 30 seconds. Undo is available.")
+
+        try #require(await sendOffEventually { envelope.phase == .held })
+        #expect(envelope.undoButton.isEnabled)
+        envelope.undoButton.performClick(nil)
+
+        try #require(await sendOffEventually { controller.sendOff == nil })
+        #expect(isIdle(controller))
+        #expect(await source.queued == 1)
+        #expect(await source.cancelled == 1)
+        // The editor is back as it was left: visible, focused, the caret
+        // where it stood, and ready to send again.
+        #expect(!controller.textView.isHiddenOrHasHiddenAncestor)
+        #expect(controller.window?.firstResponder === controller.textView)
+        #expect(controller.textView.selectedRange() == NSRange(location: 3, length: 0))
+        #expect(controller.sendButton.isEnabled)
+        #expect(heard.messages.last == "Send cancelled. Editing restored.")
+        #expect(controller.window?.isVisible == true)
+        _ = await controller.closeAndWait()
+    }
+
+    @Test func editUndoIsUndoSendWhileTheEnvelopeHasTheKeyboard() async throws {
+        let source = SendOffDemoSource(cue: .wash, undoSeconds: 30)
+        let controller = try await makeWindow(source)
+        controller.sendButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff?.phase == .held })
+        let envelope = try #require(controller.sendOff)
+
+        let item = NSMenuItem(title: "Undo", action: #selector(EditUndoCommands.undo(_:)), keyEquivalent: "z")
+        #expect(envelope.validateMenuItem(item))
+        #expect(item.title == "Undo Send")
+
+        envelope.undo(item)
+        try #require(await sendOffEventually { controller.sendOff == nil })
+        #expect(await source.cancelled == 1)
+        #expect(!envelope.validateMenuItem(item))
+        _ = await controller.closeAndWait()
+    }
+
+    @Test func theEnvelopeLeavesAndTheWindowClosesWhenTheHoldEnds() async throws {
+        let source = SendOffDemoSource(cue: .wash, undoSeconds: 5)
+        let heard = Announcements()
+        let controller = try await makeWindow(source, heard: heard)
+        var closed = false
+        controller.onClosed = { closed = true }
+
+        controller.sendButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff != nil })
+        let envelope = try #require(controller.sendOff)
+        #expect(envelope.statusLabel.stringValue == "Sending in 5 s")
+
+        var phases: Set<SendOffView.Phase> = []
+        try #require(
+            await sendOffEventually(seconds: 15) {
+                phases.insert(envelope.phase)
+                return closed
+            })
+        // It left; it never unfolded, and nothing said the send was
+        // cancelled.
+        #expect(envelope.phase == .gone)
+        #expect(phases.contains(.departing))
+        #expect(!phases.contains(.returning))
+        #expect(!heard.messages.contains("Send cancelled. Editing restored."))
+        #expect(await source.queued == 1)
+        #expect(await source.cancelled == 0)
+        #expect(controller.window?.isVisible != true)
+    }
+
+    @Test func anUndoThatComesTooLateSendsTheEnvelopeOff() async throws {
+        let source = SendOffDemoSource(cue: .wash, undoSeconds: 30, undo: .tooLate)
+        let heard = Announcements()
+        let controller = try await makeWindow(source, heard: heard)
+        controller.sendButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff?.phase == .held })
+        let envelope = try #require(controller.sendOff)
+
+        envelope.undoButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff == nil })
+
+        // The letter went: nothing claims the send was cancelled, and
+        // the window says why Undo Send did nothing.
+        #expect(envelope.phase == .gone)
+        #expect(heard.messages.contains("Send cancelled. Editing restored.") == false)
+        guard case .failed = controller.sendModel?.state else {
+            Issue.record("the send should have failed to undo")
+            return
+        }
+        #expect(await source.cancelled == 0)
+        #expect(!controller.textView.isHiddenOrHasHiddenAncestor)
+        _ = await controller.closeAndWait()
+    }
+
+    /// Space going down or coming up in `window`, with nothing else held.
+    private func space(_ type: NSEvent.EventType, in window: NSWindow) throws -> NSEvent {
+        try #require(
+            NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49))
+    }
+
+    @Test func holdingSpaceShowsTheLetterAndKeepsTheCountdown() async throws {
+        let source = SendOffDemoSource(cue: .wash, undoSeconds: 30)
+        let heard = Announcements()
+        let controller = try await makeWindow(source, heard: heard)
+        let window = try #require(controller.window)
+        controller.sendButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff?.phase == .held })
+        let envelope = try #require(controller.sendOff)
+        #expect(!envelope.isPeeking)
+        #expect(envelope.peekPlate.isHidden)
+
+        // Undo Send takes clicks where it shows.
+        let host = try #require(envelope.superview)
+        let onButton = host.convert(
+            CGPoint(x: envelope.undoButton.frame.midX, y: envelope.undoButton.frame.midY), from: envelope)
+        try #require(await sendOffEventually { envelope.hitTest(onButton) === envelope.undoButton })
+
+        envelope.keyDown(with: try space(.keyDown, in: window))
+        #expect(envelope.isPeeking)
+        // Faded out under the letter, it takes none: a click on the
+        // message must not cancel the send.
+        #expect(envelope.hitTest(onButton) === envelope)
+        // The time left stays in sight, and the envelope keeps the
+        // keyboard: Escape and Edit → Undo still take the letter back.
+        #expect(!envelope.peekPlate.isHidden)
+        #expect(envelope.peekStatus.stringValue.hasPrefix("Sending in "))
+        #expect(envelope.peekStatus.stringValue == envelope.statusLabel.stringValue)
+        #expect(window.firstResponder === envelope)
+
+        envelope.keyUp(with: try space(.keyUp, in: window))
+        #expect(!envelope.isPeeking)
+        #expect(envelope.peekPlate.isHidden)
+
+        // Undo Send with the letter showing: the editor is simply there.
+        envelope.keyDown(with: try space(.keyDown, in: window))
+        #expect(envelope.isPeeking)
+        envelope.undoButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff == nil })
+        #expect(!envelope.isPeeking)
+        #expect(envelope.phase == .gone)
+        #expect(await source.cancelled == 1)
+        #expect(!controller.textView.isHiddenOrHasHiddenAncestor)
+        #expect(heard.messages.last == "Send cancelled. Editing restored.")
+        _ = await controller.closeAndWait()
+    }
+
+    @Test func aLetterBeingReadStillLeavesWhenTheHoldEnds() async throws {
+        let source = SendOffDemoSource(cue: .wash, undoSeconds: 5)
+        let controller = try await makeWindow(source)
+        let window = try #require(controller.window)
+        var closed = false
+        controller.onClosed = { closed = true }
+        controller.sendButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff?.phase == .held })
+        let envelope = try #require(controller.sendOff)
+
+        envelope.keyDown(with: try space(.keyDown, in: window))
+        #expect(envelope.isPeeking)
+        try #require(await sendOffEventually(seconds: 15) { closed })
+        #expect(!envelope.isPeeking)
+        #expect(envelope.peekPlate.isHidden)
+        #expect(envelope.phase == .gone)
+        #expect(await source.cancelled == 0)
+    }
+
+    @Test func undoSendGivesAFieldItsSelectionBack() async throws {
+        let source = SendOffDemoSource(cue: .wash, undoSeconds: 30)
+        let controller = try await makeWindow(source)
+        let window = try #require(controller.window)
+        try #require(window.makeFirstResponder(controller.subjectField))
+        let typing = try #require(controller.subjectField.currentEditor())
+        // "Site" in "Re: Site visit on Thursday".
+        typing.selectedRange = NSRange(location: 4, length: 4)
+
+        controller.sendButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff?.phase == .held })
+        let envelope = try #require(controller.sendOff)
+        #expect(window.firstResponder === envelope)
+        envelope.undoButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff == nil })
+
+        // The subject has the keyboard again, with the same word
+        // selected: not everything, which one keystroke would replace.
+        let editor = try #require(controller.subjectField.currentEditor())
+        #expect(window.firstResponder === editor)
+        #expect(controller.subjectField.stringValue == "Re: Site visit on Thursday")
+        #expect(editor.selectedRange == NSRange(location: 4, length: 4))
+        _ = await controller.closeAndWait()
+    }
+
+    /// Send as the menu and the keyboard ask for it: past the button's
+    /// own enabled state, to the window's admission check.
+    private func askToSend(_ controller: ComposeWindowController) throws {
+        let action = try #require(controller.sendButton.action)
+        NSApplication.shared.sendAction(action, to: controller.sendButton.target, from: nil)
+    }
+
+    @Test func sendWaitsUntilTheLetterIsBackInTheEditor() async throws {
+        let source = SendOffDemoSource(cue: .wash, undoSeconds: 30)
+        let heard = Announcements()
+        let controller = try await makeWindow(source, heard: heard, reduceMotion: false)
+        controller.sendButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff?.phase == .held })
+        let envelope = try #require(controller.sendOff)
+
+        envelope.undoButton.performClick(nil)
+        try #require(await sendOffEventually { envelope.phase == .returning })
+        // Still unfolding: a second Send now would start a hold that the
+        // returning letter's end then reports as cancelled.
+        #expect(!controller.sendButton.isEnabled)
+        try askToSend(controller)
+
+        try #require(await sendOffEventually { controller.sendOff == nil })
+        #expect(await source.queued == 1)
+        #expect(isIdle(controller))
+        #expect(heard.messages.last == "Send cancelled. Editing restored.")
+        #expect(controller.window?.firstResponder === controller.textView)
+        // Once the editor is back, Send is too.
+        #expect(controller.sendButton.isEnabled)
+        _ = await controller.closeAndWait()
+    }
+
+    @Test func sendIsRefusedWhileTheEnvelopeLeaves() async throws {
+        let source = SendOffDemoSource(cue: .wash, undoSeconds: 5)
+        let controller = try await makeWindow(source)
+        var closed = false
+        controller.onClosed = { closed = true }
+        controller.sendButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff != nil })
+        let envelope = try #require(controller.sendOff)
+
+        // The hold is over and the window is about to close: a Send
+        // admitted here would be held behind a closed window.
+        try #require(await sendOffEventually(seconds: 15) { envelope.phase == .departing })
+        try askToSend(controller)
+        try #require(await sendOffEventually { closed })
+        #expect(await source.queued == 1)
+    }
+
+    @Test func aHoldThatEndsWhileTheWindowIsClosingNeverUnfolds() async throws {
+        let source = SendOffDemoSource(cue: .wash, undoSeconds: 5)
+        let heard = Announcements()
+        let controller = try await makeWindow(source, heard: heard)
+        let window = try #require(controller.window)
+        var closed = false
+        controller.onClosed = { closed = true }
+        controller.sendButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff?.phase == .held })
+        let envelope = try #require(controller.sendOff)
+
+        // A close that cannot finish yet: it waits on a catalog read.
+        await source.holdCatalog()
+        controller.identityControls.startDiscovery()
+        #expect(!controller.windowShouldClose(window))
+        try #require(controller.isClosing)
+
+        // The hold runs out underneath it.
+        var phases: Set<SendOffView.Phase> = []
+        try #require(
+            await sendOffEventually(seconds: 15) {
+                phases.insert(envelope.phase)
+                return isIdle(controller)
+            })
+        for _ in 0..<50 {
+            phases.insert(envelope.phase)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // The letter is on its way, so nothing unfolds it or calls the
+        // send cancelled; the closing window keeps its envelope.
+        #expect(!closed)
+        #expect(controller.isClosing)
+        #expect(!phases.contains(.returning))
+        #expect(controller.sendOff === envelope)
+        #expect(controller.textView.isHiddenOrHasHiddenAncestor)
+
+        await source.releaseCatalog()
+        try #require(await sendOffEventually { closed })
+        #expect(!heard.messages.contains("Send cancelled. Editing restored."))
+        #expect(await source.queued == 1)
+        #expect(await source.cancelled == 0)
+    }
+
+    /// A mouse event on the envelope, `down` points below its middle.
+    private func mouse(
+        _ type: NSEvent.EventType, on envelope: SendOffView, down: CGFloat = 0
+    ) throws -> NSEvent {
+        let window = try #require(envelope.window)
+        let grip = CGPoint(x: envelope.envelopeFrame.midX, y: envelope.envelopeFrame.midY - down)
+        return try #require(
+            NSEvent.mouseEvent(
+                with: type, location: envelope.convert(grip, to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    @Test func anEnvelopeLetGoAfterTheHoldEndedStillLeaves() async throws {
+        let source = SendOffDemoSource(cue: .wash, undoSeconds: 30)
+        let controller = try await makeWindow(source, reduceMotion: false)
+        controller.sendButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff?.phase == .held })
+        let envelope = try #require(controller.sendOff)
+        let resting = envelope.envelopeCenter
+
+        envelope.mouseDown(with: try mouse(.leftMouseDown, on: envelope))
+        envelope.mouseDragged(with: try mouse(.leftMouseDragged, on: envelope, down: 30))
+        #expect(envelope.envelopeCenter.y < resting.y)
+
+        // The hold ends with the envelope still in hand.
+        let leaving = Task { await envelope.depart() }
+        try #require(await sendOffEventually { envelope.phase == .departing })
+        let bound = envelope.envelopeCenter
+        #expect(bound.y > envelope.bounds.maxY)
+        // Letting go must not call it back to the middle of the window.
+        envelope.mouseUp(with: try mouse(.leftMouseUp, on: envelope, down: 30))
+        #expect(envelope.envelopeCenter == bound)
+        #expect(!envelope.isSettling)
+        await leaving.value
+        #expect(envelope.phase == .gone)
+        _ = await controller.closeAndWait()
+    }
+
+    @Test func anEnvelopeCaughtWhileItSpringsBackFollowsTheHand() async throws {
+        let source = SendOffDemoSource(cue: .wash, undoSeconds: 30)
+        let controller = try await makeWindow(source, reduceMotion: false)
+        controller.sendButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff?.phase == .held })
+        let envelope = try #require(controller.sendOff)
+        let resting = envelope.envelopeCenter
+
+        // A short pull, let go: it springs back and the send stands.
+        envelope.mouseDown(with: try mouse(.leftMouseDown, on: envelope))
+        envelope.mouseDragged(with: try mouse(.leftMouseDragged, on: envelope, down: 30))
+        envelope.mouseUp(with: try mouse(.leftMouseUp, on: envelope, down: 30))
+        #expect(envelope.isSettling)
+        #expect(envelope.envelopeCenter == resting)
+        #expect(envelope.phase == .held)
+
+        // Caught again in mid-spring, it is in the hand, not the spring.
+        envelope.mouseDown(with: try mouse(.leftMouseDown, on: envelope))
+        #expect(!envelope.isSettling)
+        envelope.mouseDragged(with: try mouse(.leftMouseDragged, on: envelope, down: 40))
+        #expect(envelope.envelopeCenter.y < resting.y)
+        envelope.mouseUp(with: try mouse(.leftMouseUp, on: envelope, down: 40))
+        #expect(await source.cancelled == 0)
+        _ = await controller.closeAndWait()
+    }
+
+    @Test func theFoldedLetterUnfoldsBackWithMotionOn() async throws {
+        let source = SendOffDemoSource(cue: .strong, undoSeconds: 30)
+        let controller = try await makeWindow(source, reduceMotion: false)
+        controller.sendButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff?.phase == .held })
+        let envelope = try #require(controller.sendOff)
+        #expect(!envelope.scene.reduceMotion)
+
+        // Pulling is asked for with the mouse; here Escape's button.
+        #expect(envelope.undoButton.keyEquivalent == "\u{1b}")
+        envelope.undoButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff == nil })
+        #expect(envelope.phase == .gone)
+        #expect(isIdle(controller))
+        _ = await controller.closeAndWait()
+    }
+}
+#endif
 #endif
