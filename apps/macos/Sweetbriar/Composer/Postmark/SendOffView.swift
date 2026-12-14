@@ -267,13 +267,27 @@ final class SendOffView: NSView, NSMenuItemValidation {
         return min(3, max(2, Int((2.15 * size.height / size.width).rounded())))
     }
 
+    /// How far the eye is from the letter while it folds, in points.
+    /// The usual distance suits the compose window at the size it opens
+    /// at. A taller panel is seen from proportionally farther away, so
+    /// that swinging toward the reader it grows no more than the usual
+    /// one does: a large window folds as a small one, only larger.
+    static func eyeDistance(forPanelHeight height: CGFloat) -> CGFloat {
+        usualEyeDistance * max(1, height / usualPanelHeight)
+    }
+
+    private static let usualEyeDistance: CGFloat = 1100
+    /// Half the compose window's content at the size it opens at.
+    private static let usualPanelHeight: CGFloat = 283
+
     /// The envelope's size for a letter of `size`: three quarters of the
     /// window wide, and shaped like the folded packet within an
     /// envelope's usual range.
     static func envelopeSize(for size: CGSize) -> CGSize {
         let panelHeight = size.height / CGFloat(panelCount(for: size))
         let packetAspect = panelHeight > 0 ? size.width / panelHeight : 2.2
-        let aspect = min(2.35, max(1.95, packetAspect))
+        let aspects = EnvelopeArt.Geometry.aspects
+        let aspect = min(aspects.upperBound, max(aspects.lowerBound, packetAspect))
         var width = min(560, max(340, size.width * 0.74))
         width = min(width, max(120, size.width - 48))
         var height = width / aspect
@@ -305,7 +319,7 @@ final class SendOffView: NSView, NSMenuItemValidation {
         defer { CATransaction.commit() }
 
         var perspective = CATransform3DIdentity
-        perspective.m34 = -1 / 1100
+        perspective.m34 = -1 / Self.usualEyeDistance
 
         desk.frame = bounds
         desk.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
@@ -341,8 +355,10 @@ final class SendOffView: NSView, NSMenuItemValidation {
     /// middle one of three, stays put; the others fold over it.
     private func buildSheet(in bounds: CGRect) {
         sheet.frame = bounds
+        let count = Self.panelCount(for: bounds.size)
+        let panelHeight = bounds.height / CGFloat(count)
         var perspective = CATransform3DIdentity
-        perspective.m34 = -1 / 1100
+        perspective.m34 = -1 / Self.eyeDistance(forPanelHeight: panelHeight)
         sheet.sublayerTransform = perspective
         sheet.shadowColor = NSColor.black.cgColor
         sheet.shadowOpacity = 0
@@ -351,8 +367,6 @@ final class SendOffView: NSView, NSMenuItemValidation {
         sheet.shadowPath = CGPath(rect: sheet.bounds, transform: nil)
         stage.addSublayer(sheet)
 
-        let count = Self.panelCount(for: bounds.size)
-        let panelHeight = bounds.height / CGFloat(count)
         let back = paperBack
         panels = []
         for index in 0..<count {
@@ -426,7 +440,7 @@ final class SendOffView: NSView, NSMenuItemValidation {
     /// one layer that turns over.
     private func buildPacket(scale: CGFloat) {
         var perspective = CATransform3DIdentity
-        perspective.m34 = -1 / 1100
+        perspective.m34 = -1 / Self.usualEyeDistance
         let size = envelopeFrame.size
         packet.bounds = CGRect(origin: .zero, size: size)
         packet.position = CGPoint(x: envelopeFrame.midX, y: envelopeFrame.midY)

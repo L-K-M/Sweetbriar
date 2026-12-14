@@ -24,8 +24,8 @@ an envelope made of the sending account's own tokens: strip fill for
 paper, marker for the stamp, monogram on the stamp. Return address top
 left, the first recipient in full, the others named on one line, the
 subject along the bottom. A die's shadow closes in and, 0.55 s after
-Send (0.67 s with three folds), a postmark lands, the account's name
-around its ring and the time inside. The envelope dips 3.5 pt and
+Send (0.67 s when it folds in three), a postmark lands, the account's
+name around its ring and the time inside. The envelope dips 3.5 pt and
 settles in 260 ms. "Sending in 7 s" and Undo Send sit beneath it.
 
 **After.** When the hold ends the envelope leaves through the top of
@@ -128,7 +128,9 @@ recipients ran into the subject. The ink did not dry in the order I
 claimed until a test measured it and the die's outer ring was made its
 heaviest stroke. A cancellation in the stamp's own ink struck through
 the monogram, so the monogram now lies above the mark with a clearance
-around it. A reviewer noted that the envelope hid the message for the
+around it. A tall window made a taller envelope whose larger postmark
+cut the sender's address short, so the stamp and postmark now keep one
+size. A reviewer noted that the envelope hid the message for the
 whole hold, which the frozen window never did; the Space peek is the
 answer.
 

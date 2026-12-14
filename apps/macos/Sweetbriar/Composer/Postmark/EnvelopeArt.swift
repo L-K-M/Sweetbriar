@@ -17,25 +17,41 @@ enum EnvelopeArt {
         /// cancellation across the stamp.
         var die: CGRect
         var cornerRadius: CGFloat
+        /// What the stamp, the postmark and the margins are sized by:
+        /// the envelope's height, or the height of the widest shape
+        /// when the envelope is taller than that. A taller envelope
+        /// gains room, not a larger postmark that crowds the sender's
+        /// address.
+        var measure: CGFloat
+
+        /// How wide an envelope is for its height: between a squarer
+        /// envelope and a long one.
+        static let aspects: ClosedRange<CGFloat> = 1.95...2.35
 
         init(size: CGSize) {
             self.size = size
-            let height = size.height
-            let stampSize = CGSize(width: height * 0.29, height: height * 0.36)
+            let measure = min(size.height, (size.width / Self.aspects.upperBound).rounded())
+            self.measure = measure
+            let stampSize = CGSize(width: measure * 0.29, height: measure * 0.36)
             stamp = CGRect(
-                x: size.width - height * 0.075 - stampSize.width,
-                y: height - height * 0.085 - stampSize.height,
+                x: size.width - measure * 0.075 - stampSize.width,
+                y: size.height - measure * 0.085 - stampSize.height,
                 width: stampSize.width, height: stampSize.height)
-            let diameter = height * 0.44
+            let diameter = measure * 0.44
             let dieWidth = diameter * PostmarkDie.aspect
             die = CGRect(
-                x: stamp.maxX - height * 0.035 - dieWidth, y: stamp.midY - diameter / 2,
+                x: stamp.maxX - measure * 0.035 - dieWidth, y: stamp.midY - diameter / 2,
                 width: dieWidth, height: diameter)
-            cornerRadius = max(2, height * 0.014)
+            cornerRadius = max(2, measure * 0.014)
         }
 
         /// The ring's center, for the die's shadow.
         var ringCenter: CGPoint { CGPoint(x: die.minX + die.height / 2, y: die.midY) }
+        /// What the lettering keeps clear of the envelope's edges.
+        var margin: CGFloat { measure * 0.085 }
+        /// The room the return address has: from the margin to short of
+        /// the postmark.
+        var returnAddressWidth: CGFloat { die.minX - margin - measure * 0.05 }
     }
 
     /// The envelope at `size` points and `scale` pixels a point.
@@ -77,13 +93,13 @@ enum EnvelopeArt {
 
         // Type scales with the envelope, within what stays readable.
         let unit = min(1.15, max(0.82, size.width / 520))
-        let margin = size.height * 0.085
+        let margin = geometry.margin
         let ink = palette.ink
 
         // Return address, top left: who this is from.
         // The account is named in plain type, as the identity strip
         // names it: the postmark's ring is too small to carry it alone.
-        let returnWidth = geometry.die.minX - margin - size.height * 0.05
+        let returnWidth = geometry.returnAddressWidth
         var top = size.height - margin
         let nameFont = lettering(12.5 * unit, .semibold)
         let heading =

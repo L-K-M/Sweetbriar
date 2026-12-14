@@ -575,6 +575,39 @@ private func palette(
             }
         }
     }
+
+    @Test func aTallerEnvelopeKeepsItsPostmarkAndItsReturnAddress() {
+        // A tall compose window gets a taller envelope. Its stamp and
+        // postmark stay the size they are on the usual one, so the
+        // sender's address keeps its room beside them.
+        let usual = EnvelopeArt.Geometry(size: SendOffView.envelopeSize(for: CGSize(width: 782, height: 566)))
+        let taller = EnvelopeArt.Geometry(size: SendOffView.envelopeSize(for: CGSize(width: 782, height: 885)))
+        #expect(taller.size.width == usual.size.width)
+        #expect(taller.size.height > usual.size.height + 40)
+
+        #expect(taller.stamp.size == usual.stamp.size)
+        #expect(taller.die.size == usual.die.size)
+        #expect(abs(taller.returnAddressWidth - usual.returnAddressWidth) < 0.001)
+        // Both hang from the top right corner by the same margins.
+        #expect(abs(taller.stamp.maxX - usual.stamp.maxX) < 0.001)
+        #expect(abs((taller.size.height - taller.stamp.maxY) - (usual.size.height - usual.stamp.maxY)) < 0.001)
+        #expect(abs(taller.margin - usual.margin) < 0.001)
+    }
+
+    @Test func aLargerLetterFoldsAsTheUsualOneDoes() {
+        // Half the compose window at its usual size sets the look: a
+        // panel swinging toward the reader grows by about a third.
+        let usualPanel: CGFloat = 283
+        let usual = SendOffView.eyeDistance(forPanelHeight: usualPanel)
+        #expect(usual == 1100)
+        #expect(SendOffView.eyeDistance(forPanelHeight: 215) == usual)
+        // A taller panel is seen from farther away, so it grows no more
+        // than that.
+        for height in [300, 348, 442, 600, 1200] as [CGFloat] {
+            let eye = SendOffView.eyeDistance(forPanelHeight: height)
+            #expect(eye / (eye - height) <= usual / (usual - usualPanel) + 0.0001, "a \(height) pt panel looms")
+        }
+    }
 }
 
 #if canImport(Sweetbriar)
