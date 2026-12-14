@@ -1,7 +1,8 @@
 // The Out Box pane (spec/08 "Out Box"): a recipient sent in clear is
 // named in the details, the selection follows the attempt the user
 // chose when a reload adds rows above it, and an action in flight
-// holds the pane's retirement.
+// holds the pane's retirement. And the list pane that holds it says
+// when it shows another pane.
 
 import AppKit
 import Foundation
@@ -182,5 +183,31 @@ private func heldRow(_ attemptId: String) -> OutBoxRow {
         await gate.open()
         await waiting.value
         #expect(retired.isSet)
+    }
+
+    /// Drafts and the Out Box replace the messages: the list pane says
+    /// so, and the filing flight over the rows ends at once (spec/08).
+    @MainActor
+    @Test func theListPaneSaysWhenAnotherPaneShows() {
+        let panes = ListPaneController(
+            messages: NSViewController(), drafts: DraftsListViewController(model: DraftListModel(source: NoDrafts())),
+            outBox: OutBoxViewController(model: OutBoxModel(source: FakeOutBoxSource())))
+        let shown = ShownPanes()
+        panes.onShow = { shown.panes.append($0) }
+        panes.show(.messages)
+        panes.show(.drafts)
+        panes.show(.drafts)
+        panes.show(.outBox)
+        panes.show(.messages)
+        #expect(shown.panes == [.drafts, .outBox, .messages])
+    }
+
+    @MainActor
+    private final class ShownPanes {
+        var panes: [ListPaneController.Pane] = []
+    }
+
+    private struct NoDrafts: DraftListSource {
+        func drafts() async throws -> [DraftSummary] { [] }
     }
 #endif

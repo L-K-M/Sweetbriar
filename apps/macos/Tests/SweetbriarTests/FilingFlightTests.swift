@@ -22,11 +22,27 @@ private func card(_ account: String, row: Int, width: CGFloat = 400) -> FilingFl
             card("work", row: 0), card("club", row: 1), card("work", row: 2), card("work", row: 3),
             card("work", row: 4), card("home", row: 5), card("shop", row: 6), card("news", row: 7),
         ]
-        let (flying, left) = FilingFlight.bundles(of: cards)
+        let (flying, left) = FilingFlight.bundles(of: cards, order: ["work", "club", "home", "shop", "news"])
         #expect(flying.map(\.accountId) == ["work", "club", "home", "shop"])
         #expect(flying[0].cards.map(\.sender) == ["Sender 0", "Sender 2", "Sender 3"])
         // The fourth Work card and a fifth account's card don't fly.
         #expect(left.map(\.sender) == ["Sender 4", "Sender 7"])
+    }
+
+    /// The bundles stand as the selection names the accounts, offscreen
+    /// rows included, not as their cards come on screen.
+    @Test func bundlesStandInTheSelectionsOrder() {
+        let cards = [
+            card("club", row: 0), card("work", row: 1), card("home", row: 2), card("shop", row: 3),
+            card("news", row: 4),
+        ]
+        // A News row above the screen came first in the selection.
+        let (flying, left) = FilingFlight.bundles(of: cards, order: ["news", "work", "club", "home", "shop"])
+        #expect(flying.map(\.accountId) == ["news", "work", "club", "home"])
+        #expect(left.map(\.accountId) == ["shop"])
+        // Accounts the order doesn't name follow it, as their cards come.
+        let unnamed = FilingFlight.bundles(of: cards, order: ["home"]).flying
+        #expect(unnamed.map(\.accountId) == ["home", "club", "work", "shop"])
     }
 
     /// From the narrowest list pane to a wide one, every bundle count
@@ -154,26 +170,48 @@ struct FilingFlightViewTests {
         #expect(!view.isAccessibilityElement())
     }
 
+    /// A command's flight, begun on a fresh claim.
+    private func fly(_ view: FilingFlightView, _ cards: [FilingFlight.Card], counts: [String: Int]) -> UUID? {
+        view.begin(
+            view.reserve(), cards: cards, order: cards.map(\.accountId), looks: looks, counts: counts, area: area)
+    }
+
     @Test func eachAccountGathersIntoABundleThatLandsOrFalls() async throws {
         let view = overlay()
         let flight = try #require(
-            view.begin(
-                cards: [card("work", row: 0), card("club", row: 1), card("work", row: 2)], looks: looks,
-                counts: nil, area: area))
+            fly(
+                view, [card("work", row: 0), card("club", row: 1), card("work", row: 2)],
+                counts: ["work": 12, "club": 1]))
         #expect(view.bundleAccounts == ["work", "club"])
         #expect(view.waitingAccounts == ["work", "club"])
-        view.count(["work": 12, "club": 1], flight: flight)
         #expect(view.bandWords == ["work": "W 12", "club": "C 1"])
 
-        view.land("work", at: .row(CGRect(x: 0, y: 120, width: 200, height: 24)), flight: flight)
+        view.land("work", flight: flight) { .row(CGRect(x: 0, y: 120, width: 200, height: 24)) }
         view.fall("club", flight: flight)
         #expect(view.waitingAccounts.isEmpty)
         #expect(await waitUntil { !view.isFlying })
     }
 
+    /// The row is looked up as the bundle leaves, not as its answer
+    /// comes: the sidebar may scroll or a section fold meanwhile.
+    @Test func theRowIsLookedUpAsTheBundleLeaves() async throws {
+        let view = overlay()
+        let flight = try #require(fly(view, [card("work", row: 0)], counts: ["work": 1]))
+        let lookups = Lookups()
+        view.land("work", flight: flight) {
+            lookups.count += 1
+            return .row(CGRect(x: 0, y: 120, width: 200, height: 24))
+        }
+        // Answered while the cards gather: the bundle hasn't left.
+        #expect(lookups.count == 0)
+        #expect(await waitUntil { lookups.count == 1 })
+        #expect(await waitUntil { !view.isFlying })
+        #expect(lookups.count == 1)
+    }
+
     @Test func aBundleWithoutAnAnswerFadesWhereItWaits() async throws {
         let view = overlay()
-        _ = try #require(view.begin(cards: [card("work", row: 0)], looks: looks, counts: ["work": 1], area: area))
+        _ = try #require(fly(view, [card("work", row: 0)], counts: ["work": 1]))
         // Gather, then the 1 s wait, then the fade.
         #expect(await waitUntil { !view.isFlying })
     }
@@ -181,7 +219,7 @@ struct FilingFlightViewTests {
     @Test func aRefusalBeforeAnyCallDropsEveryBundle() async throws {
         let view = overlay()
         let flight = try #require(
-            view.begin(cards: [card("work", row: 0), card("club", row: 1)], looks: looks, counts: nil, area: area))
+            fly(view, [card("work", row: 0), card("club", row: 1)], counts: ["work": 1, "club": 1]))
         view.dropAll(flight: flight)
         #expect(view.waitingAccounts.isEmpty)
         #expect(await waitUntil(seconds: 1) { !view.isFlying })
@@ -189,20 +227,51 @@ struct FilingFlightViewTests {
 
     @Test func aNewCommandEndsTheFlightBeforeIt() throws {
         let view = overlay()
-        let first = try #require(view.begin(cards: [card("work", row: 0)], looks: looks, counts: nil, area: area))
-        let second = try #require(view.begin(cards: [card("club", row: 1)], looks: looks, counts: nil, area: area))
+        let first = try #require(fly(view, [card("work", row: 0)], counts: ["work": 1]))
+        let second = try #require(fly(view, [card("club", row: 1)], counts: ["club": 1]))
         #expect(first != second)
         // The first command's late answers touch nothing.
-        view.land("work", at: .edge(.zero), flight: first)
-        view.count(["club": 9], flight: first)
+        view.land("work", flight: first) { .edge(.zero) }
+        view.fall("club", flight: first)
         #expect(view.bundleAccounts == ["club"])
         #expect(view.waitingAccounts == ["club"])
-        #expect(view.bandWords.isEmpty)
+        #expect(view.bandWords == ["club": "C 1"])
+    }
+
+    /// A command ends the flight as it is given, even one whose rows
+    /// are all off screen and fly nothing.
+    @Test func aNewCommandEndsTheFlightEvenWithNothingToFly() throws {
+        let view = overlay()
+        _ = try #require(fly(view, [card("work", row: 0)], counts: ["work": 1]))
+        let next = view.reserve()
+        #expect(!view.isFlying)
+        #expect(view.layer?.sublayers?.isEmpty ?? true)
+        #expect(view.begin(next, cards: [], order: [], looks: looks, counts: [:], area: area) == nil)
+    }
+
+    /// A command's selection is read before its bundles gather: a later
+    /// command, another list or a resize meanwhile leaves it no flight.
+    @Test func onlyTheLatestCommandsFlightBegins() {
+        let view = overlay()
+        let cards = [card("work", row: 0)]
+        let early = view.reserve()
+        let late = view.reserve()
+        #expect(view.begin(early, cards: cards, order: ["work"], looks: looks, counts: ["work": 1], area: area) == nil)
+        #expect(view.begin(late, cards: cards, order: ["work"], looks: looks, counts: ["work": 1], area: area) != nil)
+        // A claim begins one flight only.
+        #expect(view.begin(late, cards: cards, order: ["work"], looks: looks, counts: ["work": 1], area: area) == nil)
+        #expect(view.isFlying)
+
+        let pending = view.reserve()
+        view.cancel()
+        #expect(
+            view.begin(pending, cards: cards, order: ["work"], looks: looks, counts: ["work": 1], area: area) == nil)
+        #expect(!view.isFlying)
     }
 
     @Test func resizingTheWindowEndsTheFlightAtOnce() throws {
         let view = overlay()
-        _ = try #require(view.begin(cards: [card("work", row: 0)], looks: looks, counts: nil, area: area))
+        _ = try #require(fly(view, [card("work", row: 0)], counts: ["work": 1]))
         view.setFrameSize(NSSize(width: 900, height: 700))
         #expect(!view.isFlying)
         #expect(view.layer?.sublayers?.isEmpty ?? true)
@@ -210,9 +279,14 @@ struct FilingFlightViewTests {
 
     @Test func nothingOnScreenFliesNothing() {
         let view = overlay()
-        #expect(view.begin(cards: [], looks: looks, counts: nil, area: area) == nil)
+        #expect(fly(view, [], counts: [:]) == nil)
         #expect(!view.isFlying)
     }
+}
+
+/// How often a landing was looked up.
+@MainActor private final class Lookups {
+    var count = 0
 }
 
 /// A core that files everything, for a real toast.

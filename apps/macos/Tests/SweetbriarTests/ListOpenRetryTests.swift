@@ -25,6 +25,25 @@ struct ListOpenRetryTests {
         }
     }
 
+    /// Showing another list, or the same one again, says so before the
+    /// rows go: the filing flight over them ends at once (spec/08).
+    @Test func anotherListSaysSoBeforeItOpens() async throws {
+        let source = FlakyRows(failures: 1)
+        try await withListController(source: source) { controller in
+            let shown = Shown()
+            controller.onShowList = { shown.count += 1 }
+            controller.show(.mailbox(1))
+            #expect(shown.count == 1)
+            let retry = try #require(retryButton(in: controller.view))
+            try #require(await eventually { !retry.isHidden })
+
+            retry.performClick(nil)
+            #expect(shown.count == 2)
+            controller.show(.mailbox(2))
+            #expect(shown.count == 3)
+        }
+    }
+
     /// Try Again shows the list opening at once: the old failure and
     /// the button go while the reopen is under way.
     @Test func tryAgainShowsTheListOpeningUntilTheReopenAnswers() async throws {
@@ -153,6 +172,11 @@ struct ListOpenRetryTests {
             try #require(await eventually { controller.model?.hasExactIndex == true })
         }
     }
+}
+
+@MainActor
+private final class Shown {
+    var count = 0
 }
 
 @MainActor

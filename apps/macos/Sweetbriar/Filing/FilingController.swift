@@ -82,14 +82,13 @@ final class FilingController: NSObject {
         let spans = Self.latency(of: action).map {
             (visible: latency.begin($0.visible), durable: latency.begin($0.durable))
         }
-        let flight = beginFlight(ids: captured.ids, counts: nil)
+        // A new filing command ends the flight on screen at once. Its own
+        // waits for the selection: only then are the accounts' order and
+        // shares known, offscreen rows included.
+        let ticket = flightView?.reserve()
         writes.run(revision: writes.revision) { [weak self] in
-            guard let self else { return }
-            guard let selection = await resolve(captured) else {
-                if let flight { flightView?.dropAll(flight: flight) }
-                return
-            }
-            if let flight { flightView?.count(Self.counts(of: selection), flight: flight) }
+            guard let self, let selection = await resolve(captured) else { return }
+            let flight = beginFlight(ticket, ids: captured.ids, selection: selection, on: captured.model)
             let filed = await perform(
                 action, on: selection, flight: flight.map { ($0, captured.model) })
             // A retire cancels the rest without a failure: nothing counts.
@@ -137,6 +136,12 @@ final class FilingController: NSObject {
             let failures = await model.undo(id)
             explain(failures, title: "Couldn't undo", accountsNamed: false)
         }
+    }
+
+    /// Another list shows, or another pane: the flight over the old
+    /// rows ends at once (spec/08).
+    func endFlight() {
+        flightView?.cancel()
     }
 
     /// The archive's content is being retired: nothing from it is
@@ -206,10 +211,12 @@ final class FilingController: NSObject {
             list.list?.focus()
             guard !retired, let mailbox, canWrite() else { return }
             let action = choice.action(mailbox)
-            // Moves fly; labels leave their rows where they are.
+            // Any filing ends the flight on screen; moves fly, labels leave
+            // their rows where they are.
+            let ticket = flightView?.reserve()
             let flight: UUID? =
                 if case .move = action {
-                    beginFlight(ids: captured.ids, counts: Self.counts(of: selection))
+                    beginFlight(ticket, ids: captured.ids, selection: selection, on: captured.model)
                 } else {
                     nil
                 }
@@ -247,11 +254,15 @@ final class FilingController: NSObject {
 
     // MARK: Bundles
 
-    /// Lift the rows of `ids` that are on screen into bundles; nil when
-    /// none is on screen, there is no overlay, or Reduce Motion is on.
-    private func beginFlight(ids: Set<Int64>, counts: [String: Int]?) -> UUID? {
-        guard let flightView, !retired, !reduceMotion(), let shown = list.list,
-            flightView.window != nil, flightView.window === shown.window
+    /// Lift the rows of `ids` that are on screen into bundles, in the
+    /// order `selection` names their accounts; nil when none is on
+    /// screen, there is no overlay, Reduce Motion is on, `model` is no
+    /// longer the list shown, or the command's claim `ticket` ended.
+    private func beginFlight(
+        _ ticket: FilingFlightView.Ticket?, ids: Set<Int64>, selection: FilingSelection, on model: ListWindowModel
+    ) -> UUID? {
+        guard let ticket, let flightView, !retired, !reduceMotion(), list.model === model,
+            let shown = list.list, flightView.window != nil, flightView.window === shown.window
         else { return nil }
         let cards = shown.flightCards(for: ids).map { card in
             var card = card
@@ -262,7 +273,8 @@ final class FilingController: NSObject {
         let rows = shown.listView
         let area = flightView.convert(rows.convert(rows.bounds, to: nil), from: nil)
         return flightView.begin(
-            cards: cards, looks: looks(for: Set(cards.map(\.accountId))), counts: counts, area: area)
+            ticket, cards: cards, order: selection.parts.map(\.accountId),
+            looks: looks(for: Set(cards.map(\.accountId))), counts: Self.counts(of: selection), area: area)
     }
 
     private func answered(
@@ -278,7 +290,9 @@ final class FilingController: NSObject {
         case .refused(let account):
             flightView.fall(account, flight: flight.id)
         case .filed(let account, _):
-            flightView.land(account, at: landing(for: action, account: account), flight: flight.id)
+            flightView.land(account, flight: flight.id) { [weak self] in
+                self?.landing(for: action, account: account) ?? .edge(.zero)
+            }
         }
     }
 
@@ -413,6 +427,9 @@ extension FilingController: MessageDropTarget {
         guard takesDrop(from: source), let captured = capture(list.list?.draggedIDs),
             !captured.ids.isEmpty
         else { return false }
+        // A drop files too: the flight on screen ends. Drags carry their
+        // own image, so it flies nothing.
+        endFlight()
         return writes.run(revision: writes.revision) { [weak self] in
             guard let self, let selection = await resolve(captured) else { return }
             do {
