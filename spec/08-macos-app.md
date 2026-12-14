@@ -1118,7 +1118,39 @@ and the undo toast offers **Undo** for 10 s.
   its Undo, also Edit → Undo in the list, calls `undo` with every
   token the action got. It is offered for 10 s or until the next
   filing action replaces it. Adding or removing a label offers no
-  Undo.
+  Undo. When more than one account was filed, the toast leads with a
+  stub per account, its monogram on the account's marker and its
+  count (at most four stubs; more accounts show three and "+N"), and
+  the announcement names each share: "Archived 5 messages: 3 from
+  Work and 2 from Personal."
+- **Bundles** (docs/design/postmark.md) show where the messages go.
+  Archive and Move to Trash, from any of their commands, and Move to…
+  once its palette files:
+  - The filed rows on screen lift out as cards, at most three per
+    account, and gather in 120 ms into one bundle per account, side by
+    side over the list in the order the selection names the accounts.
+    A band in the account's colors ties each bundle and carries its
+    monogram and its share of the selection, offscreen rows included.
+  - Each bundle flies a 220 ms arc into its destination's row in the
+    sidebar (the account's Archive or Trash, or the chosen folder) as
+    soon as its account's call is answered and not sooner than 40 ms
+    after the bundle before. The row pulses once as it lands. The row
+    is looked up as the bundle leaves; when it isn't on screen the
+    bundle lands on its account's heading, else fades at the sidebar's
+    edge toward it, or at the list's leading edge with the sidebar
+    hidden.
+  - A refused account's bundle falls back toward the list and fades,
+    carrying no text; the sheet then explains as before. A refusal
+    before any call drops every bundle. A bundle whose answer takes
+    over 1 s fades where it waits. At most four bundles fly; further
+    accounts' cards fade where they gathered.
+  - The flight is a picture over the window. It takes no clicks, is no
+    accessibility element and delays nothing: rows leave the list, and
+    the toast, its announcement and the sheets come, exactly as
+    without it. A new filing command, resizing the window or its
+    panes, showing another list or retiring the archive ends it at
+    once. Labels have none (their rows stay), nor do drags (they carry
+    their own image), nor does Reduce Motion.
 - **Refusals** the core gives, and the shell's own above, are shown as
   an explanation in a sheet. An action is never reported done when it
   was refused.

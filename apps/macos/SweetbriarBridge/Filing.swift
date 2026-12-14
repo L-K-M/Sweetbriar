@@ -173,9 +173,30 @@ public struct FilingToast: Sendable, Equatable, Identifiable {
     public let id: UUID
     public let message: String
     let tokens: [String]
+    /// Each filed account's share, in the selection's order.
+    public let parts: [Part]
+
+    /// One account's share of what was done.
+    public struct Part: Sendable, Equatable {
+        public let accountId: String
+        public let count: Int
+
+        public init(accountId: String, count: Int) {
+            self.accountId = accountId
+            self.count = count
+        }
+    }
 
     /// Labels and moves that planned nothing offer no Undo.
     public var canUndo: Bool { !tokens.isEmpty }
+}
+
+/// One account's answer to an action, as soon as it has one: the shell
+/// lets each account's bundle fly or fall on it (spec/08 "Keyboard
+/// filing").
+public enum FilingPartOutcome: Sendable, Equatable {
+    case filed(accountId: String, count: Int)
+    case refused(accountId: String)
 }
 
 /// The main window's filing: runs actions, holds the toast and records
@@ -222,9 +243,12 @@ public final class FilingModel {
 
     /// Run `action` on `selection`, with each account's mailboxes as
     /// the sidebar last read them. Answers what was refused: the other
-    /// accounts' calls still run and keep their effect.
+    /// accounts' calls still run and keep their effect. `onPart` hears
+    /// each account's answer as its call returns; a refusal before any
+    /// call reaches it for no account.
     public func perform(
-        _ action: FilingAction, on selection: FilingSelection, mailboxes: [String: [Mailbox]]
+        _ action: FilingAction, on selection: FilingSelection, mailboxes: [String: [Mailbox]],
+        onPart: (@MainActor (FilingPartOutcome) -> Void)? = nil
     ) async -> [FilingFailure] {
         guard !retired else { return [] }
         if let chosen = action.chosenMailbox {
@@ -237,23 +261,28 @@ public final class FilingModel {
         }
 
         var tokens: [String] = []
-        var filed = 0
+        var filed: [FilingToast.Part] = []
         var failures: [FilingFailure] = []
         for part in selection.parts {
             guard !retired, !Task.isCancelled else { break }
             do {
                 let token = try await call(action, part: part, mailboxes: mailboxes)
                 if let token { tokens.append(token) }
-                filed += part.count
+                filed.append(FilingToast.Part(accountId: part.accountId, count: part.count))
+                onPart?(.filed(accountId: part.accountId, count: part.count))
             } catch is CancellationError {
                 break
             } catch {
                 failures.append(FilingFailure(accountId: part.accountId, error: error))
+                onPart?(.refused(accountId: part.accountId))
             }
         }
 
-        guard !retired, filed > 0 else { return failures }
-        offer(FilingToast(id: UUID(), message: action.summary(count: filed), tokens: tokens))
+        let count = filed.reduce(0) { $0 + $1.count }
+        guard !retired, count > 0 else { return failures }
+        offer(
+            FilingToast(
+                id: UUID(), message: action.summary(count: count), tokens: tokens, parts: filed))
         if let chosen = action.chosenMailbox {
             await record(chosen.mailboxId)
         }

@@ -1,6 +1,7 @@
 // One main window's filing (spec/08 "Keyboard filing"): admits the
-// commands, captures the list's selection, opens the palette, and
-// shows the toast, its Undo and the refusals. `FilingModel` runs them.
+// commands, captures the list's selection, opens the palette, flies the
+// bundles, and shows the toast, its Undo and the refusals.
+// `FilingModel` runs them.
 
 import AppKit
 import Observation
@@ -26,6 +27,16 @@ final class FilingController: NSObject {
     private let latency: LatencyRecorder
     private var offered: FilingToast.ID?
     private var retired = false
+
+    /// Bundles' picture over the window (spec/08); nil flies nothing.
+    var flightView: FilingFlightView?
+    /// Where a bundle comes down for a mailbox, from the sidebar, in
+    /// window coordinates.
+    var landingRects: (@MainActor (Mailbox) -> (row: CGRect?, heading: CGRect?, visible: CGRect?))?
+    /// Reduce Motion: no flight at all.
+    var reduceMotion: @MainActor () -> Bool = {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
 
     init(
         source: any FilingSource, window: NSWindow, list: MessageListViewController,
@@ -71,9 +82,16 @@ final class FilingController: NSObject {
         let spans = Self.latency(of: action).map {
             (visible: latency.begin($0.visible), durable: latency.begin($0.durable))
         }
+        let flight = beginFlight(ids: captured.ids, counts: nil)
         writes.run(revision: writes.revision) { [weak self] in
-            guard let self, let selection = await resolve(captured) else { return }
-            let filed = await perform(action, on: selection)
+            guard let self else { return }
+            guard let selection = await resolve(captured) else {
+                if let flight { flightView?.dropAll(flight: flight) }
+                return
+            }
+            if let flight { flightView?.count(Self.counts(of: selection), flight: flight) }
+            let filed = await perform(
+                action, on: selection, flight: flight.map { ($0, captured.model) })
             // A retire cancels the rest without a failure: nothing counts.
             guard filed, !retired, !Task.isCancelled, let spans else { return }
             latency.finish(spans.durable)
@@ -104,7 +122,7 @@ final class FilingController: NSObject {
         writes.run(revision: revision) { [weak self] in
             guard let self, let selection = await resolve(captured) else { return }
             await present(
-                choice, for: selection, shownMailboxId: captured.model.mailboxId, revision: revision)
+                choice, for: selection, captured: captured, revision: revision)
         }
     }
 
@@ -129,6 +147,7 @@ final class FilingController: NSObject {
         toastView.show(nil)
         undoManager.removeAllActions()
         palette?.cancel(nil)
+        flightView?.cancel()
     }
 
     private func capture(_ ids: Set<Int64>?) -> (model: ListWindowModel, ids: Set<Int64>)? {
@@ -150,9 +169,10 @@ final class FilingController: NSObject {
     }
 
     private func present(
-        _ choice: FilingChoice, for selection: FilingSelection, shownMailboxId: Int64?,
-        revision: UInt64
+        _ choice: FilingChoice, for selection: FilingSelection,
+        captured: (model: ListWindowModel, ids: Set<Int64>), revision: UInt64
     ) async {
+        let shownMailboxId = captured.model.mailboxId
         guard let accountId = selection.onlyAccountId else {
             explain(
                 [FilingFailure(error: FilingRefusal.severalAccounts)],
@@ -185,24 +205,128 @@ final class FilingController: NSObject {
             self.palette = nil
             list.list?.focus()
             guard !retired, let mailbox, canWrite() else { return }
+            let action = choice.action(mailbox)
+            // Moves fly; labels leave their rows where they are.
+            let flight: UUID? =
+                if case .move = action {
+                    beginFlight(ids: captured.ids, counts: Self.counts(of: selection))
+                } else {
+                    nil
+                }
             // A restore admitted meanwhile refuses this revision.
             writes.run(revision: revision) { [weak self] in
-                await self?.perform(choice.action(mailbox), on: selection)
+                await self?.perform(action, on: selection, flight: flight.map { ($0, captured.model) })
             }
         }
     }
 
     fileprivate static let refusedTitle = "Couldn't file the messages"
 
-    /// Whether every part was filed.
+    /// Whether every part was filed. A `flight` over the list it began
+    /// on flies or drops each account's bundle as its call is answered.
     @discardableResult
-    private func perform(_ action: FilingAction, on selection: FilingSelection) async -> Bool {
-        let failures = await model.perform(action, on: selection, mailboxes: sidebar.mailboxes)
+    private func perform(
+        _ action: FilingAction, on selection: FilingSelection,
+        flight: (id: UUID, list: ListWindowModel)? = nil
+    ) async -> Bool {
+        let failures = await model.perform(action, on: selection, mailboxes: sidebar.mailboxes) {
+            [weak self] outcome in
+            guard let self, let flight else { return }
+            answered(outcome, action: action, flight: flight)
+        }
+        // Refused before any account's call: no bundle goes anywhere.
+        if let flight, failures.contains(where: { $0.accountId == nil }) {
+            flightView?.dropAll(flight: flight.id)
+        }
         let partly = failures.count < selection.parts.count
         explain(
             failures, title: partly ? "Some messages weren't filed" : Self.refusedTitle,
             accountsNamed: selection.parts.count > 1)
         return failures.isEmpty
+    }
+
+    // MARK: Bundles
+
+    /// Lift the rows of `ids` that are on screen into bundles; nil when
+    /// none is on screen, there is no overlay, or Reduce Motion is on.
+    private func beginFlight(ids: Set<Int64>, counts: [String: Int]?) -> UUID? {
+        guard let flightView, !retired, !reduceMotion(), let shown = list.list,
+            flightView.window != nil, flightView.window === shown.window
+        else { return nil }
+        let cards = shown.flightCards(for: ids).map { card in
+            var card = card
+            card.frame = flightView.convert(card.frame, from: nil)
+            return card
+        }
+        guard !cards.isEmpty else { return nil }
+        let rows = shown.listView
+        let area = flightView.convert(rows.convert(rows.bounds, to: nil), from: nil)
+        return flightView.begin(
+            cards: cards, looks: looks(for: Set(cards.map(\.accountId))), counts: counts, area: area)
+    }
+
+    private func answered(
+        _ outcome: FilingPartOutcome, action: FilingAction, flight: (id: UUID, list: ListWindowModel)
+    ) {
+        guard let flightView else { return }
+        // Another list shown meanwhile: its rows aren't these.
+        guard list.model === flight.list else {
+            flightView.cancel(flight: flight.id)
+            return
+        }
+        switch outcome {
+        case .refused(let account):
+            flightView.fall(account, flight: flight.id)
+        case .filed(let account, _):
+            flightView.land(account, at: landing(for: action, account: account), flight: flight.id)
+        }
+    }
+
+    /// Where `account`'s bundle comes down, looked up as it leaves.
+    private func landing(for action: FilingAction, account: String) -> FilingFlight.Landing {
+        let mailboxes = sidebar.mailboxes[account] ?? []
+        let destination: Mailbox? =
+            switch action {
+            case .archive: FilingDestinations.archive(in: mailboxes)
+            case .trash: mailboxes.first { $0.role == .trash }
+            case .move(let mailbox): mailbox
+            case .addLabel, .removeLabel: nil
+            }
+        let rects = destination.flatMap { landingRects?($0) }
+        func local(_ rect: CGRect?) -> CGRect? { rect.flatMap { flightView?.convert($0, from: nil) } }
+        let rows = list.list?.listView
+        let listEdge = rows.flatMap { rows in flightView?.convert(rows.convert(rows.bounds, to: nil), from: nil) }
+            .map { CGPoint(x: $0.minX + 8, y: $0.midY) } ?? .zero
+        return FilingFlight.landing(
+            row: local(rects?.row), heading: local(rects?.heading), sidebar: local(rects?.visible),
+            listEdge: listEdge)
+    }
+
+    /// Each account's share of `selection`, offscreen rows included.
+    private static func counts(of selection: FilingSelection) -> [String: Int] {
+        selection.parts.reduce(into: [:]) { $0[$1.accountId, default: 0] += $1.count }
+    }
+
+    /// The accounts' tokens as bundles and stubs show them: the band in
+    /// the strip's fill, the label in the marker, and the outline under
+    /// Increase Contrast or Differentiate Without Color.
+    private func looks(for accounts: Set<String>) -> [String: FilingFlightView.Look] {
+        let base: NSView = flightView.map { $0 as NSView } ?? toastView
+        let dark = base.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let workspace = NSWorkspace.shared
+        let edged = workspace.accessibilityDisplayShouldIncreaseContrast
+            || workspace.accessibilityDisplayShouldDifferentiateWithoutColor
+        var looks: [String: FilingFlightView.Look] = [:]
+        for account in accounts {
+            guard let found = appearance.appearance?.accounts.first(where: { sameStoredID($0.accountId, account) })
+            else { continue }
+            let variant = dark ? found.tokens.dark : found.tokens.light
+            looks[account] = FilingFlightView.Look(
+                monogram: found.monogram, band: appearanceColor(variant.stripSrgb),
+                marker: appearanceColor(variant.markerSrgb), markerInk: appearanceColor(variant.markerInkSrgb),
+                outline: edged ? appearanceColor(variant.outlineSrgb) : nil)
+        }
+        return looks
     }
 
     private func accountName(_ id: String) -> String {
@@ -242,16 +366,17 @@ final class FilingController: NSObject {
     /// Show the toast, announce a new one, and keep Edit → Undo to it.
     private func toastDidChange() {
         let toast = model.toast
-        toastView.show(toast)
+        toastView.show(toast, stubs: toast.map(stubs(for:)) ?? [])
         guard toast?.id != offered else { return }
         offered = toast?.id
         undoManager.removeAllActions()
         guard let toast else { return }
 
+        let shares = toast.parts.map { (name: accountName($0.accountId), count: $0.count) }
         NSAccessibility.post(
             element: NSApplication.shared, notification: .announcementRequested,
             userInfo: [
-                .announcement: toast.message,
+                .announcement: FilingFlight.announcement(toast.message, shares: shares),
                 .priority: NSAccessibilityPriorityLevel.high.rawValue,
             ])
         guard toast.canUndo else { return }
@@ -260,6 +385,19 @@ final class FilingController: NSObject {
             MainActor.assumeIsolated { controller.undo(id) }
         }
         undoManager.setActionName("Filing")
+    }
+
+    /// One stub per filed account when there were several (spec/08).
+    private func stubs(for toast: FilingToast) -> [FilingToastView.Stub] {
+        guard toast.parts.count > 1 else { return [] }
+        let looks = looks(for: Set(toast.parts.map(\.accountId)))
+        return toast.parts.map { part in
+            let look = looks[part.accountId] ?? .neutral
+            return FilingToastView.Stub(
+                words: FilingFlight.band(monogram: look.monogram, count: part.count),
+                spoken: "\(part.count.formatted(.number)) from \(accountName(part.accountId))",
+                fill: look.marker, ink: look.markerInk, outline: look.outline)
+        }
     }
 }
 
