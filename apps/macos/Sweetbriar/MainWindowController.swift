@@ -111,6 +111,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var closed = false
     /// The split of the installed content, for View → Show Sidebar.
     private var split: NSSplitViewController?
+    /// View → Separate Accounts for the installed content (spec/08).
+    private var strands: StrandsCoordinator?
     /// The integrity banner, under the toolbar across the window.
     private var banner: IntegrityBannerAccessory?
     /// The toolbar's search item; its field is the installed list's.
@@ -401,6 +403,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             model: OutBoxModel(source: bridge, catalog: bridge, canWrite: { policy.canWrite }),
             appearance: appearanceModel)
         let listPane = ListPaneController(messages: messageList, drafts: drafts, outBox: outBox)
+        let strands = StrandsCoordinator(sidebar: sidebarModel) { [weak sidebar] entry in
+            sidebar?.choose(entryID: entry)
+        }
+        messageList.strands = strands
+        self.strands = strands
         drafts.onOpen = { [weak self] id in
             guard let self, contentSerial == serial else { return }
             openDraft(id)
@@ -490,6 +497,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             split.view.bottomAnchor.constraint(equalTo: root.view.bottomAnchor),
         ])
         self.split = split
+        strands.split = split
         let filing = FilingController(
             source: bridge, window: window, list: messageList, sidebar: sidebarModel,
             appearance: appearanceModel, writes: writes, canWrite: { policy.canWrite },
@@ -1224,7 +1232,7 @@ extension MainWindowController: MessageWindowCommands {
 
 // MARK: - View and Mailbox commands
 
-extension MainWindowController: ReaderCommands, MailboxCommands {
+extension MainWindowController: ReaderCommands, MailboxCommands, ListLayoutCommands {
     /// The reader, while the list pane shows messages: Drafts (local)
     /// and the Out Box leave it empty (spec/08).
     private var messageReader: ReaderViewController? {
@@ -1283,9 +1291,27 @@ extension MainWindowController: ReaderCommands, MailboxCommands {
         case #selector(goToMailbox(_:)):
             guard let id = menuItem.representedObject as? String else { return false }
             return sidebar != nil && sidebarModel?.entry(id: id) != nil
+        case #selector(toggleSeparateAccounts(_:)):
+            let state = strands?.menuState(for: shownLanes, spec: messageList?.shownSpec)
+            menuItem.state = state?.on == true ? .on : .off
+            menuItem.toolTip = state?.help
+            return state?.enabled == true
         default:
             return nil
         }
+    }
+
+    /// The lanes of the list the window shows, while it shows messages.
+    private var shownLanes: ListLanes? {
+        listPane?.pane == .messages ? messageList?.list?.lanes : nil
+    }
+
+    /// View → Separate Accounts (⌥⌘S): the Unified Inbox's accounts in
+    /// lanes, or back in one list (spec/08 "Message list").
+    @objc func toggleSeparateAccounts(_ sender: Any?) {
+        guard let lanes = shownLanes, messageList?.shownSpec == .unified(.inbox),
+            lanes.request(separate: !lanes.isSeparated)
+        else { return NSSound.beep() }
     }
 }
 

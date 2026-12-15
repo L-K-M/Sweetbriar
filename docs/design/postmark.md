@@ -202,3 +202,36 @@ filing" describes it, changed by a review of the draft and by looking:
   announcement names each account's share.
 - The band ties the bundle near its trailing end; the first render put
   it across the sender's name.
+
+## Strands, built later
+
+Strands ships as spec/08 "Separate Accounts" describes it. Against the
+concept:
+
+- No pull past 70% into one account's Inbox. It changed the list as a
+  side effect of pulling a little too far, and had no keyboard or
+  VoiceOver path. Each lane's chip in the header opens that Inbox.
+- The key is View → Separate Accounts (⌥⌘S), in the menu and the
+  keyboard shortcut reference, so the layout doesn't hide behind a
+  gesture. VoiceOver hears the lanes named as they separate.
+- The reader lends its width only when you separate, never below its
+  minimum, and gets it back when you join unless you moved the divider
+  in between. When nothing fits, the menu item is disabled and its
+  help tag says why.
+- In a lane a row drops its monogram and account label: the chip above
+  names the account. Only the row's own lane takes clicks, so empty
+  lane space never selects another account's message, and swipes are
+  off, since one across lanes would act on a row you aren't over.
+- Left and Right go to the message nearest in time in the next lane
+  that has one, and beep at the edge.
+- The spines are fainter than the rows' rails (stronger under Increase
+  Contrast), so a row's own rail stays the strongest mark. Offscreen
+  renders found them missing between a lane's rows: a layer-backed
+  table never draws its own background, so each row now draws them
+  under its content.
+- Rows are placed by a display link rather than Core Animation, so
+  rows that scroll in during a slide join it where their neighbors are.
+
+Rest and mid-slide frames were rendered offscreen in light, dark and
+Increase Contrast. Nobody has yet watched the slide or a pinch in the
+running app, because screen capture times out on this Mac.

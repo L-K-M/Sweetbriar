@@ -1,12 +1,12 @@
 // Strands (spec/08 "Message list": Separate Accounts, and
 // docs/design/postmark.md): the Unified Inbox's accounts side by side,
 // one lane each, every row at its own height. This file holds the
-// lanes' room and geometry, the rows' motion and the words; `ListLanes`
-// applies them to a list. Nothing here draws.
+// lanes' room and geometry, the rows' motion, the pinch, Left and Right,
+// and the words; `ListLanes` applies them to a list. Nothing here draws.
 //
-//   one list ──separate──► each row slides into its lane,
-//      ▲                   12 ms after its neighbor, outward
-//      └───────join─────── lanes: spines and header chips
+//   one list ──⌥⌘S, or a pinch out──► each row slides into its lane,
+//      ▲                               12 ms after its neighbor, outward
+//      └──────⌥⌘S, or a pinch in─────── lanes: spines and header chips
 
 import AppKit
 
@@ -30,6 +30,16 @@ enum Strands {
     /// Rows further out than this begin with the row this far out, so
     /// rows scrolled in later don't wait.
     static let staggerReach = 24
+    /// A pinch let go before this share of the way springs back.
+    static let springBack: CGFloat = 0.35
+    /// The magnification a pinch takes for the whole way.
+    static let pinchSpan: CGFloat = 0.5
+    /// During a pinch the rows `pinchReach` or more from the fingers
+    /// trail the nearest by this share of the way.
+    static let pinchLag: CGFloat = 0.5
+    static let pinchReach = 12
+    /// How many rows either way Left and Right look for a neighbor.
+    static let neighborReach = 600
 
     /// One lane's account, named as the sidebar names it.
     struct Account: Equatable {
@@ -124,11 +134,17 @@ enum Strands {
         /// Rows sliding to `to` from where `from` had them at `start`,
         /// row `origin` first.
         case slide(from: Motion, to: CGFloat, start: CFTimeInterval, origin: Int)
+        /// Rows following fingers `way` of the way toward `to`, row
+        /// `origin`, under them, leading.
+        case pinch(way: CGFloat, to: CGFloat, origin: Int)
 
         func progress(ofRow row: Int, at time: CFTimeInterval) -> CGFloat {
             switch self {
             case .still(let value):
                 return value
+            case .pinch(let way, let to, let origin):
+                let distance = min(CGFloat(abs(row - origin)) / CGFloat(pinchReach), 1)
+                return (1 - to) + (2 * to - 1) * clamp(way * (1 + pinchLag) - pinchLag * distance)
             case .slide(let from, let to, let start, let origin):
                 let begin = from.progress(ofRow: row, at: start)
                 let delay = Timing.stagger * Double(min(abs(row - origin), staggerReach))
@@ -142,17 +158,21 @@ enum Strands {
             switch self {
             case .still(let value):
                 return value
+            case .pinch(let way, let to, _):
+                return (1 - to) + (2 * to - 1) * clamp(way)
             case .slide(let from, let to, let start, _):
                 let begin = from.overall(at: start)
                 return begin + (to - begin) * ease(clamp(CGFloat((time - start) / Timing.slide)))
             }
         }
 
-        /// Where the rows come to rest.
+        /// Where the rows come to rest; for a pinch, where it began
+        /// until it is let go.
         var resting: CGFloat {
             switch self {
             case .still(let value): value
             case .slide(_, let to, _, _): to
+            case .pinch(_, let to, _): 1 - to
             }
         }
 
@@ -177,6 +197,38 @@ enum Strands {
             return selected
         }
         return visible.isEmpty ? 0 : visible.lowerBound + visible.count / 2
+    }
+
+    /// A pinch's way toward its end from its total magnification: out
+    /// toward the lanes, in toward one list.
+    static func pinchWay(magnification: CGFloat, separating: Bool) -> CGFloat {
+        clamp((separating ? magnification : -magnification) / pinchSpan)
+    }
+
+    /// Left and Right: in the next lane `step` over that has one, the
+    /// row nearest in time to `row`, among the rows `reach` either way
+    /// whose lane and date `lookup` knows. Nil when no lane has one.
+    static func neighbor(
+        of row: Int, step: Int, lanes: Int, count: Int,
+        lookup: (Int) -> (lane: Int, date: Int64)?
+    ) -> Int? {
+        guard let here = lookup(row) else { return nil }
+        let lower = max(0, row - neighborReach)
+        let upper = min(count - 1, row + neighborReach)
+        var lane = here.lane + step
+        while (0..<lanes).contains(lane) {
+            let above = stride(from: row - 1, through: lower, by: -1).first { lookup($0)?.lane == lane }
+            let below = stride(from: row + 1, through: upper, by: 1).first { lookup($0)?.lane == lane }
+            // Nearest in time, then nearest down the list, then above.
+            func distance(_ rank: Int) -> (Int64, Int, Int) {
+                (abs((lookup(rank)?.date ?? here.date) - here.date), abs(rank - row), rank)
+            }
+            if let nearest = [above, below].compactMap({ $0 }).min(by: { distance($0) < distance($1) }) {
+                return nearest
+            }
+            lane += step
+        }
+        return nil
     }
 
     /// What VoiceOver hears as the lanes separate.

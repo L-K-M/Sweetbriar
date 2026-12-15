@@ -92,6 +92,10 @@ final class MessageListViewController: NSViewController {
     /// A search was saved as a view; the shell selects it (spec/08).
     var onViewSaved: (@MainActor (SavedView) -> Void)?
 
+    /// Separate Accounts (spec/08): each list's lanes, and the window's
+    /// room for them.
+    var strands: StrandsCoordinator?
+
     /// Measurement hooks are installed before each model opens.
     var onPagesDeliveredForBenchmark: (@MainActor ([Int]) -> Void)?
     var onIndexChangedForBenchmark: (@MainActor (UInt64) -> Void)?
@@ -474,9 +478,14 @@ final class MessageListViewController: NSViewController {
         // list no longer observes `SidebarModel.sections`, which is
         // replaced on every list-generation change (spec/08).
         list.reloadAccountLabels(Self.accountLabels(for: sidebar))
+        if let strands {
+            list.lanes.delegate = strands
+            list.lanes.configure(accounts: strands.accounts(for: spec), wanted: strands.wanted)
+        }
         sidebar.onSectionsRead = { [weak self, weak list] in
             guard let self, let list else { return }
             list.reloadAccountLabels(Self.accountLabels(for: sidebar))
+            if let strands { list.lanes.update(accounts: strands.accounts(for: spec)) }
         }
         list.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(list, positioned: .below, relativeTo: statusLabel)

@@ -120,6 +120,8 @@ final class MainMenuBuilder: NSObject {
         static let messageSource = command("messageSource")
         /// View → Reading View.
         static let readingView = command("readingView")
+        /// View → Separate Accounts (spec/08 "Message list").
+        static let separateAccounts = command("separateAccounts")
         /// Message → Mark All as Read.
         static let markAllRead = command("markAllRead")
         /// View → Bigger Text.
@@ -428,15 +430,20 @@ final class MainMenuBuilder: NSObject {
         return item
     }
 
-    /// View: the window's sidebar and toolbar, the reader's renditions
-    /// (spec/08 "Reader") and full screen. AppKit's own items retitle
-    /// themselves (Show or Hide Sidebar, Show or Hide Toolbar).
+    /// View: the window's sidebar, the list's lanes and the toolbar,
+    /// the reader's renditions (spec/08 "Reader") and full screen.
+    /// AppKit's own items retitle themselves (Show or Hide Sidebar, Show
+    /// or Hide Toolbar).
     private func makeViewMenu() -> NSMenuItem {
         let item = NSMenuItem()
         let menu = NSMenu(title: "View")
         menu.addItem(Self.item(
             "Show Sidebar", action: #selector(NSSplitViewController.toggleSidebar(_:)), key: "s",
             modifiers: [.control, .command]))
+        // Nil-target: the key main window's list answers.
+        menu.addItem(Self.item(
+            "Separate Accounts", action: #selector(ListLayoutCommands.toggleSeparateAccounts(_:)), key: "s",
+            modifiers: [.option, .command], id: ItemID.separateAccounts))
         menu.addItem(.separator())
         // Nil-target: the key main or message window's reader answers.
         menu.addItem(Self.item(
@@ -948,6 +955,13 @@ extension MainMenuBuilder: NSMenuItemValidation {
 @MainActor
 @objc protocol MailSearchCommands {
     func focusSearch(_ sender: Any?)
+}
+
+/// View → Separate Accounts (⌥⌘S), answered by the key main window for
+/// its list (spec/08 "Message list").
+@MainActor
+@objc protocol ListLayoutCommands {
+    func toggleSeparateAccounts(_ sender: Any?)
 }
 
 /// Mailbox → the unified mailboxes, answered by the key main window's
