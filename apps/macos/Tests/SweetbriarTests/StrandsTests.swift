@@ -1,0 +1,329 @@
+// Strands (spec/08 "Message list": Separate Accounts): the lanes' room,
+// geometry, motion and words; one real list's lanes; and the window's
+// room for them in the reader and its choice.
+
+#if canImport(Sweetbriar)
+@testable import Sweetbriar
+#endif
+#if canImport(AppKit)
+import AppKit
+import Carbon.HIToolbox
+import SweetbriarBridge
+import Testing
+
+@Suite struct StrandsTests {
+    @Test func lanesNeedRoomForTwoToFourAccounts() {
+        #expect(Strands.room(accounts: 1, listWidth: 900, readerSpare: 500) == .unavailable(.tooFewAccounts))
+        #expect(Strands.room(accounts: 5, listWidth: 2000, readerSpare: 0) == .unavailable(.tooManyAccounts(5)))
+        #expect(Strands.room(accounts: 3, listWidth: 660, readerSpare: 0) == .fits)
+        #expect(Strands.room(accounts: 3, listWidth: 600.5, readerSpare: 100) == .borrow(60))
+        #expect(Strands.room(accounts: 3, listWidth: 500, readerSpare: 100) == .unavailable(.tooNarrow(accounts: 3)))
+        #expect(Strands.fits(accounts: 2, width: 440))
+        #expect(!Strands.fits(accounts: 2, width: 439))
+        #expect(!Strands.fits(accounts: 5, width: 5_000))
+        #expect(Strands.help(.tooNarrow(accounts: 3)) == "Make the window wider to separate 3 accounts.")
+    }
+
+    @Test func lanesShareTheWidthInWholePoints() {
+        let lanes = Strands.lanes(count: 3, across: Strands.Span(x: 2, width: 700))
+        #expect(
+            lanes == [
+                Strands.Span(x: 2, width: 233), Strands.Span(x: 235, width: 233), Strands.Span(x: 468, width: 234),
+            ])
+        #expect(Strands.lanes(count: 0, across: Strands.Span(x: 0, width: 100)).isEmpty)
+        // The spine runs under the rows' rail marker.
+        #expect(Strands.spineX(lane: lanes[1]) == 238)
+    }
+
+    @Test func aSlideStaggersOutwardFromWhereItStarts() {
+        let slide = Strands.Motion.slide(from: .still(0), to: 1, start: 10, origin: 5)
+        #expect(slide.progress(ofRow: 5, at: 10) == 0)
+        #expect(abs(slide.progress(ofRow: 5, at: 10 + Strands.Timing.slide / 2) - 0.5) < 0.001)
+        // A row further out begins 12 ms after its neighbor.
+        #expect(slide.progress(ofRow: 6, at: 10.011) == 0)
+        #expect(slide.progress(ofRow: 4, at: 10.1) < slide.progress(ofRow: 5, at: 10.1))
+        #expect(slide.progress(ofRow: 7, at: 10.1) < slide.progress(ofRow: 6, at: 10.1))
+        // Rows scrolled in from far away wait no longer than the reach.
+        #expect(slide.progress(ofRow: 500, at: 10.2) == slide.progress(ofRow: 5 + Strands.staggerReach, at: 10.2))
+        let end = 10 + Strands.Timing.slide + Strands.Timing.stagger * Double(Strands.staggerReach)
+        #expect(slide.settled(at: end - 0.001) == slide)
+        #expect(slide.settled(at: end) == .still(1))
+        #expect(slide.overall(at: 10 + Strands.Timing.slide) == 1)
+        #expect(slide.resting == 1)
+    }
+
+    @Test func aSlideTakesOverFromWhereTheRowsWere() {
+        let out = Strands.Motion.slide(from: .still(0), to: 1, start: 0, origin: 0)
+        let back = Strands.Motion.slide(from: out, to: 0, start: 0.12, origin: 0)
+        #expect(abs(back.progress(ofRow: 0, at: 0.12) - out.progress(ofRow: 0, at: 0.12)) < 0.0001)
+        #expect(back.progress(ofRow: 0, at: 0.12 + Strands.Timing.slide) == 0)
+        #expect(back.resting == 0)
+    }
+
+    @Test func aSlideStartsUnderThePointerElseTheSelectionElseTheMiddle() {
+        #expect(Strands.origin(pointer: 7, selected: 3, visible: 0..<20) == 7)
+        #expect(Strands.origin(pointer: nil, selected: 3, visible: 0..<20) == 3)
+        #expect(Strands.origin(pointer: 30, selected: 40, visible: 0..<20) == 10)
+    }
+
+    @Test func voiceOverHearsTheLanesByName() {
+        #expect(Strands.separated(["Work", "Personal", "Club"]) == "Separated into 3 lanes: Work, Personal and Club.")
+        #expect(Strands.separated(["Work", "Personal"]) == "Separated into 2 lanes: Work and Personal.")
+        #expect(Strands.joined == "Accounts joined in one list.")
+    }
+}
+
+/// One pixel of `view` as drawn, in 0–255 sRGB.
+@MainActor
+private func pixel(of view: NSView, at point: NSPoint) throws -> [Int] {
+    let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+    view.cacheDisplay(in: view.bounds, to: rep)
+    let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+    let y = view.isFlipped ? point.y : view.bounds.height - point.y
+    let color = try #require(rep.colorAt(x: Int(point.x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB))
+    return [color.redComponent, color.greenComponent, color.blueComponent].map { Int(($0 * 255).rounded()) }
+}
+
+/// Twelve Unified Inbox rows across three accounts, newest first.
+private actor MixedRowsSource: ListWindowSource, WindowEventSource {
+    static let accounts = ["work", "home", "work", "club", "work", "home", "home", "work", "club", "work", "home", "work"]
+
+    private func page() -> ListWindow {
+        let rows = Self.accounts.enumerated().map { rank, account in
+            ListRow(
+                occurrenceId: Int64(100 + rank), messageId: Int64(100 + rank), accountId: account, mailboxId: 1,
+                sortDate: 1_000_000 - Int64(rank) * 60_000, sender: "Sender \(rank)", subject: "Subject",
+                snippet: "Snippet", unread: false, flagged: false, hasAttachments: false, tags: [])
+        }
+        return ListWindow(
+            windowId: 1, generation: 1, rows: rows, before: nil, after: nil, hasMoreAfter: false,
+            hasMoreBefore: false, total: .exact(n: UInt64(rows.count)), search: nil)
+    }
+
+    func openWindow(spec: WindowSpec, anchor: SweetbriarBridge.Anchor, limit: UInt32) async throws -> ListWindow {
+        page()
+    }
+
+    func readWindow(
+        id: UInt64, generation: UInt64, anchor: SweetbriarBridge.Anchor, limit: UInt32
+    ) async throws -> ListWindow { page() }
+
+    func windowIDs(id: UInt64) async throws -> WindowIDs {
+        WindowIDs(generation: 1, ids: Self.accounts.indices.map { Int64(100 + $0) })
+    }
+
+    func closeWindow(id: UInt64) async {}
+
+    func windowEvents(id: UInt64) async throws -> any WindowEventSource { self }
+
+    func next() async throws -> WindowEvent {
+        try await Task.sleep(for: .seconds(3600))
+        throw CancellationError()
+    }
+}
+
+private struct ImmediateClock: FrameClock {
+    func nextFrame() async { try? await Task.sleep(for: .milliseconds(1)) }
+}
+
+/// The lanes' clock, moved by hand.
+@MainActor
+private final class HandClock {
+    var time: CFTimeInterval = 100
+}
+
+@MainActor
+private final class LanesRecorder: ListLanesDelegate {
+    var room = true
+    var wanted: [Bool] = []
+    var joined = 0
+    var opened: [String] = []
+    func lanesNeedRoom(_ lanes: ListLanes) -> Bool { room }
+    func lanes(_ lanes: ListLanes, wanted: Bool) { self.wanted.append(wanted) }
+    func lanesDidJoin(_ lanes: ListLanes) { joined += 1 }
+    func lanes(_ lanes: ListLanes, openInboxOf accountId: String) { opened.append(accountId) }
+}
+
+@MainActor
+@Suite("Separate Accounts on a list", .serialized)
+struct ListLanesTests {
+    private let accounts = [
+        Strands.Account(id: "work", name: "Work"), Strands.Account(id: "home", name: "Home"),
+        Strands.Account(id: "club", name: "Club"),
+    ]
+
+    @Test func eachRowSitsInItsAccountsLaneUnderItsChip() async throws {
+        try await withLanes { list, table, _, _ in
+            let lanes = list.lanes
+            #expect(lanes.isSeparated)
+            let header = try #require(list.subviews.compactMap { $0 as? StrandsHeaderView }.first)
+            #expect(!header.isHidden)
+            #expect(header.frame.height == Strands.headerHeight)
+            #expect(header.chipAccounts == ["work", "home", "club"])
+            #expect(table.spines.count == 3)
+            #expect(table.spineOpacity > 0)
+
+            let base = table.baseFrameOfCell(row: 0)
+            let spans = Strands.lanes(count: 3, across: Strands.Span(x: base.minX, width: base.width))
+            for row in 0..<table.numberOfRows {
+                let lane = try #require(accounts.firstIndex { $0.id == MixedRowsSource.accounts[row] })
+                let frame = table.frameOfCell(atColumn: 0, row: row)
+                #expect(frame.minX == spans[lane].x && frame.width == spans[lane].width, "row \(row)")
+                guard let rowView = table.rowView(atRow: row, makeIfNecessary: false) as? HoverRowView else {
+                    continue
+                }
+                #expect(rowView.lane?.width == spans[lane].width)
+                let cell = try #require(rowView.view(atColumn: 0) as? MessageRowCellView)
+                #expect(cell.laneProgress == 1)
+                #expect(cell.frame.width == spans[lane].width)
+            }
+        }
+    }
+
+    /// A lane's spine runs on beside the other lanes' rows, so the lane
+    /// reads as one strand.
+    @Test func aLanesSpineRunsPastTheOtherLanesRows() async throws {
+        try await withLanes { list, table, _, _ in
+            list.appearance = NSAppearance(named: .aqua)
+            let work = try #require(table.spines.first)
+            // Row 1 is Home's: beside it, the Work lane holds only its spine.
+            let y = table.rect(ofRow: 1).midY
+            let spine = try pixel(
+                of: list, at: table.convert(NSPoint(x: work.x + MessageRowMetrics.railWidth / 2, y: y), to: list))
+            let paper = try pixel(of: list, at: table.convert(NSPoint(x: work.x + 60, y: y), to: list))
+            #expect(zip(spine, paper).contains { abs($0 - $1) > 8 }, "\(spine) against \(paper)")
+        }
+    }
+
+    /// Turning Increase Contrast on strengthens the spines at once.
+    @Test func increaseContrastStrengthensTheSpinesAtOnce() async throws {
+        try await withLanes { list, table, _, _ in
+            list.lanes.increaseContrast = { false }
+            list.lanes.place()
+            #expect(table.spineOpacity == Strands.spineOpacity(increaseContrast: false))
+            list.lanes.increaseContrast = { true }
+            NSWorkspace.shared.notificationCenter.post(
+                name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: NSWorkspace.shared)
+            #expect(table.spineOpacity == Strands.spineOpacity(increaseContrast: true))
+        }
+    }
+
+    @Test func joiningSlidesEveryRowBackAndSaysSo() async throws {
+        try await withLanes { list, table, clock, recorder in
+            let lanes = list.lanes
+            #expect(lanes.request(separate: false))
+            #expect(recorder.wanted == [false])
+            #expect(lanes.lastAnnouncement == Strands.joined)
+            clock.time += Strands.Timing.slide / 2
+            lanes.step()
+            #expect(lanes.motion.isMoving)
+            // On its way: wider than its lane, narrower than the list.
+            let whole = table.baseFrameOfCell(row: 3)
+            let club = Strands.lanes(count: 3, across: Strands.Span(x: whole.minX, width: whole.width))[2]
+            let moving = table.frameOfCell(atColumn: 0, row: 3)
+            #expect(moving.width > club.width && moving.width < whole.width)
+
+            clock.time += 1
+            lanes.step()
+            #expect(!lanes.isSeparated)
+            #expect(!lanes.motion.isMoving)
+            #expect(table.frameOfCell(atColumn: 0, row: 3) == table.baseFrameOfCell(row: 3))
+            #expect(table.spineOpacity == 0)
+            #expect(list.subviews.compactMap { $0 as? StrandsHeaderView }.first?.isHidden == true)
+            #expect(recorder.joined == 1)
+        }
+    }
+
+    @Test func aNarrowedListJoinsAndSeparatesAgainOnceWideEnough() async throws {
+        try await withLanes { list, _, clock, _ in
+            let window = try #require(list.window)
+            window.setContentSize(NSSize(width: 600, height: 500))
+            window.layoutIfNeeded()
+            #expect(!list.lanes.isSeparated)
+            #expect(list.lanes.wanted)
+            clock.time += 1
+            list.lanes.step()
+
+            window.setContentSize(NSSize(width: 900, height: 500))
+            window.layoutIfNeeded()
+            #expect(list.lanes.isSeparated)
+            #expect(list.lanes.lastAnnouncement == Strands.separated(["Work", "Home", "Club"]))
+        }
+    }
+
+    @Test func reduceMotionArrivesAtOnce() async throws {
+        try await withLanes { list, table, _, recorder in
+            list.lanes.reduceMotion = { true }
+            #expect(list.lanes.request(separate: false))
+            #expect(list.lanes.motion == .still(0))
+            #expect(table.frameOfCell(atColumn: 0, row: 1) == table.baseFrameOfCell(row: 1))
+            #expect(recorder.joined == 1)
+        }
+    }
+
+    @Test func onlyARowsOwnLaneTakesItsClicks() async throws {
+        try await withLanes { list, table, _, _ in
+            table.selectRowIndexes([0], byExtendingSelection: false)
+            list.contextActions = { _ in
+                [MessageContextAction(title: "Archive", identifier: MainMenuBuilder.ItemID.archive, enabled: true) {}]
+            }
+            // Row 0 is Work's, in the first lane; the third lane is Club's.
+            let row = table.rect(ofRow: 0)
+            let beside = NSPoint(x: row.maxX - 20, y: row.midY)
+            let inLane = NSPoint(x: table.frameOfCell(atColumn: 0, row: 0).midX, y: row.midY)
+            #expect(table.menu(for: try click(.rightMouseDown, at: beside, in: table)) == nil)
+            #expect(table.menu(for: try click(.rightMouseDown, at: inLane, in: table)) != nil)
+            // No swipes in lanes.
+            #expect(list.tableView(table, rowActionsForRow: 0, edge: .trailing).isEmpty)
+
+            table.mouseDown(with: try click(.leftMouseDown, at: beside, in: table))
+            #expect(table.selectedRowIndexes.isEmpty)
+            #expect(list.selectedIDs.isEmpty)
+        }
+    }
+
+    @Test func aChipOpensItsAccountsInbox() async throws {
+        try await withLanes { list, _, _, recorder in
+            let header = try #require(list.subviews.compactMap { $0 as? StrandsHeaderView }.first)
+            header.onOpen?("home")
+            #expect(recorder.opened == ["home"])
+        }
+    }
+
+    private func withLanes(
+        wanted: Bool = true,
+        _ body: @MainActor (AppKitPrototypeList, MessageTableView, HandClock, LanesRecorder) async throws -> Void
+    ) async throws {
+        let model = ListWindowModel(source: MixedRowsSource(), spec: .unified(.inbox), clock: ImmediateClock())
+        let list = AppKitPrototypeList(model: model, formatter: MessageRowFormatter())
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 500), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let clock = HandClock()
+        let recorder = LanesRecorder()
+        list.lanes.now = { clock.time }
+        list.lanes.reduceMotion = { false }
+        list.lanes.delegate = recorder
+        window.contentView = list
+        try await model.open()
+        let table = try #require((list.listView as? NSScrollView)?.documentView as? MessageTableView)
+        table.reloadData()
+        list.lanes.configure(accounts: accounts, wanted: wanted)
+        window.layoutIfNeeded()
+        window.makeFirstResponder(table)
+        try await body(list, table, clock, recorder)
+        await model.close()
+    }
+
+    private func click(_ type: NSEvent.EventType, at point: NSPoint, in table: NSTableView) throws -> NSEvent {
+        try #require(
+            NSEvent.mouseEvent(
+                with: type, location: table.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: table.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1,
+                pressure: 1))
+    }
+}
+
+#endif
