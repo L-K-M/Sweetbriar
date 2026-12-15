@@ -1162,15 +1162,15 @@ final class SendOffView: NSView, NSMenuItemValidation {
     /// The plain way back: the letter fades in over everything and the
     /// envelope out, each from where it shows: a letter still folding
     /// is already in sight, and the envelope may not be yet. Without a
-    /// picture of the letter that still fits the window, the envelope
-    /// fades out alone and the editor takes its place.
+    /// picture of the letter that still fits the window, both fade out
+    /// and the editor takes their place.
     private func dissolveToLetter() async {
         let clock = Clock(layer: stage)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        let letterShows = (sheet.presentation() ?? sheet).opacity
         let envelopeShows = (packet.presentation() ?? packet).opacity
         if scene.snapshot != nil, builtSize == bounds.size {
-            let letterShows = (sheet.presentation() ?? sheet).opacity
             for panel in panels {
                 panel.layer.removeAllAnimations()
                 panel.shade.removeAllAnimations()
@@ -1186,6 +1186,8 @@ final class SendOffView: NSView, NSMenuItemValidation {
                 packet, "opacity", from: envelopeShows, to: 0, at: 0, for: Timing.dissolve, .easeInEaseOut)
         } else {
             clock.animate(packet, "opacity", from: envelopeShows, to: 0, at: 0, for: Timing.dissolve, .easeInEaseOut)
+            // A letter caught folding, in a window resized since, goes too.
+            clock.animate(sheet, "opacity", from: letterShows, to: 0, at: 0, for: Timing.dissolve, .easeInEaseOut)
         }
         CATransaction.commit()
         try? await Task.sleep(for: .seconds(Timing.dissolve))
