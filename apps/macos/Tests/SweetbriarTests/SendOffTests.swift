@@ -783,6 +783,12 @@ private final class Announcements {
     var messages: [String] = []
 }
 
+/// The sounds an envelope asked for, in order.
+@MainActor
+private final class Cues {
+    var played: [SendOffSound.Cue] = []
+}
+
 @MainActor
 private func sendOffEventually(seconds: Int = 10, _ predicate: @MainActor () async -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + .seconds(seconds)
@@ -941,12 +947,22 @@ struct SendOffWindowTests {
         _ = await controller.closeAndWait()
     }
 
-    /// Space going down or coming up in `window`, with nothing else held.
-    private func space(_ type: NSEvent.EventType, in window: NSWindow) throws -> NSEvent {
+    /// Space going down, repeating or coming up in `window`, with
+    /// nothing else held.
+    private func space(_ type: NSEvent.EventType, repeating: Bool = false, in window: NSWindow) throws -> NSEvent {
         try #require(
             NSEvent.keyEvent(
                 with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
-                context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49))
+                context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: repeating, keyCode: 49))
+    }
+
+    /// A key the way the app passes it on: past the Space hold's
+    /// monitor, then to the window. (The app's own `sendEvent` gives
+    /// keys only to the key window, which a test host can't count on
+    /// being.)
+    private func deliver(_ event: NSEvent, to window: NSWindow) {
+        guard let event = SpaceHold.filter(event) else { return }
+        window.sendEvent(event)
     }
 
     @Test func holdingSpaceShowsTheLetterAndKeepsTheCountdown() async throws {
@@ -992,6 +1008,38 @@ struct SendOffWindowTests {
         #expect(await source.cancelled == 1)
         #expect(!controller.textView.isHiddenOrHasHiddenAncestor)
         #expect(heard.messages.last == "Send cancelled. Editing restored.")
+        deliver(try space(.keyUp, in: window), to: window)
+        #expect(!SpaceHold.isHolding)
+        _ = await controller.closeAndWait()
+    }
+
+    @Test func spaceStillDownAfterUndoSendTypesNothing() async throws {
+        let source = SendOffDemoSource(cue: .wash, undoSeconds: 30)
+        let controller = try await makeWindow(source)
+        let window = try #require(controller.window)
+        window.makeFirstResponder(controller.textView)
+        controller.sendButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff?.phase == .held })
+        let envelope = try #require(controller.sendOff)
+
+        deliver(try space(.keyDown, in: window), to: window)
+        #expect(envelope.isPeeking)
+        // Undo Send clicked while the letter shows: the editor is back
+        // with the keyboard, and Space is still down and repeating.
+        envelope.undoButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff == nil })
+        #expect(window.firstResponder === controller.textView)
+        #expect(SpaceHold.isHolding)
+        let letter = controller.textView.string
+        deliver(try space(.keyDown, repeating: true, in: window), to: window)
+        deliver(try space(.keyDown, repeating: true, in: window), to: window)
+        #expect(controller.textView.string == letter)
+
+        // Once it has come up, Space types again.
+        deliver(try space(.keyUp, in: window), to: window)
+        #expect(!SpaceHold.isHolding)
+        deliver(try space(.keyDown, in: window), to: window)
+        #expect(controller.textView.string.count == letter.count + 1)
         _ = await controller.closeAndWait()
     }
 
@@ -1012,6 +1060,48 @@ struct SendOffWindowTests {
         #expect(envelope.peekPlate.isHidden)
         #expect(envelope.phase == .gone)
         #expect(await source.cancelled == 0)
+        // The window has closed with Space still down: its repeats stop
+        // short of the window that has the keyboard now, the main
+        // window's list, until it comes up.
+        #expect(SpaceHold.filter(try space(.keyDown, repeating: true, in: window)) == nil)
+        #expect(SpaceHold.filter(try space(.keyUp, in: window)) != nil)
+        #expect(!SpaceHold.isHolding)
+    }
+
+    /// A key going down, repeating or coming up, in no window.
+    private func key(_ type: NSEvent.EventType, _ code: UInt16, repeating: Bool = false) throws -> NSEvent {
+        let character = code == 49 ? " " : "a"
+        return try #require(
+            NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: character, charactersIgnoringModifiers: character, isARepeat: repeating, keyCode: code))
+    }
+
+    // The Space hold's own tests run in this serialized suite: the hold
+    // is app-wide, and the envelope tests above hold Space too.
+    @Test func aHeldKeysRepeatsStopUntilItComesUp() throws {
+        defer { SpaceHold.end() }
+        SpaceHold.begin(try key(.keyDown, 49))
+        #expect(SpaceHold.isHolding)
+        #expect(SpaceHold.filter(try key(.keyDown, 49, repeating: true)) == nil)
+        // Other keys pass, repeats and all.
+        #expect(SpaceHold.filter(try key(.keyDown, 0, repeating: true)) != nil)
+        #expect(SpaceHold.filter(try key(.keyUp, 0)) != nil)
+        #expect(SpaceHold.isHolding)
+        // The key coming up passes and ends the hold.
+        #expect(SpaceHold.filter(try key(.keyUp, 49)) != nil)
+        #expect(!SpaceHold.isHolding)
+        #expect(SpaceHold.filter(try key(.keyDown, 49, repeating: true)) != nil)
+    }
+
+    @Test func aFreshPressEndsAHoldWhoseKeyCameUpElsewhere() throws {
+        defer { SpaceHold.end() }
+        SpaceHold.begin(try key(.keyDown, 49))
+        // Its key-up went to another app or a menu: this press is a new
+        // one, and so are its repeats.
+        #expect(SpaceHold.filter(try key(.keyDown, 49)) != nil)
+        #expect(!SpaceHold.isHolding)
+        #expect(SpaceHold.filter(try key(.keyDown, 49, repeating: true)) != nil)
     }
 
     @Test func undoSendGivesAFieldItsSelectionBack() async throws {
@@ -1229,9 +1319,34 @@ struct SendOffWindowTests {
 
         // Pulling is asked for with the mouse; here Escape's button.
         #expect(envelope.undoButton.keyEquivalent == "\u{1b}")
+        let cues = Cues()
+        envelope.playSound = { cues.played.append($0) }
         envelope.undoButton.performClick(nil)
         try #require(await sendOffEventually { controller.sendOff == nil })
         #expect(envelope.phase == .gone)
+        #expect(cues.played == [.unfold])
+        #expect(envelope.envelopeOpacity == 0)
+        #expect(isIdle(controller))
+        _ = await controller.closeAndWait()
+    }
+
+    @Test func anUndoBeforeTheLetterSettlesFadesTheEnvelopeOut() async throws {
+        let source = SendOffDemoSource(cue: .strong, undoSeconds: 30)
+        let controller = try await makeWindow(source, reduceMotion: false)
+        controller.sendButton.performClick(nil)
+        try #require(await sendOffEventually { controller.sendOff != nil })
+        let envelope = try #require(controller.sendOff)
+        try #require(envelope.phase == .arriving)
+        let cues = Cues()
+        envelope.playSound = { cues.played.append($0) }
+
+        // Edit → Undo while the letter still folds: no unfolding, the
+        // letter fades back in and the envelope out.
+        envelope.undo(nil)
+        try #require(await sendOffEventually { controller.sendOff == nil })
+        #expect(envelope.phase == .gone)
+        #expect(!cues.played.contains(.unfold))
+        #expect(envelope.envelopeOpacity == 0)
         #expect(isIdle(controller))
         _ = await controller.closeAndWait()
     }
