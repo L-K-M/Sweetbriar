@@ -138,6 +138,9 @@ final class AppKitPrototypeList: NSView {
             self, selector: #selector(accessibilityOptionsChanged(_:)),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(scrollerStyleChanged(_:)),
+            name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
         observeClipView()
         observeCalendarChanges()
         observeAppearance()
@@ -204,6 +207,18 @@ final class AppKitPrototypeList: NSView {
     deinit {
         NotificationCenter.default.removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
+    /// Taken out of its window, a list's sliding rows arrive at once.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { lanes.settle() }
+    }
+
+    /// A legacy scroller takes room from the lanes; an overlay one
+    /// doesn't.
+    @objc private func scrollerStyleChanged(_ notification: Notification) {
+        lanes.listDidResize(width: bounds.width)
     }
 
     /// One observer belongs to the list, so only visible cells refresh.
@@ -436,7 +451,7 @@ final class AppKitPrototypeList: NSView {
             if tableView.visibleRect.contains(point) { pointer = tableView.row(at: point) }
         }
         return Strands.origin(
-            pointer: pointer, selected: tableView.selectedRowIndexes.first, visible: visibleRanks)
+            pointer: pointer, selected: tableView.selectedRowIndexes, visible: visibleRanks)
     }
 
     /// Return opens the one selected row; with none or several it is

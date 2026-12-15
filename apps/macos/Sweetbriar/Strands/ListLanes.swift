@@ -32,10 +32,12 @@ final class ListLanes {
     /// The moment the rows were last placed for.
     private(set) var placedAt: CFTimeInterval = 0
 
-    /// Seams for tests: the clock, and the system's motion and contrast.
+    /// Seams for tests: the clock, the system's motion and contrast, and
+    /// its scrollers.
     var now: () -> CFTimeInterval = CACurrentMediaTime
     var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     var increaseContrast: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }
+    var scrollerStyle: () -> NSScroller.Style = { NSScroller.preferredScrollerStyle }
     /// What VoiceOver was last told, for tests.
     private(set) var lastAnnouncement: String?
 
@@ -48,8 +50,9 @@ final class ListLanes {
     /// Where a slide starts.
     private let slideOrigin: () -> Int
     private let appearance: () -> Appearance?
-    /// The list's width, as its last layout had it; nil before one.
-    private var width: CGFloat?
+    /// The width the lanes share as the list's last layout had it: the
+    /// list's, less `chrome`; nil before one.
+    private(set) var room: CGFloat?
     private var link: CADisplayLink?
 
     init(
@@ -105,6 +108,8 @@ final class ListLanes {
             slide(to: 0, origin: slideOrigin())
         } else {
             place()
+            // The rows didn't move, but their lanes did.
+            updateHover()
         }
     }
 
@@ -120,7 +125,7 @@ final class ListLanes {
         }
         // Making room lays the list out again, wider.
         guard hasLanes, delegate?.lanesNeedRoom(self) ?? true,
-            Strands.fits(accounts: accounts.count, width: width ?? 0)
+            Strands.fits(accounts: accounts.count, width: room ?? 0)
         else { return false }
         wanted = true
         delegate?.lanes(self, wanted: true)
@@ -128,12 +133,13 @@ final class ListLanes {
         return true
     }
 
-    /// The list's width changed: lanes join below their width and
-    /// separate again once it fits.
+    /// The list's width, or the scroller style, changed: lanes join
+    /// below their width and separate again once it fits.
     func listDidResize(width: CGFloat) {
-        guard width != self.width else { return }
-        let first = self.width == nil
-        self.width = width
+        let room = width - chrome
+        guard room != self.room else { return }
+        let first = self.room == nil
+        self.room = room
         // A list's first layout shows it as it opens, without motion.
         if first {
             motion = .still(fitsNow ? 1 : 0)
@@ -151,7 +157,16 @@ final class ListLanes {
     }
 
     private var fitsNow: Bool {
-        wanted && Strands.fits(accounts: accounts.count, width: width ?? 0)
+        wanted && Strands.fits(accounts: accounts.count, width: room ?? 0)
+    }
+
+    /// What of the list's width the lanes don't get: the cells' insets,
+    /// and a legacy scroller's width even while it hides, so lanes don't
+    /// come and go as rows load.
+    var chrome: CGFloat {
+        let scroller =
+            scrollerStyle() == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+        return (table?.intercellSpacing.width ?? 0) + scroller
     }
 
     // MARK: Geometry
@@ -279,8 +294,24 @@ final class ListLanes {
     }
 
     private func finished() {
-        table?.enumerateAvailableRowViews { rowView, _ in rowView.updateTrackingAreas() }
+        updateHover()
         if motion.resting == 0 { delegate?.lanesDidJoin(self) }
+    }
+
+    /// Each row answers the pointer over its lane, once rows stop
+    /// moving.
+    private func updateHover() {
+        table?.enumerateAvailableRowViews { rowView, _ in rowView.updateTrackingAreas() }
+    }
+
+    /// The list is going: rows on their way arrive at once, so a join
+    /// still gives the reader back the width it lent.
+    func settle() {
+        guard motion.isMoving else { return }
+        stopLink()
+        motion = .still(motion.resting)
+        place()
+        finished()
     }
 
     private func startLink() {

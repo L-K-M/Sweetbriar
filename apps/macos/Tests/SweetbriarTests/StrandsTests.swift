@@ -9,6 +9,7 @@
 import AppKit
 import Carbon.HIToolbox
 import SweetbriarBridge
+import SwiftUI
 import Testing
 
 @Suite struct StrandsTests {
@@ -61,9 +62,12 @@ import Testing
     }
 
     @Test func aSlideStartsUnderThePointerElseTheSelectionElseTheMiddle() {
-        #expect(Strands.origin(pointer: 7, selected: 3, visible: 0..<20) == 7)
-        #expect(Strands.origin(pointer: nil, selected: 3, visible: 0..<20) == 3)
-        #expect(Strands.origin(pointer: 30, selected: 40, visible: 0..<20) == 10)
+        #expect(Strands.origin(pointer: 7, selected: [3], visible: 0..<20) == 7)
+        #expect(Strands.origin(pointer: nil, selected: [3], visible: 0..<20) == 3)
+        #expect(Strands.origin(pointer: 30, selected: [40], visible: 0..<20) == 10)
+        // The first selected row on screen, not the first selected.
+        #expect(Strands.origin(pointer: nil, selected: [0, 100, 110], visible: 95..<125) == 100)
+        #expect(Strands.origin(pointer: nil, selected: [0, 200], visible: 95..<125) == 110)
     }
 
     @Test func voiceOverHearsTheLanesByName() {
@@ -285,8 +289,68 @@ struct ListLanesTests {
     @Test func aChipOpensItsAccountsInbox() async throws {
         try await withLanes { list, _, _, recorder in
             let header = try #require(list.subviews.compactMap { $0 as? StrandsHeaderView }.first)
-            header.onOpen?("home")
+            let chips = header.subviews.compactMap { $0 as? NSHostingView<LaneChip> }
+            #expect(chips.map(\.rootView.account.id) == ["work", "home", "club"])
+            // The chip over Home's lane, as its button would.
+            let home = try #require(chips.first { $0.rootView.account.id == "home" })
+            home.rootView.open()
             #expect(recorder.opened == ["home"])
+        }
+    }
+
+    /// A list taken down while its rows slide back still joins: the
+    /// reader gets back the width it lent.
+    @Test func aListTakenDownMidJoinStillJoins() async throws {
+        try await withLanes { list, _, _, recorder in
+            #expect(list.lanes.request(separate: false))
+            #expect(list.lanes.motion.isMoving)
+            #expect(recorder.joined == 0)
+            list.window?.contentView = NSView()
+            #expect(!list.lanes.motion.isMoving)
+            #expect(recorder.joined == 1)
+        }
+    }
+
+    /// Lanes share the cells' width, not the list's: the cells' insets
+    /// and a legacy scroller take the rest, and no lane is ever
+    /// narrower than spec/08's 220 pt.
+    @Test func noLaneIsNarrowerThanALanesWidth() async throws {
+        try await withLanes { list, table, clock, _ in
+            let window = try #require(list.window)
+            let scrollView = try #require(table.enclosingScrollView)
+            let least = 3 * Strands.laneWidth
+            for style in [NSScroller.Style.overlay, .legacy] {
+                list.lanes.scrollerStyle = { style }
+                scrollView.scrollerStyle = style
+                var separated = false
+                for width in stride(from: least - 10, through: least + 50, by: 1) {
+                    window.setContentSize(NSSize(width: width, height: 500))
+                    window.layoutIfNeeded()
+                    clock.time += 1
+                    list.lanes.step()
+                    guard list.lanes.isSeparated else { continue }
+                    separated = true
+                    let base = table.baseFrameOfCell(row: 0)
+                    let lanes = Strands.lanes(count: 3, across: Strands.Span(x: base.minX, width: base.width))
+                    #expect(lanes.allSatisfy { $0.width >= Strands.laneWidth }, "\(lanes) at \(width)")
+                }
+                #expect(separated)
+            }
+        }
+    }
+
+    /// Lanes that change in place take each row's hover with them.
+    @Test func lanesChangedInPlaceMoveTheHover() async throws {
+        try await withLanes { list, table, _, _ in
+            // Row 0 is Work's. AppKit gave it its hover over the first of
+            // three lanes.
+            let rowView = try #require(table.rowView(atRow: 0, makeIfNecessary: false) as? HoverRowView)
+            rowView.updateTrackingAreas()
+            list.lanes.update(accounts: Array(accounts.prefix(2)))
+            #expect(list.lanes.isSeparated)
+            let lane = try #require(rowView.lane)
+            let area = try #require(rowView.trackingAreas.first { $0.owner === rowView })
+            #expect(area.rect == NSRect(x: lane.x, y: 0, width: lane.width, height: rowView.bounds.height))
         }
     }
 

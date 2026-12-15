@@ -171,9 +171,11 @@ enum Strands {
 
     /// The row a slide starts from: the one under the pointer, else
     /// the first selected row on screen, else the middle one.
-    static func origin(pointer: Int?, selected: Int?, visible: Range<Int>) -> Int {
+    static func origin(pointer: Int?, selected: IndexSet, visible: Range<Int>) -> Int {
         if let pointer, visible.contains(pointer) { return pointer }
-        if let selected, visible.contains(selected) { return selected }
+        if let selected = selected.integerGreaterThanOrEqualTo(visible.lowerBound), visible.contains(selected) {
+            return selected
+        }
         return visible.isEmpty ? 0 : visible.lowerBound + visible.count / 2
     }
 
