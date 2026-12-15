@@ -1,8 +1,8 @@
 // Separate Accounts on one list (spec/08 "Message list"): its lanes'
 // accounts, where each row is on its way into its lane, and the header
 // and spines that go with them. `AppKitPrototypeList` owns one and the
-// table asks it where each row's cell goes; its delegate, the window,
-// makes room for lanes and keeps the user's choice.
+// table asks it where each row's cell goes; the window's
+// `StrandsCoordinator` makes room for lanes and keeps the user's choice.
 
 import AppKit
 import SweetbriarBridge
@@ -47,12 +47,15 @@ final class ListLanes {
     private let rowAccount: (Int) -> String?
     /// Frames the header and the scroll view again.
     private let relayout: () -> Void
-    /// Where a slide starts.
+    /// Where a slide that no pinch began starts.
     private let slideOrigin: () -> Int
     private let appearance: () -> Appearance?
     /// The width the lanes share as the list's last layout had it: the
     /// list's, less `chrome`; nil before one.
     private(set) var room: CGFloat?
+    /// The pinch under way: which way it would go, how far it went, from
+    /// which row, and whether the window made room for it.
+    private var gesture: (separating: Bool, magnification: CGFloat, origin: Int, roomed: Bool)?
     private var link: CADisplayLink?
 
     init(
@@ -71,6 +74,7 @@ final class ListLanes {
             delegate?.lanes(self, openInboxOf: accountId)
         }
         table.laneFrame = { [weak self] row, base in self?.laneFrame(row: row, base: base) }
+        table.pinch = { [weak self] event in self?.magnify(event) ?? false }
     }
 
     // MARK: State
@@ -79,7 +83,7 @@ final class ListLanes {
     var isSeparated: Bool { motion.resting == 1 }
 
     /// Whether any row is in a lane, or on its way.
-    var isActive: Bool { isSeparated || motion.isMoving }
+    var isActive: Bool { isSeparated || motion.isMoving || gesture != nil }
 
     /// Whether this list has lanes to offer: two to four accounts.
     var hasLanes: Bool { Strands.accountRange.contains(accounts.count) }
@@ -94,6 +98,7 @@ final class ListLanes {
     func configure(accounts: [Strands.Account], wanted: Bool) {
         self.accounts = accounts
         self.wanted = wanted
+        gesture = nil
         stopLink()
         motion = .still(fitsNow ? 1 : 0)
         place()
@@ -141,6 +146,7 @@ final class ListLanes {
         guard room != self.room else { return }
         let first = self.room == nil
         self.room = room
+        guard gesture == nil else { return }
         // A list's first layout shows it as it opens, without motion.
         if first {
             motion = .still(fitsNow ? 1 : 0)
@@ -235,7 +241,15 @@ final class ListLanes {
         let base = table.baseFrameOfCell(row: row)
         let lane = laneFrame(row: row, base: base)
         let frame = rowView.convert(lane ?? base, from: table)
-        (rowView as? HoverRowView)?.lane = lane == nil ? nil : Strands.Span(x: frame.minX, width: frame.width)
+        if let hover = rowView as? HoverRowView {
+            let span = lane == nil ? nil : Strands.Span(x: frame.minX, width: frame.width)
+            if hover.lane != span {
+                hover.lane = span
+                // A row that takes a lane at rest, as when its page lands,
+                // answers over it at once; moving rows do once they stop.
+                if !motion.isMoving { hover.updateTrackingAreas() }
+            }
+        }
         guard let cell = rowView.view(atColumn: 0) as? MessageRowCellView else { return }
         // Progress first, so a moved cell lays out once.
         cell.laneProgress = progress(ofRow: row)
@@ -260,12 +274,15 @@ final class ListLanes {
     }
 
     /// Slide every row to `target`, row `origin` first, or under Reduce
-    /// Motion cross-fade to the rows at rest.
+    /// Motion cross-fade to the rows at rest. Rows already there, as
+    /// after a pinch that never moved them, only settle.
     private func move(to target: CGFloat, origin: Int) {
         let time = now()
-        guard !reduceMotion() else {
+        let from = motion.settled(at: time)
+        let arrived = from.rests(at: target)
+        guard !arrived, !reduceMotion() else {
             stopLink()
-            if let layer = table?.enclosingScrollView?.superview?.layer {
+            if !arrived, let layer = table?.enclosingScrollView?.superview?.layer {
                 let fade = CATransition()
                 fade.type = .fade
                 fade.duration = Strands.Timing.dissolve
@@ -276,7 +293,7 @@ final class ListLanes {
             finished()
             return
         }
-        motion = .slide(from: motion.settled(at: time), to: target, start: time, origin: origin)
+        motion = .slide(from: from, to: target, start: time, origin: origin)
         startLink()
         place(at: time)
     }
@@ -308,7 +325,8 @@ final class ListLanes {
     /// The list is going: rows on their way arrive at once, so a join
     /// still gives the reader back the width it lent.
     func settle() {
-        guard motion.isMoving else { return }
+        guard motion.isMoving || gesture != nil else { return }
+        gesture = nil
         stopLink()
         motion = .still(motion.resting)
         place()
@@ -338,6 +356,77 @@ final class ListLanes {
             ])
     }
 
+    // MARK: Pinch
+
+    /// A pinch over the list (spec/08): out separates, in joins, the
+    /// rows following the fingers. True when the lanes took the event.
+    func magnify(_ event: NSEvent) -> Bool {
+        guard let table else { return false }
+        return pinch(
+            event.phase, magnification: event.magnification,
+            at: table.convert(event.locationInWindow, from: nil))
+    }
+
+    /// One step of a pinch: its phase, how much it magnified since the
+    /// last, and where it is in the table.
+    func pinch(_ phase: NSEvent.Phase, magnification: CGFloat, at point: NSPoint) -> Bool {
+        guard let table else { return false }
+        switch phase {
+        case .began:
+            guard hasLanes else { return false }
+            stopLink()
+            motion = .still(motion.resting)
+            let row = table.row(at: point)
+            // Which way waits for the fingers: a pinch in over one list,
+            // or out over lanes, asks for nothing.
+            gesture = (!isSeparated, 0, row >= 0 ? row : slideOrigin(), false)
+            return true
+        case .changed:
+            guard var pinch = gesture else { return false }
+            pinch.magnification += magnification
+            // The first move toward lanes makes room for them. The gesture
+            // stays set meanwhile: the room made widens the list, and a
+            // wanted list must not separate by itself under the fingers.
+            if pinch.separating, !pinch.roomed, pinch.magnification > 0 {
+                guard delegate?.lanesNeedRoom(self) ?? true,
+                    Strands.fits(accounts: accounts.count, width: room ?? 0)
+                else {
+                    // The rows settle where the pinch found them, and a
+                    // join it interrupted finishes.
+                    gesture = nil
+                    motion = .still(motion.resting)
+                    place()
+                    finished()
+                    NSSound.beep()
+                    return true
+                }
+                pinch.roomed = true
+            }
+            gesture = pinch
+            guard !reduceMotion() else { return true }
+            let way = Strands.pinchWay(magnification: pinch.magnification, separating: pinch.separating)
+            motion = .pinch(way: way, to: pinch.separating ? 1 : 0, origin: pinch.origin)
+            place()
+            return true
+        case .ended, .cancelled:
+            guard let pinch = gesture else { return false }
+            gesture = nil
+            let way = Strands.pinchWay(magnification: pinch.magnification, separating: pinch.separating)
+            let commits = phase == .ended && way >= Strands.springBack
+            let to: CGFloat = pinch.separating == commits ? 1 : 0
+            if commits {
+                wanted = pinch.separating
+                delegate?.lanes(self, wanted: wanted)
+                slide(to: to, origin: pinch.origin)
+            } else {
+                // Springing back says nothing: nothing changed.
+                move(to: to, origin: pinch.origin)
+            }
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 /// The display link's target: it holds the lanes weakly, so a list that

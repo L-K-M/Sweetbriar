@@ -134,6 +134,7 @@ final class AppKitPrototypeList: NSView {
         buildTable()
         addSubview(laneHeader)
         _ = lanes
+        tableView.laneStep = { [weak self] step in self?.stepLane(step) ?? false }
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(accessibilityOptionsChanged(_:)),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
@@ -441,6 +442,26 @@ final class AppKitPrototypeList: NSView {
         let row = min(max(wanted, 0), model.count - 1)
         tableView.selectRowIndexes([row], byExtendingSelection: false)
         tableView.scrollRowToVisible(row)
+        return true
+    }
+
+    /// Left and Right in lanes (spec/08): the row nearest in time in the
+    /// next lane over that has one, or a beep when no lane has.
+    private func stepLane(_ step: Int) -> Bool {
+        guard lanes.isSeparated, let rank = tableView.selectedRowIndexes.first else { return false }
+        let lookup: (Int) -> (lane: Int, date: Int64)? = { [model, lanes] rank in
+            guard let row = model.row(at: rank), let lane = lanes.lane(ofRow: rank) else { return nil }
+            return (lane, row.sortDate)
+        }
+        guard
+            let target = Strands.neighbor(
+                of: rank, step: step, lanes: lanes.accounts.count, loaded: model.loadedRanks, lookup: lookup)
+        else {
+            NSSound.beep()
+            return true
+        }
+        tableView.selectRowIndexes([target], byExtendingSelection: false)
+        tableView.scrollRowToVisible(target)
         return true
     }
 
