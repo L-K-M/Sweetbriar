@@ -551,16 +551,13 @@ extension AppKitPrototypeList: NSTableViewDataSource, NSTableViewDelegate {
         return cell
     }
 
-    /// A row coming on screen takes its place in its lane.
+    /// A row coming on screen takes its place in its lane. In one list
+    /// there is nothing to undo: a row the table shows again gets a
+    /// fresh row view from `tableView(_:rowViewForRow:)`, never one that
+    /// held a lane.
     func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
         self.tableView.showSpines(in: rowView)
-        if lanes.isActive {
-            lanes.place(rowView, row: row)
-        } else {
-            // The table pools row views: one kept from while lanes showed
-            // still holds its lane.
-            (rowView as? HoverRowView)?.lane = nil
-        }
+        if lanes.isActive { lanes.place(rowView, row: row) }
     }
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {

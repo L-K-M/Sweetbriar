@@ -339,18 +339,37 @@ struct ListLanesTests {
         }
     }
 
-    /// A row view the table kept from before a join comes back over the
-    /// whole row.
-    @Test func aRowViewAddedAfterAJoinAnswersOverTheWholeRow() async throws {
+    /// Rows scrolled out while lanes show come back after a join over
+    /// their whole width: the table makes each a fresh row view, so none
+    /// still holds a lane.
+    @Test func rowsScrolledBackAfterAJoinAnswerOverTheWholeRow() async throws {
         try await withLanes { list, table, clock, _ in
+            let window = try #require(table.window)
+            window.setContentSize(NSSize(width: 900, height: 170))
+            window.layoutIfNeeded()
+            table.layoutSubtreeIfNeeded()
+            var inLanes: Set<ObjectIdentifier> = []
+            table.enumerateAvailableRowViews { rowView, _ in
+                if (rowView as? HoverRowView)?.lane != nil { inLanes.insert(ObjectIdentifier(rowView)) }
+            }
+            #expect(!inLanes.isEmpty)
+            table.scrollRowToVisible(table.numberOfRows - 1)
+            window.layoutIfNeeded()
+            table.layoutSubtreeIfNeeded()
+            #expect(table.rowView(atRow: 0, makeIfNecessary: false) == nil)
+
             #expect(list.lanes.request(separate: false))
             clock.time += 1
             list.lanes.step()
-            #expect(!list.lanes.isActive)
-            let kept = HoverRowView()
-            kept.lane = Strands.Span(x: 300, width: 220)
-            list.tableView(table, didAdd: kept, forRow: 0)
-            #expect(kept.lane == nil)
+            table.scrollRowToVisible(0)
+            window.layoutIfNeeded()
+            table.layoutSubtreeIfNeeded()
+            var back: [(id: ObjectIdentifier, lane: Strands.Span?)] = []
+            table.enumerateAvailableRowViews { rowView, _ in
+                back.append((ObjectIdentifier(rowView), (rowView as? HoverRowView)?.lane))
+            }
+            #expect(table.rowView(atRow: 0, makeIfNecessary: false) != nil)
+            #expect(back.allSatisfy { !inLanes.contains($0.id) && $0.lane == nil })
         }
     }
 
@@ -388,8 +407,19 @@ struct ListLanesTests {
     @Test func aScrollerStyleChangeBeforeTheFirstLayoutWaitsForIt() {
         let model = ListWindowModel(source: MixedRowsSource(), spec: .unified(.inbox), clock: ImmediateClock())
         let list = AppKitPrototypeList(model: model, formatter: MessageRowFormatter())
+        list.lanes.reduceMotion = { false }
+        list.lanes.configure(accounts: accounts, wanted: true)
         NotificationCenter.default.post(name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
         #expect(list.lanes.room == nil)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 500), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = list
+        window.layoutIfNeeded()
+        #expect(list.lanes.motion == .still(1))
+        #expect(list.lanes.lastAnnouncement == nil)
     }
 
     /// Lanes that change in place take each row's hover with them.
