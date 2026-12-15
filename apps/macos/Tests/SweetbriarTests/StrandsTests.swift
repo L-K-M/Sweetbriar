@@ -339,6 +339,59 @@ struct ListLanesTests {
         }
     }
 
+    /// A row view the table kept from before a join comes back over the
+    /// whole row.
+    @Test func aRowViewAddedAfterAJoinAnswersOverTheWholeRow() async throws {
+        try await withLanes { list, table, clock, _ in
+            #expect(list.lanes.request(separate: false))
+            clock.time += 1
+            list.lanes.step()
+            #expect(!list.lanes.isActive)
+            let kept = HoverRowView()
+            kept.lane = Strands.Span(x: 300, width: 220)
+            list.tableView(table, didAdd: kept, forRow: 0)
+            #expect(kept.lane == nil)
+        }
+    }
+
+    /// The choice persists: lanes that join for want of accounts
+    /// separate again once there are enough.
+    @Test func lanesThatFitAgainSeparateAgain() async throws {
+        try await withLanes { list, _, clock, _ in
+            list.lanes.update(accounts: [accounts[0]])
+            clock.time += 1
+            list.lanes.step()
+            #expect(!list.lanes.isSeparated)
+            #expect(list.lanes.wanted)
+
+            list.lanes.update(accounts: accounts)
+            #expect(list.lanes.isSeparated)
+            #expect(list.lanes.lastAnnouncement == Strands.separated(["Work", "Home", "Club"]))
+        }
+    }
+
+    /// The header takes its height from the top of the rows' pane, and
+    /// the first row stays in view.
+    @Test func separatingKeepsTheFirstRowInView() async throws {
+        try await withLanes(wanted: false) { list, table, clock, _ in
+            #expect(table.visibleRect.minY == 0)
+            #expect(list.lanes.request(separate: true))
+            clock.time += 1
+            list.lanes.step()
+            #expect(list.lanes.isSeparated)
+            #expect(table.visibleRect.contains(table.rect(ofRow: 0)))
+        }
+    }
+
+    /// A change of scroller style before the list's first layout waits
+    /// for it, so the list still opens without motion.
+    @Test func aScrollerStyleChangeBeforeTheFirstLayoutWaitsForIt() {
+        let model = ListWindowModel(source: MixedRowsSource(), spec: .unified(.inbox), clock: ImmediateClock())
+        let list = AppKitPrototypeList(model: model, formatter: MessageRowFormatter())
+        NotificationCenter.default.post(name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
+        #expect(list.lanes.room == nil)
+    }
+
     /// Lanes that change in place take each row's hover with them.
     @Test func lanesChangedInPlaceMoveTheHover() async throws {
         try await withLanes { list, table, _, _ in

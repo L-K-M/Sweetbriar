@@ -100,12 +100,13 @@ final class ListLanes {
     }
 
     /// The sidebar named the accounts again. Lanes that no longer fit
-    /// join, and lanes that changed show at once.
+    /// join, wanted lanes that fit again separate, and lanes that changed
+    /// show at once.
     func update(accounts: [Strands.Account]) {
         guard accounts != self.accounts else { return }
         self.accounts = accounts
-        if isSeparated, !fitsNow {
-            slide(to: 0, origin: slideOrigin())
+        if isSeparated != fitsNow {
+            slide(to: fitsNow ? 1 : 0, origin: slideOrigin())
         } else {
             place()
             // The rows didn't move, but their lanes did.

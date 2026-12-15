@@ -218,6 +218,8 @@ final class AppKitPrototypeList: NSView {
     /// A legacy scroller takes room from the lanes; an overlay one
     /// doesn't.
     @objc private func scrollerStyleChanged(_ notification: Notification) {
+        // Before the first layout there is no width to measure yet.
+        guard lanes.room != nil else { return }
         lanes.listDidResize(width: bounds.width)
     }
 
@@ -552,7 +554,13 @@ extension AppKitPrototypeList: NSTableViewDataSource, NSTableViewDelegate {
     /// A row coming on screen takes its place in its lane.
     func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
         self.tableView.showSpines(in: rowView)
-        if lanes.isActive { lanes.place(rowView, row: row) }
+        if lanes.isActive {
+            lanes.place(rowView, row: row)
+        } else {
+            // The table pools row views: one kept from while lanes showed
+            // still holds its lane.
+            (rowView as? HoverRowView)?.lane = nil
+        }
     }
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
