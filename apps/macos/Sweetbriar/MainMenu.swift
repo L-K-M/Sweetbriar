@@ -67,6 +67,7 @@ final class MainMenuBuilder: NSObject {
     private let onRunSearchBenchmark: @MainActor () -> Void
     private let isBenchmarkEnabled: @MainActor () -> Bool
     private let onShowComposerProbe: @MainActor () -> Void
+    private let onShowSendOffDemo: @MainActor () -> Void
     private let onImport: @MainActor () -> Void
     private let onNewMessage: @MainActor () -> Void
     private let isComposeEnabled: @MainActor () -> Bool
@@ -187,6 +188,8 @@ final class MainMenuBuilder: NSObject {
         ]
         /// Debug → Composer Probe.
         static let composerProbe = command("debug.composerProbe")
+        /// Debug → Send-Off Demo (docs/design/postmark.md).
+        static let sendOffDemo = command("debug.sendOffDemo")
         /// Debug → Record Interaction Latency, checked while it is on.
         static let recordLatency = command("debug.recordLatency")
         /// Debug → Latency Report….
@@ -242,9 +245,11 @@ final class MainMenuBuilder: NSObject {
         onReplyAll: @escaping @MainActor () -> Void = {},
         onForward: @escaping @MainActor () -> Void = {},
         isReplyEnabled: @escaping @MainActor () -> Bool = { false },
+        onShowSendOffDemo: @escaping @MainActor () -> Void = {},
         latency: LatencyRecorder = .shared
     ) {
         self.latency = latency
+        self.onShowSendOffDemo = onShowSendOffDemo
         self.onFillSynthetic = onFillSynthetic
         self.onShowPrototype = onShowPrototype
         self.onImplementationChanged = onImplementationChanged
@@ -708,6 +713,14 @@ final class MainMenuBuilder: NSObject {
             target: self,
             id: ItemID.composerProbe
         ))
+        let sendOff = Self.item(
+            "Send-Off Demo",
+            action: #selector(showSendOffDemo(_:)),
+            target: self,
+            id: ItemID.sendOffDemo
+        )
+        sendOff.toolTip = "Compose over made-up accounts and send to nobody, to try the postmarked envelope"
+        menu.addItem(sendOff)
         menu.addItem(.separator())
         let record = Self.item(
             "Record Interaction Latency",
@@ -837,6 +850,12 @@ final class MainMenuBuilder: NSObject {
     @objc
     private func showComposerProbe(_ sender: NSMenuItem) {
         onShowComposerProbe()
+    }
+
+    /// Debug → Send-Off Demo (docs/design/postmark.md).
+    @objc
+    private func showSendOffDemo(_ sender: NSMenuItem) {
+        onShowSendOffDemo()
     }
 
     /// Debug → Record Interaction Latency (spec/08 "Latency log").
