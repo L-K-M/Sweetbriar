@@ -54,7 +54,7 @@ final class StrandsCoordinator {
     private func room(for lanes: ListLanes) -> Strands.Room {
         guard let panes = panes else { return .unavailable(.otherList) }
         return Strands.room(
-            accounts: lanes.accounts.count, listWidth: panes.list.frame.width,
+            accounts: lanes.accounts.count, listWidth: panes.list.frame.width - lanes.chrome,
             readerSpare: max(0, panes.reader.frame.width - panes.readerMinimum))
     }
 

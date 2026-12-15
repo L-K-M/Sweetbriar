@@ -313,7 +313,8 @@ final class ListLanes {
     /// The list is going: rows on their way arrive at once, so a join
     /// still gives the reader back the width it lent.
     func settle() {
-        guard motion.isMoving else { return }
+        guard motion.isMoving || gesture != nil else { return }
+        gesture = nil
         stopLink()
         motion = .still(motion.resting)
         place()

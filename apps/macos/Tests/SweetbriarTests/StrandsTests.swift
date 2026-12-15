@@ -101,6 +101,19 @@ import Testing
         #expect(Strands.neighbor(of: 0, step: 1, lanes: 3, count: 2, lookup: { gappy.indices.contains($0) ? gappy[$0] : nil }) == 1)
     }
 
+    /// Left and Right reach every row the list has loaded, however far:
+    /// a lane can be sparse.
+    @Test func leftAndRightReachEveryLoadedRow() {
+        // Home's row 0 is loaded; rows 600 to 1,299 are Work's, newest
+        // first; the rest of the 2,000 aren't loaded.
+        let lookup: (Int) -> (lane: Int, date: Int64)? = { rank in
+            if rank == 0 { return (1, 3_000) }
+            return (600..<1_300).contains(rank) ? (0, Int64(3_000 - rank)) : nil
+        }
+        #expect(Strands.neighbor(of: 650, step: 1, lanes: 2, count: 2_000, lookup: lookup) == 0)
+        #expect(Strands.neighbor(of: 0, step: -1, lanes: 2, count: 2_000, lookup: lookup) == 600)
+    }
+
     @Test func voiceOverHearsTheLanesByName() {
         #expect(Strands.separated(["Work", "Personal", "Club"]) == "Separated into 3 lanes: Work, Personal and Club.")
         #expect(Strands.separated(["Work", "Personal"]) == "Separated into 2 lanes: Work and Personal.")
@@ -377,6 +390,18 @@ struct ListLanesTests {
         }
     }
 
+    /// A list taken down mid-pinch springs back, and a pinch that made
+    /// room gives it back.
+    @Test func aListTakenDownMidPinchSpringsBack() async throws {
+        try await withLanes(wanted: false) { list, table, _, recorder in
+            let point = NSPoint(x: 100, y: table.rect(ofRow: 2).midY)
+            #expect(list.lanes.pinch(.began, magnification: 0, at: point))
+            list.window?.contentView = NSView()
+            #expect(!list.lanes.isActive)
+            #expect(recorder.joined == 1)
+        }
+    }
+
     @Test func aChipOpensItsAccountsInbox() async throws {
         try await withLanes { list, _, _, recorder in
             let header = try #require(list.subviews.compactMap { $0 as? StrandsHeaderView }.first)
@@ -635,7 +660,9 @@ struct StrandsCoordinatorTests {
         let lanes = try lanes(count: 3)
 
         #expect(strands.lanesNeedRoom(lanes))
-        #expect(list.frame.width >= 3 * Strands.laneWidth)
+        // Room for the lanes and what of the list they don't get.
+        #expect(lanes.chrome > 0)
+        #expect(list.frame.width >= 3 * Strands.laneWidth + lanes.chrome)
         #expect(list.frame.width > before)
         strands.lanes(lanes, wanted: true)
         #expect(strands.wanted)

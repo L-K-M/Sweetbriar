@@ -38,8 +38,6 @@ enum Strands {
     /// trail the nearest by this share of the way.
     static let pinchLag: CGFloat = 0.5
     static let pinchReach = 12
-    /// How many rows either way Left and Right look for a neighbor.
-    static let neighborReach = 600
 
     /// One lane's account, named as the sidebar names it.
     struct Account: Equatable {
@@ -206,24 +204,34 @@ enum Strands {
     }
 
     /// Left and Right: in the next lane `step` over that has one, the
-    /// row nearest in time to `row`, among the rows `reach` either way
-    /// whose lane and date `lookup` knows. Nil when no lane has one.
+    /// row nearest in time to `row` among the rows whose lane and date
+    /// `lookup` knows, the rows the list has loaded however far they
+    /// are. Nil when no lane has one.
     static func neighbor(
         of row: Int, step: Int, lanes: Int, count: Int,
         lookup: (Int) -> (lane: Int, date: Int64)?
     ) -> Int? {
         guard let here = lookup(row) else { return nil }
-        let lower = max(0, row - neighborReach)
-        let upper = min(count - 1, row + neighborReach)
+        // Each other lane's first row above and below: one pass each way,
+        // ending once every other lane has turned up.
+        func firsts(along ranks: StrideTo<Int>) -> [Int: Int] {
+            var found: [Int: Int] = [:]
+            for rank in ranks {
+                guard let lane = lookup(rank)?.lane, lane != here.lane, found[lane] == nil else { continue }
+                found[lane] = rank
+                if found.count == lanes - 1 { break }
+            }
+            return found
+        }
+        let above = firsts(along: stride(from: row - 1, to: -1, by: -1))
+        let below = firsts(along: stride(from: row + 1, to: count, by: 1))
+        // Nearest in time, then nearest down the list, then above.
+        func distance(_ rank: Int) -> (Int64, Int, Int) {
+            (abs((lookup(rank)?.date ?? here.date) - here.date), abs(rank - row), rank)
+        }
         var lane = here.lane + step
         while (0..<lanes).contains(lane) {
-            let above = stride(from: row - 1, through: lower, by: -1).first { lookup($0)?.lane == lane }
-            let below = stride(from: row + 1, through: upper, by: 1).first { lookup($0)?.lane == lane }
-            // Nearest in time, then nearest down the list, then above.
-            func distance(_ rank: Int) -> (Int64, Int, Int) {
-                (abs((lookup(rank)?.date ?? here.date) - here.date), abs(rank - row), rank)
-            }
-            if let nearest = [above, below].compactMap({ $0 }).min(by: { distance($0) < distance($1) }) {
+            if let nearest = [above[lane], below[lane]].compactMap({ $0 }).min(by: { distance($0) < distance($1) }) {
                 return nearest
             }
             lane += step
