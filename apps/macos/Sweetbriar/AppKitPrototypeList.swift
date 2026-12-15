@@ -53,6 +53,15 @@ final class AppKitPrototypeList: NSView {
     private let selectionLoss: SelectionLoss
     private let scrollView = NSScrollView()
     private let tableView = MessageTableView()
+    private let laneHeader = StrandsHeaderView()
+
+    /// Separate Accounts (spec/08): the lanes this list may show.
+    private(set) lazy var lanes = ListLanes(
+        table: tableView, header: laneHeader,
+        rowAccount: { [weak self] rank in self?.model.row(at: rank)?.accountId },
+        relayout: { [weak self] in self?.layoutHeaderAndRows() },
+        slideOrigin: { [weak self] in self?.laneOrigin() ?? 0 },
+        appearance: { [weak self] in self?.appearanceModel?.appearance })
 
     /// The selection, by occurrence id, whenever it changes — the
     /// list's own clicks and a new index's changes alike.
@@ -121,11 +130,17 @@ final class AppKitPrototypeList: NSView {
         self.accountLabels = accountLabels
         self.selectionLoss = selectionLoss
         super.init(frame: .zero)
+        wantsLayer = true
         buildTable()
+        addSubview(laneHeader)
+        _ = lanes
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(accessibilityOptionsChanged(_:)),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(scrollerStyleChanged(_:)),
+            name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
         observeClipView()
         observeCalendarChanges()
         observeAppearance()
@@ -164,6 +179,7 @@ final class AppKitPrototypeList: NSView {
                 tableView.reloadData()
                 restoreSelection()
                 restoringSelection = false
+                lanes.appearanceDidChange()
                 observeAppearance()
             }
         }
@@ -193,6 +209,20 @@ final class AppKitPrototypeList: NSView {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
+    /// Taken out of its window, a list's sliding rows arrive at once.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { lanes.settle() }
+    }
+
+    /// A legacy scroller takes room from the lanes; an overlay one
+    /// doesn't.
+    @objc private func scrollerStyleChanged(_ notification: Notification) {
+        // Before the first layout there is no width to measure yet.
+        guard lanes.room != nil else { return }
+        lanes.listDidResize(width: bounds.width)
+    }
+
     /// One observer belongs to the list, so only visible cells refresh.
     @objc private func accessibilityOptionsChanged(_ notification: Notification) {
         let visible = tableView.rows(in: tableView.visibleRect)
@@ -201,6 +231,8 @@ final class AppKitPrototypeList: NSView {
             (tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? MessageRowCellView)?
                 .accessibilityOptionsChanged()
         }
+        // Increase Contrast strengthens the lanes' spines.
+        lanes.appearanceDidChange()
     }
 
     /// One `.plain`-style column, header hidden, fixed `rowHeight` of
@@ -233,9 +265,31 @@ final class AppKitPrototypeList: NSView {
         scrollView.documentView = tableView
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
-        scrollView.autoresizingMask = [.width, .height]
         scrollView.frame = bounds
         addSubview(scrollView)
+    }
+
+    override func layout() {
+        super.layout()
+        layoutHeaderAndRows()
+        lanes.listDidResize(width: bounds.width)
+    }
+
+    /// `layout()` isn't guaranteed on a plain resize without the
+    /// constraint engine, so frame changes get their own pass.
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        layoutHeaderAndRows()
+        lanes.listDidResize(width: bounds.width)
+    }
+
+    /// The lanes' header along the top, as tall as the lanes have it
+    /// now, and the rows below it.
+    private func layoutHeaderAndRows() {
+        let height = lanes.headerHeight
+        laneHeader.frame = NSRect(x: 0, y: bounds.height - height, width: bounds.width, height: height)
+        let rows = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - height))
+        if scrollView.frame != rows { scrollView.frame = rows }
     }
 
     /// Scroll the clip view → `setVisible`: the list's only fetch
@@ -330,6 +384,8 @@ final class AppKitPrototypeList: NSView {
             forRowIndexes: indexes,
             columnIndexes: IndexSet(integer: 0)
         )
+        // A row's lane is known once its page is: the rows move in.
+        if lanes.isActive { lanes.place() }
     }
 
     /// The id index was replaced (open, a fill's rebuild, a
@@ -386,6 +442,18 @@ final class AppKitPrototypeList: NSView {
         tableView.selectRowIndexes([row], byExtendingSelection: false)
         tableView.scrollRowToVisible(row)
         return true
+    }
+
+    /// Where a slide starts: the row under the pointer, else the first
+    /// selected row on screen, else the middle one.
+    private func laneOrigin() -> Int {
+        var pointer: Int?
+        if let window {
+            let point = tableView.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            if tableView.visibleRect.contains(point) { pointer = tableView.row(at: point) }
+        }
+        return Strands.origin(
+            pointer: pointer, selected: tableView.selectedRowIndexes, visible: visibleRanks)
     }
 
     /// Return opens the one selected row; with none or several it is
@@ -473,12 +541,23 @@ extension AppKitPrototypeList: NSTableViewDataSource, NSTableViewDelegate {
         let cell =
             tableView.makeView(withIdentifier: Self.cellIdentifier, owner: nil)
             as? MessageRowCellView ?? makeCell()
+        let rank = row
         let row = model.row(at: row)
         let account = row.flatMap { row in appearanceModel?.appearance?.accounts.first { sameStoredID($0.accountId, row.accountId) } }
         cell.configure(content: row.map { formatter.present($0) }, account: account,
                        accountLabel: row.map { accountLabels[$0.accountId] ?? $0.accountId },
                        usesAppearance: appearanceModel != nil)
+        cell.laneProgress = row == nil ? 0 : lanes.progress(ofRow: rank)
         return cell
+    }
+
+    /// A row coming on screen takes its place in its lane. In one list
+    /// there is nothing to undo: a row the table shows again gets a
+    /// fresh row view from `tableView(_:rowViewForRow:)`, never one that
+    /// held a lane.
+    func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
+        self.tableView.showSpines(in: rowView)
+        if lanes.isActive { lanes.place(rowView, row: row) }
     }
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
@@ -494,7 +573,9 @@ extension AppKitPrototypeList: NSTableViewDataSource, NSTableViewDelegate {
     func tableView(
         _ tableView: NSTableView, rowActionsForRow row: Int, edge: NSTableView.RowActionEdge
     ) -> [NSTableViewRowAction] {
-        guard let clickedID = model.occurrenceID(at: row), let contextActions else { return [] }
+        guard !lanes.isActive, let clickedID = model.occurrenceID(at: row), let contextActions else {
+            return []
+        }
         let targets = ContextClickTarget.targets(
             clickedID: clickedID, selection: selectedOccurrenceIDs
         )
@@ -686,7 +767,7 @@ extension AppKitPrototypeList {
         var cards: [FilingFlight.Card] = []
         for rank in visibleRanks {
             guard let row = model.row(at: rank), ids.contains(row.occurrenceId) else { continue }
-            let rect = tableView.rect(ofRow: rank).intersection(shown)
+            let rect = tableView.frameOfCell(atColumn: 0, row: rank).intersection(shown)
             guard !rect.isEmpty else { continue }
             let content = formatter.present(row)
             cards.append(
@@ -783,6 +864,17 @@ final class MessageRowCellView: NSTableCellView {
     /// last decided. Read by tests, which otherwise have to walk
     /// `subviews` by an index nothing guarantees.
     private(set) var showsMarker = false
+
+    /// How far the row is into its lane (spec/08 "Separate Accounts"):
+    /// the monogram fades and gives its room to the text, and the
+    /// account label goes, since the lane's chip names the account.
+    var laneProgress: CGFloat = 0 {
+        didSet {
+            guard laneProgress != oldValue else { return }
+            lastLayoutSize = nil
+            needsLayout = true
+        }
+    }
 
     /// Everything but the placeholder — hidden together when the row
     /// is out.
@@ -1021,8 +1113,10 @@ final class MessageRowCellView: NSTableCellView {
             y: (bounds.height - metrics.monogramSize) / 2,
             width: metrics.monogramSize, height: metrics.monogramSize
         )
+        monogram.alphaValue = 1 - laneProgress
+        let monogramRoom = (metrics.monogramSize + metrics.innerGap) * (1 - laneProgress)
         let contentX = showsMarker
-            ? rail.frame.maxX + metrics.innerGap + metrics.monogramSize + metrics.innerGap
+            ? (rail.frame.maxX + metrics.innerGap + monogramRoom).rounded()
             : metrics.innerGap
 
         // Top line: [dot] sender … [flag] [paperclip] date. The sender
@@ -1044,7 +1138,7 @@ final class MessageRowCellView: NSTableCellView {
         trailing = dateField.frame.minX - metrics.markerSpacing
         let markerCount = [attachmentMarker, flagMarker].filter { !$0.isHidden }.count
         let markersWidth = CGFloat(markerCount) * (metrics.markerSize + metrics.markerSpacing)
-        if accountLabelWanted {
+        if accountLabelWanted, laneProgress == 0 {
             let available =
                 trailing - leading - metrics.senderMinWidth - markersWidth - metrics.markerSpacing
             let labelWidth = min(100, max(0, available), accountField.intrinsicContentSize.width)
@@ -1162,6 +1256,41 @@ final class HoverRowView: NSTableRowView {
     private var trackingArea: NSTrackingArea?
     private var hovering = false
 
+    /// Separate Accounts (spec/08): the part of the row its lane holds,
+    /// in the row's coordinates; nil for the whole row. The selection
+    /// and the hover fill stay inside it.
+    var lane: Strands.Span? {
+        didSet {
+            guard lane != oldValue else { return }
+            needsLayout = true
+            if isSelected { needsDisplay = true }
+        }
+    }
+
+    /// Separate Accounts' spines, in the table's coordinates, and how
+    /// strongly they show: drawn under the row's content, so each lane's
+    /// runs on beside the other lanes' rows.
+    var spines: (lines: [MessageTableView.Spine], opacity: CGFloat) = ([], 0) {
+        didSet {
+            if spines.lines != oldValue.lines || spines.opacity != oldValue.opacity { needsDisplay = true }
+        }
+    }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        super.drawBackground(in: dirtyRect)
+        guard spines.opacity > 0 else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        for spine in spines.lines {
+            (dark ? spine.colors.dark : spine.colors.light).withAlphaComponent(spines.opacity).setFill()
+            NSRect(x: spine.x - frame.minX, y: 0, width: MessageRowMetrics.railWidth, height: bounds.height).fill()
+        }
+    }
+
+    /// Where the row answers: its lane, or all of it.
+    private var laneRect: NSRect {
+        lane.map { NSRect(x: $0.x, y: 0, width: $0.width, height: bounds.height) } ?? bounds
+    }
+
     /// The fill's corner radius: a rounded rectangle of its own, not
     /// the placeholder's — the two visuals are unrelated.
     private static let cornerRadius: CGFloat = 6
@@ -1201,7 +1330,15 @@ final class HoverRowView: NSTableRowView {
         super.layout()
         // One point of inset vertically keeps the fill inside the row
         // pitch, so it never bleeds into the gap between rows.
-        hoverFill.frame = bounds.insetBy(dx: 3, dy: 1)
+        hoverFill.frame = laneRect.insetBy(dx: 3, dy: 1)
+    }
+
+    /// In a lane, the native selection colors fill the lane alone.
+    override func drawSelection(in dirtyRect: NSRect) {
+        guard lane != nil else { return super.drawSelection(in: dirtyRect) }
+        (isEmphasized ? NSColor.selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor)
+            .setFill()
+        laneRect.fill()
     }
 
     /// The fill is decoration: a hit that lands on it falls through to
@@ -1221,9 +1358,13 @@ final class HoverRowView: NSTableRowView {
         // the view's visible rectangle, and whether AppKit substitutes
         // or intersects it with the rect passed here, `bounds` is right
         // either way.
+        // A lane answers only over itself, so its area is its own rect;
+        // `.inVisibleRect` would widen it to the whole row.
         let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            rect: laneRect,
+            options: lane == nil
+                ? [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect]
+                : [.mouseEnteredAndExited, .activeInActiveApp],
             owner: self,
             userInfo: nil
         )
@@ -1244,7 +1385,7 @@ final class HoverRowView: NSTableRowView {
                 NSRect(origin: $0.mouseLocationOutsideOfEventStream, size: .zero)
             ).origin
             let here: NSPoint = convert(inWindow, from: nil)
-            return bounds.contains(here)
+            return laneRect.contains(here)
         } ?? false
         // Applied rather than animated: a row that appears under a
         // stationary cursor should be filled at once, and this must not

@@ -413,7 +413,8 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   - sender, subject, snippet, date;
   - unread, flagged, attachment and tag markers;
   - the account marker, a 4 pt colored rail plus monogram, in unified
-    and search views.
+    and search views. Rows in lanes keep the rail and drop the
+    monogram and the account label (Separate Accounts, below).
 - **Selection:**
   - native selection colors; the account color never replaces them;
   - selection is held by `occurrence_id`;
@@ -442,6 +443,43 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
     rows leaves both commands disabled;
   - type-to-file (below);
   - every command is also in a menu.
+- **Separate Accounts** (docs/design/postmark.md, "Strands"): the
+  Unified Inbox can lay its accounts side by side.
+  - View → Separate Accounts (⌥⌘S), or a pinch out over the list,
+    moves each row sideways into its account's lane; the command again,
+    or a pinch in, joins the lanes into one list. Lanes follow the
+    sidebar's account order. Rows keep their order and their height
+    down the list, so mail that arrived together sits side by side and
+    a long gap shows an account that went quiet.
+  - Behind each lane's rows a spine in the account's marker color
+    runs the lane's length. A header above the rows names each lane
+    with its account chip (Account chips, below); clicking the chip
+    opens that account's Inbox.
+  - Each lane needs 220 pt, so lanes are for two to four accounts.
+    When the list is too narrow, separating widens it into the reader,
+    keeping the reader's minimum width; joining gives that width back
+    unless the panes were resized in between. When even that leaves no
+    room, or the Unified Inbox gathers fewer than two or more than four
+    accounts, the command is disabled and its help tag says why.
+  - The choice persists. The Unified Inbox shows its lanes whenever its
+    list is wide enough; narrowed below that, the lanes join until it
+    is wide enough again. No other list separates.
+  - Each row slides for 0.24 s, and each row further from where it
+    started begins 12 ms after its neighbor: the row under the pointer,
+    else the first selected row on screen, else the middle one. The
+    header and the spines fade in and out with the rows. A pinch moves
+    the rows with the fingers, the nearest first; let go before 35% of
+    the way and they spring back. Reduce Motion replaces the slide with
+    a 150 ms dissolve.
+  - In lanes, Up and Down still move in time order. Left and Right
+    select the row nearest in time in the next lane over that has one
+    among the rows the list has loaded, skipping lanes with none, and
+    beep when no lane has one. Only a row's own lane takes its clicks,
+    double-clicks, context menu and drags; a click beside it acts as a
+    click below the last row does. Row swipes are off in lanes.
+  - VoiceOver hears "Separated into 3 lanes: Work, Personal and Club."
+    and "Accounts joined in one list." Rows keep their labels, which
+    name the account.
 - **Performance budget:** switching mailbox shows the first rows within
   100 ms at p95. Scrolling a 500k-row mailbox spends < 5 ms of main-thread
   work per update. Selection feedback takes under 50 ms at p95.
@@ -1064,8 +1102,8 @@ Implements [15-account-colors](../research/15-account-colors.md):
 
 An account chip names the account a surface acts for (research 15's P1
 list): the reader's "Received in <account>", each account's row in
-Settings → Accounts and in Activity, and the move picker's
-destinations.
+Settings → Accounts and in Activity, the move picker's destinations
+and the lanes of Separate Accounts.
 
 - It shows the account's monogram in the marker color, or its logo
   (Identity strip), and its label in the foreground color, on the strip
@@ -1182,8 +1220,9 @@ and the undo toast offers **Undo** for 10 s.
     Next and Previous through the HTML body's own find bar (a search
     field, Previous and Next, "Not found", Done; Escape closes it), which
     stays open across messages;
-  - **View:** Show or Hide Sidebar (⌃⌘S), Message Source (⌥⌘U), Reading
-    View (⌥⌘R), the toolbar items and Enter Full Screen;
+  - **View:** Show or Hide Sidebar (⌃⌘S), Separate Accounts (⌥⌘S),
+    Message Source (⌥⌘U), Reading View (⌥⌘R), the toolbar items and
+    Enter Full Screen;
   - **Mailbox:** Inbox, Flagged, Drafts (local) and Out Box (⌘1–⌘4),
     chosen as a sidebar click chooses them;
   - **Message:** Send (⇧⌘D), Open in New Window (⌘O), Reply (⌘R), Reply
@@ -1196,7 +1235,9 @@ and the undo toast offers **Undo** for 10 s.
   Save, Attach Files…, Send and the format command act on the key
   compose window and are enabled exactly when its own controls are.
   Message Source and Reading View act on the key main or message
-  window's reader, checked while that rendition shows.
+  window's reader, checked while that rendition shows. Separate
+  Accounts acts on the main window's list, checked while it shows
+  lanes.
 - **Versioning:** the persisted intent and query formats are versioned
   now (research debate/04, resolution change 15). The scripting surfaces (AppleScript, App Intents, a CLI) are
   *later* and will attach to these commands.
