@@ -185,6 +185,16 @@ enum Strands {
             if case .still = self { return false }
             return true
         }
+
+        /// Whether every row is at `value` and stays there: at rest, or
+        /// under fingers that haven't moved any.
+        func rests(at value: CGFloat) -> Bool {
+            switch self {
+            case .still(let still): still == value
+            case .pinch(let way, let to, _): way == 0 && 1 - to == value
+            case .slide: false
+            }
+        }
     }
 
     /// The row a slide starts from: the one under the pointer, else

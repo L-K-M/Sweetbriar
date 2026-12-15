@@ -266,12 +266,15 @@ final class ListLanes {
     }
 
     /// Slide every row to `target`, row `origin` first, or under Reduce
-    /// Motion cross-fade to the rows at rest.
+    /// Motion cross-fade to the rows at rest. Rows already there, as
+    /// after a pinch that never moved them, only settle.
     private func move(to target: CGFloat, origin: Int) {
         let time = now()
-        guard !reduceMotion() else {
+        let from = motion.settled(at: time)
+        let arrived = from.rests(at: target)
+        guard !arrived, !reduceMotion() else {
             stopLink()
-            if let layer = table?.enclosingScrollView?.superview?.layer {
+            if !arrived, let layer = table?.enclosingScrollView?.superview?.layer {
                 let fade = CATransition()
                 fade.type = .fade
                 fade.duration = Strands.Timing.dissolve
@@ -282,7 +285,7 @@ final class ListLanes {
             finished()
             return
         }
-        motion = .slide(from: motion.settled(at: time), to: target, start: time, origin: origin)
+        motion = .slide(from: from, to: target, start: time, origin: origin)
         startLink()
         place(at: time)
     }

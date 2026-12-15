@@ -110,6 +110,34 @@ func anIndexBeforeTheFirstFiftyRowsLandsThemAsAPrefix() async throws {
     await model.close()
 }
 
+/// The loaded ranks are the rows `row(at:)` answers: while page 0 holds
+/// only the 50 opening rows, those 50.
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func theLoadedRanksStopWhereAPartialPageDoes() async throws {
+    let n = 1_000
+    let fake = FakeListWindowSource()
+    _ = await fake.fill(n)
+    let clock = ManualFrameClock()
+    let model = ListWindowModel(source: fake, spec: everything, clock: clock)
+    try await model.open()
+    let answered = { (0 ..< n).filter { model.row(at: $0) != nil } }
+    let loaded = { model.loadedRanks.flatMap { Array($0) } }
+
+    let gate = ThrowingGate()
+    await fake.gateReads(around: pageCentre(0, n), on: gate)
+    model.setVisible(0 ..< 30)
+    try #require(await settle(clock) { model.row(at: 49) != nil })
+    #expect(model.loadedRanks == [0 ..< 50])
+    #expect(loaded() == answered())
+
+    await gate.open()
+    try #require(await settle(clock) { model.row(at: 199) != nil })
+    #expect(loaded() == answered())
+
+    await model.close()
+}
+
 /// Short opening rows that aren't the index's prefix are refused.
 /// They land at once (spec/07), before the index, which drops them, and
 /// page 0 is read again. Rows landing after the index can't be ordered

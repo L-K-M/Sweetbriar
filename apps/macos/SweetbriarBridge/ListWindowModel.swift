@@ -524,13 +524,17 @@ public final class ListWindowModel {
     }
 
     /// The ranks of the cached rows, page by page in rank order: the
-    /// rows `row(at:)` answers. A few pages at most (the cache's limit).
+    /// rows `row(at:)` answers, as far as each page holds them (Search's
+    /// first page can hold just its 50 opening rows). A few pages at
+    /// most (the cache's limit).
     public var loadedRanks: [Range<Int>] {
-        pages.values.filter { $0.rows != nil }.map(\.index).sorted().compactMap { page in
-            let start = page * Self.pageSize
-            let end = min(start + Self.pageSize, ids.count)
+        pages.values.compactMap { page -> Range<Int>? in
+            guard let rows = page.rows else { return nil }
+            let start = page.index * Self.pageSize
+            let end = min(start + rows.count, ids.count)
             return start < end ? start..<end : nil
         }
+        .sorted { $0.lowerBound < $1.lowerBound }
     }
 
     /// The cached row at `index`, or nil while its page is out — the

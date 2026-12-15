@@ -402,18 +402,28 @@ struct ListLanesTests {
     }
 
     /// Which way a pinch goes waits for the fingers: a pinch in over
-    /// one list asks for no room and leaves everything where it is.
+    /// one list asks for no room and leaves everything where it is, with
+    /// no slide back to where the rows already are.
     @Test func aPinchInOverOneListAsksForNothing() async throws {
-        try await withLanes(wanted: false) { list, table, clock, recorder in
+        try await withLanes(wanted: false) { list, table, _, recorder in
             let point = NSPoint(x: 100, y: table.rect(ofRow: 2).midY)
             #expect(list.lanes.pinch(.began, magnification: 0, at: point))
             #expect(list.lanes.pinch(.changed, magnification: -0.2, at: point))
             #expect(list.lanes.pinch(.ended, magnification: 0, at: point))
-            clock.time += 1
-            list.lanes.step()
-            #expect(recorder.roomAsked == 0)
+            #expect(list.lanes.motion == .still(0))
             #expect(!list.lanes.isActive)
+            #expect(recorder.roomAsked == 0)
             #expect(recorder.wanted.isEmpty)
+        }
+    }
+
+    /// A pinch let go before the fingers moved settles at once.
+    @Test func aPinchThatNeverMovedSettlesAtOnce() async throws {
+        try await withLanes { list, _, _, recorder in
+            #expect(list.lanes.pinch(.began, magnification: 0, at: .zero))
+            #expect(list.lanes.pinch(.ended, magnification: 0, at: .zero))
+            #expect(list.lanes.motion == .still(1))
+            #expect(recorder.joined == 0)
         }
     }
 
