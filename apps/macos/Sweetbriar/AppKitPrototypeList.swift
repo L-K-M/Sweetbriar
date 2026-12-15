@@ -455,7 +455,7 @@ final class AppKitPrototypeList: NSView {
         }
         guard
             let target = Strands.neighbor(
-                of: rank, step: step, lanes: lanes.accounts.count, count: model.count, lookup: lookup)
+                of: rank, step: step, lanes: lanes.accounts.count, loaded: model.loadedRanks, lookup: lookup)
         else {
             NSSound.beep()
             return true

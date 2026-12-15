@@ -1247,3 +1247,25 @@ func selectionLookupsStayWithinTwoReads() async throws {
 
     await model.close()
 }
+
+/// The ranks the cache holds, page by page in rank order, the last page
+/// cut at the count: exactly what `row(at:)` answers without a fetch.
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func theLoadedRanksAreTheCachedPagesInOrder() async throws {
+    let n = 450
+    let fake = FakeListWindowSource()
+    _ = await fake.fill(n)
+    let clock = ManualFrameClock()
+    let model = try await openModel(over: fake, clock: clock)
+    model.setVisible(400 ..< 450)
+    try #require(await settle(clock) { model.row(at: 449) != nil })
+
+    let loaded = model.loadedRanks
+    #expect(loaded.last == 400 ..< 450)
+    #expect(zip(loaded, loaded.dropFirst()).allSatisfy { $0.upperBound <= $1.lowerBound })
+    for rank in 0 ..< n {
+        #expect((model.row(at: rank) != nil) == loaded.contains { $0.contains(rank) }, "rank \(rank)")
+    }
+    await model.close()
+}

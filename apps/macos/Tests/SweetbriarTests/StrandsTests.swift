@@ -92,13 +92,13 @@ import Testing
         let lookup: (Int) -> (lane: Int, date: Int64)? = { rows.indices.contains($0) ? rows[$0] : nil }
         // From rank 2, the lane to the right has rank 1 just above and
         // rank 4 two below; rank 4 is nearer in time.
-        #expect(Strands.neighbor(of: 2, step: 1, lanes: 3, count: rows.count, lookup: lookup) == 4)
-        #expect(Strands.neighbor(of: 4, step: -1, lanes: 3, count: rows.count, lookup: lookup) == 5)
-        #expect(Strands.neighbor(of: 0, step: -1, lanes: 3, count: rows.count, lookup: lookup) == nil)
-        #expect(Strands.neighbor(of: 3, step: 1, lanes: 3, count: rows.count, lookup: lookup) == nil)
+        #expect(Strands.neighbor(of: 2, step: 1, lanes: 3, loaded: [0..<rows.count], lookup: lookup) == 4)
+        #expect(Strands.neighbor(of: 4, step: -1, lanes: 3, loaded: [0..<rows.count], lookup: lookup) == 5)
+        #expect(Strands.neighbor(of: 0, step: -1, lanes: 3, loaded: [0..<rows.count], lookup: lookup) == nil)
+        #expect(Strands.neighbor(of: 3, step: 1, lanes: 3, loaded: [0..<rows.count], lookup: lookup) == nil)
         // A lane with none is skipped.
         let gappy: [(lane: Int, date: Int64)] = [(0, 50), (2, 40)]
-        #expect(Strands.neighbor(of: 0, step: 1, lanes: 3, count: 2, lookup: { gappy.indices.contains($0) ? gappy[$0] : nil }) == 1)
+        #expect(Strands.neighbor(of: 0, step: 1, lanes: 3, loaded: [0..<2], lookup: { gappy.indices.contains($0) ? gappy[$0] : nil }) == 1)
     }
 
     /// Left and Right reach every row the list has loaded, however far:
@@ -110,8 +110,25 @@ import Testing
             if rank == 0 { return (1, 3_000) }
             return (600..<1_300).contains(rank) ? (0, Int64(3_000 - rank)) : nil
         }
-        #expect(Strands.neighbor(of: 650, step: 1, lanes: 2, count: 2_000, lookup: lookup) == 0)
-        #expect(Strands.neighbor(of: 0, step: -1, lanes: 2, count: 2_000, lookup: lookup) == 600)
+        let loaded = [0..<200, 600..<1_400]
+        #expect(Strands.neighbor(of: 650, step: 1, lanes: 2, loaded: loaded, lookup: lookup) == 0)
+        #expect(Strands.neighbor(of: 0, step: -1, lanes: 2, loaded: loaded, lookup: lookup) == 600)
+    }
+
+    /// Left and Right walk only the loaded rows, however long the list:
+    /// spec/08's 50 ms for selection feedback holds over 500k rows.
+    @Test func leftAndRightWalkOnlyTheLoadedRows() {
+        var looked = 0
+        // Of a million rows two pages are loaded: Home's 0 to 199 and
+        // Work's 600,000 to 600,199. Club's lane has none.
+        let lookup: (Int) -> (lane: Int, date: Int64)? = { rank in
+            looked += 1
+            if rank < 200 { return (1, Int64(2_000_000 - rank)) }
+            return (600_000..<600_200).contains(rank) ? (0, Int64(2_000_000 - rank)) : nil
+        }
+        let loaded = [0..<200, 600_000..<600_200]
+        #expect(Strands.neighbor(of: 600_050, step: 1, lanes: 3, loaded: loaded, lookup: lookup) == 199)
+        #expect(looked < 1_000)
     }
 
     @Test func voiceOverHearsTheLanesByName() {
@@ -183,10 +200,14 @@ private final class HandClock {
 @MainActor
 private final class LanesRecorder: ListLanesDelegate {
     var room = true
+    var roomAsked = 0
     var wanted: [Bool] = []
     var joined = 0
     var opened: [String] = []
-    func lanesNeedRoom(_ lanes: ListLanes) -> Bool { room }
+    func lanesNeedRoom(_ lanes: ListLanes) -> Bool {
+        roomAsked += 1
+        return room
+    }
     func lanes(_ lanes: ListLanes, wanted: Bool) { self.wanted.append(wanted) }
     func lanesDidJoin(_ lanes: ListLanes) { joined += 1 }
     func lanes(_ lanes: ListLanes, openInboxOf accountId: String) { opened.append(accountId) }
@@ -380,12 +401,32 @@ struct ListLanesTests {
         }
     }
 
+    /// Which way a pinch goes waits for the fingers: a pinch in over
+    /// one list asks for no room and leaves everything where it is.
+    @Test func aPinchInOverOneListAsksForNothing() async throws {
+        try await withLanes(wanted: false) { list, table, clock, recorder in
+            let point = NSPoint(x: 100, y: table.rect(ofRow: 2).midY)
+            #expect(list.lanes.pinch(.began, magnification: 0, at: point))
+            #expect(list.lanes.pinch(.changed, magnification: -0.2, at: point))
+            #expect(list.lanes.pinch(.ended, magnification: 0, at: point))
+            clock.time += 1
+            list.lanes.step()
+            #expect(recorder.roomAsked == 0)
+            #expect(!list.lanes.isActive)
+            #expect(recorder.wanted.isEmpty)
+        }
+    }
+
     @Test func aPinchWithNoRoomBeeps() async throws {
         try await withLanes(wanted: false) { list, _, _, recorder in
             recorder.room = false
             #expect(list.lanes.pinch(.began, magnification: 0, at: .zero))
-            #expect(!list.lanes.pinch(.changed, magnification: 0.4, at: .zero))
+            // The first move toward lanes asks for room, and there is none.
+            #expect(recorder.roomAsked == 0)
+            #expect(list.lanes.pinch(.changed, magnification: 0.4, at: .zero))
+            #expect(recorder.roomAsked == 1)
             #expect(!list.lanes.isActive)
+            #expect(!list.lanes.pinch(.changed, magnification: 0.1, at: .zero))
             #expect(!list.lanes.request(separate: true))
         }
     }
@@ -396,6 +437,8 @@ struct ListLanesTests {
         try await withLanes(wanted: false) { list, table, _, recorder in
             let point = NSPoint(x: 100, y: table.rect(ofRow: 2).midY)
             #expect(list.lanes.pinch(.began, magnification: 0, at: point))
+            #expect(list.lanes.pinch(.changed, magnification: 0.1, at: point))
+            #expect(recorder.roomAsked == 1)
             list.window?.contentView = NSView()
             #expect(!list.lanes.isActive)
             #expect(recorder.joined == 1)

@@ -523,6 +523,16 @@ public final class ListWindowModel {
         return page
     }
 
+    /// The ranks of the cached rows, page by page in rank order: the
+    /// rows `row(at:)` answers. A few pages at most (the cache's limit).
+    public var loadedRanks: [Range<Int>] {
+        pages.values.filter { $0.rows != nil }.map(\.index).sorted().compactMap { page in
+            let start = page * Self.pageSize
+            let end = min(start + Self.pageSize, ids.count)
+            return start < end ? start..<end : nil
+        }
+    }
+
     /// The cached row at `index`, or nil while its page is out — the
     /// list draws a placeholder of the same height (spec/08). Never
     /// fetches.

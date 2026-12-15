@@ -204,17 +204,17 @@ enum Strands {
     }
 
     /// Left and Right: in the next lane `step` over that has one, the
-    /// row nearest in time to `row` among the rows whose lane and date
-    /// `lookup` knows, the rows the list has loaded however far they
-    /// are. Nil when no lane has one.
+    /// row nearest in time to `row` among the rows the list has loaded,
+    /// `loaded` (ranges in rank order) whose lane and date `lookup`
+    /// knows. Nil when no lane has one.
     static func neighbor(
-        of row: Int, step: Int, lanes: Int, count: Int,
+        of row: Int, step: Int, lanes: Int, loaded: [Range<Int>],
         lookup: (Int) -> (lane: Int, date: Int64)?
     ) -> Int? {
         guard let here = lookup(row) else { return nil }
-        // Each other lane's first row above and below: one pass each way,
-        // ending once every other lane has turned up.
-        func firsts(along ranks: StrideTo<Int>) -> [Int: Int] {
+        // Each other lane's first loaded row above and below: one walk
+        // each way, ending once every other lane has turned up.
+        func firsts(along ranks: some Sequence<Int>) -> [Int: Int] {
             var found: [Int: Int] = [:]
             for rank in ranks {
                 guard let lane = lookup(rank)?.lane, lane != here.lane, found[lane] == nil else { continue }
@@ -223,8 +223,8 @@ enum Strands {
             }
             return found
         }
-        let above = firsts(along: stride(from: row - 1, to: -1, by: -1))
-        let below = firsts(along: stride(from: row + 1, to: count, by: 1))
+        let above = firsts(along: loaded.reversed().lazy.flatMap { $0.clamped(to: 0..<max(0, row)).reversed() })
+        let below = firsts(along: loaded.lazy.flatMap { $0.clamped(to: (row + 1)..<Int.max) })
         // Nearest in time, then nearest down the list, then above.
         func distance(_ rank: Int) -> (Int64, Int, Int) {
             (abs((lookup(rank)?.date ?? here.date) - here.date), abs(rank - row), rank)

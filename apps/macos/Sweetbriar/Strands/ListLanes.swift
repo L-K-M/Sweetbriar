@@ -53,8 +53,9 @@ final class ListLanes {
     /// The width the lanes share as the list's last layout had it: the
     /// list's, less `chrome`; nil before one.
     private(set) var room: CGFloat?
-    /// The pinch under way: which way, how far, from which row.
-    private var gesture: (separating: Bool, magnification: CGFloat, origin: Int)?
+    /// The pinch under way: which way it would go, how far it went, from
+    /// which row, and whether the window made room for it.
+    private var gesture: (separating: Bool, magnification: CGFloat, origin: Int, roomed: Bool)?
     private var link: CADisplayLink?
 
     init(
@@ -364,21 +365,27 @@ final class ListLanes {
             guard hasLanes else { return false }
             stopLink()
             motion = .still(motion.resting)
-            let separating = !isSeparated
             let row = table.row(at: point)
-            // Set first: the room made widens the list, and a wanted
-            // list must not separate by itself under the fingers.
-            gesture = (separating, 0, row >= 0 ? row : slideOrigin())
-            if separating, !(delegate?.lanesNeedRoom(self) ?? true)
-                || !Strands.fits(accounts: accounts.count, width: room ?? 0)
-            {
-                gesture = nil
-                NSSound.beep()
-            }
+            // Which way waits for the fingers: a pinch in over one list,
+            // or out over lanes, asks for nothing.
+            gesture = (!isSeparated, 0, row >= 0 ? row : slideOrigin(), false)
             return true
         case .changed:
             guard var pinch = gesture else { return false }
             pinch.magnification += magnification
+            // The first move toward lanes makes room for them. The gesture
+            // stays set meanwhile: the room made widens the list, and a
+            // wanted list must not separate by itself under the fingers.
+            if pinch.separating, !pinch.roomed, pinch.magnification > 0 {
+                guard delegate?.lanesNeedRoom(self) ?? true,
+                    Strands.fits(accounts: accounts.count, width: room ?? 0)
+                else {
+                    gesture = nil
+                    NSSound.beep()
+                    return true
+                }
+                pinch.roomed = true
+            }
             gesture = pinch
             guard !reduceMotion() else { return true }
             let way = Strands.pinchWay(magnification: pinch.magnification, separating: pinch.separating)
