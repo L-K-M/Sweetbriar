@@ -391,10 +391,12 @@ final class ListLanes {
                 guard delegate?.lanesNeedRoom(self) ?? true,
                     Strands.fits(accounts: accounts.count, width: room ?? 0)
                 else {
-                    // The rows settle where the pinch found them.
+                    // The rows settle where the pinch found them, and a
+                    // join it interrupted finishes.
                     gesture = nil
                     motion = .still(motion.resting)
                     place()
+                    finished()
                     NSSound.beep()
                     return true
                 }

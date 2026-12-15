@@ -474,6 +474,31 @@ struct ListLanesTests {
         }
     }
 
+    /// A pinch refused room as the lanes join finishes the join: every
+    /// row answers the pointer over the whole row again, and the window
+    /// hears that the lanes joined.
+    @Test func aPinchRefusedAsLanesJoinFinishesTheJoin() async throws {
+        try await withLanes { list, table, clock, recorder in
+            table.enumerateAvailableRowViews { rowView, _ in rowView.updateTrackingAreas() }
+            #expect(list.lanes.request(separate: false))
+            // The row the join began from has arrived; the others haven't.
+            clock.time += Strands.Timing.slide + 0.005
+            list.lanes.step()
+            #expect(list.lanes.motion.isMoving)
+            recorder.room = false
+            #expect(list.lanes.pinch(.began, magnification: 0, at: .zero))
+            #expect(list.lanes.pinch(.changed, magnification: 0.1, at: .zero))
+            #expect(recorder.joined == 1)
+            var lanesLeft: [Int] = []
+            table.enumerateAvailableRowViews { rowView, row in
+                if rowView.trackingAreas.filter({ $0.owner === rowView }).map(\.rect) != [rowView.bounds] {
+                    lanesLeft.append(row)
+                }
+            }
+            #expect(lanesLeft.isEmpty)
+        }
+    }
+
     /// A pinch that took every row the whole way lands at once, out and
     /// back in, and a join gives back the width at once.
     @Test func aPinchTheWholeWayLandsAtOnce() async throws {
