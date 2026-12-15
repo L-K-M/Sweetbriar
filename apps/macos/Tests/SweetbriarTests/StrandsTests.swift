@@ -348,9 +348,10 @@ struct ListLanesTests {
             window.setContentSize(NSSize(width: 900, height: 170))
             window.layoutIfNeeded()
             table.layoutSubtreeIfNeeded()
-            var inLanes: Set<ObjectIdentifier> = []
+            // Held, so no fresh row view can take one's place in memory.
+            var inLanes: [NSTableRowView] = []
             table.enumerateAvailableRowViews { rowView, _ in
-                if (rowView as? HoverRowView)?.lane != nil { inLanes.insert(ObjectIdentifier(rowView)) }
+                if (rowView as? HoverRowView)?.lane != nil { inLanes.append(rowView) }
             }
             #expect(!inLanes.isEmpty)
             table.scrollRowToVisible(table.numberOfRows - 1)
@@ -364,12 +365,12 @@ struct ListLanesTests {
             table.scrollRowToVisible(0)
             window.layoutIfNeeded()
             table.layoutSubtreeIfNeeded()
-            var back: [(id: ObjectIdentifier, lane: Strands.Span?)] = []
+            var back: [(view: NSTableRowView, lane: Strands.Span?)] = []
             table.enumerateAvailableRowViews { rowView, _ in
-                back.append((ObjectIdentifier(rowView), (rowView as? HoverRowView)?.lane))
+                back.append((rowView, (rowView as? HoverRowView)?.lane))
             }
             #expect(table.rowView(atRow: 0, makeIfNecessary: false) != nil)
-            #expect(back.allSatisfy { !inLanes.contains($0.id) && $0.lane == nil })
+            #expect(back.allSatisfy { row in !inLanes.contains { $0 === row.view } && row.lane == nil })
         }
     }
 
