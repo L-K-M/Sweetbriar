@@ -29,7 +29,11 @@ final class FilingFlightView: NSView {
         let id = UUID()
         /// When the bundles have gathered and may leave.
         let gathered: CFTimeInterval
+        /// When the last answered bundle is due to leave.
         var lastDeparture: CFTimeInterval = 0
+        /// When the last bundle began its arc. A busy main thread can run
+        /// two departures at once; the later still waits its `stagger`.
+        var departed: CFTimeInterval = -.infinity
         /// Each bundle by account, until it has landed, fallen or faded.
         var bundles: [String: CALayer] = [:]
         var labels: [String: CALayer] = [:]
@@ -47,7 +51,7 @@ final class FilingFlightView: NSView {
     /// given: taking it ends the flight on screen (spec/08: a new filing
     /// command ends it at once). The command's own flight begins only
     /// while nothing has ended the claim since: a later command,
-    /// another list, a resize.
+    /// another list or pane, a window resize.
     struct Ticket: Equatable {
         fileprivate let serial: UInt64
     }
@@ -72,6 +76,8 @@ final class FilingFlightView: NSView {
     var waitingAccounts: Set<String> { flight?.waiting ?? [] }
     /// The words on each bundle's band, once its count is known.
     private(set) var bandWords: [String: String] = [:]
+    /// When each bundle that has left began its arc, in media time.
+    private(set) var departures: [String: CFTimeInterval] = [:]
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -234,9 +240,14 @@ final class FilingFlightView: NSView {
         }
     }
 
-    /// Fly `account`'s bundle into `landing` now.
+    /// Fly `account`'s bundle into `landing` now, or `stagger` after the
+    /// bundle before began its arc if that is later.
     private func depart(_ account: String, to landing: FilingFlight.Landing, in flight: Flight) {
         guard let bundle = flight.bundles[account] else { return }
+        let now = CACurrentMediaTime()
+        let leave = max(now, flight.departed + FilingFlight.Timing.stagger)
+        flight.departed = leave
+        departures[account] = leave
         let look = flight.looks[account] ?? .neutral
         let start = bundle.position
         let target: CGPoint
@@ -256,6 +267,7 @@ final class FilingFlightView: NSView {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        let begin = bundle.convertTime(leave, from: nil)
         let move = CAKeyframeAnimation(keyPath: "position")
         move.path = path
         move.calculationMode = .paced
@@ -266,7 +278,9 @@ final class FilingFlightView: NSView {
         fade.values = [1, 1, 0]
         fade.keyTimes = [0, 0.7, 1]
         for animation in [move, shrink, fade] as [CAAnimation] {
+            animation.beginTime = begin
             animation.duration = FilingFlight.Timing.flight
+            animation.fillMode = .backwards
             animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             bundle.add(animation, forKey: nil)
         }
@@ -275,7 +289,7 @@ final class FilingFlightView: NSView {
         bundle.opacity = 0
         CATransaction.commit()
 
-        after(FilingFlight.Timing.flight, in: flight) { [weak self] in
+        after(leave - now + FilingFlight.Timing.flight, in: flight) { [weak self] in
             guard let self else { return }
             // The pulse first: the flight ends once nothing is left on it.
             if case .row(let rect) = landing { self.pulse(rect, look: look, in: flight) }
@@ -336,6 +350,7 @@ final class FilingFlightView: NSView {
         for timer in flight.timers { timer.cancel() }
         self.flight = nil
         bandWords = [:]
+        departures = [:]
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for layer in root.sublayers ?? [] { layer.removeFromSuperlayer() }
@@ -361,6 +376,7 @@ final class FilingFlightView: NSView {
         for timer in done.timers { timer.cancel() }
         flight = nil
         bandWords = [:]
+        departures = [:]
     }
 
     /// Run `work` after `seconds` unless `flight` has ended by then.

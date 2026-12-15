@@ -25,22 +25,27 @@ struct ListOpenRetryTests {
         }
     }
 
-    /// Showing another list, or the same one again, says so before the
-    /// rows go: the filing flight over them ends at once (spec/08).
+    /// Showing another list, or the same one again, says so while the
+    /// old rows are still there, so the main window can end the filing
+    /// flight over them (spec/08).
     @Test func anotherListSaysSoBeforeItOpens() async throws {
         let source = FlakyRows(failures: 1)
         try await withListController(source: source) { controller in
             let shown = Shown()
-            controller.onShowList = { shown.count += 1 }
+            controller.onShowList = { [weak controller] in shown.installed.append(controller?.model) }
             controller.show(.mailbox(1))
-            #expect(shown.count == 1)
+            #expect(shown.installed.count == 1)
             let retry = try #require(retryButton(in: controller.view))
             try #require(await eventually { !retry.isHidden })
 
             retry.performClick(nil)
-            #expect(shown.count == 2)
+            #expect(shown.installed.count == 2)
+            try #require(await eventually { controller.model?.hasExactIndex == true })
+            let old = try #require(controller.model)
             controller.show(.mailbox(2))
-            #expect(shown.count == 3)
+            #expect(shown.installed.count == 3)
+            // Told while the old list was still installed.
+            #expect(shown.installed.last.flatMap { $0 } === old)
         }
     }
 
@@ -174,9 +179,10 @@ struct ListOpenRetryTests {
     }
 }
 
+/// The list installed each time another was about to show.
 @MainActor
 private final class Shown {
-    var count = 0
+    var installed: [ListWindowModel?] = []
 }
 
 @MainActor

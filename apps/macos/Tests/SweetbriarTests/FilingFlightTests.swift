@@ -209,6 +209,22 @@ struct FilingFlightViewTests {
         #expect(lookups.count == 1)
     }
 
+    /// Bundles leave 40 ms apart even when a busy main thread runs both
+    /// departures at once.
+    @Test func aStalledMainThreadKeepsTheBundlesApart() async throws {
+        let view = overlay()
+        let flight = try #require(
+            fly(view, [card("work", row: 0), card("club", row: 1)], counts: ["work": 1, "club": 1]))
+        view.land("work", flight: flight) { .edge(.zero) }
+        view.land("club", flight: flight) { .edge(.zero) }
+        // Both leave times, 120 and 160 ms away, pass while the main
+        // thread is held.
+        holdMainThread(for: 0.25)
+        #expect(await waitUntil { view.departures.count == 2 })
+        let starts = view.departures.values.sorted()
+        #expect(starts.count == 2 && starts[1] - starts[0] >= FilingFlight.Timing.stagger - 0.001, "\(starts)")
+    }
+
     @Test func aBundleWithoutAnAnswerFadesWhereItWaits() async throws {
         let view = overlay()
         _ = try #require(fly(view, [card("work", row: 0)], counts: ["work": 1]))
@@ -250,7 +266,8 @@ struct FilingFlightViewTests {
     }
 
     /// A command's selection is read before its bundles gather: a later
-    /// command, another list or a resize meanwhile leaves it no flight.
+    /// command, another list or a window resize meanwhile leaves it no
+    /// flight.
     @Test func onlyTheLatestCommandsFlightBegins() {
         let view = overlay()
         let cards = [card("work", row: 0)]
@@ -282,6 +299,11 @@ struct FilingFlightViewTests {
         #expect(fly(view, [], counts: [:]) == nil)
         #expect(!view.isFlying)
     }
+}
+
+/// Keep the main thread busy, as a heavy reload would.
+private func holdMainThread(for seconds: TimeInterval) {
+    Thread.sleep(forTimeInterval: seconds)
 }
 
 /// How often a landing was looked up.

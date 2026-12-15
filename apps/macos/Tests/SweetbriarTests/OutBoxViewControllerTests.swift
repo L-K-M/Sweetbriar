@@ -186,7 +186,8 @@ private func heldRow(_ attemptId: String) -> OutBoxRow {
     }
 
     /// Drafts and the Out Box replace the messages: the list pane says
-    /// so, and the filing flight over the rows ends at once (spec/08).
+    /// so as it changes, so the main window can end the filing flight
+    /// over the rows (spec/08).
     @MainActor
     @Test func theListPaneSaysWhenAnotherPaneShows() {
         let panes = ListPaneController(
