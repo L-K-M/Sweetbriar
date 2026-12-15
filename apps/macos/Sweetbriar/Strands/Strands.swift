@@ -187,11 +187,11 @@ enum Strands {
         }
 
         /// Whether every row is at `value` and stays there: at rest, or
-        /// under fingers that haven't moved any.
+        /// under fingers that moved none of them, or all the whole way.
         func rests(at value: CGFloat) -> Bool {
             switch self {
             case .still(let still): still == value
-            case .pinch(let way, let to, _): way == 0 && 1 - to == value
+            case .pinch(let way, let to, _): (way == 0 && 1 - to == value) || (way == 1 && to == value)
             case .slide: false
             }
         }

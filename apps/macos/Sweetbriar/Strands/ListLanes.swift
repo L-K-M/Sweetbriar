@@ -241,7 +241,15 @@ final class ListLanes {
         let base = table.baseFrameOfCell(row: row)
         let lane = laneFrame(row: row, base: base)
         let frame = rowView.convert(lane ?? base, from: table)
-        (rowView as? HoverRowView)?.lane = lane == nil ? nil : Strands.Span(x: frame.minX, width: frame.width)
+        if let hover = rowView as? HoverRowView {
+            let span = lane == nil ? nil : Strands.Span(x: frame.minX, width: frame.width)
+            if hover.lane != span {
+                hover.lane = span
+                // A row that takes a lane at rest, as when its page lands,
+                // answers over it at once; moving rows do once they stop.
+                if !motion.isMoving { hover.updateTrackingAreas() }
+            }
+        }
         guard let cell = rowView.view(atColumn: 0) as? MessageRowCellView else { return }
         // Progress first, so a moved cell lays out once.
         cell.laneProgress = progress(ofRow: row)
@@ -383,7 +391,10 @@ final class ListLanes {
                 guard delegate?.lanesNeedRoom(self) ?? true,
                     Strands.fits(accounts: accounts.count, width: room ?? 0)
                 else {
+                    // The rows settle where the pinch found them.
                     gesture = nil
+                    motion = .still(motion.resting)
+                    place()
                     NSSound.beep()
                     return true
                 }

@@ -441,6 +441,72 @@ struct ListLanesTests {
         }
     }
 
+    /// A pinch refused room after its fingers first went in leaves the
+    /// list at rest, its swipes back on.
+    @Test func aPinchRefusedAfterAnInwardStartLeavesTheListAtRest() async throws {
+        try await withLanes(wanted: false) { list, _, _, recorder in
+            recorder.room = false
+            #expect(list.lanes.pinch(.began, magnification: 0, at: .zero))
+            #expect(list.lanes.pinch(.changed, magnification: -0.05, at: .zero))
+            #expect(list.lanes.pinch(.changed, magnification: 0.1, at: .zero))
+            #expect(recorder.roomAsked == 1)
+            #expect(list.lanes.motion == .still(0))
+            #expect(!list.lanes.isActive)
+        }
+    }
+
+    /// A pinch refused room mid-slide leaves the rows where the slide was
+    /// taking them, not halfway.
+    @Test func aPinchRefusedMidSlideSettlesTheRows() async throws {
+        try await withLanes { list, table, clock, recorder in
+            #expect(list.lanes.request(separate: false))
+            clock.time += 0.1
+            list.lanes.step()
+            let rowView = try #require(table.rowView(atRow: 0, makeIfNecessary: false))
+            let cell = try #require(rowView.view(atColumn: 0) as? MessageRowCellView)
+            let whole = rowView.convert(table.baseFrameOfCell(row: 0), from: table)
+            #expect(cell.frame != whole)
+            recorder.room = false
+            #expect(list.lanes.pinch(.began, magnification: 0, at: .zero))
+            #expect(list.lanes.pinch(.changed, magnification: 0.1, at: .zero))
+            #expect(recorder.roomAsked == 1)
+            #expect(cell.frame == whole)
+        }
+    }
+
+    /// A pinch that took every row the whole way lands at once, out and
+    /// back in, and a join gives back the width at once.
+    @Test func aPinchTheWholeWayLandsAtOnce() async throws {
+        try await withLanes(wanted: false) { list, _, _, recorder in
+            #expect(list.lanes.pinch(.began, magnification: 0, at: .zero))
+            #expect(list.lanes.pinch(.changed, magnification: 0.6, at: .zero))
+            #expect(list.lanes.pinch(.ended, magnification: 0, at: .zero))
+            #expect(list.lanes.motion == .still(1))
+            #expect(recorder.wanted == [true])
+
+            #expect(list.lanes.pinch(.began, magnification: 0, at: .zero))
+            #expect(list.lanes.pinch(.changed, magnification: -0.6, at: .zero))
+            #expect(list.lanes.pinch(.ended, magnification: 0, at: .zero))
+            #expect(list.lanes.motion == .still(0))
+            #expect(recorder.joined == 1)
+        }
+    }
+
+    /// A row that takes its lane at rest, as when its page lands,
+    /// answers the pointer over that lane at once.
+    @Test func aRowTakingItsLaneAtRestMovesItsHover() async throws {
+        try await withLanes { list, table, _, _ in
+            let rowView = try #require(table.rowView(atRow: 0, makeIfNecessary: false) as? HoverRowView)
+            // As a placeholder it had no lane, so AppKit gave it the row.
+            rowView.lane = nil
+            rowView.updateTrackingAreas()
+            list.lanes.place(rowView, row: 0)
+            let lane = try #require(rowView.lane)
+            let hover = rowView.trackingAreas.filter { $0.owner === rowView }.map(\.rect)
+            #expect(hover == [NSRect(x: lane.x, y: 0, width: lane.width, height: rowView.bounds.height)])
+        }
+    }
+
     /// A list taken down mid-pinch springs back, and a pinch that made
     /// room gives it back.
     @Test func aListTakenDownMidPinchSpringsBack() async throws {
