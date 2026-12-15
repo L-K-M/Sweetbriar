@@ -58,26 +58,33 @@ enum FilingFlight {
         var cards: [Card]
     }
 
-    /// The bundles that fly: the cards grouped by account in the order
-    /// the cards name the accounts (the list's, top to bottom), the
-    /// first `cardsPerBundle` of each, for at most `bundleLimit`
-    /// accounts. The other accounts' cards come back in `left`: they
-    /// fade where they lift.
-    static func bundles(of cards: [Card]) -> (flying: [Bundle], left: [Card]) {
+    /// The bundles that fly: the cards grouped by account, the accounts
+    /// in `order` (the selection's, offscreen rows included) and any it
+    /// doesn't name after them as their cards come, the first
+    /// `cardsPerBundle` cards of each, for at most `bundleLimit`
+    /// accounts. The other cards come back in `left`: they fade where
+    /// they lift.
+    static func bundles(of cards: [Card], order: [String]) -> (flying: [Bundle], left: [Card]) {
+        var grouped: [Bundle] = []
+        for card in cards {
+            if let index = grouped.firstIndex(where: { $0.accountId == card.accountId }) {
+                grouped[index].cards.append(card)
+            } else {
+                grouped.append(Bundle(accountId: card.accountId, cards: [card]))
+            }
+        }
+        let named = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        func place(_ index: Int) -> Int { named[grouped[index].accountId] ?? order.count + index }
         var flying: [Bundle] = []
         var left: [Card] = []
-        for card in cards {
-            if let index = flying.firstIndex(where: { $0.accountId == card.accountId }) {
-                if flying[index].cards.count < cardsPerBundle {
-                    flying[index].cards.append(card)
-                } else {
-                    left.append(card)
-                }
-            } else if flying.count < bundleLimit {
-                flying.append(Bundle(accountId: card.accountId, cards: [card]))
-            } else {
-                left.append(card)
+        for index in grouped.indices.sorted(by: { place($0) < place($1) }) {
+            let bundle = grouped[index]
+            guard flying.count < bundleLimit else {
+                left += bundle.cards
+                continue
             }
+            flying.append(Bundle(accountId: bundle.accountId, cards: Array(bundle.cards.prefix(cardsPerBundle))))
+            left += bundle.cards.dropFirst(cardsPerBundle)
         }
         return (flying, left)
     }

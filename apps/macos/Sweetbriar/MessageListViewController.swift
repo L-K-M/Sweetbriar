@@ -135,6 +135,9 @@ final class MessageListViewController: NSViewController {
 
     /// Escape cleared Search; the window collapses its search item.
     var onSearchCancel: (@MainActor () -> Void)?
+    /// Another list is about to show, or the shown one to open again:
+    /// whatever is drawn over the old rows ends.
+    var onShowList: (@MainActor () -> Void)?
 
     /// Escape cleared Search while the list it returns to was still
     /// opening: that list takes the keyboard once installed.
@@ -364,6 +367,7 @@ final class MessageListViewController: NSViewController {
     /// Start opening `spec` for `ticket`. The status line says it is
     /// opening at once: a failure of the last open no longer applies.
     private func open(_ spec: WindowSpec, ticket: Int) {
+        onShowList?()
         standalone = false
         indexControls.stopPolling()
         shownSpec = spec

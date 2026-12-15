@@ -29,7 +29,11 @@ final class FilingFlightView: NSView {
         let id = UUID()
         /// When the bundles have gathered and may leave.
         let gathered: CFTimeInterval
+        /// When the last answered bundle is due to leave.
         var lastDeparture: CFTimeInterval = 0
+        /// When the last bundle began its arc. A busy main thread can run
+        /// two departures at once; the later still waits its `stagger`.
+        var departed: CFTimeInterval = -.infinity
         /// Each bundle by account, until it has landed, fallen or faded.
         var bundles: [String: CALayer] = [:]
         var labels: [String: CALayer] = [:]
@@ -43,8 +47,20 @@ final class FilingFlightView: NSView {
         init(gathered: CFTimeInterval) { self.gathered = gathered }
     }
 
+    /// A filing command's claim on the overlay, taken as the command is
+    /// given: taking it ends the flight on screen (spec/08: a new filing
+    /// command ends it at once). The command's own flight begins only
+    /// while nothing has ended the claim since: a later command,
+    /// another list or pane, a window resize.
+    struct Ticket: Equatable {
+        fileprivate let serial: UInt64
+    }
+
     private let root = CALayer()
     private var flight: Flight?
+    private var issued: UInt64 = 0
+    /// The claim a flight may still begin on.
+    private var claimed: UInt64?
     /// The window's panes: moving them moves the rows and the sidebar.
     weak var split: NSSplitView? {
         didSet { observeSplit() }
@@ -60,6 +76,8 @@ final class FilingFlightView: NSView {
     var waitingAccounts: Set<String> { flight?.waiting ?? [] }
     /// The words on each bundle's band, once its count is known.
     private(set) var bandWords: [String: String] = [:]
+    /// When each bundle that has left began its arc, in media time.
+    private(set) var departures: [String: CFTimeInterval] = [:]
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -112,15 +130,27 @@ final class FilingFlightView: NSView {
 
     // MARK: The flight
 
+    /// End any flight on screen and claim the overlay for a new command.
+    func reserve() -> Ticket {
+        cancel()
+        issued &+= 1
+        claimed = issued
+        return Ticket(serial: issued)
+    }
+
     /// Lift `cards` out of their rows and gather them into a bundle per
-    /// account over `area`. Ends any flight still on screen. Answers the
-    /// new flight's id, or nil, showing nothing, when no card can fly.
+    /// account over `area`, in the order `order` names the accounts,
+    /// each band carrying its account's share in `counts`. Answers the
+    /// new flight's id, or nil, showing nothing, when the claim
+    /// `ticket` was ended or used, or no card can fly.
     @discardableResult
     func begin(
-        cards: [FilingFlight.Card], looks: [String: Look], counts: [String: Int]?, area: CGRect
+        _ ticket: Ticket, cards: [FilingFlight.Card], order: [String], looks: [String: Look],
+        counts: [String: Int], area: CGRect
     ) -> UUID? {
+        guard claimed == ticket.serial else { return nil }
         cancel()
-        let (flying, left) = FilingFlight.bundles(of: cards)
+        let (flying, left) = FilingFlight.bundles(of: cards, order: order)
         guard !flying.isEmpty, !area.isEmpty else { return nil }
         let size = FilingFlight.cardSize(bundles: flying.count, in: area)
         let stacks = FilingFlight.stacks(
@@ -168,7 +198,7 @@ final class FilingFlightView: NSView {
 
         flight = next
         paneFrames = split?.subviews.map(\.frame) ?? []
-        if let counts { count(counts, flight: next.id) }
+        count(counts, in: next)
         // An answer that doesn't come lets its bundle fade where it waits.
         after(FilingFlight.Timing.gather + FilingFlight.Timing.answerWait, in: next) { [weak self] in
             guard let self else { return }
@@ -183,8 +213,7 @@ final class FilingFlightView: NSView {
     }
 
     /// Each account's share of the selection, for its band.
-    func count(_ counts: [String: Int], flight id: UUID) {
-        guard let flight, flight.id == id else { return }
+    private func count(_ counts: [String: Int], in flight: Flight) {
         for (account, count) in counts {
             guard let label = flight.labels[account], let look = flight.looks[account] else { continue }
             let words = FilingFlight.band(monogram: look.monogram, count: count)
@@ -193,18 +222,33 @@ final class FilingFlightView: NSView {
         }
     }
 
-    /// `account`'s call was answered: its bundle flies into `landing`
-    /// once it has gathered, and not sooner than `stagger` after the
-    /// bundle before.
-    func land(_ account: String, at landing: FilingFlight.Landing, flight id: UUID) {
-        guard let flight, flight.id == id, flight.waiting.remove(account) != nil,
-            let bundle = flight.bundles[account]
+    /// `account`'s call was answered: its bundle leaves once it has
+    /// gathered, and not sooner than `stagger` after the bundle before,
+    /// for the landing `landing` gives as it leaves.
+    func land(
+        _ account: String, flight id: UUID, at landing: @escaping @MainActor () -> FilingFlight.Landing
+    ) {
+        guard let flight, flight.id == id, flight.waiting.remove(account) != nil, flight.bundles[account] != nil
         else { return }
         let now = CACurrentMediaTime()
         let leave = max(now, flight.gathered, flight.lastDeparture + FilingFlight.Timing.stagger)
         flight.lastDeparture = leave
-        let look = flight.looks[account] ?? .neutral
+        // The row is looked up as the bundle leaves (spec/08): the
+        // sidebar may scroll or a section fold while it waits.
+        after(leave - now, in: flight) { [weak self] in
+            self?.depart(account, to: landing(), in: flight)
+        }
+    }
 
+    /// Fly `account`'s bundle into `landing` now, or `stagger` after the
+    /// bundle before began its arc if that is later.
+    private func depart(_ account: String, to landing: FilingFlight.Landing, in flight: Flight) {
+        guard let bundle = flight.bundles[account] else { return }
+        let now = CACurrentMediaTime()
+        let leave = max(now, flight.departed + FilingFlight.Timing.stagger)
+        flight.departed = leave
+        departures[account] = leave
+        let look = flight.looks[account] ?? .neutral
         let start = bundle.position
         let target: CGPoint
         var scale: CGFloat = 1
@@ -245,8 +289,7 @@ final class FilingFlightView: NSView {
         bundle.opacity = 0
         CATransaction.commit()
 
-        let arrival = leave - now + FilingFlight.Timing.flight
-        after(arrival, in: flight) { [weak self] in
+        after(leave - now + FilingFlight.Timing.flight, in: flight) { [weak self] in
             guard let self else { return }
             // The pulse first: the flight ends once nothing is left on it.
             if case .row(let rect) = landing { self.pulse(rect, look: look, in: flight) }
@@ -299,12 +342,15 @@ final class FilingFlightView: NSView {
         cancel()
     }
 
-    /// End the flight at once, without a trace.
+    /// End the flight at once, without a trace, and any claim a command
+    /// still holds.
     func cancel() {
+        claimed = nil
         guard let flight else { return }
         for timer in flight.timers { timer.cancel() }
         self.flight = nil
         bandWords = [:]
+        departures = [:]
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for layer in root.sublayers ?? [] { layer.removeFromSuperlayer() }
@@ -330,6 +376,7 @@ final class FilingFlightView: NSView {
         for timer in done.timers { timer.cancel() }
         flight = nil
         bandWords = [:]
+        departures = [:]
     }
 
     /// Run `work` after `seconds` unless `flight` has ended by then.

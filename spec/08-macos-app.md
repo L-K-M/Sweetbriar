@@ -1126,8 +1126,8 @@ and the undo toast offers **Undo** for 10 s.
 - **Bundles** (docs/design/postmark.md) show where the messages go.
   Archive and Move to Trash, from any of their commands, and Move to…
   once its palette files:
-  - The filed rows on screen lift out as cards, at most three per
-    account, and gather in 120 ms into one bundle per account, side by
+  - The filed rows on screen lift out as cards and gather in 120 ms
+    into one bundle per account, at most three cards each, side by
     side over the list in the order the selection names the accounts.
     A band in the account's colors ties each bundle and carries its
     monogram and its share of the selection, offscreen rows included.
@@ -1139,11 +1139,11 @@ and the undo toast offers **Undo** for 10 s.
     bundle lands on its account's heading, else fades at the sidebar's
     edge toward it, or at the list's leading edge with the sidebar
     hidden.
-  - A refused account's bundle falls back toward the list and fades,
-    carrying no text; the sheet then explains as before. A refusal
-    before any call drops every bundle. A bundle whose answer takes
-    over 1 s fades where it waits. At most four bundles fly; further
-    accounts' cards fade where they gathered.
+  - A refused account's bundle falls back toward the list and fades
+    with no reason written on it; the sheet then explains as before. A
+    refusal before any call drops every bundle. A bundle whose answer
+    takes over 1 s fades where it waits. At most four bundles fly; the
+    cards left over fade where they lifted.
   - The flight is a picture over the window. It takes no clicks, is no
     accessibility element and delays nothing: rows leave the list, and
     the toast, its announcement and the sheets come, exactly as

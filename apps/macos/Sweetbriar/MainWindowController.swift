@@ -514,6 +514,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         filing.landingRects = { [weak sidebar] mailbox in
             sidebar?.landingRects(for: mailbox) ?? (nil, nil, nil)
         }
+        // Another list or pane ends the flight over the old rows at once.
+        messageList.onShowList = { [weak filing] in filing?.endFlight() }
+        listPane.onShow = { [weak filing] _ in filing?.endFlight() }
         root.view.addSubview(filing.toastView)
         NSLayoutConstraint.activate([
             filing.toastView.centerXAnchor.constraint(equalTo: root.view.centerXAnchor),
