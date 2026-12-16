@@ -6,6 +6,16 @@ this file is the short operational summary.
 
 ## Commands
 
+On the Paseo Mac, use the Lexar scratch volume for local build and review
+work. With the volume mounted, create a unique parent with
+`mktemp -d /Volumes/lexar-2tb-2026/Scratch/worktrees/sweetbriar.XXXXXXXX`
+and put the disposable checkout beneath it. Give each checkout its own
+absolute `CARGO_TARGET_DIR` and pass a checkout-specific `-derivedDataPath`
+on the Lexar to direct `xcodebuild` invocations. For large temporary
+fixtures and logs, pass an explicit template under
+`/Volumes/lexar-2tb-2026/Scratch/tmp` to `mktemp`. Once work is saved,
+remove the worktrees and merged local branches you created.
+
 ```sh
 cargo xtask ci        # the full local gate; must be green before a PR
 cargo xtask ci --docker  # the same plus the Dovecot protocol suite (needs Docker)
