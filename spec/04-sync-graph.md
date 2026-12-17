@@ -18,7 +18,13 @@ tenant and directory object ID, including after refresh. Signing in again
 to the same mailbox resumes it without duplicating the account.
 
 The core exchanges codes and rotates refresh tokens. Use the platform
-secret store for refresh tokens. Keep access tokens in memory. Never
+secret store for refresh tokens. The unprovisioned macOS pilot uses
+spec/10's login Keychain exception. An Apple Development signature alone
+returned missing entitlement (-34018) on a synthetic write. Use a
+separate service for Graph, keyed by local account ID and client ID.
+Disclose the login Keychain before sign-in and in Settings. Do not
+switch stores on error. Retire this exception with the other pilot
+signing work in M6.5. Keep access tokens in memory. Never
 log codes, tokens, cursor URLs or message content. Use platform TLS
 verification with fixed Microsoft hosts and no redirects. Validate the
 origin of every continuation before attaching a bearer token. Bound
