@@ -25,6 +25,7 @@ final class AppearanceSettingsWindow: NSWindowController {
         onAddProtonAccount: @escaping @MainActor () -> Void = {},
         onAddImapAccount: @escaping @MainActor () -> Void = {},
         onAddGraphAccount: @escaping @MainActor () -> Void = {},
+        onImportAccounts: @escaping @MainActor () -> Void = {},
         onAccountsChanged: @escaping @MainActor () -> Void = {}
     ) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 680),
@@ -37,6 +38,7 @@ final class AppearanceSettingsWindow: NSWindowController {
             selection: selection, editor: editor, onSignInAgain: onSignInAgain,
             onAddProtonAccount: onAddProtonAccount, onAddImapAccount: onAddImapAccount,
             onAddGraphAccount: onAddGraphAccount,
+            onImportAccounts: onImportAccounts,
             accountsRefresh: accountsRefresh, onAccountsChanged: onAccountsChanged
         ))
         super.init(window: window)
@@ -70,6 +72,7 @@ private struct AppearanceSettingsLoader: View {
     let onAddProtonAccount: @MainActor () -> Void
     let onAddImapAccount: @MainActor () -> Void
     let onAddGraphAccount: @MainActor () -> Void
+    let onImportAccounts: @MainActor () -> Void
     let accountsRefresh: AccountsRefresh
     let onAccountsChanged: @MainActor () -> Void
     @State private var bridge: CoreBridge?
@@ -118,6 +121,7 @@ private struct AppearanceSettingsLoader: View {
                                 onAddProtonAccount: onAddProtonAccount,
                                 onAddImapAccount: onAddImapAccount,
                                 onAddGraphAccount: onAddGraphAccount,
+                                onImportAccounts: onImportAccounts,
                                 refresh: accountsRefresh
                             )
                             .id(editor.revision)

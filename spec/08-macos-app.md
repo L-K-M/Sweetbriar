@@ -226,6 +226,29 @@ welcome's two actions open the same sheets.
 - An account added without its password stored says so and shows as
   needing attention, as the Proton sign-in does.
 
+### Importing account settings (M2.19)
+
+File → Import Accounts… and Settings → Accounts → Add Account →
+Import Accounts… open a source picker. This is an alternative to typing
+IMAP settings, separate from importing messages. No discovery on launch.
+
+- On request, read MailMaven's SettingsBackup/MailAccounts.plist or
+  a backup the user chooses. For Apple Mail, request only account
+  settings from the running app with macOS Automation permission.
+  These native adapters in SweetbriarBridge supply form values only.
+  Never request passwords, tokens, messages or keychain items. Never
+  run code from a source or print source data in errors.
+- Preview the accounts, flag addresses already in the archive and
+  report skipped entries. Only IMAP settings are eligible. Exclude
+  loopback endpoints such as Proton Bridge. Allow recovery from unreadable
+  files, missing permissions, and empty or partially usable sources.
+- Review one account at a time in a fresh, editable IMAP form. Show the
+  destination before asking for a password. Use the first address and
+  optional sender name. Require TLS, using STARTTLS for port 143 or
+  a source without implicit TLS. Only Add Account may contact the server
+  or write anything. Keep the normal connection checks, retry key,
+  restore fence and completion behavior. Cancel leaves the source alone.
+
 ## Sidebar
 
 - **Unified section:** Inbox (`Unified(inbox)`), Flagged (`Flagged`),
@@ -1100,7 +1123,8 @@ and the undo toast offers **Undo** for 10 s.
 - **The menu bar** follows Mail's layout, so its commands and shortcuts
   are where a Mac user looks for them:
   - **File:** New Message (⌘N), Close (⌘W), Save (⌘S), Attach Files…
-    (⇧⌘A), Add Proton Account…, Add IMAP Account… and Import…
+    (⇧⌘A), Add Proton Account…, Add Microsoft 365 Account…, Add IMAP
+    Account…, Import Accounts… and Import…
     (⇧⌘I);
   - **Edit:** the standard editing items, Paste as Markdown… (⌥⌘V),
     Insert Image…, Edit in External Editor (⇧⌘E), and Find: Search Mail

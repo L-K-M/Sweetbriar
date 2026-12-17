@@ -198,6 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             onAddProtonAccount: { [weak self] in self?.addProtonAccount() },
             onAddImapAccount: { [weak self] in self?.addImapAccount() },
             onAddGraphAccount: { [weak self] in self?.addGraphAccount() },
+            onImportAccounts: { [weak self] in self?.importAccounts() },
             onSettings: { [weak self] in self?.showSettings() },
             onShowActivity: { [weak self] in self?.showActivity() },
             onShowShortcuts: { [weak self] in self?.showShortcutHelp() },
@@ -330,6 +331,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow?.beginGraphAccountSetup()
     }
 
+    /// File → Import Accounts… and Settings → Accounts → Add Account →
+    /// Import Accounts… (spec/08 "Importing account settings"). The
+    /// sheet belongs to the main window, so it comes forward first.
+    private func importAccounts() {
+        mainWindow?.showWindow(nil)
+        mainWindow?.beginImportAccountsSetup()
+    }
+
     private func showSettings(tab: SettingsTab? = nil) {
         guard !terminating, let session, let backups, let composeCues else { return }
         if settingsWindow == nil {
@@ -341,6 +350,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 onAddProtonAccount: { [weak self] in self?.addProtonAccount() },
                 onAddImapAccount: { [weak self] in self?.addImapAccount() },
                 onAddGraphAccount: { [weak self] in self?.addGraphAccount() },
+                onImportAccounts: { [weak self] in self?.importAccounts() },
                 onAccountsChanged: { [weak self] in self?.mainWindow?.accountsChanged() })
         }
         if let tab { settingsWindow?.select(tab) }
