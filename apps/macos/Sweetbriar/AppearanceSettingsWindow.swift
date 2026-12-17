@@ -24,6 +24,7 @@ final class AppearanceSettingsWindow: NSWindowController {
         onSignInAgain: @escaping @MainActor (Account) -> Void,
         onAddProtonAccount: @escaping @MainActor () -> Void = {},
         onAddImapAccount: @escaping @MainActor () -> Void = {},
+        onAddGraphAccount: @escaping @MainActor () -> Void = {},
         onImportAccounts: @escaping @MainActor () -> Void = {},
         onAccountsChanged: @escaping @MainActor () -> Void = {}
     ) {
@@ -36,6 +37,7 @@ final class AppearanceSettingsWindow: NSWindowController {
             session: session, shared: shared, cues: cues, backups: backups,
             selection: selection, editor: editor, onSignInAgain: onSignInAgain,
             onAddProtonAccount: onAddProtonAccount, onAddImapAccount: onAddImapAccount,
+            onAddGraphAccount: onAddGraphAccount,
             onImportAccounts: onImportAccounts,
             accountsRefresh: accountsRefresh, onAccountsChanged: onAccountsChanged
         ))
@@ -69,6 +71,7 @@ private struct AppearanceSettingsLoader: View {
     let onSignInAgain: @MainActor (Account) -> Void
     let onAddProtonAccount: @MainActor () -> Void
     let onAddImapAccount: @MainActor () -> Void
+    let onAddGraphAccount: @MainActor () -> Void
     let onImportAccounts: @MainActor () -> Void
     let accountsRefresh: AccountsRefresh
     let onAccountsChanged: @MainActor () -> Void
@@ -117,6 +120,7 @@ private struct AppearanceSettingsLoader: View {
                                 onSignInAgain: onSignInAgain,
                                 onAddProtonAccount: onAddProtonAccount,
                                 onAddImapAccount: onAddImapAccount,
+                                onAddGraphAccount: onAddGraphAccount,
                                 onImportAccounts: onImportAccounts,
                                 refresh: accountsRefresh
                             )

@@ -3305,6 +3305,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "sb-graph"
+version = "0.0.1"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "rustls-platform-verifier",
+ "sb-types",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "sb-imap"
 version = "0.0.1"
 dependencies = [
@@ -3383,6 +3402,7 @@ dependencies = [
 name = "sb-resources"
 version = "0.0.1"
 dependencies = [
+ "sb-graph",
  "sb-imap",
  "sb-mime",
  "sb-platform",

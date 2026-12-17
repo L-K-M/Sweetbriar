@@ -1073,10 +1073,19 @@ fn migration_28_keeps_every_row_and_id_and_checks_clean() {
 #[test]
 fn migration_28_snapshot_is_taken_before_the_rewrite() {
     let (_scratch, paths, seams) = store_at_27("schema-proton-snapshot");
-    let store = crate::open(&paths, &seams).unwrap();
+    // Inspect both snapshots before the third rewrite rotates the first.
+    let store = crate::store::open_with(
+        &paths,
+        &seams,
+        WRITER_PRAGMAS,
+        crate::store::READER_PRAGMAS,
+        &PINNED_SQLITE,
+        &MIGRATIONS[..40],
+    )
+    .unwrap();
     assert_eq!(
         reading(&store, |tx| Ok(one_int(tx, "PRAGMA user_version"))),
-        i64::from(LATEST_SCHEMA_VERSION)
+        40
     );
     store.close().unwrap();
 
@@ -1111,6 +1120,33 @@ fn migration_28_snapshot_is_taken_before_the_rewrite() {
             "SELECT count(*) FROM intents WHERE intent_id = 'intent-2'"
         ),
         1
+    );
+    drop(snapshot);
+    let store = crate::open(&paths, &other_seams()).unwrap();
+    assert_eq!(
+        reading(&store, |tx| Ok(one_int(tx, "PRAGMA user_version"))),
+        i64::from(LATEST_SCHEMA_VERSION)
+    );
+    let retained = snapshots(&paths);
+    assert_eq!(retained.len(), 2);
+    let before_41 = retained
+        .iter()
+        .find(|path| user_version(path) == 40)
+        .unwrap();
+    let snapshot = Connection::open(before_41).unwrap();
+    assert_eq!(
+        one_int(
+            &snapshot,
+            "SELECT count(*) FROM accounts WHERE account_id = 'bridge-1'"
+        ),
+        1
+    );
+    assert_eq!(
+        one_int(
+            &snapshot,
+            "SELECT count(*) FROM sqlite_schema WHERE name='graph_accounts'"
+        ),
+        0
     );
 }
 

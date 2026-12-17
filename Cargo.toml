@@ -9,6 +9,7 @@ members = [
     "crates/sb-store",
     "crates/sb-mime",
     "crates/sb-imap",
+    "crates/sb-graph",
     "crates/sb-smtp",
     "crates/sb-platform",
     "crates/sb-proton",

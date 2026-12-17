@@ -1145,6 +1145,18 @@ extension CoreBridge: AccountSetupSource {
     }
 }
 
+extension CoreBridge {
+    public func connectGraph(tenant: String, client: String, code: Data, verifier: Data) async throws {
+        let token = SweetbriarCore.CancelToken()
+        _ = try await Self.withCancellation(token: token) {
+            try await self.core.connectGraph(
+                token: token, key: UUID().uuidString.lowercased(), tenant: tenant,
+                client: client, code: code, verifier: verifier
+            )
+        }
+    }
+}
+
 /// Generic IMAP account setup (spec/07); the types and their mapping
 /// live in `ImapAccountSetup.swift`.
 extension CoreBridge: ImapAccountSetupSource {
@@ -1549,6 +1561,8 @@ extension Account {
             kind = .imap
         case .proton:
             kind = .proton
+        case .graph:
+            kind = .graph
         }
         let state: AccountState
         switch generated.state {

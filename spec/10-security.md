@@ -15,6 +15,9 @@ and D24, D29.
     entitlement-signed app. Until the owner has a signing identity (plan
     O8), ad-hoc builds may fall back to a file-based Keychain item. The
     fallback is flagged in Settings and removed in plan M6.5.
+    The same exception covers an unprovisioned Apple Development
+    build of the Graph pilot (04-sync-graph). Only Graph uses its own
+    login Keychain service. Other credentials stay in their current store.
   - On Linux: the Secret Service.
 - **The database stores only a `credential_ref`** (02). Secrets are never
   written to files, logs, crash reports or exports.

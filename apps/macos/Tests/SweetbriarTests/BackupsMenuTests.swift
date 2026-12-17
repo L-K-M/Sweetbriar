@@ -30,7 +30,7 @@ struct BackupsMenuTests {
         }
         let items = descendants(builder.makeMainMenu())
         let names = [
-            "Import…", "Add Proton Account…", "Add IMAP Account…", "Import Accounts…",
+            "Import…", "Add Proton Account…", "Add Microsoft 365 Account…", "Add IMAP Account…", "Import Accounts…",
             "Fill 500,000 Synthetic Rows",
             "New Message",
         ]

@@ -16,6 +16,7 @@ struct AccountsSettingsView: View {
     /// too: Settings → Accounts is where people look for them.
     var onAddProtonAccount: @MainActor () -> Void = {}
     var onAddImapAccount: @MainActor () -> Void = {}
+    var onAddGraphAccount: @MainActor () -> Void = {}
     /// File → Import Accounts…, offered here too: account settings can
     /// come from a backup instead of being typed.
     var onImportAccounts: @MainActor () -> Void = {}
@@ -50,6 +51,8 @@ struct AccountsSettingsView: View {
                     // (spec/08 "Menus and commands").
                     Button("Proton Account…") { onAddProtonAccount() }
                         .accessibilityIdentifier(MainMenuBuilder.ItemID.addProtonAccount.rawValue)
+                    Button("Microsoft 365 Account…") { onAddGraphAccount() }
+                        .accessibilityIdentifier(MainMenuBuilder.ItemID.addGraphAccount.rawValue)
                     Button("IMAP Account…") { onAddImapAccount() }
                         .accessibilityIdentifier(MainMenuBuilder.ItemID.addImapAccount.rawValue)
                     Button("Import Accounts…") { onImportAccounts() }
@@ -107,6 +110,9 @@ struct AccountsSettingsView: View {
                 appearance: appearance?.appearance, identifier: "account-chip-\(account.accountId)"
             )
             .font(.headline)
+            if account.kind == .graph {
+                Text("Microsoft 365 · Read-only · Login keychain").foregroundStyle(.secondary)
+            }
             Text(stateText(account))
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("account-state-\(account.accountId)")

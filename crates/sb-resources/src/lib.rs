@@ -27,7 +27,7 @@ pub use accounts::{
 };
 // The transport items an account's sync worker drives (spec/01 rule 3):
 // the engine applies the observations through the store.
-pub use crate::accounts::{ADD_IMAP_ACCOUNT, ImapAccountParams};
+pub use crate::accounts::{ADD_IMAP_ACCOUNT, ImapAccountParams, receipt_account_id};
 pub use sb_imap::CertificatePin;
 pub use sb_imap::{
     BodyUnavailableReason, BodyValue, CertificateProblem, ConnectAttempt, Connection, Connector,
@@ -51,6 +51,7 @@ mod acquire;
 mod activation;
 mod catchup;
 mod drafts;
+pub mod graph;
 pub mod imap_bodies;
 pub mod proton_bodies;
 mod proton_send;
@@ -292,6 +293,7 @@ pub struct Resources {
     clock: Arc<dyn Clock>,
     random: Arc<dyn Random>,
     secrets: Arc<dyn SecretStore>,
+    graph_secrets: Arc<dyn SecretStore>,
     proton: ProtonTransport,
 }
 
@@ -418,13 +420,24 @@ impl Resources {
         fs: Arc<dyn Fs>,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, StoreError> {
-        Self::open_on_with_secrets(
+        let resources = Self::open_on_with_secrets(
             data_root,
             fs,
             clock,
             platform_secrets(),
             ProtonTransport::default(),
-        )
+        )?;
+        #[cfg(target_os = "macos")]
+        {
+            let mut resources = resources;
+            resources.graph_secrets = match PlatformSecrets::graph_pilot() {
+                Ok(store) => Arc::new(store),
+                Err(_) => Arc::new(UnavailableSecrets),
+            };
+            Ok(resources)
+        }
+        #[cfg(not(target_os = "macos"))]
+        Ok(resources)
     }
 
     fn open_on_with_secrets(
@@ -443,6 +456,7 @@ impl Resources {
             fs,
             clock,
             random,
+            graph_secrets: secrets.clone(),
             secrets,
             proton,
         })

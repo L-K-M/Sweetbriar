@@ -158,6 +158,7 @@ impl Resources {
             clock,
             random,
             secrets,
+            graph_secrets,
             proton,
         } = self;
         let rebuild = |store| Resources {
@@ -167,6 +168,7 @@ impl Resources {
             clock,
             random,
             secrets,
+            graph_secrets,
             proton,
         };
         match store.swap_restore(stage, cancelled) {

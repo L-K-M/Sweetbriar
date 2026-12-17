@@ -270,6 +270,7 @@ public enum AccountKind: Sendable, Equatable {
     case imap
     /// Sweetbriar's own Proton API account (spec/02).
     case proton
+    case graph
 }
 
 /// Whether an account syncs.

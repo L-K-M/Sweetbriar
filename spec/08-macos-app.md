@@ -1123,7 +1123,8 @@ and the undo toast offers **Undo** for 10 s.
 - **The menu bar** follows Mail's layout, so its commands and shortcuts
   are where a Mac user looks for them:
   - **File:** New Message (⌘N), Close (⌘W), Save (⌘S), Attach Files…
-    (⇧⌘A), Add Proton Account…, Add IMAP Account…, Import Accounts… and Import…
+    (⇧⌘A), Add Proton Account…, Add Microsoft 365 Account…, Add IMAP
+    Account…, Import Accounts… and Import…
     (⇧⌘I);
   - **Edit:** the standard editing items, Paste as Markdown… (⌥⌘V),
     Insert Image…, Edit in External Editor (⇧⌘E), and Find: Search Mail

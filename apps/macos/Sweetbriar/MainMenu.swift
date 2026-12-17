@@ -76,6 +76,7 @@ final class MainMenuBuilder: NSObject {
     private let isReplyEnabled: @MainActor () -> Bool
     private let onAddProtonAccount: @MainActor () -> Void
     private let onAddImapAccount: @MainActor () -> Void
+    private let onAddGraphAccount: @MainActor () -> Void
     /// File → Import Accounts… (spec/08 "Importing account settings").
     private let onImportAccounts: @MainActor () -> Void
     private let onSettings: @MainActor () -> Void
@@ -106,6 +107,7 @@ final class MainMenuBuilder: NSObject {
         static let newMessage = command("newMessage")
         /// File → Add Proton Account… (spec/08 "Proton sign-in").
         static let addProtonAccount = command("addProtonAccount")
+        static let addGraphAccount = command("addGraphAccount")
         /// File → Add IMAP Account… (spec/08 "IMAP account setup").
         static let addImapAccount = command("addImapAccount")
         /// File → Import Accounts… (spec/08 "Importing account settings").
@@ -236,6 +238,7 @@ final class MainMenuBuilder: NSObject {
         onImport: @escaping @MainActor () -> Void,
         onAddProtonAccount: @escaping @MainActor () -> Void = {},
         onAddImapAccount: @escaping @MainActor () -> Void = {},
+        onAddGraphAccount: @escaping @MainActor () -> Void = {},
         onImportAccounts: @escaping @MainActor () -> Void = {},
         onSettings: @escaping @MainActor () -> Void = {},
         onShowActivity: @escaping @MainActor () -> Void = {},
@@ -268,6 +271,7 @@ final class MainMenuBuilder: NSObject {
         self.isReplyEnabled = isReplyEnabled
         self.onAddProtonAccount = onAddProtonAccount
         self.onAddImapAccount = onAddImapAccount
+        self.onAddGraphAccount = onAddGraphAccount
         self.onImportAccounts = onImportAccounts
         self.onSettings = onSettings
         self.onShowActivity = onShowActivity
@@ -369,6 +373,13 @@ final class MainMenuBuilder: NSObject {
             key: "",
             target: self,
             id: ItemID.addProtonAccount
+        ))
+        menu.addItem(Self.item(
+            "Add Microsoft 365 Account…",
+            action: #selector(addGraphAccount(_:)),
+            key: "",
+            target: self,
+            id: ItemID.addGraphAccount
         ))
         menu.addItem(Self.item(
             "Add IMAP Account…",
@@ -801,6 +812,11 @@ final class MainMenuBuilder: NSObject {
     }
 
     @objc
+    private func addGraphAccount(_ sender: NSMenuItem) {
+        onAddGraphAccount()
+    }
+
+    @objc
     private func importAccounts(_ sender: NSMenuItem) {
         onImportAccounts()
     }
@@ -911,7 +927,7 @@ extension MainMenuBuilder: NSMenuItemValidation {
         }
         if let action = menuItem.action,
            [#selector(importMail(_:)), #selector(addProtonAccount(_:)), #selector(addImapAccount(_:)),
-            #selector(importAccounts(_:)), #selector(fillSyntheticRows(_:))]
+            #selector(addGraphAccount(_:)), #selector(importAccounts(_:)), #selector(fillSyntheticRows(_:))]
             .contains(action) {
             return isWriteEnabled()
         }

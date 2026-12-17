@@ -17,6 +17,7 @@ mod error;
 mod export_metadata;
 pub mod exports;
 mod gc;
+pub mod graph;
 pub mod identities;
 #[allow(unsafe_code)]
 mod image_vfs;
