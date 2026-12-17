@@ -20,7 +20,7 @@ import Observation
 public final class ImapAccountSetupModel {
     /// IMAP over implicit TLS and over STARTTLS (RFC 8314, RFC 3501).
     public static let tlsPort: UInt16 = 993
-    public static let startTlsPort: UInt16 = 143
+    nonisolated public static let startTlsPort: UInt16 = 143
 
     /// Where submission stands.
     public enum Phase: Sendable, Equatable {

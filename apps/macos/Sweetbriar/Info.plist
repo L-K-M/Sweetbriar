@@ -20,6 +20,8 @@
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Sweetbriar reads account settings from Apple Mail when you choose to import accounts. It does not request passwords or messages.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>

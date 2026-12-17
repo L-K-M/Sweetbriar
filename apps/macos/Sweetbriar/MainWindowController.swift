@@ -349,6 +349,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         imapSetup?.begin()
     }
 
+    /// File → Import Accounts… and Settings → Accounts → Add Account →
+    /// Import Accounts…, once the core is up (spec/08 "Importing account
+    /// settings"). It opens the source picker, not a typed form.
+    func beginImportAccountsSetup() {
+        guard backups.canWrite else { return }
+        configureWriters()
+        imapSetup?.begin(.importAccounts)
+    }
+
     /// The sidebar's health row asks for the Activity window (spec/08
     /// "Activity / account health").
     var onOpenActivity: (@MainActor () -> Void)?

@@ -16,6 +16,9 @@ struct AccountsSettingsView: View {
     /// too: Settings → Accounts is where people look for them.
     var onAddProtonAccount: @MainActor () -> Void = {}
     var onAddImapAccount: @MainActor () -> Void = {}
+    /// File → Import Accounts…, offered here too: account settings can
+    /// come from a backup instead of being typed.
+    var onImportAccounts: @MainActor () -> Void = {}
     /// Reads the list again when an account is added on the main window.
     var refresh: AccountsRefresh?
 
@@ -49,6 +52,8 @@ struct AccountsSettingsView: View {
                         .accessibilityIdentifier(MainMenuBuilder.ItemID.addProtonAccount.rawValue)
                     Button("IMAP Account…") { onAddImapAccount() }
                         .accessibilityIdentifier(MainMenuBuilder.ItemID.addImapAccount.rawValue)
+                    Button("Import Accounts…") { onImportAccounts() }
+                        .accessibilityIdentifier(MainMenuBuilder.ItemID.importAccounts.rawValue)
                 }
                 .fixedSize()
                 .accessibilityIdentifier("accounts-add")
