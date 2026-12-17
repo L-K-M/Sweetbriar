@@ -18,7 +18,7 @@ rusqlite = { version = "=0.41.1", features = ["bundled", "backup", "limits"] }
 # The fake IMAP server frames client commands on the client's IMAP
 # codec (spec/11): imap-codec 2.0.0-alpha.9, the codec io-imap 0.7.1
 # builds on (spec/01).
-imap-codec = "=2.0.0-alpha.9"
+imap-codec = "=2.0.0-alpha.10"
 # imap-codec declares nom without features, but its parsers use
 # alloc-gated combinators nothing else enables; this pin supplies
 # the missing `alloc` feature by unification.
