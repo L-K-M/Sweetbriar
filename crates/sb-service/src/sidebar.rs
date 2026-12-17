@@ -11,6 +11,7 @@ pub enum AccountKind {
     Imap,
     /// Sweetbriar's own Proton API account (spec/02).
     Proton,
+    Graph,
 }
 
 /// Whether an account syncs.
@@ -77,6 +78,7 @@ impl Core {
                     sb_engine::AccountKind::Local => AccountKind::Local,
                     sb_engine::AccountKind::Imap => AccountKind::Imap,
                     sb_engine::AccountKind::Proton => AccountKind::Proton,
+                    sb_engine::AccountKind::Graph => AccountKind::Graph,
                 },
                 display_name: account.display_name,
                 state: match account.state {

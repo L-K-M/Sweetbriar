@@ -192,7 +192,7 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
         nodes = model.sections.map { section in
             SectionNode(section, health: healthText(for: section.account?.accountId))
         }
-        for section in model.sections where section.account?.kind == .proton {
+        for section in model.sections where section.account?.kind == .proton || section.account?.kind == .graph {
             healthTextCache[section.id] = healthText(for: section.account?.accountId)
         }
         outlineView.reloadData()
@@ -203,13 +203,13 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
         select(entryID: chosenID)
     }
 
-    /// Re-read each Proton account's health row after the Activity
+    /// Re-read each visible account health row after the Activity
     /// model changed; only the sections whose row appeared, vanished
     /// or changed text reload.
     private func updateHealthRows() {
         var changed: [String] = []
         for section in model.sections {
-            guard let account = section.account, account.kind == .proton else { continue }
+            guard let account = section.account, account.kind == .proton || account.kind == .graph else { continue }
             let text = healthText(for: account.accountId)
             if healthTextCache[account.accountId] != text {
                 healthTextCache[account.accountId] = text
@@ -240,14 +240,15 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
         else { return nil }
         return Self.healthRowText(
             condition: row.condition, breakerEvents: row.breakerEvents,
-            presentation: presentation, now: Date())
+            presentation: presentation, now: Date(),
+            kind: model.sections.first { $0.id == accountId }?.account?.kind)
     }
 
     /// The row text itself, free of the sidebar's state: one line per
     /// account, summing the disappeared messages of its open events.
     static func healthRowText(
         condition: AccountCondition, breakerEvents: [AccountBreakerEvent],
-        presentation: ActivityPresentation, now: Date
+        presentation: ActivityPresentation, now: Date, kind: AccountKind? = nil
     ) -> String? {
         if !breakerEvents.isEmpty {
             let disappeared = breakerEvents.reduce(0) { $0 + $1.disappeared }
@@ -256,7 +257,7 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
                 detectedAt: now))
         }
         guard condition != .healthy else { return nil }
-        return presentation.condition(condition, lastSync: nil, now: now).title
+        return presentation.condition(condition, lastSync: nil, now: now, kind: kind).title
     }
 
     /// Rename the saved view `id`, asking first (spec/08).
@@ -733,7 +734,7 @@ private final class SectionNode: NSObject {
     /// one.
     func updateHealth(_ text: String?) {
         var entries = section.entries.map { EntryNode($0) }
-        if let text, section.account?.kind == .proton {
+        if let text, section.account?.kind == .proton || section.account?.kind == .graph {
             entries.insert(EntryNode.health(accountId: section.id, text: text), at: 0)
         }
         self.entries = entries

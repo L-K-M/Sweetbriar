@@ -519,6 +519,7 @@ async fn start_worker(
         AccountKind::Imap => {
             crate::account_sync::start_account(worker, jobs, threads, imap_opened, id)
         }
+        AccountKind::Graph => crate::graph::start(worker, jobs, threads, id),
         AccountKind::Local => {}
     }
 }

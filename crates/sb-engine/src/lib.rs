@@ -40,6 +40,7 @@ mod filing;
 mod flags;
 pub use flags::UndoToken;
 pub use sb_resources::SelectionFlags;
+mod graph;
 mod health;
 #[cfg(test)]
 mod idempotency_tests;

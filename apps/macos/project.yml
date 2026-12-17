@@ -105,6 +105,10 @@ targets:
         CFBundleVersion: "1"
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSPrincipalClass: NSApplication
+        CFBundleURLTypes:
+          - CFBundleURLName: ch.lkmc.sweetbriar.microsoft
+            CFBundleURLSchemes:
+              - ch.lkmc.sweetbriar
 
   SweetbriarCoreTests:
     type: bundle.unit-test

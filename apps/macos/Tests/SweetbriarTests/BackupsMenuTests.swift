@@ -26,7 +26,7 @@ struct BackupsMenuTests {
         }
         let items = descendants(builder.makeMainMenu())
         let names = [
-            "Import…", "Add Proton Account…", "Add IMAP Account…", "Fill 500,000 Synthetic Rows",
+            "Import…", "Add Proton Account…", "Add IMAP Account…", "Add Microsoft 365 Account…", "Fill 500,000 Synthetic Rows",
             "New Message",
         ]
         let writes = items.filter { names.contains($0.title) }

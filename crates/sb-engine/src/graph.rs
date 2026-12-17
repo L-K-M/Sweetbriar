@@ -1,0 +1,506 @@
+//! Read-only Exchange Online accounts (spec/04-sync-graph).
+use std::sync::Arc;
+use std::time::Duration;
+
+use sb_resources::graph::{self, Client, Error, Grant, GraphAccount, GraphMessage};
+use sb_resources::{Secret, StoreError, WritePriority, receipt_account_id, replay, run_once};
+use tokio::sync::watch;
+
+use crate::account_health::{LiveCondition, LiveStatus};
+use crate::account_sync::AccountJobs;
+use crate::engine::{Spawn, Worker, validate_idempotency_key};
+use crate::threads::{ThreadRebuilds, schedule_threads};
+use crate::{Engine, EngineError};
+
+const COMMAND: &str = "connect_graph";
+const POLL: u64 = 300;
+const KEYCHAIN: &str = "Unlock the Keychain and sign in to Microsoft 365 again.";
+pub(crate) const SIGN_IN: &str = "Sign in again using Add Microsoft 365 Account. Your administrator may need to approve mail access.";
+
+fn credential(id: &str) -> String {
+    format!("account/{id}/graph-refresh")
+}
+
+fn setup_error(error: Error) -> EngineError {
+    EngineError::unavailable(match error {
+        Error::Network => "Microsoft 365 is unreachable. Check your connection and try again.",
+        Error::Throttle(_) => "Microsoft 365 is busy. Wait a few minutes and sign in again.",
+        Error::Missing => "Microsoft could not find an Exchange Online mailbox for this account.",
+        _ => SIGN_IN,
+    })
+}
+
+impl Engine {
+    /// Redeem a one-time code from the system authentication session.
+    pub async fn connect_graph(
+        &self,
+        key: &str,
+        tenant: String,
+        client: String,
+        code: Vec<u8>,
+        verifier: Vec<u8>,
+    ) -> Result<String, EngineError> {
+        let grant = Grant::Code {
+            code: Secret::new(code),
+            verifier: Secret::new(verifier),
+        };
+        validate_idempotency_key(key)?;
+        let key = key.to_owned();
+        let jobs = self.account_jobs().clone();
+        let threads = self.imports().threads().clone();
+        self.command(move |worker| async move {
+            let _sign_in = jobs.graph_sign_in.lock().await;
+            let check = key.clone();
+            if let Some(saved) = worker
+                .blocking(move |r| r.read(|tx| replay(tx, &check, COMMAND)))
+                .await??
+            {
+                return Ok(receipt_account_id(&saved)?);
+            }
+            let (mut api, refresh) = Client::sign_in(&tenant, &client, grant)
+                .await
+                .map_err(setup_error)?;
+            let profile = api.profile().await.map_err(setup_error)?;
+            api.inbox().await.map_err(setup_error)?;
+            let name = profile.user_principal_name;
+            let object = profile.id;
+            if !valid(&object) || !valid(&name) || name.len() > 128 {
+                return Err(EngineError::invalid_input(
+                    "account",
+                    "Microsoft returned an invalid account profile.",
+                ));
+            }
+
+            // No refresh can overwrite the new grant after this point.
+            let _lifecycle = jobs.lifecycle().await;
+            let (tenant_key, object_key) = (tenant.clone(), object.clone());
+            let previous = worker
+                .blocking(move |r| r.read(|tx| graph::graph_id(tx, &tenant_key, &object_key)))
+                .await??;
+            let id = previous
+                .clone()
+                .unwrap_or_else(|| worker.resources().new_uuid_string());
+            let registration = GraphAccount {
+                account_id: id.clone(),
+                tenant,
+                client,
+                object_id: object,
+            };
+            jobs.stop_account(&id).await;
+            let result = register(
+                &worker,
+                key,
+                registration,
+                name,
+                refresh,
+                previous.is_none(),
+            )
+            .await;
+            jobs.unpause(&id);
+            // On failure an existing active account still needs its worker.
+            // The worker re-reads state before touching credentials.
+            if result.is_ok() || previous.is_some() {
+                start(&worker, &jobs, &threads, id.clone());
+            }
+            worker.statuses().rows_changed();
+            result.map(|()| id)
+        })
+        .await
+    }
+}
+
+async fn register(
+    worker: &Worker,
+    key: String,
+    account: GraphAccount,
+    name: String,
+    refresh: Secret,
+    new: bool,
+) -> Result<(), EngineError> {
+    let locator = credential(&account.account_id);
+    let item = locator.clone();
+    let previous = worker
+        .blocking(move |r| {
+            let store = r.graph_secrets();
+            let previous = if new {
+                None
+            } else {
+                match store.get(&item) {
+                    Ok(secret) => Some(secret),
+                    Err(sb_resources::SecretError::NotFound) => None,
+                    Err(error) => return Err(error),
+                }
+            };
+            store.set(&item, &refresh)?;
+            Ok(previous)
+        })
+        .await?
+        .map_err(|_| EngineError::unavailable(KEYCHAIN))?;
+    let now = worker.resources().now();
+    let write = worker
+        .resources()
+        .write(WritePriority::User, move |tx| {
+            run_once(tx, &key, COMMAND, now, |tx| {
+                graph::connect_graph(tx, &account, &name, now)?;
+                Ok(serde_json::json!({"account_id":account.account_id}).to_string())
+            })
+        })
+        .await;
+    if write.is_err() {
+        worker
+            .blocking(move |r| match previous {
+                Some(token) => r.graph_secrets().set(&locator, &token),
+                None => r.graph_secrets().delete(&locator),
+            })
+            .await?
+            .map_err(|_| EngineError::unavailable(KEYCHAIN))?;
+    }
+    write.map(|_| ()).map_err(Into::into)
+}
+
+pub(crate) fn start(
+    spawner: &impl Spawn,
+    jobs: &Arc<AccountJobs>,
+    threads: &Arc<ThreadRebuilds>,
+    id: String,
+) {
+    let Some(stop) = jobs.claim(&id) else { return };
+    let owner = jobs.clone();
+    let threads = threads.clone();
+    let account = id.clone();
+    let mut poll = jobs.poll_signal();
+    if spawner
+        .spawn_worker(move |worker| async move {
+            run(&worker, &account, &threads, stop, &mut poll).await;
+            worker.statuses().clear(&account);
+            owner.release(&account);
+        })
+        .is_err()
+    {
+        jobs.release(&id);
+    }
+}
+
+#[derive(Debug)]
+enum Failure {
+    Remote(Error),
+    Local,
+    Keychain,
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::Remote(error)
+    }
+}
+impl From<StoreError> for Failure {
+    fn from(_: StoreError) -> Self {
+        Self::Local
+    }
+}
+impl From<EngineError> for Failure {
+    fn from(_: EngineError) -> Self {
+        Self::Local
+    }
+}
+
+async fn run(
+    worker: &Worker,
+    id: &str,
+    threads: &Arc<ThreadRebuilds>,
+    mut stop: watch::Receiver<bool>,
+    poll: &mut watch::Receiver<()>,
+) {
+    let mut last_sync_ms = None;
+    let mut api = None;
+    while !*stop.borrow() {
+        let Ok(Ok(active)) = worker.blocking(|r| r.read(graph::graph_accounts)).await else {
+            return;
+        };
+        let Some(account) = active.into_iter().find(|a| a.account_id == id) else {
+            return;
+        };
+        let cached = api.is_some();
+        let result = sync(worker, &account, &mut api, threads, &mut stop).await;
+        if *stop.borrow() {
+            return;
+        }
+        let now = worker.resources().now().as_millis();
+        let (seconds, condition) = match result {
+            Ok(()) => {
+                last_sync_ms = Some(now);
+                (POLL, LiveCondition::Synced)
+            }
+            Err(Failure::Remote(Error::Unauthorized)) if cached => {
+                api = None;
+                continue;
+            }
+            Err(Failure::Remote(Error::Access | Error::Unauthorized) | Failure::Keychain) => {
+                let reason = if matches!(result, Err(Failure::Keychain)) {
+                    KEYCHAIN
+                } else {
+                    SIGN_IN
+                };
+                let account = id.to_owned();
+                if worker
+                    .resources()
+                    .write(WritePriority::Sync, move |tx| {
+                        graph::graph_attention(tx, &account, reason)
+                    })
+                    .await
+                    .is_ok()
+                {
+                    worker.statuses().rows_changed();
+                    return;
+                }
+                (
+                    POLL,
+                    LiveCondition::NotAnswering {
+                        next_retry_ms: now + 300_000,
+                    },
+                )
+            }
+            Err(Failure::Remote(Error::Throttle(seconds))) => {
+                let seconds = seconds.min(86400);
+                (
+                    seconds,
+                    LiveCondition::RateLimited {
+                        until_ms: now + seconds as i64 * 1000,
+                    },
+                )
+            }
+            Err(Failure::Remote(Error::Network)) => (
+                60,
+                LiveCondition::Offline {
+                    next_retry_ms: now + 60_000,
+                },
+            ),
+            Err(_) => (
+                POLL,
+                LiveCondition::NotAnswering {
+                    next_retry_ms: now + 300_000,
+                },
+            ),
+        };
+        let throttled = matches!(condition, LiveCondition::RateLimited { .. });
+        worker.statuses().set(
+            id,
+            LiveStatus {
+                last_sync_ms,
+                condition,
+            },
+        );
+        tokio::select! {
+            _=stop.changed()=>return,
+            _=poll.changed(), if !throttled=>{},
+            _=tokio::time::sleep(Duration::from_secs(seconds))=>{},
+        }
+    }
+}
+
+async fn restore(
+    worker: &Worker,
+    account: &GraphAccount,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<Client, Failure> {
+    let item = credential(&account.account_id);
+    let reference = item.clone();
+    let refresh = worker
+        .blocking(move |r| r.graph_secrets().get(&reference))
+        .await?
+        .map_err(|_| Failure::Keychain)?;
+    // A refresh does not revoke the previous Microsoft token. On a
+    // cancelled or unverified response retain it for the next attempt.
+    let (mut api, rotated) = request(
+        stop,
+        Client::sign_in(&account.tenant, &account.client, Grant::Refresh(refresh)),
+    )
+    .await?;
+    if request(stop, api.profile()).await?.id != account.object_id {
+        return Err(Error::Access.into());
+    }
+    worker
+        .blocking(move |r| r.graph_secrets().set(&item, &rotated))
+        .await?
+        .map_err(|_| Failure::Keychain)?;
+    Ok(api)
+}
+
+fn valid(id: &str) -> bool {
+    !id.trim().is_empty()
+        && id.len() <= 1024
+        && !id.contains(char::is_control)
+        && !matches!(id, "." | "..")
+}
+
+// Cancel a read immediately on pause. A Keychain rotation or a writer
+// transaction must instead finish before releasing the account worker.
+async fn request<T>(
+    stop: &mut watch::Receiver<bool>,
+    call: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    if *stop.borrow() {
+        return Err(Error::Network);
+    }
+    tokio::select! {
+        biased;
+        _ = stop.changed() => Err(Error::Network),
+        result = call => result,
+    }
+}
+
+async fn sync(
+    worker: &Worker,
+    account: &GraphAccount,
+    session: &mut Option<Client>,
+    threads: &Arc<ThreadRebuilds>,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<(), Failure> {
+    if session.is_none() {
+        *session = Some(restore(worker, account, stop).await?);
+    }
+    let api = session.as_mut().expect("restored above");
+    let id = &account.account_id;
+    let inbox = request(stop, api.inbox()).await?;
+    let inbox_key = inbox.id.clone();
+    folder(worker, id, api, threads, stop, inbox, true).await?;
+    let mut cursor = None;
+    // A fresh folder inventory also discovers additions and renames.
+    for _ in 0..1000 {
+        if *stop.borrow() {
+            return Err(Failure::Local);
+        }
+        let page = request(stop, api.folders(cursor.as_deref())).await?;
+        let (next, done) = page.checkpoint()?;
+        cursor = Some(next.to_owned());
+        for entry in page.value {
+            if entry.removed.is_none() && entry.id != inbox_key {
+                folder(worker, id, api, threads, stop, entry, false).await?;
+            }
+        }
+        if done {
+            return Ok(());
+        }
+    }
+    Err(Error::Invalid.into())
+}
+
+async fn folder(
+    worker: &Worker,
+    id: &str,
+    api: &mut Client,
+    threads: &Arc<ThreadRebuilds>,
+    stop: &mut watch::Receiver<bool>,
+    entry: graph::Folder,
+    inbox: bool,
+) -> Result<(), Failure> {
+    let name = entry
+        .display_name
+        .filter(|s| valid(s))
+        .ok_or(Error::Invalid)?;
+    if !valid(&entry.id) {
+        return Err(Error::Invalid.into());
+    }
+    let account = id.to_owned();
+    let key = entry.id.clone();
+    let mailbox = worker
+        .resources()
+        .write(WritePriority::Sync, move |tx| {
+            graph::graph_mailbox(tx, &account, &key, &name, inbox)
+        })
+        .await?;
+    let mut cursor = mailbox.cursor;
+    let mut restarted = false;
+    loop {
+        if *stop.borrow() {
+            return Err(Failure::Local);
+        }
+        let page = match request(stop, api.messages(&entry.id, cursor.as_deref())).await {
+            Err(Error::Expired) if cursor.is_some() && !restarted => {
+                restarted = true;
+                cursor = None;
+                continue;
+            }
+            Err(Error::Missing) if !inbox => return Ok(()),
+            result => result?,
+        };
+        let (link, done) = page.checkpoint()?;
+        if !done && cursor.as_deref() == Some(link) {
+            return Err(Error::Invalid.into());
+        }
+        cursor = Some(link.to_owned());
+        let mut acquired = false;
+        // Earlier writes remain committed if a later fetch on the page fails.
+        let applied = async {
+            for change in page.value {
+                if *stop.borrow() {
+                    return Err(Failure::Local);
+                }
+                let Some(message) = observation(id, mailbox.id, change)? else {
+                    continue;
+                };
+                let update = message.clone();
+                let now = worker.resources().now();
+                if worker
+                    .resources()
+                    .write(WritePriority::Sync, move |tx| {
+                        graph::update_graph_message(tx, &update, now)
+                    })
+                    .await?
+                {
+                    continue;
+                }
+                let mime = match request(stop, api.mime(&message.key)).await {
+                    Err(Error::Missing) => continue, // Removed between the listing and the fetch.
+                    result => result?,
+                };
+                worker
+                    .blocking(move |r| graph::acquire(r, message, &mime))
+                    .await??;
+                acquired = true;
+            }
+            Ok::<_, Failure>(())
+        }
+        .await;
+        if acquired {
+            worker.indexer().wake();
+            worker.received().wake();
+            schedule_threads(worker, threads);
+        }
+        applied?;
+        let checkpoint = cursor.clone();
+        worker
+            .resources()
+            .write(WritePriority::Sync, move |tx| {
+                graph::graph_checkpoint(tx, mailbox.id, checkpoint.as_deref(), done)
+            })
+            .await?;
+        if done {
+            return Ok(());
+        }
+    }
+}
+
+fn observation(
+    id: &str,
+    mailbox: i64,
+    change: graph::Message,
+) -> Result<Option<GraphMessage>, Error> {
+    if change.removed.is_some() {
+        return Ok(None);
+    }
+    if !valid(&change.id) {
+        return Err(Error::Invalid);
+    }
+    Ok(Some(GraphMessage {
+        account: id.to_owned(),
+        mailbox,
+        key: change.id,
+        read: change.is_read.ok_or(Error::Invalid)?,
+        starred: change.flag.ok_or(Error::Invalid)?.status == "flagged",
+        draft: change.is_draft.ok_or(Error::Invalid)?,
+    }))
+}
+
+#[cfg(test)]
+mod tests;

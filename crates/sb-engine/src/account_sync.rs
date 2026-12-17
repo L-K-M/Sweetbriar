@@ -109,6 +109,8 @@ pub(crate) struct AccountJobs {
     /// pause can't read a state a concurrent resume is about to
     /// change, and stop no worker that resume then starts.
     lifecycle: tokio::sync::Mutex<()>,
+    // Serialize one-use code exchanges without blocking unrelated pauses.
+    pub(crate) graph_sign_in: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -295,6 +297,14 @@ impl Engine {
             let Ok(Ok(accounts)) = accounts else {
                 return;
             };
+            if let Ok(Ok(graph)) = worker
+                .blocking(|r| r.read(sb_resources::graph::graph_accounts))
+                .await
+            {
+                for account in graph {
+                    crate::graph::start(&worker, &jobs, &threads, account.account_id);
+                }
+            }
             for account_id in accounts {
                 start_account(&worker, &jobs, &threads, &opened, account_id);
             }

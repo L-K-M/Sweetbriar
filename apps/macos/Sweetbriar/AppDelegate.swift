@@ -197,6 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             },
             onAddProtonAccount: { [weak self] in self?.addProtonAccount() },
             onAddImapAccount: { [weak self] in self?.addImapAccount() },
+            onAddGraphAccount: { [weak self] in self?.addGraphAccount() },
             onSettings: { [weak self] in self?.showSettings() },
             onShowActivity: { [weak self] in self?.showActivity() },
             onShowShortcuts: { [weak self] in self?.showShortcutHelp() },
@@ -244,7 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 model: activity, bridge: bridge, appearance: appearance.model(source: bridge)
             ) {
                 [weak self] account in
-                self?.mainWindow?.beginProtonSignIn(signingInAgain: account)
+                self?.signInAgain(account)
             }
         }
         activityWindow?.showWindow(nil)
@@ -316,16 +317,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow?.beginImapAccountSetup()
     }
 
+    private func signInAgain(_ account: Account) {
+        if account.kind == .graph {
+            addGraphAccount()
+        } else {
+            mainWindow?.beginProtonSignIn(signingInAgain: account)
+        }
+    }
+
+    private func addGraphAccount() {
+        mainWindow?.showWindow(nil)
+        mainWindow?.beginGraphAccountSetup()
+    }
+
     private func showSettings(tab: SettingsTab? = nil) {
         guard !terminating, let session, let backups, let composeCues else { return }
         if settingsWindow == nil {
             settingsWindow = AppearanceSettingsWindow(
                 session: session, shared: appearance, cues: composeCues, backups: backups,
                 onSignInAgain: { [weak self] account in
-                    self?.mainWindow?.beginProtonSignIn(signingInAgain: account)
+                    self?.signInAgain(account)
                 },
                 onAddProtonAccount: { [weak self] in self?.addProtonAccount() },
                 onAddImapAccount: { [weak self] in self?.addImapAccount() },
+                onAddGraphAccount: { [weak self] in self?.addGraphAccount() },
                 onAccountsChanged: { [weak self] in self?.mainWindow?.accountsChanged() })
         }
         if let tab { settingsWindow?.select(tab) }

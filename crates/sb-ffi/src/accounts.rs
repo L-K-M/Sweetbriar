@@ -190,6 +190,23 @@ impl BridgeAccountAdded {
 
 #[uniffi::export]
 impl Core {
+    /// Only the one-time code and verifier enter the core. Tokens stay there.
+    pub async fn connect_graph(
+        &self,
+        token: Arc<CancelToken>,
+        key: String,
+        tenant: String,
+        client: String,
+        code: Vec<u8>,
+        verifier: Vec<u8>,
+    ) -> Result<String, CoreError> {
+        self.command(&token, async |core| {
+            core.connect_graph(&key, tenant, client, code, verifier)
+                .await
+        })
+        .await
+    }
+
     /// `add_bridge_account(params)` (spec/07) under an idempotency key
     /// the shell made. A command: the token counts only until it holds
     /// the core; once begun it runs to completion. A repeated key

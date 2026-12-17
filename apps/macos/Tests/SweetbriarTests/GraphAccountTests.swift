@@ -1,0 +1,98 @@
+// Microsoft 365 sign-in rules (spec/04 "Sign-in and credentials"): the
+// authorize URL, the S256 challenge, fresh randomness and strict
+// callback validation, checked without a window or a session.
+
+import Foundation
+import Testing
+
+#if canImport(Sweetbriar)
+    @testable import Sweetbriar
+#endif
+
+@Suite("Microsoft 365 sign-in")
+struct GraphAccountTests {
+    /// RFC 7636 appendix B: this verifier's S256 challenge.
+    private static let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    private static let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    private static let state = "state-1"
+    private static let tenant = "3f2b1a0c-1111-2222-3333-444455556666"
+    private static let client = "9a8b7c6d-5555-6666-7777-888899990000"
+
+    private func callback(_ query: String) -> URL { URL(string: "ch.lkmc.sweetbriar://auth?\(query)")! }
+
+    @Test func uuidsAreCanonicalAndLowercased() {
+        #expect(GraphAuth.canonicalUUID("  3F2B1A0C-1111-2222-3333-444455556666 ") == Self.tenant)
+        #expect(GraphAuth.canonicalUUID("{3f2b1a0c-1111-2222-3333-444455556666}") == nil)
+        #expect(GraphAuth.canonicalUUID("3f2b1a0c111122223333444455556666") == nil)
+        #expect(GraphAuth.canonicalUUID("not-a-uuid") == nil)
+        #expect(GraphAuth.canonicalUUID("") == nil)
+    }
+
+    @Test func theAuthorizeURLAsksForReadOnlyDelegatedScopes() throws {
+        let url = try #require(GraphAuth.authorizeURL(
+            tenant: Self.tenant, client: Self.client, state: Self.state, challenge: GraphAuth.challenge(for: Self.verifier)
+        ))
+        let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        #expect(components.scheme == "https")
+        #expect(components.host == "login.microsoftonline.com")
+        #expect(components.path == "/\(Self.tenant)/oauth2/v2.0/authorize")
+        let query = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        #expect(query["client_id"] == Self.client)
+        #expect(query["response_type"] == "code")
+        #expect(query["redirect_uri"] == "ch.lkmc.sweetbriar://auth")
+        #expect(query["scope"] == "offline_access https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.Read")
+        #expect(query["state"] == Self.state)
+        #expect(query["code_challenge"] == Self.challenge)
+        #expect(query["code_challenge_method"] == "S256")
+        #expect(query["client_secret"] == nil)
+    }
+
+    @Test func theChallengeIsTheS256HashOfTheVerifier() {
+        #expect(GraphAuth.challenge(for: Self.verifier) == Self.challenge)
+        #expect(GraphAuth.challenge(for: Self.verifier + "x") != Self.challenge)
+        #expect(!GraphAuth.challenge(for: Self.verifier).contains(where: { "+/=".contains($0) }))
+    }
+
+    @Test func stateAndVerifierAreFreshAndUnpadded() throws {
+        let first = try #require(GraphAuth.randomString())
+        let second = try #require(GraphAuth.randomString())
+        #expect(first != second)
+        #expect(first.count == 43)
+        #expect(!first.contains(where: { "+/=".contains($0) }))
+    }
+
+    @Test func onlyOurCallbackWithThisStateYieldsACode() throws {
+        #expect(try GraphAuth.code(from: callback("code=abc&state=state-1"), expectedState: Self.state) == "abc")
+        let refused = [
+            "ch.lkmc.sweetbriar://auth:1234?code=abc&state=state-1",
+            "ch.lkmc.sweetbriar://auth?code=abc&state=state-1&error=",
+            "https://auth?code=abc&state=state-1",
+            "ch.lkmc.sweetbriar://evil?code=abc&state=state-1",
+            "ch.lkmc.sweetbriar://auth/x?code=abc&state=state-1",
+            "ch.lkmc.sweetbriar://auth?code=abc",
+            "ch.lkmc.sweetbriar://auth?state=state-1",
+            "ch.lkmc.sweetbriar://auth?code=&state=state-1",
+            "ch.lkmc.sweetbriar://auth?code=abc&state=other",
+            "ch.lkmc.sweetbriar://auth?code=abc&state=state-1&state=state-1",
+            "ch.lkmc.sweetbriar://auth?code=abc&code=abc&state=state-1",
+            "ch.lkmc.sweetbriar://auth?code=abc&state=state-1#fragment",
+            "ch.lkmc.sweetbriar://auth?code=abc&state=state-1&error=access_denied",
+        ]
+        for address in refused {
+            let url = try #require(URL(string: address))
+            #expect(throws: (any Error).self) { try GraphAuth.code(from: url, expectedState: Self.state) }
+        }
+    }
+
+    @Test func anErrorCallbackIsRefusedAndNeverEchoed() {
+        let denied = ["error=access_denied&error_description=nope&state=state-1", "error=interaction_required&state=state-1"]
+        for query in denied {
+            #expect(throws: GraphAuthError.denied) { try GraphAuth.code(from: callback(query), expectedState: Self.state) }
+        }
+        #expect(throws: GraphAuthError.stateMismatch) {
+            try GraphAuth.code(from: callback("error=access_denied&state=other"), expectedState: Self.state)
+        }
+        #expect(GraphAuthError.denied.localizedDescription.contains("administrator"))
+        #expect(!GraphAuthError.denied.localizedDescription.contains("nope"))
+    }
+}

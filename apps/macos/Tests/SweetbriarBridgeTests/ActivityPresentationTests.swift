@@ -24,6 +24,14 @@ struct ActivityPresentationTests {
     }
 
     @Test
+    func graphReportsItsOwnService() {
+        for condition in [AccountCondition.notAnswering(nextRetry: now), .rateLimited(until: now)] {
+            let line = presentation.condition(condition, lastSync: nil, now: now, kind: .graph)
+            #expect(line.title.contains("Microsoft 365"))
+        }
+    }
+
+    @Test
     func everyConditionMatchesTheSpecTable() {
         let p = presentation
         #expect(p.condition(.paused, lastSync: nil, now: now) == ActivityLine(title: "Paused"))

@@ -191,6 +191,7 @@ impl DiagnosticsAccount {
                 sb_engine::AccountKind::Local => AccountKind::Local,
                 sb_engine::AccountKind::Imap => AccountKind::Imap,
                 sb_engine::AccountKind::Proton => AccountKind::Proton,
+                sb_engine::AccountKind::Graph => AccountKind::Graph,
             },
             state: match account.state {
                 sb_engine::AccountState::Active => AccountState::Active,
@@ -359,6 +360,7 @@ fn kind_str(kind: AccountKind) -> &'static str {
         AccountKind::Local => "local",
         AccountKind::Imap => "imap",
         AccountKind::Proton => "proton",
+        AccountKind::Graph => "graph",
     }
 }
 

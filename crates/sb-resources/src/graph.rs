@@ -23,3 +23,10 @@ pub fn acquire(
         sb_store::graph::insert_graph_message(tx, &message, &object, &summary, now)
     }))
 }
+
+impl Resources {
+    /// Never resolve a stored IMAP or Proton reference against this service.
+    pub fn graph_secrets(&self) -> &dyn crate::SecretStore {
+        self.graph_secrets.as_ref()
+    }
+}

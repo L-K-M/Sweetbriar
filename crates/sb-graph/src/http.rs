@@ -20,7 +20,12 @@ use crate::Error;
 pub(super) const GRAPH: &str = "graph.microsoft.com";
 pub(super) const LOGIN: &str = "login.microsoftonline.com";
 
+#[cfg(feature = "test-seams")]
+type Script = std::collections::VecDeque<(&'static str, Result<&'static str, Error>)>;
+
 pub(super) struct Endpoint {
+    #[cfg(feature = "test-seams")]
+    pub(super) script: Option<Script>,
     host: &'static str,
     connection: Option<SendRequest<Full<Bytes>>>,
 }
@@ -29,6 +34,8 @@ impl Endpoint {
     pub(super) fn new(host: &'static str) -> Self {
         Self {
             host,
+            #[cfg(feature = "test-seams")]
+            script: None,
             connection: None,
         }
     }
@@ -59,6 +66,13 @@ impl Endpoint {
         request: Request<Full<Bytes>>,
         limit: usize,
     ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        #[cfg(feature = "test-seams")]
+        if let Some(script) = self.script.as_mut() {
+            let (expected, response) = script.pop_front().expect("unexpected Graph request");
+            assert_eq!(request.method(), hyper::Method::GET);
+            assert_eq!(request.uri(), expected);
+            return response.map(|s| Zeroizing::new(s.as_bytes().to_vec()));
+        }
         tokio::time::timeout(Duration::from_secs(90), async {
             let mut sender = match self.connection.take() {
                 Some(mut sender) if !sender.is_closed() => {
@@ -161,8 +175,8 @@ mod tests {
                     server.write_all(response.as_bytes()).await.unwrap();
                 });
                 let mut endpoint = Endpoint {
-                    host: GRAPH,
                     connection: Some(sender),
+                    ..Endpoint::new(GRAPH)
                 };
                 let request = Request::get("/").body(Full::default()).unwrap();
                 assert_eq!(endpoint.send(request, 5).await.unwrap_err(), expected);

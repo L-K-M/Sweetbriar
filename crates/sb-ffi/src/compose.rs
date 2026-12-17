@@ -27,6 +27,7 @@ impl From<sb_service::ComposeIdentity> for ComposeIdentity {
                 sb_service::AccountKind::Local => AccountKind::Local,
                 sb_service::AccountKind::Imap => AccountKind::Imap,
                 sb_service::AccountKind::Proton => AccountKind::Proton,
+                sb_service::AccountKind::Graph => AccountKind::Graph,
             },
             email: value.email,
             display_name: value.display_name,

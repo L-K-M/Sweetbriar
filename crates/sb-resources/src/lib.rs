@@ -293,6 +293,7 @@ pub struct Resources {
     clock: Arc<dyn Clock>,
     random: Arc<dyn Random>,
     secrets: Arc<dyn SecretStore>,
+    graph_secrets: Arc<dyn SecretStore>,
     proton: ProtonTransport,
 }
 
@@ -419,13 +420,24 @@ impl Resources {
         fs: Arc<dyn Fs>,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, StoreError> {
-        Self::open_on_with_secrets(
+        let resources = Self::open_on_with_secrets(
             data_root,
             fs,
             clock,
             platform_secrets(),
             ProtonTransport::default(),
-        )
+        )?;
+        #[cfg(target_os = "macos")]
+        {
+            let mut resources = resources;
+            resources.graph_secrets = match PlatformSecrets::graph_pilot() {
+                Ok(store) => Arc::new(store),
+                Err(_) => Arc::new(UnavailableSecrets),
+            };
+            Ok(resources)
+        }
+        #[cfg(not(target_os = "macos"))]
+        Ok(resources)
     }
 
     fn open_on_with_secrets(
@@ -444,6 +456,7 @@ impl Resources {
             fs,
             clock,
             random,
+            graph_secrets: secrets.clone(),
             secrets,
             proton,
         })

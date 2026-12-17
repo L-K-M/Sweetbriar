@@ -90,10 +90,10 @@ final class AccountsSettingsModel {
         account.kind == .proton && account.state != .disconnected
     }
 
-    /// Proton accounts always offer "Sign in again" (spec/08); it is
+    /// Proton and Microsoft 365 accounts offer "Sign in again". It is
     /// essential once the account needs attention or is disconnected.
     static func offersSignInAgain(_ account: Account) -> Bool {
-        account.kind == .proton
+        account.kind == .proton || account.kind == .graph
     }
 
     /// Read the account list and the previews setting.
