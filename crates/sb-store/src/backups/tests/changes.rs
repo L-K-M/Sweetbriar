@@ -246,6 +246,9 @@ fn a_store_migrating_in_starts_due() {
          DROP TABLE recipient_allowances;
          DROP TABLE d_account_senders;
          DROP TABLE imap_disappearances;
+         DROP TABLE graph_accounts;
+         DROP INDEX acquisition_graph_fetch_identity;
+         ALTER TABLE mailboxes DROP COLUMN graph_cursor;
          DROP INDEX mailboxes_provider_key;
          ALTER TABLE mailboxes DROP COLUMN provider_key;
          ALTER TABLE mailboxes DROP COLUMN remote_total;
