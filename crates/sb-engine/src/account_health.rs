@@ -272,6 +272,9 @@ fn condition(
         AccountState::Paused => AccountCondition::Paused,
         AccountState::Disconnected => AccountCondition::Disconnected,
         AccountState::NeedsAttention => match account.state_reason.as_deref() {
+            Some(crate::graph::SIGN_IN) if account.kind == AccountKind::Graph => {
+                AccountCondition::SignInAgain
+            }
             Some(SESSION_REFUSED_REASON) => AccountCondition::SignInAgain,
             Some(HUMAN_VERIFICATION_REASON) => AccountCondition::Verify { challenge_held },
             Some(APP_IDENTITY_REFUSED_REASON) => AccountCondition::VersionRefused {

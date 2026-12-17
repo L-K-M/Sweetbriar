@@ -60,7 +60,7 @@ pub fn graph_id(
 /// The lifecycle lock excludes sign-ins and pause/resume during setup.
 /// Resolve the local ID with graph_id before storing the credential.
 /// A mismatched ID cannot be silently substituted here since the credential
-/// is keyed by this ID and the registered application.
+/// is keyed by this ID.
 pub fn connect_graph(
     tx: &Transaction,
     a: &GraphAccount,

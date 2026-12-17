@@ -15,10 +15,10 @@ use crate::{Engine, EngineError};
 const COMMAND: &str = "connect_graph";
 const POLL: u64 = 300;
 const KEYCHAIN: &str = "Unlock the Keychain and sign in to Microsoft 365 again.";
-const SIGN_IN: &str = "Sign in again using Add Microsoft 365 Account. Your administrator may need to approve mail access.";
+pub(crate) const SIGN_IN: &str = "Sign in again using Add Microsoft 365 Account. Your administrator may need to approve mail access.";
 
-fn credential(id: &str, client: &str) -> String {
-    format!("account/{id}/graph-{client}")
+fn credential(id: &str) -> String {
+    format!("account/{id}/graph-refresh")
 }
 
 fn setup_error(error: Error) -> EngineError {
@@ -117,10 +117,23 @@ async fn register(
     refresh: Secret,
     new: bool,
 ) -> Result<(), EngineError> {
-    let locator = credential(&account.account_id, &account.client);
+    let locator = credential(&account.account_id);
     let item = locator.clone();
-    worker
-        .blocking(move |r| r.graph_secrets().set(&item, &refresh))
+    let previous = worker
+        .blocking(move |r| {
+            let store = r.graph_secrets();
+            let previous = if new {
+                None
+            } else {
+                match store.get(&item) {
+                    Ok(secret) => Some(secret),
+                    Err(sb_resources::SecretError::NotFound) => None,
+                    Err(error) => return Err(error),
+                }
+            };
+            store.set(&item, &refresh)?;
+            Ok(previous)
+        })
         .await?
         .map_err(|_| EngineError::unavailable(KEYCHAIN))?;
     let now = worker.resources().now();
@@ -133,10 +146,14 @@ async fn register(
             })
         })
         .await;
-    if new && write.is_err() {
-        let _ = worker
-            .blocking(move |r| r.graph_secrets().delete(&locator))
-            .await;
+    if write.is_err() {
+        worker
+            .blocking(move |r| match previous {
+                Some(token) => r.graph_secrets().set(&locator, &token),
+                None => r.graph_secrets().delete(&locator),
+            })
+            .await?
+            .map_err(|_| EngineError::unavailable(KEYCHAIN))?;
     }
     write.map(|_| ()).map_err(Into::into)
 }
@@ -286,12 +303,14 @@ async fn restore(
     account: &GraphAccount,
     stop: &mut watch::Receiver<bool>,
 ) -> Result<Client, Failure> {
-    let item = credential(&account.account_id, &account.client);
+    let item = credential(&account.account_id);
     let reference = item.clone();
     let refresh = worker
         .blocking(move |r| r.graph_secrets().get(&reference))
         .await?
         .map_err(|_| Failure::Keychain)?;
+    // A refresh does not revoke the previous Microsoft token. On a
+    // cancelled or unverified response retain it for the next attempt.
     let (mut api, rotated) = request(
         stop,
         Client::sign_in(&account.tenant, &account.client, Grant::Refresh(refresh)),

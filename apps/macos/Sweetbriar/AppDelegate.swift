@@ -245,7 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 model: activity, bridge: bridge, appearance: appearance.model(source: bridge)
             ) {
                 [weak self] account in
-                self?.mainWindow?.beginProtonSignIn(signingInAgain: account)
+                self?.signInAgain(account)
             }
         }
         activityWindow?.showWindow(nil)
@@ -317,6 +317,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow?.beginImapAccountSetup()
     }
 
+    private func signInAgain(_ account: Account) {
+        if account.kind == .graph {
+            addGraphAccount()
+        } else {
+            mainWindow?.beginProtonSignIn(signingInAgain: account)
+        }
+    }
+
     private func addGraphAccount() {
         mainWindow?.showWindow(nil)
         mainWindow?.beginGraphAccountSetup()
@@ -328,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             settingsWindow = AppearanceSettingsWindow(
                 session: session, shared: appearance, cues: composeCues, backups: backups,
                 onSignInAgain: { [weak self] account in
-                    self?.mainWindow?.beginProtonSignIn(signingInAgain: account)
+                    self?.signInAgain(account)
                 },
                 onAddProtonAccount: { [weak self] in self?.addProtonAccount() },
                 onAddImapAccount: { [weak self] in self?.addImapAccount() },
