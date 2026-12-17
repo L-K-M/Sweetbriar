@@ -1,0 +1,297 @@
+//! Microsoft 365 archive writes. A single worker owns each account's
+//! cursors. A replay after a partial page reuses the immutable message ID.
+use std::collections::BTreeSet;
+
+use rusqlite::{OptionalExtension, Transaction, params};
+
+use crate::accounts::next_account_sort_order;
+use crate::appearance::initialize_account_appearance;
+use crate::imports::{AcquisitionSource, ImportSummary, save_summary, store_acquisition};
+use crate::objects::{PublishedObject, ReservationRelease, release_reservation};
+use crate::{StoreError, Timestamp, list_rows, schema::classify, seen, threads};
+
+pub struct GraphAccount {
+    pub account_id: String,
+    pub tenant: String,
+    pub client: String,
+    pub object_id: String,
+}
+
+fn sql(error: rusqlite::Error) -> StoreError {
+    classify(error, "store Microsoft 365 mail")
+}
+
+pub fn graph_accounts(tx: &Transaction) -> Result<Vec<GraphAccount>, StoreError> {
+    let mut statement = tx
+        .prepare(
+            "SELECT account_id,tenant,client,object_id FROM graph_accounts
+        JOIN accounts USING(account_id) WHERE kind='graph' AND state='active'",
+        )
+        .map_err(sql)?;
+    statement
+        .query_map([], |r| {
+            Ok(GraphAccount {
+                account_id: r.get(0)?,
+                tenant: r.get(1)?,
+                client: r.get(2)?,
+                object_id: r.get(3)?,
+            })
+        })
+        .map_err(sql)?
+        .collect::<Result<_, _>>()
+        .map_err(sql)
+}
+
+pub fn graph_id(
+    tx: &Transaction,
+    tenant: &str,
+    object: &str,
+) -> Result<Option<String>, StoreError> {
+    tx.query_row(
+        "SELECT account_id FROM graph_accounts WHERE tenant=?1 AND object_id=?2",
+        params![tenant, object],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(sql)
+}
+
+/// The lifecycle lock excludes sign-ins and pause/resume during setup.
+/// The caller has already stored a credential and verified the mailbox.
+pub fn connect_graph(
+    tx: &Transaction,
+    a: &GraphAccount,
+    name: &str,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    if graph_id(tx, &a.tenant, &a.object_id)?.as_deref() == Some(&a.account_id) {
+        tx.execute(
+            "UPDATE graph_accounts SET client=?2 WHERE account_id=?1",
+            params![a.account_id, a.client],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "UPDATE accounts SET state='active',state_reason=NULL,restore_pending=0,
+                    revision=revision+1,config_generation=config_generation+1
+                    WHERE account_id=?1 AND kind='graph'",
+            [&a.account_id],
+        )
+        .map_err(sql)?;
+        return Ok(());
+    }
+    tx.execute(
+        "INSERT INTO accounts (account_id,kind,provider,display_name,state,sort_order,created_at)
+        VALUES (?1,'graph','microsoft_graph',?2,'active',?3,?4)",
+        params![
+            a.account_id,
+            name,
+            next_account_sort_order(tx)?,
+            now.as_millis()
+        ],
+    )
+    .map_err(sql)?;
+    tx.execute(
+        "INSERT INTO graph_accounts(account_id,tenant,client,object_id) VALUES(?1,?2,?3,?4)",
+        params![a.account_id, a.tenant, a.client, a.object_id],
+    )
+    .map_err(sql)?;
+    initialize_account_appearance(tx, &a.account_id)?;
+    Ok(())
+}
+
+pub fn graph_attention(tx: &Transaction, id: &str, reason: &str) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE accounts SET state='needs_attention',state_reason=?2,revision=revision+1
+        WHERE account_id=?1 AND kind='graph' AND state='active'",
+        params![id, reason],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
+pub struct GraphMailbox {
+    pub id: i64,
+    pub cursor: Option<String>,
+}
+
+pub fn graph_mailbox(
+    tx: &Transaction,
+    id: &str,
+    key: &str,
+    name: &str,
+    inbox: bool,
+) -> Result<GraphMailbox, StoreError> {
+    let previous: Option<(i64, String, Option<String>)> = tx.query_row(
+        "SELECT mailbox_id,remote_name,graph_cursor FROM mailboxes WHERE account_id=?1 AND provider_key=?2",
+        params![id, key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).optional().map_err(sql)?;
+    // Two folders with the same name can have different parents. Never
+    // conflate them or use their display name as a sync key.
+    let mut label = name.to_string();
+    let mut suffix = 1;
+    while tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM mailboxes
+            WHERE account_id=?1 AND remote_name=?2 AND provider_key IS NOT ?3)",
+            params![id, label, key],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(sql)?
+    {
+        suffix += 1;
+        label = format!("{name} ({suffix})");
+    }
+    if let Some((mailbox, old, cursor)) = previous {
+        if old != label {
+            tx.execute(
+                "UPDATE mailboxes SET remote_name=?2,revision=revision+1 WHERE mailbox_id=?1",
+                params![mailbox, label],
+            )
+            .map_err(sql)?;
+            list_rows::advance_generation(tx)?;
+        }
+        return Ok(GraphMailbox {
+            id: mailbox,
+            cursor,
+        });
+    }
+    tx.execute(
+        "INSERT INTO mailboxes(account_id,remote_name,role,kind,selectable,sync_state,provider_key)
+        VALUES(?1,?2,?3,'folder',1,'backfilling',?4)",
+        params![id, label, inbox.then_some("inbox"), key],
+    )
+    .map_err(sql)?;
+    let mailbox = tx.last_insert_rowid();
+    list_rows::advance_generation(tx)?;
+    Ok(GraphMailbox {
+        id: mailbox,
+        cursor: None,
+    })
+}
+
+pub fn graph_checkpoint(
+    tx: &Transaction,
+    mailbox: i64,
+    link: Option<&str>,
+    done: bool,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE mailboxes SET graph_cursor=?2,sync_state=?3 WHERE mailbox_id=?1",
+        params![mailbox, link, if done { "synced" } else { "backfilling" }],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
+#[derive(Clone)]
+pub struct GraphMessage {
+    pub account: String,
+    pub mailbox: i64,
+    pub key: String,
+    pub read: bool,
+    pub starred: bool,
+    pub draft: bool,
+}
+
+/// Reflect a move or flag change without replacing the archived original.
+/// A missing occurrence requests a MIME fetch.
+pub fn update_graph_message(
+    tx: &Transaction,
+    m: &GraphMessage,
+    now: Timestamp,
+) -> Result<bool, StoreError> {
+    let current: Option<i64> = tx
+        .query_row(
+            "SELECT o.occurrence_id FROM logical_messages l JOIN occurrences o USING(message_id)
+         WHERE l.account_id=?1 AND l.provider_key=?2 AND o.state='present'",
+            params![m.account, m.key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    let Some(id) = current else { return Ok(false) };
+    if tx
+        .execute(
+            "UPDATE occurrences SET mailbox_id=?2,f_seen=?3,f_flagged=?4,f_draft=?5,last_seen_at=?6
+        WHERE occurrence_id=?1 AND (mailbox_id<>?2 OR f_seen<>?3 OR f_flagged<>?4 OR f_draft<>?5)",
+            params![id, m.mailbox, m.read, m.starred, m.draft, now.as_millis()],
+        )
+        .map_err(sql)?
+        != 0
+    {
+        refresh(tx, &BTreeSet::from([id]))?;
+    }
+    Ok(true)
+}
+
+pub fn insert_graph_message(
+    tx: &Transaction,
+    m: &GraphMessage,
+    object: &PublishedObject,
+    summary: &ImportSummary,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    if update_graph_message(tx, m, now)? {
+        return release_reservation(tx, object, ReservationRelease::Tolerated);
+    }
+    let size = object.id().byte_length() as i64;
+    let (acquisition, new) = store_acquisition(
+        tx,
+        &AcquisitionSource {
+            account_id: &m.account,
+            source_kind: "graph_fetch",
+            source_ref: &m.key,
+        },
+        &object.id().sha256_hex(),
+        size,
+        None,
+        now,
+    )?;
+    tx.execute(
+        "INSERT INTO logical_messages(account_id,provider_key,acquisition_id,created_at)
+        VALUES(?1,?2,?3,?4)",
+        params![m.account, m.key, acquisition, now.as_millis()],
+    )
+    .map_err(sql)?;
+    let logical = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT INTO occurrences(account_id,mailbox_id,message_id,rfc822_size,
+            f_seen,f_flagged,f_draft,state,first_seen_at,last_seen_at)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,'present',?8,?8)",
+        params![
+            m.account,
+            m.mailbox,
+            logical,
+            size,
+            m.read,
+            m.starred,
+            m.draft,
+            now.as_millis()
+        ],
+    )
+    .map_err(sql)?;
+    let mut affected = BTreeSet::from([tx.last_insert_rowid()]);
+    if save_summary(tx, acquisition, summary)? && !new {
+        affected.extend(list_rows::sharing_acquisition(tx, acquisition)?);
+    }
+    refresh(tx, &affected)?;
+    threads::note_new_messages(tx)?;
+    seen::note_inputs(tx)?;
+    release_reservation(tx, object, ReservationRelease::Required)
+}
+
+fn refresh(tx: &Transaction, affected: &BTreeSet<i64>) -> Result<(), StoreError> {
+    let mut remaining = crate::imports::MAX_IMPORT_CHANGES_BYTES;
+    if list_rows::refresh_priced(tx, affected, &mut |bytes| {
+        remaining = remaining
+            .checked_sub(bytes)
+            .ok_or_else(|| StoreError::conflict("Microsoft 365 list update exceeds budget"))?;
+        Ok(())
+    })? {
+        list_rows::advance_generation(tx)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

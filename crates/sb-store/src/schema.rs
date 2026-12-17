@@ -35,13 +35,13 @@ pub(crate) struct Migration {
 /// The migrations that rewrite or drop data and so take the
 /// `VACUUM INTO` snapshot first (spec/02 "Migrations"). Migration 28 is
 /// the first; migration 1 has none.
-const SNAPSHOTTED_MIGRATIONS: &[u32] = &[28, 35];
+const SNAPSHOTTED_MIGRATIONS: &[u32] = &[28, 35, 41];
 
 /// The migrations that rebuild a table and so run their transaction
 /// with `foreign_keys` off, since the pragma cannot change inside one
 /// (spec/02 "Migrations"); the in-transaction `foreign_key_check`
 /// still verifies the result.
-const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35];
+const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35, 41];
 
 /// The production migration list, in order. Version 1 creates schema
 /// v1 (spec/02, spec/06); version 2 adds durable imports; version 3
@@ -230,6 +230,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 40,
         run: migration_40,
+    },
+    Migration {
+        version: 41,
+        run: migration_41,
     },
 ];
 
@@ -1246,6 +1250,12 @@ fn migration_40(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
     )
     .map_err(bug)?;
     Ok(())
+}
+
+/// Rebuild the CHECK constraints for Microsoft 365 (04-sync-graph).
+fn migration_41(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(include_str!("schema/v41.sql"))
+        .map_err(bug)
 }
 
 /// One version-4 UUID from the randomness seam. A seam that can't

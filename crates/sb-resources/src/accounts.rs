@@ -323,7 +323,7 @@ fn valid(params: &BridgeAccountParams) -> Result<(), BridgeAccountError> {
 
 /// The account a stored receipt names. Malformed JSON or a missing id
 /// is `Corrupt`, never an invented id.
-pub(crate) fn receipt_account_id(receipt: &Receipt) -> Result<String, StoreError> {
+pub fn receipt_account_id(receipt: &Receipt) -> Result<String, StoreError> {
     let parsed: serde_json::Value = serde_json::from_str(receipt.result_json())
         .map_err(|_| corrupt("a stored command receipt is not JSON"))?;
     match parsed[RECEIPT_ACCOUNT_ID].as_str() {
