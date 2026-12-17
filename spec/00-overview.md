@@ -17,6 +17,8 @@ mail client for Proton Mail.
   third-party clients, so this access is best effort: Sweetbriar
   identifies itself honestly, paces its traffic like a standard client,
   and shows any refusal (research/proton-api).
+- **Microsoft 365 work or school accounts** via [Graph](04-sync-graph.md)
+  with OAuth, read-only sync and local search.
 - **Generic IMAP accounts** (owner decision, 2026-12-04;
   04-sync-imap): read, search, flag and file over IMAP with the
   `generic_imap` policy, Dovecot included. Sending stays Proton-only:
@@ -42,7 +44,7 @@ mail client for Proton Mail.
 **Not in the pilot:**
 - Linux UI: the Rust core builds and passes its tests on Linux from day
   one, but the GTK app comes later.
-- Gmail, Microsoft Graph and JMAP backends, and OAuth.
+- Gmail and JMAP backends, and OAuth outside Microsoft 365.
 - Rules beyond manual filing; server-rule editing.
 - Semantic search and AI.
 - A background agent: Sweetbriar syncs while it runs.
@@ -77,7 +79,7 @@ These rule every decision the spec leaves open.
 
 | Term | Meaning |
 |---|---|
-| **Account** | A configured mail source in Sweetbriar (the local archive, a Proton account, a generic IMAP account). It has a stable UUID that never depends on credentials or remote ids |
+| **Account** | A configured mail source in Sweetbriar (the local archive, a Proton account, a generic IMAP account, a Microsoft 365 account). It has a stable UUID that never depends on credentials or remote ids |
 | **Identity** | An address the user can send as, belonging to an account (the primary address, aliases) |
 | **Acquisition** | Immutable bytes of one message as acquired from one source, stored once per content hash, with provenance |
 | **Occurrence** | One remote copy of a message: (account, mailbox, UIDVALIDITY, UID) for IMAP, or (account, label, message id) for Proton. It carries its own flags. The same message in two labels is two occurrences |

@@ -74,8 +74,8 @@ CREATE TABLE store_meta (
 ```sql
 CREATE TABLE accounts (
   account_id        TEXT PRIMARY KEY,                 -- UUID, never changes
-  kind              TEXT NOT NULL CHECK (kind IN ('local','imap','proton')),
-  provider          TEXT NOT NULL CHECK (provider IN ('local_archive','proton_bridge','generic_imap','proton_api')),
+  kind              TEXT NOT NULL CHECK (kind IN ('local','imap','proton','graph')),
+  provider          TEXT NOT NULL CHECK (provider IN ('local_archive','proton_bridge','generic_imap','proton_api','microsoft_graph')),
   display_name      TEXT NOT NULL,
   state             TEXT NOT NULL CHECK (state IN ('active','paused','needs_attention','disconnected')),
   state_reason      TEXT,                             -- shown on the health surface
@@ -88,6 +88,14 @@ CREATE TABLE accounts (
 ) STRICT;
 CREATE UNIQUE INDEX accounts_one_local_archive ON accounts(provider)
   WHERE provider = 'local_archive';
+
+CREATE TABLE graph_accounts (
+  account_id TEXT PRIMARY KEY REFERENCES accounts(account_id),
+  tenant TEXT NOT NULL,
+  client TEXT NOT NULL,
+  object_id TEXT NOT NULL,
+  UNIQUE(tenant, object_id)
+) STRICT;
 
 CREATE TABLE imap_endpoints (                         -- one per IMAP account
   account_id        TEXT PRIMARY KEY REFERENCES accounts(account_id),
@@ -375,7 +383,7 @@ CREATE TABLE acquisition_sources (                    -- provenance, one row per
   source_id        INTEGER PRIMARY KEY AUTOINCREMENT,
   acquisition_id   INTEGER NOT NULL REFERENCES acquisitions(acquisition_id),
   account_id       TEXT NOT NULL REFERENCES accounts(account_id),
-  source_kind      TEXT NOT NULL CHECK (source_kind IN ('imap_fetch','import_mbox','import_eml','send_attempt','proton_fetch')), -- 'send_attempt' reserved: in the pilot, sent mail arrives through Sent sync
+  source_kind      TEXT NOT NULL CHECK (source_kind IN ('imap_fetch','import_mbox','import_eml','send_attempt','proton_fetch','graph_fetch')), -- 'send_attempt' reserved: in the pilot, sent mail arrives through Sent sync
   source_ref       TEXT NOT NULL,                     -- e.g. occurrence id; import source path + sha256 + mailbox + offset (09); attempt id
   completeness     TEXT NOT NULL CHECK (completeness IN ('complete','truncated')),
   acquired_at      INTEGER NOT NULL
@@ -386,6 +394,8 @@ CREATE UNIQUE INDEX acquisition_import_identity
 CREATE UNIQUE INDEX acquisition_proton_fetch_identity -- migration 32: one source row per reconstruction
   ON acquisition_sources(account_id, source_ref)
   WHERE source_kind = 'proton_fetch';
+CREATE UNIQUE INDEX acquisition_graph_fetch_identity
+  ON acquisition_sources(account_id, source_ref) WHERE source_kind = 'graph_fetch';
 ```
 
 - An acquisition row is inserted **only after** its object is published
@@ -504,9 +514,10 @@ CREATE TABLE mailboxes (
   highest_modseq INTEGER,
   sync_state     TEXT NOT NULL CHECK (sync_state IN ('new','backfilling','synced','epoch_changed','gone')),
   revision       INTEGER NOT NULL DEFAULT 1,
-  provider_key TEXT,                                -- Proton label id, NULL elsewhere
+  provider_key TEXT,                                -- Proton label or Graph folder ID
   remote_total INTEGER CHECK (remote_total >= 0),   -- Proton's total at the last finished listing (migration 29)
   listed_uids INTEGER CHECK (listed_uids IS NULL OR listed_uids >= 0), -- IMAP UIDs below uidnext at the last complete inventory (migration 40)
+  graph_cursor TEXT,
   UNIQUE (account_id, remote_name),
   UNIQUE (mailbox_id, account_id)
 ) STRICT;
@@ -1938,6 +1949,10 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
   occurrences and logical messages"), the UID count of an IMAP
   mailbox's last complete inventory, which coverage compares with the
   occurrences stored; it only adds a column, so it takes no snapshot.
+- **Migration 41 (G1)** adds Microsoft Graph accounts and per-folder
+  checkpoints. It snapshots first and rebuilds accounts and acquisition
+  sources to allow the new kind, provider and provenance. A case-sensitive
+  immutable Graph ID identifies the original within one account.
 - **Before any migration that rewrites or drops data,** the engine takes a
   `VACUUM INTO` snapshot, keeping the last two. Migration 28 is the first;
   migration 1 has none. A new store migrating from version 0 holds

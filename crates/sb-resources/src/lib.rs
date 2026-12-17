@@ -27,7 +27,7 @@ pub use accounts::{
 };
 // The transport items an account's sync worker drives (spec/01 rule 3):
 // the engine applies the observations through the store.
-pub use crate::accounts::{ADD_IMAP_ACCOUNT, ImapAccountParams};
+pub use crate::accounts::{ADD_IMAP_ACCOUNT, ImapAccountParams, receipt_account_id};
 pub use sb_imap::CertificatePin;
 pub use sb_imap::{
     BodyUnavailableReason, BodyValue, CertificateProblem, ConnectAttempt, Connection, Connector,
@@ -51,6 +51,7 @@ mod acquire;
 mod activation;
 mod catchup;
 mod drafts;
+pub mod graph;
 pub mod imap_bodies;
 pub mod proton_bodies;
 mod proton_send;
