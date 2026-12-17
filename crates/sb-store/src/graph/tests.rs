@@ -47,6 +47,11 @@ fn graph_replay_moves_and_account_isolation() {
                 Some("after")
             );
             if account == "a" {
+                tx.execute(
+                    "UPDATE occurrences SET state='vanished' WHERE account_id='a'",
+                    [],
+                )
+                .unwrap();
                 m.mailbox = other.id;
                 m.starred = true;
                 m.read = true;
@@ -83,6 +88,50 @@ fn graph_replay_moves_and_account_isolation() {
             .unwrap(),
             2
         );
+        Ok(())
+    });
+}
+
+#[test]
+fn restored_accounts_start_fresh_on_resume_or_sign_in() {
+    let (_scratch, paths) = scratch_paths("graph-restore");
+    let store = crate::open(&paths, &test_seams(real_fs())).unwrap();
+    let now = Timestamp::from_millis(1000);
+    writing(&store, move |tx| {
+        let mut registration = GraphAccount {
+            account_id: "local".into(),
+            tenant: "tenant".into(),
+            client: "first".into(),
+            object_id: "user".into(),
+        };
+        connect_graph(tx, &registration, "Example", now)?;
+        let mailbox = graph_mailbox(tx, "local", "in", "Inbox", true)?;
+        for resume in [true, false] {
+            graph_checkpoint(tx, mailbox.id, Some("stale"), true)?;
+            tx.execute(
+                "UPDATE accounts SET state='paused', restore_pending=1 WHERE account_id='local'",
+                [],
+            )
+            .unwrap();
+            if resume {
+                crate::accounts::resume_account(tx, "local")?;
+            } else {
+                registration.account_id = graph_id(tx, "tenant", "user")?.unwrap();
+                registration.client = "second".into();
+                connect_graph(tx, &registration, "Example", now)?;
+            }
+            assert!(
+                graph_mailbox(tx, "local", "in", "Inbox", true)?
+                    .cursor
+                    .is_none()
+            );
+            let active = graph_accounts(tx)?;
+            assert_eq!(active.len(), 1);
+            assert_eq!(active[0].account_id, "local");
+            assert_eq!(active[0].client, registration.client);
+        }
+        graph_attention(tx, "local", "test")?;
+        assert!(graph_accounts(tx)?.is_empty());
         Ok(())
     });
 }

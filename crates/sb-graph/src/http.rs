@@ -141,24 +141,31 @@ mod tests {
             .build()
             .unwrap();
         rt.block_on(async {
-            for (status,expected) in [
-                ("302 Found",Error::Invalid),
-                ("403 Forbidden",Error::Access),
-                ("410 Gone",Error::Expired),
-                ("429 Too Many Requests",Error::Throttle(78)),
+            for (status, expected) in [
+                ("302 Found", Error::Invalid),
+                ("403 Forbidden", Error::Access),
+                ("410 Gone", Error::Expired),
+                ("429 Too Many Requests", Error::Throttle(78)),
                 ("200 OK", Error::TooLarge),
             ] {
-                let (socket,mut server)=tokio::io::duplex(4096);
-                let (sender,driver)=handshake(TokioIo::new(socket)).await.unwrap();
+                let (socket, mut server) = tokio::io::duplex(4096);
+                let (sender, driver) = handshake(TokioIo::new(socket)).await.unwrap();
                 tokio::spawn(driver);
-                let responder=tokio::spawn(async move {
-                    let mut request=[0;1024];
-                    assert_ne!(server.read(&mut request).await.unwrap(),0);
-                    server.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 6\r\nRetry-After: 78\r\nLocation: https://example.org/\r\n\r\nsecret").as_bytes()).await.unwrap();
+                let responder = tokio::spawn(async move {
+                    let mut request = [0; 1024];
+                    assert_ne!(server.read(&mut request).await.unwrap(), 0);
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: 6\r\nRetry-After: 78\r\n\
+                         Location: https://example.org/\r\n\r\nsecret"
+                    );
+                    server.write_all(response.as_bytes()).await.unwrap();
                 });
-                let mut endpoint=Endpoint{host:GRAPH,connection:Some(sender)};
-                let request=Request::get("/").body(Full::default()).unwrap();
-                assert_eq!(endpoint.send(request,5).await.unwrap_err(),expected);
+                let mut endpoint = Endpoint {
+                    host: GRAPH,
+                    connection: Some(sender),
+                };
+                let request = Request::get("/").body(Full::default()).unwrap();
+                assert_eq!(endpoint.send(request, 5).await.unwrap_err(), expected);
                 responder.await.unwrap();
             }
         });

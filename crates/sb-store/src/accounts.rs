@@ -417,6 +417,7 @@ pub fn resume_account(tx: &Transaction, account_id: &str) -> Result<bool, StoreE
             if restore_pending != 0 {
                 clear_imap_cursors(tx, account_id)?;
                 reset_proton_for_restore(tx, account_id)?;
+                crate::graph::clear_restored_cursors(tx, account_id)?;
             }
             tx.execute(
                 "UPDATE accounts

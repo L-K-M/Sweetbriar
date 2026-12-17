@@ -69,7 +69,8 @@ const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35, 41];
 /// (02); version 39 adds `imap_disappearances`, the occurrences an
 /// IMAP inventory withholds for the breaker (04 "The breaker"); version
 /// 40 adds `mailboxes.listed_uids`, the UID count of an IMAP mailbox's
-/// last complete inventory (04 "Coverage").
+/// last complete inventory (04 "Coverage"). Version 41 adds Microsoft 365
+/// registrations, mail provenance and per-folder delta links.
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,

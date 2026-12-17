@@ -48,7 +48,8 @@ pub fn graph_id(
     object: &str,
 ) -> Result<Option<String>, StoreError> {
     tx.query_row(
-        "SELECT account_id FROM graph_accounts WHERE tenant=?1 AND object_id=?2",
+        "SELECT account_id FROM graph_accounts JOIN accounts USING(account_id)
+         WHERE kind='graph' AND tenant=?1 AND object_id=?2",
         params![tenant, object],
         |row| row.get(0),
     )
@@ -57,14 +58,22 @@ pub fn graph_id(
 }
 
 /// The lifecycle lock excludes sign-ins and pause/resume during setup.
-/// The caller has already stored a credential and verified the mailbox.
+/// Resolve the local ID with graph_id before storing the credential.
+/// A mismatched ID cannot be silently substituted here since the credential
+/// is keyed by this ID and the registered application.
 pub fn connect_graph(
     tx: &Transaction,
     a: &GraphAccount,
     name: &str,
     now: Timestamp,
 ) -> Result<(), StoreError> {
-    if graph_id(tx, &a.tenant, &a.object_id)?.as_deref() == Some(&a.account_id) {
+    if let Some(previous) = graph_id(tx, &a.tenant, &a.object_id)? {
+        if previous != a.account_id {
+            return Err(StoreError::conflict(
+                "Microsoft 365 mailbox already connected",
+            ));
+        }
+        clear_restored_cursors(tx, &a.account_id)?;
         tx.execute(
             "UPDATE graph_accounts SET client=?2 WHERE account_id=?1",
             params![a.account_id, a.client],
@@ -96,6 +105,17 @@ pub fn connect_graph(
     )
     .map_err(sql)?;
     initialize_account_appearance(tx, &a.account_id)?;
+    Ok(())
+}
+
+pub(crate) fn clear_restored_cursors(tx: &Transaction, id: &str) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE mailboxes SET graph_cursor=NULL, sync_state='backfilling'
+         WHERE account_id=?1 AND EXISTS (
+             SELECT 1 FROM accounts WHERE account_id=?1 AND kind='graph' AND restore_pending=1)",
+        [id],
+    )
+    .map_err(sql)?;
     Ok(())
 }
 
@@ -203,7 +223,7 @@ pub fn update_graph_message(
     let current: Option<i64> = tx
         .query_row(
             "SELECT o.occurrence_id FROM logical_messages l JOIN occurrences o USING(message_id)
-         WHERE l.account_id=?1 AND l.provider_key=?2 AND o.state='present'",
+         WHERE l.account_id=?1 AND l.provider_key=?2",
             params![m.account, m.key],
             |r| r.get(0),
         )
@@ -212,8 +232,8 @@ pub fn update_graph_message(
     let Some(id) = current else { return Ok(false) };
     if tx
         .execute(
-            "UPDATE occurrences SET mailbox_id=?2,f_seen=?3,f_flagged=?4,f_draft=?5,last_seen_at=?6
-        WHERE occurrence_id=?1 AND (mailbox_id<>?2 OR f_seen<>?3 OR f_flagged<>?4 OR f_draft<>?5)",
+            "UPDATE occurrences SET state='present',mailbox_id=?2,f_seen=?3,f_flagged=?4,f_draft=?5,last_seen_at=?6
+        WHERE occurrence_id=?1 AND (state<>'present' OR mailbox_id<>?2 OR f_seen<>?3 OR f_flagged<>?4 OR f_draft<>?5)",
             params![id, m.mailbox, m.read, m.starred, m.draft, now.as_millis()],
         )
         .map_err(sql)?
