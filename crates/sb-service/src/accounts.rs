@@ -257,6 +257,21 @@ pub struct BridgeAccountAdded {
 }
 
 impl Core {
+    /// Finish a system-browser Microsoft 365 sign-in and start retrieval.
+    pub async fn connect_graph(
+        &self,
+        key: &str,
+        tenant: String,
+        client: String,
+        code: Vec<u8>,
+        verifier: Vec<u8>,
+    ) -> Result<String, CoreError> {
+        Ok(self
+            .engine()
+            .connect_graph(key, tenant, client, code, verifier)
+            .await?)
+    }
+
     /// `add_bridge_account(params)` (spec/07 "Commands") under an
     /// idempotency key. A repeated key answers the stored receipt and
     /// does nothing else — once the request decodes: a malformed

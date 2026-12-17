@@ -197,6 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             },
             onAddProtonAccount: { [weak self] in self?.addProtonAccount() },
             onAddImapAccount: { [weak self] in self?.addImapAccount() },
+            onAddGraphAccount: { [weak self] in self?.addGraphAccount() },
             onSettings: { [weak self] in self?.showSettings() },
             onShowActivity: { [weak self] in self?.showActivity() },
             onShowShortcuts: { [weak self] in self?.showShortcutHelp() },
@@ -316,6 +317,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow?.beginImapAccountSetup()
     }
 
+    private func addGraphAccount() {
+        mainWindow?.showWindow(nil)
+        mainWindow?.beginGraphAccountSetup()
+    }
+
     private func showSettings(tab: SettingsTab? = nil) {
         guard !terminating, let session, let backups, let composeCues else { return }
         if settingsWindow == nil {
@@ -326,6 +332,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 },
                 onAddProtonAccount: { [weak self] in self?.addProtonAccount() },
                 onAddImapAccount: { [weak self] in self?.addImapAccount() },
+                onAddGraphAccount: { [weak self] in self?.addGraphAccount() },
                 onAccountsChanged: { [weak self] in self?.mainWindow?.accountsChanged() })
         }
         if let tab { settingsWindow?.select(tab) }

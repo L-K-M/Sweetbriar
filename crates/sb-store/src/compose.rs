@@ -157,6 +157,7 @@ pub fn compose_catalog(
                 "local" => AccountKind::Local,
                 "imap" => AccountKind::Imap,
                 "proton" => AccountKind::Proton,
+                "graph" => AccountKind::Graph,
                 _ => return Err(StoreError::corrupt("unknown compose account kind")),
             },
             email: field(row, 4)?,

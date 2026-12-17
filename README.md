@@ -34,6 +34,29 @@ The build script puts rustup's tools (`${CARGO_HOME:-~/.cargo}/bin`)
 first on PATH so the repository's `rust-toolchain.toml` applies even
 when Homebrew Rust is installed.
 
+## Microsoft 365 mail
+
+Choose **File → Add Microsoft 365 Account…** for a work or school
+mailbox in the Microsoft public cloud. Sweetbriar reads Exchange Online
+directly through Microsoft Graph, including when IMAP is disabled.
+
+1. Ask your administrator for the directory (tenant) ID and application
+   (client) ID of an approved Microsoft Entra public client. To register
+   one, choose [Mobile and desktop applications](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-redirect-uri)
+   and set the custom redirect URI to `ch.lkmc.sweetbriar://auth`.
+2. Allow delegated Microsoft Graph permissions `User.Read`, `Mail.Read`
+   and `offline_access`. Sweetbriar needs no client secret.
+3. Enter the two IDs and sign in with Microsoft. This pilot saves the
+   refresh token in the Mac’s login keychain under a separate Microsoft
+   365 service. Access tokens stay in memory.
+
+Sweetbriar downloads mail for offline reading and search. It checks for
+changes every five minutes while running. It picks up moves, read status and
+stars from Microsoft. The archive retains downloaded originals after
+remote removal. Sending and editing Microsoft 365 mail are unavailable.
+Pause or resume in **Settings → Accounts**. To renew access, add the same
+mailbox again. Its local mail and account stay in place.
+
 ## Licence
 
 Sweetbriar's own code is available under the [Unlicense](LICENSE)

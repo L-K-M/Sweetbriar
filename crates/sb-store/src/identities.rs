@@ -357,6 +357,7 @@ pub(crate) fn account_kind(kind: &str) -> Result<AccountKind, StoreError> {
         "local" => Ok(AccountKind::Local),
         "imap" => Ok(AccountKind::Imap),
         "proton" => Ok(AccountKind::Proton),
+        "graph" => Ok(AccountKind::Graph),
         _ => Err(StoreError::corrupt(format!(
             "an account's kind is '{kind}'"
         ))),

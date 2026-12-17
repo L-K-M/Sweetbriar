@@ -1296,6 +1296,11 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func cancelProtonSignIn(token: CancelToken, signInId: String) async throws 
     
     /**
+     * Only the one-time code and verifier enter the core. Tokens stay there.
+     */
+    func connectGraph(token: CancelToken, key: String, tenant: String, client: String, code: Data, verifier: Data) async throws  -> String
+    
+    /**
      * `continue_proton_sign_in(sign_in_id, step)` (spec/07): the next
      * state; a wrong code or mailbox password keeps the conversation
      * answerable. A command.
@@ -2215,6 +2220,25 @@ open func cancelProtonSignIn(token: CancelToken, signInId: String)async throws  
             completeFunc: ffi_sb_ffi_rust_future_complete_void,
             freeFunc: ffi_sb_ffi_rust_future_free_void,
             liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * Only the one-time code and verifier enter the core. Tokens stay there.
+     */
+open func connectGraph(token: CancelToken, key: String, tenant: String, client: String, code: Data, verifier: Data)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_connect_graph(
+                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(key),FfiConverterString.lower(tenant),FfiConverterString.lower(client),FfiConverterData.lower(code),FfiConverterData.lower(verifier)
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -12117,6 +12141,7 @@ public enum AccountKind: Equatable, Hashable {
      * Sweetbriar's own Proton API account (spec/02).
      */
     case proton
+    case graph
 
 
 
@@ -12144,6 +12169,8 @@ public struct FfiConverterTypeAccountKind: FfiConverterRustBuffer {
         
         case 3: return .proton
         
+        case 4: return .graph
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -12162,6 +12189,10 @@ public struct FfiConverterTypeAccountKind: FfiConverterRustBuffer {
         
         case .proton:
             writeInt(&buf, Int32(3))
+        
+        
+        case .graph:
+            writeInt(&buf, Int32(4))
         
         }
     }
@@ -19499,6 +19530,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_cancel_proton_sign_in() != 9704) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_sb_ffi_checksum_method_core_connect_graph() != 16615) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_continue_proton_sign_in() != 25506) {

@@ -341,6 +341,31 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         signIn?.begin(signingInAgain: account)
     }
 
+    func beginGraphAccountSetup() {
+        guard backups.canWrite, let window, window.attachedSheet == nil, let bridge else { return }
+        let serial = contentSerial
+        let sheet = NSWindow()
+        let view = GraphAccountSheet(
+            writes: writes, revision: writes.revision,
+            connect: { [weak self] tenant, client, code, verifier in
+                guard let self, backups.canWrite, serial == contentSerial else { throw CancellationError() }
+                try await bridge.connectGraph(tenant: tenant, client: client, code: code, verifier: verifier)
+                guard serial == contentSerial else { return }
+                reloadSidebar()
+                onAccountAdded?()
+            },
+            dismiss: { [weak sheet] in
+                if let sheet { sheet.sheetParent?.endSheet(sheet) }
+            }
+        )
+        let host = NSHostingController(rootView: view)
+        sheet.contentViewController = host
+        sheet.setContentSize(host.view.fittingSize)
+        sheet.title = "Add Microsoft 365 Account"
+        sheet.styleMask.remove([.closable, .miniaturizable, .resizable])
+        window.beginSheet(sheet)
+    }
+
     /// File → Add IMAP Account…, once the core is up (spec/08 "IMAP
     /// account setup").
     func beginImapAccountSetup() {
@@ -388,7 +413,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                      writes: writes, canWrite: { policy.canWrite },
                                                      onAddAccount: { [weak self] in self?.beginProtonSignIn() },
                                                      onImport: { [weak self] in self?.beginImport() },
-                                                     onAddImapAccount: { [weak self] in self?.beginImapAccountSetup() })
+                                                     onAddImapAccount: { [weak self] in self?.beginImapAccountSetup() },
+                                                     onAddGraphAccount: { [weak self] in self?.beginGraphAccountSetup() })
         let reader = ReaderViewController(
             model: ReaderModel(source: bridge, preferred: .sanitizedHtml),
             memory: readingViewMemory.model(source: bridge),

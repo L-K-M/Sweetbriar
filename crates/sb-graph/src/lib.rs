@@ -166,6 +166,17 @@ fn target(url: &Url) -> &str {
 }
 
 impl Client {
+    /// Synthetic responses for the engine's offline sync tests.
+    #[cfg(feature = "test-seams")]
+    pub fn scripted(steps: Vec<(&'static str, Result<&'static str, Error>)>) -> Self {
+        let mut graph = Endpoint::new(GRAPH);
+        graph.script = Some(steps.into());
+        Self {
+            graph,
+            access: Secret::new(b"test".to_vec()),
+        }
+    }
+
     pub async fn sign_in(
         tenant: &str,
         client: &str,

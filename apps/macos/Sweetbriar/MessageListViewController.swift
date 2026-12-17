@@ -33,6 +33,7 @@ final class MessageListViewController: NSViewController {
     /// Add IMAP Account….
     private let onAddAccount: @MainActor () -> Void
     private let onAddImapAccount: @MainActor () -> Void
+    private let onAddGraphAccount: @MainActor () -> Void
     private let onImport: @MainActor () -> Void
     private var clock: DisplayLinkClock?
     private(set) var model: ListWindowModel?
@@ -57,7 +58,8 @@ final class MessageListViewController: NSViewController {
     /// the archive is still fresh (no account, no imported mail).
     private lazy var welcomeView = NSHostingView(
         rootView: WelcomeEmptyState(
-            onAddAccount: onAddAccount, onImport: onImport, onAddImapAccount: onAddImapAccount)
+            onAddAccount: onAddAccount, onImport: onImport, onAddImapAccount: onAddImapAccount,
+            onAddGraphAccount: onAddGraphAccount)
     )
     /// Whether the welcome is covering the list now; tests read it.
     private(set) var isShowingWelcome = false
@@ -150,7 +152,8 @@ final class MessageListViewController: NSViewController {
          latency: LatencyRecorder = .shared,
          onAddAccount: @escaping @MainActor () -> Void = {},
          onImport: @escaping @MainActor () -> Void = {},
-         onAddImapAccount: @escaping @MainActor () -> Void = {}) {
+         onAddImapAccount: @escaping @MainActor () -> Void = {},
+         onAddGraphAccount: @escaping @MainActor () -> Void = {}) {
         self.bridge = bridge
         self.latency = latency
         self.listSource = listSource ?? bridge
@@ -162,6 +165,7 @@ final class MessageListViewController: NSViewController {
         self.onAddAccount = onAddAccount
         self.onImport = onImport
         self.onAddImapAccount = onAddImapAccount
+        self.onAddGraphAccount = onAddGraphAccount
         let model = SearchFieldModel(parser: bridge, label: { reference in
             switch reference {
             case .account(let id): return sidebar.sections.first { $0.id == id }?.title

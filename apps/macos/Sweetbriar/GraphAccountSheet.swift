@@ -1,0 +1,236 @@
+import AppKit
+import AuthenticationServices
+import CryptoKit
+import Security
+import SwiftUI
+
+enum GraphAuthError: LocalizedError, Equatable {
+    case malformedCallback, stateMismatch, denied, cancelled, unavailable
+    var errorDescription: String? {
+        switch self {
+        case .malformedCallback: "Microsoft returned an invalid sign-in code. Try signing in again."
+        case .stateMismatch: "Microsoft's reply didn't match this sign-in attempt. Start sign-in again."
+        case .denied: "Microsoft didn't grant access. An administrator may need to approve this app for the tenant."
+        case .cancelled: "Sign-in was cancelled. Nothing was connected."
+        case .unavailable: "The sign-in window couldn't open. Try again."
+        }
+    }
+}
+
+/// The flow's rules, free of windows and sessions so tests can check them.
+enum GraphAuth {
+    static let redirectScheme = "ch.lkmc.sweetbriar"
+    static let redirectURI = "ch.lkmc.sweetbriar://auth"
+    static let scopes = ["offline_access", "https://graph.microsoft.com/User.Read", "https://graph.microsoft.com/Mail.Read"]
+
+    static func canonicalUUID(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let uuid = UUID(uuidString: trimmed), uuid.uuidString.lowercased() == trimmed.lowercased() else { return nil }
+        return uuid.uuidString.lowercased()
+    }
+
+    /// 32 system-random bytes as base64url without padding: long enough
+    /// for a state, and a valid PKCE verifier.
+    static func randomString() -> String? {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return nil }
+        return base64URL(Data(bytes))
+    }
+
+    static func base64URL(_ data: Data) -> String {
+        data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+
+    /// The S256 challenge for `verifier` (RFC 7636).
+    static func challenge(for verifier: String) -> String {
+        base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
+    }
+
+    static func authorizeURL(tenant: String, client: String, state: String, challenge: String) -> URL? {
+        var components = URLComponents(string: "https://login.microsoftonline.com/\(tenant)/oauth2/v2.0/authorize")
+        components?.queryItems = [
+            "client_id": client, "response_type": "code", "response_mode": "query", "redirect_uri": redirectURI,
+            "scope": scopes.joined(separator: " "), "state": state, "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        ].map { URLQueryItem(name: $0.key, value: $0.value) }
+        return components?.url
+    }
+
+    /// The authorization code from a callback, or a refusal. The
+    /// callback must be ours, repeat no parameter, carry the state this
+    /// attempt sent, and carry exactly one of `code` and `error`.
+    static func code(from url: URL, expectedState: String) throws -> String {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == redirectScheme, components.host?.lowercased() == "auth",
+              components.port == nil, components.user == nil, components.password == nil, components.fragment == nil,
+              components.path.isEmpty, let items = components.queryItems,
+              Set(items.map(\.name)).count == items.count
+        else { throw GraphAuthError.malformedCallback }
+        func single(_ name: String) -> String? {
+            let value = items.first { $0.name == name }?.value
+            return value?.isEmpty == false ? value : nil
+        }
+        guard let state = single("state") else { throw GraphAuthError.malformedCallback }
+        guard matches(state, expectedState) else { throw GraphAuthError.stateMismatch }
+        let code = single("code")
+        if items.contains(where: { $0.name == "error" }) { throw code == nil ? GraphAuthError.denied : GraphAuthError.malformedCallback }
+        guard let code, code.utf8.count <= 65536 else { throw GraphAuthError.malformedCallback }
+        return code
+    }
+
+    /// Compares without stopping at the first difference.
+    static func matches(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Array(lhs.utf8), b = Array(rhs.utf8)
+        guard a.count == b.count else { return false }
+        return zip(a, b).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
+    }
+}
+
+/// Own a single pending reply. Cancellation by the parent window can
+/// race a browser callback, including one already queued on the main actor.
+@MainActor
+private final class GraphAuthSession: NSObject, ASWebAuthenticationPresentationContextProviding {
+    private var session: ASWebAuthenticationSession?
+    private var pending: CheckedContinuation<URL, Error>?
+    private let anchor: NSWindow
+
+    init(anchor: NSWindow) {
+        self.anchor = anchor
+    }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        anchor
+    }
+
+    func start(_ url: URL) async throws -> URL {
+        try await withCheckedThrowingContinuation { continuation in
+            pending = continuation
+            let session = ASWebAuthenticationSession(
+                url: url, callback: .customScheme(GraphAuth.redirectScheme)
+            ) { [weak self] reply, error in
+                let cancelled = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
+                Task { @MainActor in
+                    if let reply, error == nil {
+                        self?.finish(.success(reply))
+                    } else {
+                        self?.finish(.failure(cancelled ? GraphAuthError.cancelled : GraphAuthError.unavailable))
+                    }
+                }
+            }
+            session.presentationContextProvider = self
+            self.session = session
+            if !session.start() { finish(.failure(GraphAuthError.unavailable)) }
+        }
+    }
+
+    func cancel() {
+        session?.cancel()
+        finish(.failure(CancellationError()))
+    }
+
+    private func finish(_ result: Result<URL, Error>) {
+        session = nil
+        pending?.resume(with: result)
+        pending = nil
+    }
+}
+
+struct GraphAccountSheet: View {
+    let writes: ArchiveWriteTasks
+    let revision: UInt64
+    let connect: @MainActor (String, String, Data, Data) async throws -> Void
+    let dismiss: @MainActor () -> Void
+    @State private var tenant = ""
+    @State private var client = ""
+    @State private var message: String?
+    @State private var session: GraphAuthSession?
+    @State private var connecting = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Add Microsoft 365 Account").font(.headline)
+            Text("Use a work or school account. Sweetbriar reads your profile and downloads mail for offline use. It can’t send or change mail in Microsoft 365. Your sign-in token is saved in this Mac’s login keychain.")
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Ask your administrator for these IDs from the app registration in Microsoft Entra.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Form {
+                TextField("Directory (tenant) ID", text: $tenant)
+                TextField("Application (client) ID", text: $client)
+            }
+            .disabled(session != nil || connecting)
+            if let message {
+                Text(message).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                if session != nil || connecting {
+                    ProgressView().controlSize(.small)
+                    Text(connecting ? "Connecting mailbox…" : "Waiting for Microsoft…")
+                }
+                Spacer()
+                Button("Cancel") {
+                    session?.cancel()
+                    session = nil
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+                .disabled(connecting)
+                Button("Sign In", action: signIn)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(session != nil || connecting)
+            }
+        }
+        .padding(20).frame(width: 510)
+        .onDisappear {
+            session?.cancel()
+            session = nil
+        }
+    }
+
+    private func signIn() {
+        guard let tenantID = GraphAuth.canonicalUUID(tenant) else {
+            message = "Enter the directory ID as a UUID."
+            return
+        }
+        guard let clientID = GraphAuth.canonicalUUID(client) else {
+            message = "Enter the application ID as a UUID."
+            return
+        }
+        guard let verifier = GraphAuth.randomString(), let state = GraphAuth.randomString(),
+              let url = GraphAuth.authorizeURL(
+                tenant: tenantID, client: clientID, state: state, challenge: GraphAuth.challenge(for: verifier)
+              ), let window = NSApp.keyWindow else {
+            message = GraphAuthError.unavailable.localizedDescription
+            return
+        }
+        message = nil
+        let browser = GraphAuthSession(anchor: window)
+        session = browser
+        Task {
+            guard session === browser else { return }
+            defer { session = nil }
+            do {
+                let reply = try await browser.start(url)
+                guard session === browser else { return }
+                let code = try GraphAuth.code(from: reply, expectedState: state)
+                connecting = true
+                if !writes.run(revision: revision, {
+                    defer { connecting = false }
+                    do {
+                        try await connect(tenantID, clientID, Data(code.utf8), Data(verifier.utf8))
+                        dismiss()
+                    } catch {
+                        message = error.localizedDescription
+                    }
+                }) {
+                    connecting = false
+                    message = "The archive changed. Close this window and try again."
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
+}

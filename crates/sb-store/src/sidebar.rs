@@ -16,6 +16,7 @@ pub enum AccountKind {
     Imap,
     /// Sweetbriar's own Proton API account (spec/02 "Proton accounts").
     Proton,
+    Graph,
 }
 
 /// Whether an account syncs (spec/02 `accounts.state`).
@@ -114,6 +115,7 @@ pub fn accounts(tx: &Transaction) -> Result<Vec<StoredAccount>, StoreError> {
                 "local" => AccountKind::Local,
                 "imap" => AccountKind::Imap,
                 "proton" => AccountKind::Proton,
+                "graph" => AccountKind::Graph,
                 other => return Err(unknown("account kind", other)),
             },
             state: match state.as_str() {
