@@ -793,7 +793,8 @@ impl Engine {
     /// Register the engine's observers on its store and read the
     /// generations they start from: subscriptions hear every committed
     /// list, Search and appearance generation from here on (spec/07),
-    /// committed maintenance inputs wake the received worker, and an
+    /// committed maintenance inputs wake the received worker, committed
+    /// index work wakes the indexer (spec/06), and an
     /// integrity finding turns the engine read-only. Each generation's
     /// observer registers before its initial read, so no commit lands
     /// between them. At open and on the store a restore swapped in,
@@ -825,6 +826,12 @@ impl Engine {
         resources.observe_maintenance_inputs(Arc::new(move || {
             if let Some(worker) = maintenance.upgrade() {
                 worker.wake();
+            }
+        }));
+        let index = Arc::downgrade(&self.index);
+        resources.observe_index_inputs(Arc::new(move || {
+            if let Some(index) = index.upgrade() {
+                index.wake();
             }
         }));
         self.watch_integrity();

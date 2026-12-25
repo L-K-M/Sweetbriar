@@ -142,17 +142,17 @@ fn an_unreadable_key_is_not_an_observed_deletion_and_cannot_hide_another_change(
     let conn = Connection::open_in_memory().unwrap();
     // A damaged/nonconforming metadata value causes an actual SQLite conversion error.
     conn.execute_batch("CREATE TABLE store_meta(key TEXT PRIMARY KEY,value); INSERT INTO store_meta VALUES('seen_address_inputs','1'),('repair_inputs','1')").unwrap();
-    let mut previous = MAINTENANCE_KEYS.map(|key| observed_maintenance_input(&conn, key).unwrap());
+    let mut previous = MAINTENANCE_KEYS.map(|key| observed_input(&conn, key).unwrap());
     conn.execute_batch("UPDATE store_meta SET value=2 WHERE key='seen_address_inputs'")
         .unwrap();
-    assert!(!maintenance_changed(&conn, &mut previous));
+    assert!(!inputs_changed(&conn, MAINTENANCE_KEYS, &mut previous));
     conn.execute_batch("UPDATE store_meta SET value='2' WHERE key='repair_inputs'")
         .unwrap();
-    assert!(maintenance_changed(&conn, &mut previous));
-    assert!(!maintenance_changed(&conn, &mut previous));
+    assert!(inputs_changed(&conn, MAINTENANCE_KEYS, &mut previous));
+    assert!(!inputs_changed(&conn, MAINTENANCE_KEYS, &mut previous));
     conn.execute_batch("UPDATE store_meta SET value='1' WHERE key='seen_address_inputs'")
         .unwrap();
-    assert!(!maintenance_changed(&conn, &mut previous));
+    assert!(!inputs_changed(&conn, MAINTENANCE_KEYS, &mut previous));
 }
 
 #[test]
@@ -239,4 +239,38 @@ fn maintenance_emits_nothing_for_failed_or_rolled_back_jobs() {
         );
         store.close().unwrap();
     }
+}
+
+/// Index work has its own observer: it hears queued rows, not
+/// maintenance inputs, unchanged writes or rolled-back ones.
+#[test]
+fn index_callback_hears_committed_index_inputs_alone() {
+    const QUEUED: &str =
+        "UPDATE store_meta SET value=CAST(value AS INTEGER)+1 WHERE key='index_inputs'";
+    let (_scratch, store) = store_with_probe("index-inputs");
+    let maintenance = watch(&store);
+    let index = Arc::new(AtomicUsize::new(0));
+    let observed = index.clone();
+    store.observe_index_inputs(Arc::new(move || {
+        observed.fetch_add(1, Ordering::SeqCst);
+    }));
+    let write = |sql: &'static str| {
+        block_on(store.write(WritePriority::Sync, move |tx| {
+            tx.execute_batch(sql).map_err(bug)
+        }))
+        .unwrap();
+    };
+
+    write(ADVANCE);
+    assert_eq!(index.load(Ordering::SeqCst), 0);
+    write(QUEUED);
+    assert_eq!(index.load(Ordering::SeqCst), 1);
+    write("SELECT 1");
+    let refused: Result<(), _> = block_on(store.write(WritePriority::Sync, |tx| {
+        tx.execute_batch(QUEUED).map_err(bug)?;
+        Err(StoreError::internal("rolled back"))
+    }));
+    assert!(refused.is_err());
+    assert_eq!(index.load(Ordering::SeqCst), 1);
+    assert_eq!(maintenance.load(Ordering::SeqCst), 1);
 }

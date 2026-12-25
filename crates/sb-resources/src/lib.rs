@@ -574,6 +574,12 @@ impl Resources {
         self.store.observe_maintenance_inputs(observer);
     }
 
+    /// Wake the Search indexer after any commit that queued work for it.
+    /// Runs on the writer thread; return immediately and never panic.
+    pub fn observe_index_inputs(&self, observer: Arc<dyn Fn() + Send + Sync>) {
+        self.store.observe_index_inputs(observer);
+    }
+
     /// Run one read through the store's reader pool (spec/03): a short
     /// transaction on a read-only connection, waiting for a free
     /// reader when all are busy. Blocking, so callers off the hot path
