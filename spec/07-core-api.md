@@ -1699,6 +1699,10 @@ failure gate. Diagnostic, staging, population-ACK and unchanged work do not alte
 these keys, so they cannot create a self-wake loop. Import's counted producer
 still owns its existing post-commit wake, including request-drop delivery.
 
+A second observer of the same kind watches `index_inputs`, which every queued
+index row advances, and wakes the indexer (06). Publishing takes rows off the
+queue without advancing it, so the indexer cannot wake itself.
+
 Native proof covers changed/unchanged/malformed/missing values, replacement,
 independent observers, statement/deferred-FK COMMIT rollback and unpolled accepted
 writes. Real-worker tests change a previously swept old message and recover a
