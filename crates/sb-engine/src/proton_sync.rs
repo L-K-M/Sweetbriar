@@ -23,6 +23,7 @@ use crate::proton_send::{
     DRAFTS_LABEL, Evidence, SENT_LABEL, SendBackoff, SendEvidence, submit_queued_attempts,
 };
 use crate::proton_verification::ProtonVerifications;
+use crate::replies;
 use sb_resources::proton_bodies::{
     BodyFailure, MAX_PENDING_BODIES, PendingBody, acquire_proton_body, bump_key_generation,
     pending_proton_bodies, record_body_failure,
@@ -664,6 +665,24 @@ impl Attempt<'_> {
         Ok(())
     }
 
+    /// Decide the sends and reminders that depend on an answer (spec/05
+    /// "Answers"), from the mail a poll begun at `polled` brought.
+    async fn settle_replies(&self, polled: sb_resources::Timestamp) -> Result<(), Halt> {
+        let id = self.account_id.to_owned();
+        let decided = self
+            .worker
+            .blocking(move |resources| resources.read(|tx| replies::decisions(tx, &id, polled)))
+            .await
+            .map_err(|_| Halt::Stopped)??;
+        if decided.is_empty() {
+            return Ok(());
+        }
+        let id = self.account_id.to_owned();
+        let now = self.worker.resources().now();
+        self.write(move |tx| replies::settle(tx, &id, polled, now))
+            .await
+    }
+
     /// spec/05 step 6: read each unresolved Proton attempt's draft and
     /// observe what Proton holds. A draft carrying Sent and no Drafts
     /// is Proton's own record that the message was sent, so the attempt
@@ -888,6 +907,7 @@ impl Attempt<'_> {
         let mut stop = self.stop.clone();
         let mut active = self.active.clone();
         loop {
+            let polled = self.worker.resources().now();
             let began = std::time::Instant::now();
             let outcome = self.poll_once().await;
             crate::events::log_slow(
@@ -909,6 +929,9 @@ impl Attempt<'_> {
             // Each poll also ends the undo windows that passed since
             // the last one (spec/05 step 2).
             if let Err(halt) = self.queue_due_held().await {
+                return halt;
+            }
+            if let Err(halt) = self.settle_replies(polled).await {
                 return halt;
             }
             // The outbox's queued attempts, one at a time, before the

@@ -2317,7 +2317,11 @@ fn schedule(store: &Store, send_at: Timestamp) -> Result<(), StoreError> {
     let object = publish(store);
     let scheduled = attempt(&object);
     block_on(store.write(WritePriority::User, move |tx| {
-        schedule_send(tx, &scheduled, &object, send_at, 7, now())
+        let schedule = SendSchedule {
+            at: send_at,
+            unless_answered: false,
+        };
+        schedule_send(tx, &scheduled, &object, schedule, 7, now())
     }))
 }
 
@@ -2434,7 +2438,11 @@ fn only_a_waiting_scheduled_send_goes_out_early() {
     scheduled.attempt_id = "a2".to_owned();
     scheduled.revision_id = "r2".to_owned();
     writing(&store, move |tx| {
-        schedule_send(tx, &scheduled, &object, later(HOUR_MS), 7, now())
+        let schedule = SendSchedule {
+            at: later(HOUR_MS),
+            unless_answered: false,
+        };
+        schedule_send(tx, &scheduled, &object, schedule, 7, now())
     });
     now_("a2").unwrap();
     assert!(matches!(now_("a2"), Err(StoreError::Conflict { .. })));
@@ -2449,3 +2457,5 @@ fn a_scheduled_send_can_be_cancelled_until_its_time() {
     assert_eq!(state_of_a1(&store), "cancelled");
     assert_eq!(one(&store, "SELECT state FROM drafts"), "editing");
 }
+
+mod replies;

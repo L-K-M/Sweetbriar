@@ -115,6 +115,16 @@ impl From<sb_service::OutBoxRecipient> for OutBoxRecipient {
     }
 }
 
+/// When a scheduled send goes out (spec/05 step 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct SendSchedule {
+    /// UTC milliseconds.
+    pub send_at_ms: i64,
+    /// Only if nobody has answered the message it replies to by then
+    /// (spec/05 "Answers").
+    pub unless_answered: bool,
+}
+
 /// One Out Box row (spec/07 `out_box()`): the attempt's frozen
 /// revision subject, recipients, state and stored times, plus the
 /// Sent-copy reconciliation and the Proton evidence observed since
@@ -138,6 +148,18 @@ pub struct OutBoxRow {
     /// A scheduled attempt still `held` too long after its time: nothing
     /// sends it until the user says so (spec/05 step 2).
     pub missed: bool,
+    /// A scheduled reply that goes out only if nobody answers first
+    /// (spec/05 "Answers").
+    pub cancel_if_answered: bool,
+    /// When the user is to be reminded that nobody answered (spec/05
+    /// "Answers").
+    pub remind_at_ms: Option<i64>,
+    /// The reminder came due and nobody has answered: the row waits for
+    /// the user.
+    pub unanswered: bool,
+    /// When Sweetbriar found the answer that cancelled the send or ended
+    /// the reminder.
+    pub answered_at_ms: Option<i64>,
     pub resolved_at_ms: Option<i64>,
     pub send_requested_at_ms: Option<i64>,
     /// The Proton draft the attempt created, which becomes the sent
@@ -180,6 +202,10 @@ impl From<sb_service::OutBoxRow> for OutBoxRow {
             hold_until_ms: value.hold_until_ms,
             send_at_ms: value.send_at_ms,
             missed: value.missed,
+            cancel_if_answered: value.cancel_if_answered,
+            remind_at_ms: value.remind_at_ms,
+            unanswered: value.unanswered,
+            answered_at_ms: value.answered_at_ms,
             resolved_at_ms: value.resolved_at_ms,
             send_requested_at_ms: value.send_requested_at_ms,
             proton_draft_id: value.proton_draft_id,
@@ -377,10 +403,11 @@ impl Core {
         Ok(SendQueued::from(queued))
     }
 
-    /// `schedule_send(draft_id, revision_id, acks, send_at_ms)` (spec/07
-    /// "Commands"): `send_draft` for a time the user chose, in UTC
-    /// milliseconds. A time that isn't ahead, or is more than a year
-    /// ahead, is `InvalidInput`.
+    /// `schedule_send(draft_id, revision_id, acks, send_at,
+    /// unless_answered)` (spec/07 "Commands"): `send_draft` for a time the
+    /// user chose. A time that isn't ahead, or is more than a year ahead,
+    /// is `InvalidInput`, and so is `unless_answered` for a draft that
+    /// isn't a reply.
     pub async fn schedule_send(
         &self,
         token: Arc<CancelToken>,
@@ -388,15 +415,43 @@ impl Core {
         draft_id: String,
         revision_id: String,
         acks: Vec<String>,
-        send_at_ms: i64,
+        schedule: SendSchedule,
     ) -> Result<SendQueued, CoreError> {
         let queued = self
             .command(&token, async |core| {
-                core.schedule_send(&idempotency_key, &draft_id, &revision_id, acks, send_at_ms)
-                    .await
+                core.schedule_send(
+                    &idempotency_key,
+                    &draft_id,
+                    &revision_id,
+                    acks,
+                    schedule.send_at_ms,
+                    schedule.unless_answered,
+                )
+                .await
             })
             .await?;
         Ok(SendQueued::from(queued))
+    }
+
+    /// `set_reply_reminder(attempt_id, remind_at_ms)` (spec/07
+    /// "Commands"): remind the user at that time if nobody has answered
+    /// the attempt by then; null ends its reminder. An attempt that was
+    /// not sent is `Conflict`, an unknown one `NotFound`, a time that
+    /// isn't ahead `InvalidInput`.
+    pub async fn set_reply_reminder(
+        &self,
+        token: Arc<CancelToken>,
+        idempotency_key: String,
+        attempt_id: String,
+        remind_at_ms: Option<i64>,
+    ) -> Result<Receipt, CoreError> {
+        let receipt = self
+            .command(&token, async |core| {
+                core.set_reply_reminder(&idempotency_key, &attempt_id, remind_at_ms)
+                    .await
+            })
+            .await?;
+        Ok(Receipt::from_service(&receipt))
     }
 
     /// `send_scheduled_now(attempt_id)` (spec/07 "Commands"): a scheduled

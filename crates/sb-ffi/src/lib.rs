@@ -91,7 +91,7 @@ pub use search::{
 pub use send::{
     BlockedRecipient, CrossAccountNotice, OutBox, OutBoxRecipient, OutBoxRow, RecipientAllowance,
     RecipientFence, RecipientKind, RecipientScheme, RecipientState, ResolvedUnknown, SendQueued,
-    SentCopy, UnknownResolution,
+    SendSchedule, SentCopy, UnknownResolution,
 };
 pub use sidebar::{Account, AccountKind, AccountState, Mailbox, MailboxKind, Mailboxes};
 pub use subscribe::{Subscription, WindowEvent};

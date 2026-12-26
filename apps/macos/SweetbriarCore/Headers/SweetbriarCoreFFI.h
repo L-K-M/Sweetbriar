@@ -720,7 +720,7 @@ uint64_t uniffi_sb_ffi_fn_method_core_retry_rejected_recipients(uint64_t ptr, ui
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SCHEDULE_SEND
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SCHEDULE_SEND
-uint64_t uniffi_sb_ffi_fn_method_core_schedule_send(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer draft_id, RustBuffer revision_id, RustBuffer acks, int64_t send_at_ms
+uint64_t uniffi_sb_ffi_fn_method_core_schedule_send(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer draft_id, RustBuffer revision_id, RustBuffer acks, RustBuffer schedule
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SEND_DRAFT
@@ -731,6 +731,11 @@ uint64_t uniffi_sb_ffi_fn_method_core_send_draft(uint64_t ptr, uint64_t token, R
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SEND_SCHEDULED_NOW
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SEND_SCHEDULED_NOW
 uint64_t uniffi_sb_ffi_fn_method_core_send_scheduled_now(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer attempt_id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SET_REPLY_REMINDER
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SET_REPLY_REMINDER
+uint64_t uniffi_sb_ffi_fn_method_core_set_reply_reminder(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer attempt_id, RustBuffer remind_at_ms
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_ACCOUNTS
@@ -1776,6 +1781,12 @@ uint16_t uniffi_sb_ffi_checksum_method_core_send_draft(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SEND_SCHEDULED_NOW
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SEND_SCHEDULED_NOW
 uint16_t uniffi_sb_ffi_checksum_method_core_send_scheduled_now(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SET_REPLY_REMINDER
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SET_REPLY_REMINDER
+uint16_t uniffi_sb_ffi_checksum_method_core_set_reply_reminder(void
     
 );
 #endif

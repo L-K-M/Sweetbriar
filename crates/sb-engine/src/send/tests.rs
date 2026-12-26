@@ -1141,7 +1141,11 @@ fn a_scheduled_send_keeps_its_time_and_can_go_out_early() {
     let send_at = Timestamp::from_millis(engine.resources().now().as_millis() + 86_400_000);
     let key = engine.new_idempotency_key();
     let schedule = |at: Timestamp| {
-        block_on(engine.schedule_send(&key, draft.draft_id(), saved.revision_id(), &[], at))
+        let schedule = SendSchedule {
+            at,
+            unless_answered: false,
+        };
+        block_on(engine.schedule_send(&key, draft.draft_id(), saved.revision_id(), &[], schedule))
     };
 
     let refused = schedule(Timestamp::from_millis(1)).unwrap_err();
