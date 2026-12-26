@@ -100,8 +100,8 @@ event log, a sender warning, Send Later with reply reminders, signatures,
 a command palette, `mailto:` links, whole forwards, provider hints during
 setup and a password change for IMAP accounts. PRs #749 to #754 and the
 `stack-20261226` ones carry them, so the entries they settle have left
-this file. Its remaining findings are signatures in replies, the choice of
-an Archive folder and the macOS 27 UI tests below.
+this file. Its remaining findings are the choice of an Archive folder and
+the macOS 27 UI tests below.
 
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
@@ -511,17 +511,6 @@ after recovery.
 ---
 
 ## Nice-to-have
-
-### Replies and forwards start without a signature
-
-Missing features — nice-to-have
-
-The composer adds a signature by itself only to an empty message; a
-draft with a quote gets none, and choosing From again offers to append it
-below the quote.
-
-Fix: Spec where a signature stands in a reply, then add it above the
-quote when the draft is made.
 
 ### A generic account's Archive folder can't be chosen
 

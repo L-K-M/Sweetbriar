@@ -55,6 +55,7 @@ fn route_sendable(
         is_default: default,
         sendable,
         account_kind: kind,
+        signature_source: None,
     }
 }
 

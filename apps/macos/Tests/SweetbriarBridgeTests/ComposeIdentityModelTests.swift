@@ -114,7 +114,7 @@ private func identityEventually(_ predicate: @MainActor () async -> Bool) async 
 @MainActor
 private func withIdentityFixture(
     content: DraftContent? = nil, state: DraftState = .editing,
-    catalog: ComposeCatalog = identityCatalog(), preferred: String? = nil,
+    catalog: ComposeCatalog = identityCatalog(), preferred: String? = nil, quotesOriginal: Bool = false,
     canApply: @escaping @MainActor (ComposeIdentityModel.Transition) -> Bool = { _ in true },
     body: @MainActor (DraftModel, ComposeIdentityModel, IdentityCatalogFixture) async throws -> Void
 ) async throws {
@@ -123,7 +123,8 @@ private func withIdentityFixture(
     await draft.load()
     let source = IdentityCatalogFixture(catalog)
     let model = ComposeIdentityModel(
-        draft: draft, source: source, preferredAccountId: preferred, canApply: canApply)
+        draft: draft, source: source, preferredAccountId: preferred, quotesOriginal: quotesOriginal,
+        canApply: canApply)
     let result: Result<Void, any Error>
     do {
         try await body(draft, model, source)
@@ -304,6 +305,81 @@ struct ComposeIdentityModelTests {
             #expect(model.choose(identityId: "a") == .applied)
             #expect(draft.content?.bodySource == content.bodySource + "\n\nSignature A")
             #expect(draft.content?.format == .plain)
+        }
+    }
+
+    /// The core writes a reply's signature above its quote (spec/05).
+    private static let quote = "\n\nOn Monday, Mira wrote:\n> Hello"
+    private func reply(from identity: String, body: String) -> DraftContent {
+        var content = DraftContent.empty()
+        content.identityId = identity
+        content.bodySource = body
+        return content
+    }
+
+    @Test func aFreshReplysSignatureIsReplacedAboveItsQuote() async throws {
+        let content = reply(from: "a", body: "\n\nSignature A" + Self.quote)
+        try await withIdentityFixture(content: content, quotesOriginal: true) { draft, model, _ in
+            await model.reload()
+            #expect(model.choose(identityId: "b") == .applied)
+            #expect(draft.content?.bodySource == "\n\n**Signature B**" + Self.quote)
+            #expect(model.choose(identityId: nil) == .applied)
+            #expect(draft.content?.bodySource == Self.quote)
+            #expect(model.choose(identityId: "a") == .applied)
+            #expect(draft.content?.bodySource == content.bodySource)
+        }
+    }
+
+    @Test func aReplyFromAnUnsignedAddressTakesTheNextSignatureAboveItsQuote() async throws {
+        let content = reply(from: "c", body: Self.quote)
+        try await withIdentityFixture(content: content, quotesOriginal: true) { draft, model, _ in
+            await model.reload()
+            #expect(model.choose(identityId: "a") == .applied)
+            #expect(draft.content?.bodySource == "\n\nSignature A" + Self.quote)
+        }
+    }
+
+    @Test func aChosenAppendGoesAboveAnUntouchedQuote() async throws {
+        let content = reply(from: "a", body: "\n\nSignature A" + Self.quote)
+        try await withIdentityFixture(content: content, quotesOriginal: true) { draft, model, _ in
+            await model.reload()
+            var typed = content
+            typed.bodySource = "Yes.\n\nSignature A" + Self.quote
+            draft.update(typed)
+            #expect(model.choose(identityId: "b") == .needsSignatureChoice)
+            let decision = try #require(model.pendingDecision)
+            #expect(draft.content?.bodySource == typed.bodySource)
+            #expect(model.resolve(decisionId: decision.id, choice: .append) == .applied)
+            #expect(
+                draft.content?.bodySource
+                    == "Yes.\n\nSignature A\n\n**Signature B**" + Self.quote)
+        }
+    }
+
+    @Test func textTypedBeforeTheAddressesArriveIsNeverReplaced() async throws {
+        let content = reply(from: "a", body: "\n\nSignature A" + Self.quote)
+        try await withIdentityFixture(content: content, quotesOriginal: true) { draft, model, source in
+            let gate = IdentityGate()
+            await source.hold(gate)
+            let reading = Task { await model.reload() }
+            try await identityEventually { await source.preferred.count == 1 }
+            var typed = content
+            typed.bodySource = "Yes." + content.bodySource
+            draft.update(typed)
+            await gate.open()
+            await reading.value
+            #expect(model.choose(identityId: "b") == .needsSignatureChoice)
+            #expect(draft.content?.bodySource == typed.bodySource)
+        }
+    }
+
+    /// A stored draft's text is the user's, whatever it looks like.
+    @Test func aReopenedReplyIsNotTakenForAFreshOne() async throws {
+        let content = reply(from: "a", body: "\n\nSignature A" + Self.quote)
+        try await withIdentityFixture(content: content) { draft, model, _ in
+            await model.reload()
+            #expect(model.choose(identityId: "b") == .needsSignatureChoice)
+            #expect(draft.content?.bodySource == content.bodySource)
         }
     }
 

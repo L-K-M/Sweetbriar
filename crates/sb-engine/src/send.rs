@@ -925,6 +925,7 @@ fn identity_route(identity: &ComposeIdentity, account_id: &str) -> IdentityRoute
         is_default: identity.is_default(),
         sendable: identity.sendable(),
         account_kind: identity.account_kind(),
+        signature_source: identity.signature_source().map(str::to_owned),
     }
 }
 

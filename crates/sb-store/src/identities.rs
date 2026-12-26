@@ -363,6 +363,8 @@ pub struct IdentityRoute {
     pub is_default: bool,
     pub sendable: IdentitySendable,
     pub account_kind: AccountKind,
+    /// What a reply or forward from it is signed with (spec/05).
+    pub signature_source: Option<String>,
 }
 
 /// Everything [`crate::identities`] resolution needs, gathered in one
@@ -562,7 +564,8 @@ pub fn identity_resolution_inputs(
 
     let mut statement = tx
         .prepare(
-            "SELECT i.identity_id, i.account_id, i.email, i.is_default, i.sendable, a.kind
+            "SELECT i.identity_id, i.account_id, i.email, i.is_default, i.sendable, a.kind,
+                    i.signature_source
              FROM identities i JOIN accounts a USING (account_id)
              ORDER BY a.sort_order, a.account_id, i.identity_id",
         )
@@ -576,12 +579,14 @@ pub fn identity_resolution_inputs(
                 row.get::<_, i64>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
             ))
         })
         .map_err(err)?;
     let mut identities = Vec::new();
     for row in rows {
-        let (identity_id, account_id, email, is_default, sendable, kind) = row.map_err(err)?;
+        let (identity_id, account_id, email, is_default, sendable, kind, signature_source) =
+            row.map_err(err)?;
         identities.push(IdentityRoute {
             identity_id,
             account_id,
@@ -591,6 +596,7 @@ pub fn identity_resolution_inputs(
                 StoreError::corrupt(format!("an identity's sendable state is '{sendable}'"))
             })?,
             account_kind: account_kind(&kind)?,
+            signature_source,
         });
     }
 

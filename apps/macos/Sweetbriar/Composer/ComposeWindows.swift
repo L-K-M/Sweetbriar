@@ -114,7 +114,7 @@ final class ComposeWindows {
                 }
                 let controller = install(
                     created.draftId, source: core, cue: cue,
-                    preferredAccountId: preferredAccountId, focusNewMessageRecipients: source == .new)
+                    preferredAccountId: preferredAccountId, opening: ComposeOpening(source))
                 if let span { measureOpen(span, of: controller) }
             } catch {
                 backups.endCompose()
@@ -217,7 +217,7 @@ final class ComposeWindows {
     @discardableResult
     private func install(
         _ draftId: String, source: any ComposeSource, cue: ComposeCueModel, preferredAccountId: String?,
-        focusNewMessageRecipients: Bool = false
+        opening: ComposeOpening = .stored
     ) -> ComposeWindowController {
         if let open = windows[draftId] {
             backups.endCompose()
@@ -240,7 +240,7 @@ final class ComposeWindows {
             },
             replyAccountSource: source as? any ReplyAccountSource,
             fenceSource: source as? any RecipientFenceSource,
-            focusNewMessageRecipients: focusNewMessageRecipients)
+            opening: opening)
         windows[draftId] = controller
         controller.onClosed = { [weak self] in
             guard let self else { return }

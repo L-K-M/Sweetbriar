@@ -253,15 +253,19 @@ impl Engine {
                                     ResolvedIdentity::Chosen(identity) => Some(identity),
                                     ResolvedIdentity::ChooseSendingIdentity => None,
                                 };
-                                let email = identity_id.as_ref().and_then(|identity| {
+                                let route = identity_id.as_ref().and_then(|identity| {
                                     inputs
                                         .identities
                                         .iter()
                                         .find(|route| &route.identity_id == identity)
-                                        .map(|route| route.email.clone())
                                 });
-                                let (to, cc) =
-                                    draft_recipients(compose_context, &inputs, email.as_deref());
+                                let (to, cc) = draft_recipients(
+                                    compose_context,
+                                    &inputs,
+                                    route.map(|route| route.email.as_str()),
+                                );
+                                let signature =
+                                    route.and_then(|route| route.signature_source.as_deref());
                                 let text = original.as_ref().map(|original| original.text.as_str());
                                 let (subject, body_source) = match compose_context {
                                     ComposeContext::Forward => (
@@ -292,7 +296,7 @@ impl Engine {
                                         to,
                                         cc,
                                         bcc: Vec::new(),
-                                        body_source,
+                                        body_source: signed(signature, body_source),
                                         attachments: original
                                             .map(|original| original.attachments)
                                             .unwrap_or_default(),
@@ -646,6 +650,16 @@ fn prefixed_subject(subject: Option<&str>, prefix: &str, marker: &str) -> String
         trimmed.to_owned()
     } else {
         format!("{prefix}{trimmed}")
+    }
+}
+
+/// A reply's or forward's body with the identity's signature between its
+/// empty first line and the quote (spec/05). The composer recognizes the
+/// signature in exactly this place (spec/08 "Signatures").
+fn signed(signature: Option<&str>, quote: String) -> String {
+    match signature.filter(|signature| !signature.is_empty()) {
+        Some(signature) => format!("\n\n{signature}{quote}"),
+        None => quote,
     }
 }
 

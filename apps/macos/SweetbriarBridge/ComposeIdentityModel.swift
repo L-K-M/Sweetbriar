@@ -47,15 +47,25 @@ public final class ComposeIdentityModel {
         (
             version: UInt64, catalog: UInt64, body: String, format: ComposeFormat, identityId: String?
         )?
-    private var ownedSignature: (prefix: String, body: String, version: UInt64)?
+    /// The signature this editor or the core put in: the body is
+    /// `prefix`, the signature two line breaks below it, and `suffix`.
+    private var ownedSignature: (prefix: String, suffix: String, body: String, version: UInt64)?
+    /// Whether the core just wrote this draft's quote (spec/05 "Reply and
+    /// forward drafts"), and the draft as it was when the window opened.
+    private let quotesOriginal: Bool
+    private var opened: (body: String, version: UInt64)?
+    /// The quote as the core wrote it, with the line breaks above it.
+    private var quote: String?
 
     public init(
         draft: DraftModel, source: any ComposeCatalogSource, preferredAccountId: String? = nil,
+        quotesOriginal: Bool = false,
         canApply: @escaping @MainActor (Transition) -> Bool = { _ in true }
     ) {
         self.draft = draft
         self.source = source
         self.preferredAccountId = preferredAccountId
+        self.quotesOriginal = quotesOriginal
         self.canApply = canApply
     }
 
@@ -75,6 +85,10 @@ public final class ComposeIdentityModel {
     /// retirement cancel and await the entire old chain before opening another.
     public func reload() async {
         guard !stopped else { return }
+        // Before the user can type: the catalog may take a while.
+        if quotesOriginal, opened == nil, let body = draft.content?.bodySource {
+            opened = (body, draft.editVersion)
+        }
         let previous = loading
         previous?.task.cancel()
         readTicket &+= 1
@@ -96,6 +110,7 @@ public final class ComposeIdentityModel {
                 self.catalog = answer
                 self.catalogEpoch &+= 1
                 self.readState = .loaded
+                self.recognizeQuoteIfNeeded()
                 self.applyDefaultIfNeeded()
             } catch {
                 guard let self, !self.stopped, self.readTicket == ticket, !Task.isCancelled else { return }
@@ -151,10 +166,12 @@ public final class ComposeIdentityModel {
         }
         switch choice {
         case .keepText:
-            return apply(identity: decision.identity, body: content.bodySource, ownershipPrefix: nil)
+            return apply(identity: decision.identity, body: content.bodySource)
         case .append:
-            let body = Self.appending(decision.identity.signatureSource, to: content.bodySource)
-            return apply(identity: decision.identity, body: body, ownershipPrefix: content.bodySource)
+            // Above the quote, unless the user changed it.
+            let suffix = quote.flatMap { Self.text(content.bodySource, endsWith: $0) ? $0 : nil } ?? ""
+            let prefix = String(decoding: content.bodySource.utf8.dropLast(suffix.utf8.count), as: UTF8.self)
+            return apply(identity: decision.identity, signingBetween: prefix, and: suffix)
         }
     }
 
@@ -196,6 +213,21 @@ public final class ComposeIdentityModel {
             && draft.content != nil
     }
 
+    /// Find the signature the core put above a new reply's quote, or that
+    /// it put none, so that a From change replaces exactly that. Text the
+    /// core didn't write this way is left to the user's choice.
+    private func recognizeQuoteIfNeeded() {
+        guard quote == nil, let opened, let content = draft.content else { return }
+        let signature = catalog?.identities.first { Self.same($0.identityId, content.identityId) }?
+            .signatureSource
+        let written = Self.signed(signature, between: "", and: "")
+        let rest = opened.body.utf8.dropFirst(written.utf8.count)
+        guard opened.body.utf8.starts(with: written.utf8), rest.starts(with: "\n\n".utf8) else { return }
+        let quote = String(decoding: rest, as: UTF8.self)
+        self.quote = quote
+        ownedSignature = ("", quote, opened.body, opened.version)
+    }
+
     private func applyDefaultIfNeeded() {
         guard !defaultDecided, !explicitChoice, editable else { return }
         defaultDecided = true
@@ -210,7 +242,7 @@ public final class ComposeIdentityModel {
         if content.bodySource.isEmpty {
             _ = propose(identity)
         } else {
-            _ = apply(identity: identity, body: content.bodySource, ownershipPrefix: nil)
+            _ = apply(identity: identity, body: content.bodySource)
         }
     }
 
@@ -219,18 +251,14 @@ public final class ComposeIdentityModel {
         if let owned = ownedSignature, owned.version == draft.editVersion,
             owned.body.utf8.elementsEqual(content.bodySource.utf8)
         {
-            return apply(
-                identity: identity, body: Self.appending(identity?.signatureSource, to: owned.prefix),
-                ownershipPrefix: owned.prefix)
+            return apply(identity: identity, signingBetween: owned.prefix, and: owned.suffix)
         }
         ownedSignature = nil
         if content.bodySource.isEmpty {
-            return apply(
-                identity: identity, body: Self.appending(identity?.signatureSource, to: ""),
-                ownershipPrefix: "")
+            return apply(identity: identity, signingBetween: "", and: "")
         }
         guard let identity, let signature = identity.signatureSource, !signature.isEmpty else {
-            return apply(identity: identity, body: content.bodySource, ownershipPrefix: nil)
+            return apply(identity: identity, body: content.bodySource)
         }
         let decision = Decision(id: UUID(), identity: identity)
         pendingDecision = decision
@@ -249,7 +277,22 @@ public final class ComposeIdentityModel {
         return canApply(transition) && editable && draft.editVersion == version
     }
 
-    private func apply(identity: ComposeIdentity?, body: String, ownershipPrefix: String?) -> Change {
+    /// Change the route and put its signature between `prefix` and
+    /// `suffix`, owned from then on. A quote stays owned without one, so
+    /// the next route's signature finds its place.
+    private func apply(
+        identity: ComposeIdentity?, signingBetween prefix: String, and suffix: String
+    ) -> Change {
+        let isSigned = identity?.signatureSource?.isEmpty == false
+        return apply(
+            identity: identity,
+            body: Self.signed(identity?.signatureSource, between: prefix, and: suffix),
+            owned: isSigned || !suffix.isEmpty ? (prefix, suffix) : nil)
+    }
+
+    private func apply(
+        identity: ComposeIdentity?, body: String, owned: (prefix: String, suffix: String)? = nil
+    ) -> Change {
         guard let previous = draft.content else { return .refused }
         let transition = Transition(
             previousIdentityId: previous.identityId, identityId: identity?.identityId,
@@ -260,11 +303,7 @@ public final class ComposeIdentityModel {
         content.identityId = identity?.identityId
         content.bodySource = body
         draft.update(content)
-        if let prefix = ownershipPrefix, let signature = identity?.signatureSource, !signature.isEmpty {
-            ownedSignature = (prefix, body, draft.editVersion)
-        } else {
-            ownedSignature = nil
-        }
+        ownedSignature = owned.map { ($0.prefix, $0.suffix, body, draft.editVersion) }
         problem = nil
         onTransition?(transition)
         return .applied
@@ -281,9 +320,15 @@ public final class ComposeIdentityModel {
         (identity.accountKind == .imap || identity.accountKind == .proton || identity.accountKind == .graph)
             && identity.sendable != .unavailable
     }
-    private static func appending(_ signature: String?, to body: String) -> String {
-        guard let signature, !signature.isEmpty else { return body }
-        return body + "\n\n" + signature
+    private static func signed(
+        _ signature: String?, between prefix: String, and suffix: String
+    ) -> String {
+        guard let signature, !signature.isEmpty else { return prefix + suffix }
+        return prefix + "\n\n" + signature + suffix
+    }
+    private static func text(_ text: String, endsWith suffix: String) -> Bool {
+        text.utf8.count >= suffix.utf8.count
+            && text.utf8.suffix(suffix.utf8.count).elementsEqual(suffix.utf8)
     }
     private static func same(_ lhs: String?, _ rhs: String?) -> Bool {
         switch (lhs, rhs) {
