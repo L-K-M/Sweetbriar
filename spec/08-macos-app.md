@@ -68,6 +68,31 @@ The main window is laid out as Mail's on macOS 26:
   takes no height while there is nothing to report, and never sets the
   window's width.
 
+## Settings
+
+### Signatures
+
+Settings → Sending has a Signature section that writes one sending
+identity's signature source (`identities.signature_source`, 02)
+through `set_identity_signature` (07 "Identities"). The composer adds
+that source to the identity's drafts; this section only stores it.
+
+- It lists the identities that can send, as the composer's From
+  control does, and offers an address picker only when there is more
+  than one. The text editor is plain and multi-line, in the system
+  font the composer's source uses.
+- Save is enabled only when the text differs from the stored
+  signature. Blank text clears it (a nil signature). CRLF and CR
+  become LF before the call; the core's refusal of more than 16 KiB
+  or of another control character is shown as it is.
+- A failed save keeps the typed text and says why. A `Conflict`
+  reads the catalog again, keeps the typed text and says the
+  signature changed meanwhile, so a second Save replaces it
+  knowingly.
+- Each identity keeps its edit while the Settings window is open, so
+  switching the address loses nothing. A read-only archive cannot
+  save.
+
 ## Backups settings (M1.8j)
 
 Settings → Backups uses only the Service API through the hand-written
