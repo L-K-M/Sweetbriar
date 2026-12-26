@@ -506,6 +506,14 @@ The repository is public, so GitHub-hosted runners are free.
 - **Caching:** `sccache` for Rust (with `Swatinem/rust-cache` as the
   fallback) and SPM package caching keyed on `Package.resolved`. No
   DerivedData caching.
+- **Speed limits:** macOS CI runs the list and Search benchmarks on every
+  code change (08), and `ci/check-speed.sh` fails a run with a number past
+  its limit in `ci/speed-limits.json`. A limit is not a budget: it is
+  about 1.6 times the worst value of the 40 CI runs from 8 to 18 December
+  2026, so it stops work that made the app plainly slower or larger and
+  not a slow runner. Whether 08's budgets are met is still
+  decided on the owner's Mac. Raise a limit only in the change that needs
+  it, with the reason in its pull request.
 - **Merge gate:** `ci` and `macos` must be green, and no blocking review
   findings may remain, before a merge. `main` has no branch protection;
   agents check this themselves (plan/README).

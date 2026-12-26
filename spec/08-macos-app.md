@@ -1178,8 +1178,9 @@ run on the CI artifact.
     span reached; a 500k scroll or 10k selection result needs a mailbox
     that large. Refresh rate and display come from each run's window;
     a run whose window changes display is discarded.
-  - The report keeps functional checks apart from budget verdicts. CI
-    numbers are diagnostic; the owner's Mac decides (plan O9).
+  - The report keeps functional checks apart from budget verdicts. The
+    owner's Mac decides whether a budget is met (plan O9); CI only stops
+    a number that is past its speed limit (11 "Speed limits").
 - **Composer Probe** (plan M0.11) opens a compose window: the composer's
   editor in plain or Markdown mode, without the core.
 
