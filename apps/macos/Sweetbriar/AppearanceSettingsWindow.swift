@@ -82,6 +82,7 @@ private struct AppearanceSettingsLoader: View {
     @State private var sendingModel: SendSafetySettingsModel?
     @State private var defaultMailAppModel: DefaultMailAppModel?
     @State private var allowancesModel: RecipientAllowancesModel?
+    @State private var signatureModel: SignatureSettingsModel?
     @State private var readingModel: ReadingSettingsModel?
     @State private var failure: String?
 
@@ -155,7 +156,9 @@ private struct AppearanceSettingsLoader: View {
                         } else if let sendingModel {
                             SendingSettingsView(
                                 model: sendingModel, allowances: allowancesModel,
-                                defaultMailApp: defaultMailAppModel
+                                defaultMailApp: defaultMailAppModel,
+                                signatures: signatureModel, editor: editor,
+                                editorRevision: editor.revision, canWrite: backups.canWrite
                             )
                             .id(editor.revision)
                         } else {
@@ -194,6 +197,7 @@ private struct AppearanceSettingsLoader: View {
                     source: WorkspaceDefaultMailApp(),
                     bundleIdentifier: Bundle.main.bundleIdentifier ?? "",
                     applicationURL: Bundle.main.bundleURL)
+                signatureModel = SignatureSettingsModel(source: bridge)
                 allowancesModel = RecipientAllowancesModel(
                     source: bridge,
                     accountNames: {

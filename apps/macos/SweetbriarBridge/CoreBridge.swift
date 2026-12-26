@@ -276,6 +276,20 @@ public final class CoreBridge: Sendable {
         return Receipt(receipt)
     }
 
+    /// `set_identity_signature` (spec/07 "Identities") under a fresh
+    /// idempotency key, against the revision the caller displayed. The
+    /// request's nil signature clears it.
+    public func setIdentitySignature(request: IdentitySignatureRequest) async throws -> Receipt {
+        let token = SweetbriarCore.CancelToken()
+        let receipt = try await Self.withCancellation(token: token) {
+            try await self.core.setIdentitySignature(
+                token: token, idempotencyKey: UUID().uuidString, identityId: request.identityId,
+                expectedRevision: request.expectedRevision, signature: request.signature
+            )
+        }
+        return Receipt(receipt)
+    }
+
     /// Write one setting under a fresh `UUID` idempotency key.
     ///
     /// Once the core has begun the command it runs to completion

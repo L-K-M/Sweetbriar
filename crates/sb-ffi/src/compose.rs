@@ -1,5 +1,5 @@
 //! Owned composer catalog over a cancellable query (spec/07, M1.9c2b2).
-use crate::{AccountKind, CancelToken, Core, CoreError, DraftRecipient, IdentitySendable};
+use crate::{AccountKind, CancelToken, Core, CoreError, DraftRecipient, IdentitySendable, Receipt};
 use std::sync::Arc;
 
 /// Complete retained identity metadata; not inferred from appearance tokens.
@@ -101,6 +101,31 @@ impl Core {
             })
             .await?;
         Ok(value.into())
+    }
+
+    /// `set_identity_signature` (spec/07) under an idempotency key the
+    /// shell made: `expected_revision` is the catalog's, and blank or
+    /// absent text clears the signature. A command.
+    pub async fn set_identity_signature(
+        &self,
+        token: Arc<CancelToken>,
+        idempotency_key: String,
+        identity_id: String,
+        expected_revision: i64,
+        signature: Option<String>,
+    ) -> Result<Receipt, CoreError> {
+        let receipt = self
+            .command(&token, async |core| {
+                core.set_identity_signature(
+                    &idempotency_key,
+                    &identity_id,
+                    expected_revision,
+                    signature,
+                )
+                .await
+            })
+            .await?;
+        Ok(Receipt::from_service(&receipt))
     }
 
     /// Strict whole-input recipient parsing on the native compute pool.
