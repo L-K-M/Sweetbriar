@@ -18,7 +18,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::proton::breaker::{BreakerResolution, Classified, breach, explaining_occurrences};
 use crate::schema::classify;
-use crate::{StoreError, Timestamp};
+use crate::{StoreError, Timestamp, list_rows};
 
 /// The mailbox states an inventory may write into; a `new`,
 /// `epoch_changed` or `gone` mailbox has no current occurrences to
@@ -32,7 +32,7 @@ pub struct InventoryStats {
     /// `vanish_pending`.
     pub withheld: usize,
     /// `vanish_pending` occurrences the server lists again, back to
-    /// `present`.
+    /// `present`, and the `vanished` ones `revive` brought back.
     pub reappeared: usize,
     /// Occurrences a second inventory decided and applied: now
     /// `vanished`.
@@ -73,8 +73,28 @@ pub fn record_inventory(
     guard_mailbox(tx, account_id, mailbox_id, uidvalidity)?;
     let server: HashSet<u32> = server_uids.iter().copied().collect();
     let stored = stored_occurrences(tx, mailbox_id, uidvalidity)?;
+    let uidnext: Option<i64> = tx
+        .query_row(
+            "SELECT uidnext FROM mailboxes WHERE mailbox_id = ?1",
+            params![mailbox_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| classify(e, "read a mailbox's checkpoint"))?;
 
     let mut stats = InventoryStats::default();
+    let mut unknown = server.clone();
+    for row in &stored {
+        unknown.remove(&row.uid);
+    }
+    // A UID from the checkpoint on is new, and no mailbox held it yet.
+    unknown.retain(|uid| uidnext.is_some_and(|next| i64::from(*uid) < next));
+    // What the message list has to follow (spec/02): only `present`
+    // occurrences have a row.
+    let mut changed = BTreeSet::new();
+    if !unknown.is_empty() {
+        changed = revive(tx, mailbox_id, uidvalidity, unknown)?;
+        stats.reappeared += changed.len();
+    }
     let mut undecided: Vec<(i64, i64)> = Vec::new();
     let mut touched_events: BTreeSet<String> = BTreeSet::new();
     for row in stored {
@@ -83,6 +103,7 @@ pub fn record_inventory(
                 // The message is back: the disappearance is forgotten
                 // (spec/04 "The breaker").
                 reappear(tx, row.occurrence_id, &mut touched_events)?;
+                changed.insert(row.occurrence_id);
                 stats.reappeared += 1;
             }
             continue;
@@ -99,6 +120,7 @@ pub fn record_inventory(
                 params![row.occurrence_id, account_id, mailbox_id],
             )
             .map_err(|e| classify(e, "record a disappeared occurrence"))?;
+            changed.insert(row.occurrence_id);
             stats.withheld += 1;
             continue;
         }
@@ -109,16 +131,12 @@ pub fn record_inventory(
     for event_id in &touched_events {
         clear_event(tx, event_id, now)?;
     }
+    if list_rows::refresh_priced(tx, &changed, &mut |_| Ok(()))? {
+        list_rows::advance_generation(tx)?;
+    }
     // Coverage (spec/04): the UIDs this complete inventory reported
     // below the checkpoint, which the next one compares with what is
     // stored.
-    let uidnext: Option<i64> = tx
-        .query_row(
-            "SELECT uidnext FROM mailboxes WHERE mailbox_id = ?1",
-            params![mailbox_id],
-            |row| row.get(0),
-        )
-        .map_err(|e| classify(e, "read a mailbox's checkpoint"))?;
     let listed = server
         .iter()
         .filter(|uid| uidnext.is_none_or(|next| i64::from(**uid) < next))
@@ -314,6 +332,53 @@ fn reappear(
         events.insert(event_id);
     }
     Ok(())
+}
+
+/// Bring back the messages whose disappearance was applied and whose
+/// UIDs, `listed`, the server lists again. A UID names one message for
+/// as long as the epoch lasts (RFC 9051 2.3.1.1), so a second fetch
+/// would only store the same message anew, without its tags and notes.
+/// Bridge reuses UIDs; its messages are matched by their provider key
+/// when the UID is fetched, so they are left to that. Returns the
+/// occurrences brought back.
+fn revive(
+    tx: &Transaction,
+    mailbox_id: i64,
+    uidvalidity: u32,
+    mut listed: HashSet<u32>,
+) -> Result<BTreeSet<i64>, StoreError> {
+    let read = |e| classify(e, "read a mailbox's vanished occurrences");
+    let vanished: Vec<(i64, u32)> = {
+        let mut statement = tx
+            .prepare(
+                "SELECT o.occurrence_id, o.uid FROM occurrences o
+                 JOIN logical_messages lm ON lm.message_id = o.message_id
+                 WHERE o.mailbox_id = ?1 AND o.uidvalidity = ?2 AND o.state = 'vanished'
+                   AND lm.provider_key IS NULL
+                 ORDER BY o.occurrence_id DESC",
+            )
+            .map_err(read)?;
+        let rows = statement
+            .query_map(params![mailbox_id, i64::from(uidvalidity)], |row| {
+                Ok((row.get(0)?, row.get::<_, i64>(1)? as u32))
+            })
+            .map_err(read)?;
+        rows.collect::<Result<_, _>>().map_err(read)?
+    };
+
+    let mut revived = BTreeSet::new();
+    for (occurrence_id, uid) in vanished {
+        if !listed.remove(&uid) {
+            continue;
+        }
+        tx.execute(
+            "UPDATE occurrences SET state = 'present' WHERE occurrence_id = ?1",
+            params![occurrence_id],
+        )
+        .map_err(|e| classify(e, "bring back a vanished occurrence"))?;
+        revived.insert(occurrence_id);
+    }
+    Ok(revived)
 }
 
 /// An `open` or `kept` event that holds no disappearance any more is

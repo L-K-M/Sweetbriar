@@ -2002,6 +2002,10 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
   worker stamps this column. An interrupted submission with that stamp
   requires explicit resolution. The Out Box shows the request time
   from the column for the sending provider.
+- **Migration 48** drops the `d_list_rows` rows of occurrences that are
+  not `present`, which an IMAP inventory used to leave behind, and marks
+  another row of each such message as its representative. It only changes
+  a derived table, so it takes no snapshot.
 - **Before any migration that rewrites or drops data,** the engine takes a
   `VACUUM INTO` snapshot, keeping the last two. Migration 28 is the first;
   migration 1 has none. A new store migrating from version 0 holds

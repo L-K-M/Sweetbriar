@@ -20,7 +20,7 @@ use rusqlite::params;
 use sb_test_support::{ScratchDir, block_on, real_fs};
 use sb_types::time::Timestamp;
 
-use super::breaker::{MAX_DISAPPEARANCES_PER_MAILBOX, MIN_MAILBOX_FOR_SHARE};
+use super::breaker::MAX_DISAPPEARANCES_PER_MAILBOX;
 use super::*;
 use crate::intents::{
     FlagChange, IntentAction, IntentFlag, IntentOrigin, QuarantineReason, cancel_intents,
@@ -1188,11 +1188,8 @@ fn breaker_case(
     sync(&store, &server);
 
     let retention = location == TRASH || location == SPAM;
-    // spec/04's rule, with the thresholds the breaker names.
-    let opens = !retention
-        && (deleted == held
-            || deleted > MAX_DISAPPEARANCES_PER_MAILBOX
-            || (held >= MIN_MAILBOX_FOR_SHARE && deleted * 2 > held));
+    // spec/04's rule, with the threshold the breaker names.
+    let opens = !retention && deleted > MAX_DISAPPEARANCES_PER_MAILBOX;
     let kind = match (by_listing, deleted == held) {
         (true, _) => "epoch_change",
         (false, true) => "folder_emptied",
@@ -1255,17 +1252,16 @@ proptest! {
 
     /// Acceptance: `deleted` of a location's `held` messages gone in
     /// one events response, or missed by one listing, open the breaker
-    /// exactly when they empty the folder, are more than
-    /// `MAX_DISAPPEARANCES_PER_MAILBOX`, or more than half of at least
-    /// `MIN_MAILBOX_FOR_SHARE`, and never in Trash or Spam. Deletes
-    /// open their own kind of event; a listing's misses open one
+    /// exactly when they are more than
+    /// `MAX_DISAPPEARANCES_PER_MAILBOX`, and never in Trash or Spam.
+    /// Deletes open their own kind of event; a listing's misses open one
     /// `epoch_change`. Each case runs a folder and a retention location,
     /// by events and by a listing.
     #[test]
     fn a_mass_delete_opens_the_breaker_and_retention_never_does(
         folder in prop_oneof![Just(INBOX), Just(ARCHIVE)],
         retention in prop_oneof![Just(TRASH), Just(SPAM)],
-        (held, deleted) in (1..40usize).prop_flat_map(|held| (Just(held), 1..=held)),
+        (held, deleted) in (1..80usize).prop_flat_map(|held| (Just(held), 1..=held)),
         elsewhere in 0..4usize,
     ) {
         for location in [folder, retention] {
@@ -1276,27 +1272,21 @@ proptest! {
     }
 }
 
-/// Either side of each threshold, which random sizes rarely hit: half
-/// of a mailbox of `MIN_MAILBOX_FOR_SHARE`, and
-/// `MAX_DISAPPEARANCES_PER_MAILBOX` of a mailbox too large for the
-/// share rule; folders emptied, also past the cap; and Trash, which
-/// never opens.
+/// Either side of the threshold, which random sizes rarely hit, in a
+/// folder that keeps messages and in one that is emptied; and Trash,
+/// which never opens.
 #[test]
-fn the_breaker_opens_just_past_each_threshold() {
-    let share = MIN_MAILBOX_FOR_SHARE;
+fn the_breaker_opens_just_past_the_threshold() {
     let cap = MAX_DISAPPEARANCES_PER_MAILBOX;
-    let large = 2 * cap + 10;
     let cases = [
-        (INBOX, share - 1, share / 2),
-        (INBOX, share, share / 2),
-        (INBOX, share, share / 2 + 1),
-        (INBOX, large, cap),
-        (INBOX, large, cap + 1),
         (INBOX, 1, 1),
-        (INBOX, cap + 15, cap + 15),
+        (INBOX, cap, cap),
+        (INBOX, cap + 1, cap + 1),
+        (INBOX, 2 * cap + 10, cap),
+        (INBOX, 2 * cap + 10, cap + 1),
         (TRASH, 1, 1),
-        (TRASH, share, share / 2 + 1),
-        (TRASH, large, cap + 1),
+        (TRASH, cap + 1, cap + 1),
+        (TRASH, 2 * cap + 10, cap + 1),
     ];
     for (location, held, deleted) in cases {
         for by_listing in [false, true] {
@@ -1306,7 +1296,7 @@ fn the_breaker_opens_just_past_each_threshold() {
 }
 
 /// A client delete with a `done` `delete_to_trash` intent explains
-/// the disappearance: 30 in Inbox in one pass apply and open nothing.
+/// the disappearance: 60 in Inbox in one pass apply and open nothing.
 #[test]
 fn explained_client_deletes_in_bulk_open_nothing() {
     let (_scratch, _paths, store) = signed_in("proton-model-explained");
@@ -1323,7 +1313,7 @@ fn explained_client_deletes_in_bulk_open_nothing() {
         })
         .collect();
     sync(&store, &server);
-    for id in &ids[..30] {
+    for id in &ids[..60] {
         delete_with_intent(&store, &mut server, id);
     }
     sync(&store, &server);
@@ -1333,7 +1323,7 @@ fn explained_client_deletes_in_bulk_open_nothing() {
             &store,
             "SELECT COUNT(*) FROM occurrences WHERE state = 'vanished'"
         ),
-        60
+        120
     );
     assert_eq!(
         count(

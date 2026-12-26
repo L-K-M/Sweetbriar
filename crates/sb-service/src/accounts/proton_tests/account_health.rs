@@ -64,9 +64,9 @@ async fn synced(h: &Harness, key: &str) -> (String, String) {
     (id, local)
 }
 
-/// Ten Inbox messages, so a mass delete of six breaches the threshold.
-fn ten_inbox(h: &Harness) {
-    for n in 1..=10 {
+/// 55 Inbox messages, so a mass delete of 51 is above the threshold.
+fn full_inbox(h: &Harness) {
+    for n in 1..=55 {
         h.server.add_message(
             USER,
             FakeMessage::new(&format!("m{n}"))
@@ -76,11 +76,11 @@ fn ten_inbox(h: &Harness) {
     }
 }
 
-/// Delete six while the app is closed, then reopen it.
+/// Delete 51 while the app is closed, then reopen it.
 async fn deleted_while_closed(h: Harness) -> Harness {
     let server = &h.server;
     h.core.shutdown().await;
-    for n in 1..=6 {
+    for n in 1..=51 {
         server.delete_message(USER, &format!("m{n}"));
     }
     let core = reopen(&h.scratch, &h.secrets, &h.server, &h.clock).await;
@@ -374,7 +374,7 @@ async fn a_secret_store_pause_shows_the_stored_reason() {
 #[tokio::test]
 async fn a_breaker_event_is_listed_and_its_resolution_wakes_the_subscription() {
     let h = setup(vec![TestAccount::new(USER, PASSWORD)]).await;
-    ten_inbox(&h);
+    full_inbox(&h);
     let (id, _) = synced(&h, "breaker-health").await;
     let h = deleted_while_closed(h).await;
     until(&h, "breaker_events WHERE state = 'open'", 1).await;
@@ -386,7 +386,7 @@ async fn a_breaker_event_is_listed_and_its_resolution_wakes_the_subscription() {
     assert_eq!(row.breaker_events.len(), 1);
     let event = &row.breaker_events[0];
     assert_eq!(event.event_id, format!("proton-{id}-1"));
-    assert_eq!(event.disappeared, 6);
+    assert_eq!(event.disappeared, 51);
     assert!(event.mailbox_id.is_some(), "the Inbox mailbox is named");
     assert!(event.detected_at_ms > 0);
     assert_eq!(row.condition, crate::AccountCondition::Healthy);

@@ -458,7 +458,7 @@ fn a_new_message_repeated_or_replayed_is_one_arrival() {
 }
 
 #[test]
-fn a_delete_is_withheld_and_a_replayed_chunk_changes_nothing() {
+fn a_delete_is_withheld_until_the_last_chunk_decides_it() {
     let (_scratch, store) = complete_store("proton-events-delete");
     let changes = vec![
         ProtonChange::Delete("m1".to_owned()),
@@ -475,10 +475,11 @@ fn a_delete_is_withheld_and_a_replayed_chunk_changes_nothing() {
 
     // Replayed after a crash, with the response's last chunk this time.
     let replay = apply(&store, "event-0", None, changes, Some("event-1"), 4).unwrap();
+    // The delete is decided once, by the last chunk.
     assert_eq!((replay.withheld, replay.revision), (0, 5));
     assert_eq!(
         occurrences(&store, "m1"),
-        owned(&[("0", "vanish_pending"), ("5", "vanish_pending")])
+        owned(&[("0", "vanished"), ("5", "vanished")])
     );
     let messages: i64 = reading(&store, |tx| {
         Ok(tx
@@ -505,7 +506,12 @@ fn a_delete_is_withheld_and_a_replayed_chunk_changes_nothing() {
     .unwrap();
     assert_eq!(
         occurrences(&store, "m1"),
-        owned(&[("0", "present"), ("5", "present")])
+        owned(&[
+            ("0", "present"),
+            ("0", "vanished"),
+            ("5", "present"),
+            ("5", "vanished")
+        ])
     );
     assert_eq!(list_rows_of(&store, "m1"), 2);
 }

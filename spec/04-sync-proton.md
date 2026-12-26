@@ -300,10 +300,10 @@ A `Refresh` with the mail bit invalidates what the client knows:
      that misses it again confirms it, and the breaker classifies it as
      that listing completes. A message listed again is present again.
 4. A refresh that would make more messages disappear than the
-   breaker's thresholds allow records one `breaker_event` of kind
+   breaker's threshold allows records one `breaker_event` of kind
    `epoch_change` (a Proton refresh is that account's epoch change, 02);
    otherwise none.
-   - The thresholds apply per mailbox of the missed messages'
+   - The threshold applies per mailbox of the missed messages'
      locations; Trash and Spam don't count (retention).
    - The event holds every message that listing missed, and pauses the
      account like any other: Accept applies them, Keep keeps them
@@ -318,10 +318,10 @@ As in 04-sync-imap, with Proton's evidence:
 | **Explained** | A move or delete this client performed (matching `done` intent) | Apply |
 | **Retention** | A delete event for a message whose last location was Trash or Spam (Proton can empty them automatically) | Apply |
 | **Label change** | The message lost a label but still exists | Apply (the occurrence `vanished`, the message stays) |
-| **Unexplained disappearance** | Any other delete event, or a message absent from a complete listing | Breaker thresholds |
+| **Unexplained disappearance** | Any other delete event, or a message absent from a complete listing | Breaker threshold |
 | **Incomplete observation** | A failed request, an interrupted listing | Never counts |
 
-The thresholds, the pause, Accept, Keep and `cleared` are those of
+The threshold, the pause, Accept, Keep and `cleared` are those of
 04-sync-imap, counted per mailbox of the message's last location.
 
 A message whose last occurrence became `vanished` stays in the archive

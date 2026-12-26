@@ -171,6 +171,10 @@ There is no CONDSTORE, so sync per mailbox works like this:
    - Only after a **second complete inventory** (a later full sweep, or
      `EXPUNGE` responses seen in the session) do they become `vanished`.
    - Disappearances pass through the breaker first.
+   - A `vanished` UID the server lists again in the same epoch is the
+     same message, so its occurrence is `present` again, with the tags
+     and notes it had. Bridge can reuse a UID, so step 3 matches its
+     messages by their provider id instead.
 7. **Re-check identities (`proton_bridge`).** Steps 3 and 5 never read
    an existing UID's provider id, so a UID reused below `uidnext` would
    go unseen. Every 6 h per mailbox, and after each reconnect, `UID FETCH
@@ -240,14 +244,15 @@ Classify each disappearance seen in an inventory:
 | **Unexplained disappearance** | Gone, with no reappearance and no intent | Breaker rules below |
 | **Incomplete observation** | Connection dropped, partial FETCH, Bridge still syncing | Never counts. Keep `present` |
 
-**Pause, conservative defaults:** a breaker event is opened when any of
-these holds. It pauses destructive reconciliation for the account, and
-GC globally (03):
-- more than 25 unexplained disappearances in one mailbox in one pass;
-- unexplained disappearances of more than 50% of a mailbox holding at
-  least 8 messages;
-- a mailbox going from at least 1 message to 0;
+**Pause:** a breaker event is opened when either of these holds. It
+pauses destructive reconciliation for the account, and GC globally (03):
+- more than 50 unexplained disappearances in one mailbox in one pass;
 - an epoch change on more than one mailbox at once.
+
+Up to 50 messages gone from a mailbox apply without a question, even when
+they were all it held: emptying a small inbox in another mail app is
+ordinary use (owner, 2026-12-26). Their archived copies stay, and the
+Recovery list shows them.
 
 An epoch change on a single mailbox opens no event. It still pauses
 destructive reconciliation for that mailbox until its resync and rematch
@@ -259,8 +264,7 @@ continue. The user sees counts and examples and chooses **Accept**
 (leave occurrences marked `vanish_pending` and keep watching; `kept`).
 An open or kept event whose messages reappear on a later inventory
 becomes `cleared`. A kept event can still be accepted later, from the
-health surface. Thresholds are settings, tuned from
-traces later.
+health surface.
 
 ## Intents and the mutation matrix
 
