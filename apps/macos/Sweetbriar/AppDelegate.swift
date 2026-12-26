@@ -28,6 +28,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var terminating = false
     /// Set once the archive closed; no new-mail notifier starts after.
     private var archiveIsClosed = false
+    /// Email links opened before the archive was open (spec/08 "mailto
+    /// links"); handed to compose windows once the session is ready.
+    private var mailtoLinks = MailtoLinkQueue()
+    /// Set once the session's core is open; a link opened later composes
+    /// at once.
+    private var sessionIsReady = false
     /// The roots this launch opened: the arguments', a test host's
     /// private pair, or nil for the platform's defaults.
     private(set) var archiveRoots: CoreConfig?
@@ -108,6 +114,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             notifier.start()
         }
 
+        // A `mailto:` URL can launch the app before the archive is open:
+        // its link waits in `mailtoLinks` until the session is ready, and
+        // is dropped when the archive can't open (spec/08 "mailto links").
+        Task { @MainActor [weak self] in
+            guard let self, !self.terminating else { return }
+            do {
+                _ = try await session.bridge()
+            } catch {
+                guard !self.terminating, !self.mailtoLinks.pending.isEmpty else { return }
+                _ = self.mailtoLinks.take()
+                self.presentError("Couldn't open the email link", error)
+                return
+            }
+            guard !self.terminating, !self.archiveIsClosed else { return }
+            self.sessionIsReady = true
+            for link in self.mailtoLinks.take() { self.composeWindows?.newMessage(link: link) }
+        }
+
         let backups = SharedBackups(
             beforeRestore: { [weak self] in
                 // Close the Activity window before the swap, so its
@@ -145,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow.onOpenActivity = { [weak self] in self?.showActivity() }
         mainWindow.onAccountAdded = { [weak self] in self?.settingsWindow?.reloadAccounts() }
         mainWindow.onComposeFromMessage = { [weak self] in self?.composeFromMessage($0) }
+        mainWindow.onOpenMailto = { [weak self] url in self?.openMailto(url) ?? false }
         mainWindow.showWindow(nil)
         mainWindow.start()
 
@@ -230,6 +255,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func composeFromMessage(_ source: DraftSource) {
         guard !terminating else { return }
         composeWindows?.compose(source: source)
+    }
+
+    /// A `mailto:` URL opened with Sweetbriar (spec/08 "mailto links"):
+    /// it fills a new compose window and never sends anything. The
+    /// Microsoft sign-in callback is answered by its own session, so no
+    /// other URL is handled here.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.scheme?.lowercased() == "mailto" {
+            openMailto(url)
+        }
+    }
+
+    /// Whether the link was accepted. One that arrives before the
+    /// archive is open waits in the queue; a refusal says why.
+    @discardableResult
+    private func openMailto(_ url: URL) -> Bool {
+        guard !terminating else { return false }
+        let link: MailtoLink
+        do {
+            link = try MailtoLink.parse(url)
+        } catch {
+            presentError("Couldn't open the email link", error)
+            return false
+        }
+        guard !archiveIsClosed else {
+            presentError(
+                "Couldn't open the email link",
+                CoreFailure.unavailable(
+                    reason: "The archive is closed. Quit and reopen Sweetbriar."))
+            return false
+        }
+        guard sessionIsReady else {
+            guard mailtoLinks.keep(link) else {
+                let reason = "Sweetbriar is already waiting to open "
+                    + "\(MailtoLinkQueue.capacity) email links."
+                presentError(
+                    "Couldn't open the email link", CoreFailure.localRefusal(reason: reason))
+                return false
+            }
+            return true
+        }
+        composeWindows?.newMessage(link: link)
+        return true
     }
 
     /// Window → Activity: bring the shared window forward, else make

@@ -8,6 +8,9 @@ struct SendingSettingsView: View {
     let model: SendSafetySettingsModel
     /// The recipient check's allowances (spec/08); nil hides the list.
     var allowances: RecipientAllowancesModel? = nil
+    /// Whether Sweetbriar is the Mac's default mail app (spec/08 "mailto
+    /// links"); nil hides the row.
+    var defaultMailApp: DefaultMailAppModel? = nil
 
     var body: some View {
         ScrollView {
@@ -46,6 +49,7 @@ struct SendingSettingsView: View {
                     }
                 }
                 if let allowances { allowanceList(allowances) }
+                if let defaultMailApp { defaultMailAppRow(defaultMailApp) }
                 Spacer(minLength: 0)
             }
             .padding(24)
@@ -54,8 +58,33 @@ struct SendingSettingsView: View {
         .task {
             await model.load()
             await allowances?.load()
+            defaultMailApp?.refresh()
         }
         .accessibilityIdentifier("sendingSettings")
+    }
+
+    /// Which app opens `mailto:` links, and the one click that asks
+    /// macOS to make it Sweetbriar. Nothing else sets the default.
+    @ViewBuilder
+    private func defaultMailAppRow(_ model: DefaultMailAppModel) -> some View {
+        Divider()
+        Text("Default mail app").font(.headline)
+        if let isDefault = model.isDefault {
+            Text(isDefault ? "Sweetbriar opens email links." : "Another app opens email links.")
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("defaultMailAppState")
+        }
+        Button("Use Sweetbriar for Email Links") {
+            Task { await model.useSweetbriar() }
+        }
+        .disabled(model.isDefault == true || model.isSetting)
+        .accessibilityIdentifier("sendingUseDefaultMailApp")
+        if let failure = model.failure {
+            Text(failure)
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("defaultMailAppError")
+        }
     }
 
     /// Addresses allowed despite the recipient check, by account, each

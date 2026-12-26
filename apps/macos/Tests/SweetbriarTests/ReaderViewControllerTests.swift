@@ -640,3 +640,75 @@ func reopeningASelectionStartsAFreshBodyPresentation() async throws {
     await reader.select([42]) { presentations += 1 }.value
     #expect(presentations == 1)
 }
+
+/// A listed `mailto:` link opens Sweetbriar's own composer (spec/08
+/// "mailto links"): the system's default app is never asked, and the
+/// reader's rules still decide whether the link opens at all.
+@Test @MainActor
+func readerOpensMailtoLinksInSweetbriarsComposer() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    try Data(JSONSerialization.data(withJSONObject: [
+        "v": 1, "resources": [], "attachments": [],
+        "links": [
+            ["href": "https://example.test/safe", "warnings": []],
+            ["href": "mailto:reader@example.test", "warnings": []],
+            ["href": "mailto:warned@example.test", "warnings": ["text_domain"]],
+        ],
+    ]).utf8).write(to: source.directory.appendingPathComponent("manifest.json"))
+    var opened: [URL] = []
+    var composed: [URL] = []
+    var confirmations: [(URL, [String])] = []
+    let controller = ReaderViewController(
+        model: ReaderModel(source: source, preferred: .sanitizedHtml),
+        opener: { opened.append($0); return true },
+        confirmer: { url, reasons in confirmations.append((url, reasons)); return true },
+        mailComposer: { composed.append($0); return true })
+    await controller.show(selection: [42])
+    let ticket = controller.model.navigationTicket
+    let plain = try #require(URL(string: "mailto:reader@example.test"))
+    let warned = try #require(URL(string: "mailto:warned@example.test"))
+    let unlisted = try #require(URL(string: "mailto:other@example.test"))
+    let safe = try #require(URL(string: "https://example.test/safe"))
+
+    await controller.activateLink(plain, ticket: ticket)
+    #expect(composed == [plain])
+    #expect(opened.isEmpty, "the system is never asked to open an email link")
+
+    await controller.activateLink(warned, ticket: ticket)
+    #expect(confirmations.count == 1, "a warned email link still asks")
+    #expect(confirmations.first?.0 == warned)
+    #expect(composed == [plain, warned])
+
+    await controller.activateLink(unlisted, ticket: ticket)
+    #expect(composed == [plain, warned], "a destination the message doesn't list opens nothing")
+
+    await controller.activateLink(safe, ticket: ticket)
+    #expect(opened == [safe], "every other link still goes to the system")
+    #expect(composed == [plain, warned])
+    controller.close()
+}
+
+/// Without a composer to hand the link to, the reader says so instead
+/// of falling back to the system's default mail app.
+@Test @MainActor
+func readerWithoutAComposerNeverAsksTheSystemToOpenAnEmailLink() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    try Data(JSONSerialization.data(withJSONObject: [
+        "v": 1, "resources": [], "attachments": [],
+        "links": [["href": "mailto:reader@example.test", "warnings": []]],
+    ]).utf8).write(to: source.directory.appendingPathComponent("manifest.json"))
+    var opened: [URL] = []
+    let controller = ReaderViewController(
+        model: ReaderModel(source: source, preferred: .sanitizedHtml),
+        opener: { opened.append($0); return true })
+    await controller.show(selection: [42])
+    let ticket = controller.model.navigationTicket
+
+    let link = try #require(URL(string: "mailto:reader@example.test"))
+    await controller.activateLink(link, ticket: ticket)
+    #expect(opened.isEmpty)
+    #expect(!controller.status.isHidden)
+    controller.close()
+}

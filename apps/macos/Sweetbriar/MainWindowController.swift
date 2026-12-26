@@ -390,6 +390,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Accounts re-reads its list.
     var onAccountAdded: (@MainActor () -> Void)?
     var onComposeFromMessage: (@MainActor (DraftSource) -> Void)?
+    /// A `mailto:` link clicked in a reader opens Sweetbriar's composer
+    /// (spec/08 "mailto links"); false when it was refused.
+    var onOpenMailto: (@MainActor (URL) -> Bool)?
 
     /// Tests hold the default Unified Inbox choice here, after the
     /// sidebar's first reload, to order it against an explicit choice.
@@ -427,7 +430,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let reader = ReaderViewController(
             model: ReaderModel(source: bridge, preferred: .sanitizedHtml),
             memory: readingViewMemory.model(source: bridge),
-            appearance: appearanceModel
+            appearance: appearanceModel,
+            mailComposer: { [weak self] url in self?.onOpenMailto?(url) ?? false }
         )
         self.reader = reader
         let drafts = DraftsListViewController(
@@ -1231,7 +1235,8 @@ extension MainWindowController: MessageWindowCommands {
                 occurrenceId: id,
                 reader: ReaderViewController(
                     model: ReaderModel(source: bridge, preferred: .sanitizedHtml), memory: memory,
-                    appearance: appearanceModel),
+                    appearance: appearanceModel,
+                    mailComposer: { [weak self] url in self?.onOpenMailto?(url) ?? false }),
                 markRead: backups.canWrite ? MarkReadTimer(source: bridge) : nil,
                 target: flagTargets(for: [id])?.first,
                 appearance: appearanceModel, cue: cues?.model(source: bridge))

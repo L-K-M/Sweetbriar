@@ -73,6 +73,9 @@ final class ReaderViewController: NSViewController {
     /// Tests answer a warned link themselves; nil asks the user with a
     /// sheet on this reader's window (`LinkWarningAlert`).
     private let confirmer: (@MainActor (URL, [String]) async -> Bool)?
+    /// Where a `mailto:` destination goes: Sweetbriar's own composer,
+    /// never the system's default mail app (spec/08 "mailto links").
+    private let mailComposer: (@MainActor (URL) -> Bool)?
     /// spec/08's `open_message` span, from a single selection to its body.
     private let latency: LatencyRecorder
     private(set) var html: HTMLReaderView!
@@ -87,11 +90,13 @@ final class ReaderViewController: NSViewController {
             source: UnavailableReadingViewMemorySource()
         ),
         appearance: AppearanceModel? = nil,
-        latency: LatencyRecorder = .shared
+        latency: LatencyRecorder = .shared,
+        mailComposer: (@MainActor (URL) -> Bool)? = nil
     ) {
         self.model = model
         self.appearance = appearance
         self.latency = latency
+        self.mailComposer = mailComposer
         self.opener = opener
         self.confirmer = confirmer
         self.memory = memory
@@ -960,7 +965,7 @@ final class ReaderViewController: NSViewController {
         switch ReaderLinkDecision.decide(url, manifest: manifest) {
         case .refuse: return
         case .open(let destination):
-            if !opener(destination) { showError(URLError(.badURL)) }
+            openDestination(destination, ticket: ticket)
         case .confirm(let destination, let reasons):
             let confirmed = if let confirmer {
                 await confirmer(destination, reasons)
@@ -968,8 +973,25 @@ final class ReaderViewController: NSViewController {
                 await LinkWarningAlert.confirm(destination, reasons: reasons, in: view.window)
             }
             guard confirmed, ticket == model.navigationTicket else { return }
-            if !opener(destination) { showError(URLError(.badURL)) }
+            openDestination(destination, ticket: ticket)
         }
+    }
+
+    /// An admitted destination's last step. A `mailto:` one opens
+    /// Sweetbriar's composer, which reports its own refusal; any other
+    /// goes to the system's default app.
+    private func openDestination(_ destination: URL, ticket: UInt64) {
+        guard ticket == model.navigationTicket else { return }
+        guard destination.scheme?.lowercased() == "mailto" else {
+            if !opener(destination) { showError(URLError(.badURL)) }
+            return
+        }
+        guard let mailComposer else {
+            showError(
+                CoreFailure.unavailable(reason: "Email links can't open from this window."))
+            return
+        }
+        _ = mailComposer(destination)
     }
 
     private func showError(_ error: any Error) {

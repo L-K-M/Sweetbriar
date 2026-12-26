@@ -54,6 +54,14 @@ final class ComposeWindows {
         create(source: .new, preferredAccountId: preferredAccountId)
     }
 
+    /// A `mailto:` link's new draft (spec/08 "mailto links"): its fields
+    /// are saved as the draft's first revision, so the window opens on
+    /// them like any stored draft. The link's addresses are checked
+    /// before the draft is created, so a refused link leaves none.
+    func newMessage(link: MailtoLink) {
+        create(source: .new, preferredAccountId: nil, link: link)
+    }
+
     /// A reply, reply-all or forward draft from the message list's
     /// single selection (spec/08 "Cross-account check"). The core
     /// writes the draft's first revision, so the installed window opens
@@ -65,7 +73,7 @@ final class ComposeWindows {
     /// Create a draft and install its window under one admission: the
     /// same restore fence, cue check, error report and quit handling
     /// for a new message and a reply or forward.
-    private func create(source: DraftSource, preferredAccountId: String?) {
+    private func create(source: DraftSource, preferredAccountId: String?, link: MailtoLink? = nil) {
         guard !isQuitting, backups.beginCompose() else { return }
         let span = latency.begin(.openCompose)
         let request = UUID()
@@ -80,8 +88,23 @@ final class ComposeWindows {
                     throw CoreFailure.unavailable(
                         reason: "Compose appearance is unavailable. Try again after the current operation.")
                 }
+                // The composer's own parser checks a link's addresses
+                // first: a refused link creates no draft at all.
+                let recipients = try await link?.checkedRecipients(source: core)
                 let created = try await core.createDraft(
                     idempotencyKey: request.uuidString, source: source)
+                if let link, let recipients {
+                    let base = try await core.draft(id: created.draftId).revision?.revisionId
+                    // A new draft's content (spec/05): plain, flowed,
+                    // unrouted; the window's identity controls route it.
+                    _ = try await core.saveDraft(
+                        idempotencyKey: UUID().uuidString, draftId: created.draftId,
+                        baseRevisionId: base,
+                        content: DraftContent(
+                            identityId: nil, format: .plain, plainFlowed: true,
+                            subject: link.subject ?? "", to: recipients.to, cc: recipients.cc,
+                            bcc: recipients.bcc, bodySource: link.body ?? "", attachments: []))
+                }
                 let controller = install(
                     created.draftId, source: core, cue: cue,
                     preferredAccountId: preferredAccountId, focusNewMessageRecipients: source == .new)

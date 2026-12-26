@@ -80,6 +80,7 @@ private struct AppearanceSettingsLoader: View {
     @State private var accountsModel: AccountsSettingsModel?
     @State private var diagnosticsModel: DiagnosticsModel?
     @State private var sendingModel: SendSafetySettingsModel?
+    @State private var defaultMailAppModel: DefaultMailAppModel?
     @State private var allowancesModel: RecipientAllowancesModel?
     @State private var readingModel: ReadingSettingsModel?
     @State private var failure: String?
@@ -152,8 +153,11 @@ private struct AppearanceSettingsLoader: View {
                         } else if backups.isRestoring {
                             ProgressView("Waiting for the restore outcome…")
                         } else if let sendingModel {
-                            SendingSettingsView(model: sendingModel, allowances: allowancesModel)
-                                .id(editor.revision)
+                            SendingSettingsView(
+                                model: sendingModel, allowances: allowancesModel,
+                                defaultMailApp: defaultMailAppModel
+                            )
+                            .id(editor.revision)
                         } else {
                             ProgressView("Opening sending settings…")
                         }
@@ -186,6 +190,10 @@ private struct AppearanceSettingsLoader: View {
                 accountsModel = accounts
                 diagnosticsModel = DiagnosticsModel(source: bridge)
                 sendingModel = SendSafetySettingsModel(source: bridge)
+                defaultMailAppModel = DefaultMailAppModel(
+                    source: WorkspaceDefaultMailApp(),
+                    bundleIdentifier: Bundle.main.bundleIdentifier ?? "",
+                    applicationURL: Bundle.main.bundleURL)
                 allowancesModel = RecipientAllowancesModel(
                     source: bridge,
                     accountNames: {
