@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var newMailNotifier: NewMailNotifier?
     /// Ends the workers' backoffs after a sleep or a network change.
     private var networkWatch: NetworkWatch?
+    private var hangWatch: HangWatch?
     private var terminating = false
     /// Set once the archive closed; no new-mail notifier starts after.
     private var archiveIsClosed = false
@@ -99,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         self.session = session
         observeAppActive()
         observeNetwork()
+        observeHangs()
 
         // The notifier starts once the archive session is open, never
         // at launch: a permission request waits for the first arrival.
@@ -340,6 +342,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             }
         }
         networkWatch = watch
+        watch.start()
+    }
+
+    /// spec/07 `report_hang`: a failure is logged, never shown.
+    private func observeHangs() {
+        let watch = HangWatch { [weak self] duration in
+            guard let session = self?.session else { return }
+            Task {
+                do {
+                    try await session.bridge().reportHang(duration)
+                } catch {
+                    print("report_hang: \(error.localizedDescription)")
+                }
+            }
+        }
+        hangWatch = watch
         watch.start()
     }
 
@@ -683,6 +701,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             await composeCues?.stopAndWait()
             await prototypeController?.closeAndAwaitModel()
             networkWatch?.stop()
+            hangWatch?.stop()
             await newMailNotifier?.stop()
             await mainWindow?.retireContent()
             await appearance.reset()

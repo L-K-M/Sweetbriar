@@ -18,8 +18,8 @@ use crate::index::IndexJobs;
 use crate::received::ReceivedJobs;
 use crate::windows::{StoreGenerations, Windows};
 use sb_resources::{
-    Resources, SEARCH_EXTRACTOR_VERSION, WritePriority, appearance_generation, list_generation,
-    reconcile_search_target, search_generation, target_version,
+    LogDetail, Resources, SEARCH_EXTRACTOR_VERSION, WritePriority, appearance_generation,
+    list_generation, reconcile_search_target, search_generation, target_version,
 };
 
 /// The name of the worker a dropped engine closes its store on.
@@ -669,13 +669,16 @@ impl Engine {
                 .map_err(EngineError::from)
                 .and_then(|resources| {
                     let windows = Arc::new(Windows::new());
+                    crate::events::log_panics(resources.log());
+                    let resources = Arc::new(resources);
                     Ok(Self {
-                        resources: Some(Arc::new(resources)),
                         blocking: Arc::default(),
                         runtime,
                         worker_statuses: Arc::new(crate::account_health::WorkerStatuses::new(
                             Arc::clone(&windows),
+                            Arc::clone(resources.log()),
                         )),
+                        resources: Some(resources),
                         windows,
                         imports: Arc::default(),
                         index: Arc::default(),
@@ -877,7 +880,9 @@ impl Engine {
         let maintenance = Arc::clone(&self.maintenance);
         let threads = Arc::clone(self.imports.threads());
         let windows = Arc::clone(&self.windows);
+        let log = Arc::clone(self.resources().log());
         self.resources().observe_integrity_latch(Arc::new(move || {
+            log.record("store_read_only", &[]);
             blocking.set_read_only(true);
             threads.stop();
             accounts.stop();
@@ -983,10 +988,24 @@ impl Engine {
         Fut: std::future::Future<Output = Result<T, EngineError>> + Send + 'static,
     {
         let (answer, answered) = tokio::sync::oneshot::channel();
+        let log = Arc::clone(self.resources().log());
         self.spawn_worker(move |worker| {
             let run = body(worker);
             async move {
-                let _ = answer.send(run.await);
+                let result = run.await;
+                if let Err(error) = &result {
+                    log.record(
+                        "command_failed",
+                        &[
+                            (
+                                "command",
+                                LogDetail::Word(crate::events::command_name::<F>()),
+                            ),
+                            ("code", LogDetail::Word(error.code())),
+                        ],
+                    );
+                }
+                let _ = answer.send(result);
             }
         })?;
         #[cfg(test)]

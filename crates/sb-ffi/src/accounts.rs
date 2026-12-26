@@ -674,6 +674,17 @@ impl Core {
         Ok(())
     }
 
+    /// `report_hang(milliseconds)` (spec/07): the shell's main thread
+    /// didn't answer for this long, for the event log (spec/10).
+    pub async fn report_hang(&self, milliseconds: u32) -> Result<(), CoreError> {
+        let guard = self.service.read().await;
+        let Some(core) = guard.as_ref() else {
+            return Err(CoreError::unavailable_shut_down());
+        };
+        core.report_hang(milliseconds);
+        Ok(())
+    }
+
     /// `set_app_active(active)` (spec/07 "Account management"): a
     /// lifecycle signal, not a command — no key, no receipt, nothing
     /// stored. The Proton event poll waits 30 s while the app is active
@@ -973,8 +984,8 @@ mod tests {
     /// `resolve_breaker_event` crosses the FFI under a key: Accept and
     /// Keep leave the event `accepted`/`kept`, a repeated key answers
     /// the stored receipt, an unknown event is `NotFound`, and
-    /// `set_app_active` and `retry_connections` are signals that store
-    /// nothing.
+    /// `set_app_active`, `retry_connections` and `report_hang` are
+    /// signals that store nothing.
     #[test]
     fn breaker_events_and_the_activity_signal_cross_the_ffi() {
         let scratch = ScratchDir::new("ffi-breaker-events");
@@ -1063,6 +1074,7 @@ mod tests {
         // Lifecycle signals, not commands: no receipt is stored.
         block_on(core.set_app_active(true)).expect("the signal");
         block_on(core.retry_connections()).expect("the signal");
+        block_on(core.report_hang(1_500)).expect("the signal");
         assert_eq!(
             count_rows(&db, "SELECT COUNT(*) FROM command_receipts"),
             2,

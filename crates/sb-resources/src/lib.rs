@@ -70,6 +70,8 @@ pub use catchup::{
     CatchupBatch, CatchupCommit, CatchupPreparation, CatchupReport, CatchupStatus, CatchupSweep,
 };
 pub use proton_send::{FrozenAttachment, FrozenBody, FrozenSend, frozen_send};
+mod event_log;
+pub use event_log::{EventLog, LogDetail, LoggedEvent, LoggedValue};
 mod export_files;
 mod import;
 mod import_jobs;
@@ -305,6 +307,7 @@ pub struct Resources {
     /// The certificate a test's generic IMAP server presents. Always
     /// `None` in a release, where the platform verifier decides.
     generic_imap_pin: Option<CertificatePin>,
+    log: Arc<EventLog>,
 }
 
 /// The secret store when the platform has none (spec/10): every call is
@@ -422,6 +425,7 @@ impl Resources {
             Err(RenditionError::Locked) => None,
             Err(e) => return Err(bodies::cache_error(e)),
         };
+        resources.log = Arc::new(EventLog::open(cache_root, Arc::clone(&resources.clock)));
         Ok(resources)
     }
 
@@ -470,6 +474,7 @@ impl Resources {
             secrets,
             proton,
             generic_imap_pin: None,
+            log: Arc::new(EventLog::off()),
         })
     }
 
@@ -485,6 +490,12 @@ impl Resources {
         let mut resources = Self::open_with_secrets(data_root, secrets)?;
         resources.generic_imap_pin = Some(pin);
         Ok(resources)
+    }
+
+    /// The event log (spec/10 "Privacy"); one that keeps nothing without
+    /// a cache root.
+    pub fn log(&self) -> &Arc<EventLog> {
+        &self.log
     }
 
     /// Store `secret` under `credential_ref` in the platform secret store

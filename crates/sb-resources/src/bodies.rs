@@ -136,6 +136,10 @@ impl Resources {
                 Err(RenditionError::Locked) => None,
                 Err(e) => return Err(cache_error(e)),
             };
+        resources.log = Arc::new(crate::EventLog::open(
+            cache_root,
+            Arc::clone(&resources.clock),
+        ));
         Ok(resources)
     }
 

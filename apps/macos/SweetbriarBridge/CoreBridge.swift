@@ -750,6 +750,13 @@ public final class CoreBridge: Sendable {
         try await core.retryConnections()
     }
 
+    /// `report_hang` (spec/07 "Account management"): the main thread
+    /// didn't answer for this long. Adds a line to the core's event log.
+    public func reportHang(_ duration: Duration) async throws {
+        let milliseconds = duration / .milliseconds(1)
+        try await core.reportHang(milliseconds: UInt32(clamping: Int64(milliseconds)))
+    }
+
     /// `set_app_active` (spec/07 "Account management"): a lifecycle
     /// signal, not a command — no key, no receipt, nothing stored.
     public func setAppActive(_ active: Bool) async throws {

@@ -20,8 +20,9 @@ struct DiagnosticsSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Diagnostics").font(.title2.bold())
             Text(
-                "A diagnostics package explains a problem. It holds no message content, "
-                    + "no log lines, no file paths and no display names."
+                "A diagnostics package explains a problem. It lists your accounts' sync state "
+                    + "and what Sweetbriar did recently. It holds no message content, addresses, "
+                    + "file paths or display names."
             )
             .font(.footnote)
             .foregroundStyle(.secondary)

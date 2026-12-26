@@ -12,9 +12,9 @@ use std::sync::Mutex;
 use sb_resources::graph::unfetched_count;
 use sb_resources::proton_sync::{ProtonCoverage, open_breaker_events, proton_coverage};
 use sb_resources::{
-    APP_IDENTITY_REFUSED_REASON, AccountKind, AccountState, HUMAN_VERIFICATION_REASON,
-    IMAP_PASSWORD_REFUSED, SESSION_REFUSED_REASON, StoredAccount, accounts, diagnostics_message,
-    proton_account,
+    APP_IDENTITY_REFUSED_REASON, AccountKind, AccountState, EventLog, HUMAN_VERIFICATION_REASON,
+    IMAP_PASSWORD_REFUSED, LogDetail, SESSION_REFUSED_REASON, StoredAccount, accounts,
+    diagnostics_message, proton_account,
 };
 
 use crate::windows::{AccountHealthSubscription, Windows};
@@ -46,32 +46,50 @@ pub(crate) struct LiveStatus {
 pub(crate) struct WorkerStatuses {
     statuses: Mutex<HashMap<String, LiveStatus>>,
     windows: Arc<Windows>,
+    log: Arc<EventLog>,
 }
 
 impl WorkerStatuses {
-    pub(crate) fn new(windows: Arc<Windows>) -> Self {
+    pub(crate) fn new(windows: Arc<Windows>, log: Arc<EventLog>) -> Self {
         Self {
             statuses: Mutex::new(HashMap::new()),
             windows,
+            log,
         }
     }
 
     /// Record the status, waking subscriptions when it changed.
     pub(crate) fn set(&self, account_id: &str, status: LiveStatus) {
-        let changed = {
-            let mut statuses = self
-                .statuses
-                .lock()
-                .expect("the worker status lock poisoned");
-            if statuses.get(account_id) == Some(&status) {
-                false
-            } else {
-                statuses.insert(account_id.to_owned(), status);
-                true
+        let before = self
+            .statuses
+            .lock()
+            .expect("the worker status lock poisoned")
+            .insert(account_id.to_owned(), status);
+        if before == Some(status) {
+            return;
+        }
+        if before.map(|before| before.condition) != Some(status.condition) {
+            self.log_condition(account_id, status.condition);
+        }
+        self.windows.account_health_moved();
+    }
+
+    /// Every retry, and the sync that ends them.
+    fn log_condition(&self, account_id: &str, condition: LiveCondition) {
+        let (event, retry_ms) = match condition {
+            LiveCondition::Synced => ("account_synced", None),
+            LiveCondition::Offline { next_retry_ms } => ("account_offline", Some(next_retry_ms)),
+            LiveCondition::NotAnswering { next_retry_ms } => {
+                ("account_not_answering", Some(next_retry_ms))
             }
+            LiveCondition::RateLimited { until_ms } => ("account_rate_limited", Some(until_ms)),
         };
-        if changed {
-            self.windows.account_health_moved();
+        let account = ("account", LogDetail::Account(account_id));
+        match retry_ms {
+            Some(at) => self
+                .log
+                .record(event, &[account, ("retry_at", LogDetail::Number(at))]),
+            None => self.log.record(event, &[account]),
         }
     }
 
@@ -90,6 +108,10 @@ impl WorkerStatuses {
             statuses.remove(account_id).is_some()
         };
         if cleared {
+            self.log.record(
+                "account_stopped",
+                &[("account", LogDetail::Account(account_id))],
+            );
             self.windows.account_health_moved();
         }
     }
