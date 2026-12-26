@@ -1078,6 +1078,37 @@ fn a_message_in_several_mailboxes_is_fetched_once_and_never_marks_it_seen() {
     shutdown_promptly(engine);
 }
 
+/// Mail synced while the indexer is parked is indexed within the session
+/// (spec/06 "Index maintenance"): no restart, import or rebuild needed.
+#[test]
+fn synced_mail_wakes_the_parked_indexer() {
+    let scratch = ScratchDir::new("account-worker-index");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![bridge_script(true), body_script()]).unwrap();
+    let engine = open(&scratch, &secrets);
+    eventually("the indexer parks", || engine.indexer().waiting());
+
+    let account = add(&engine, server.port());
+
+    eventually("the body is acquired", || acquired(&engine, &account) == 1);
+    eventually("the body is indexed", || {
+        engine
+            .resources()
+            .read(|tx| {
+                Ok(tx
+                    .query_row(
+                        "SELECT NOT EXISTS (SELECT 1 FROM d_index_queue)
+                           AND EXISTS (SELECT 1 FROM d_search_docs)",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            })
+            .unwrap()
+    });
+    shutdown_promptly(engine);
+}
+
 /// A session that runs a pass and then the account's intents: the
 /// shared message is marked unread (spec/04 "Intents and the mutation
 /// matrix").

@@ -122,8 +122,8 @@ async fn a_message_in_three_labels_is_fetched_once_and_its_body_opens() {
     let coverage = h.core.engine().proton_coverage(&id).await.unwrap();
     assert_eq!(coverage.with_body, 1);
     assert_eq!(coverage.body_failures, 0);
-    // The acquisition is queued for search (spec/04 step 3).
-    assert_eq!(count(&h.scratch, "d_index_queue WHERE reason = 'new'"), 1);
+    // The acquisition reaches search (spec/04 step 3).
+    until(&h, "d_search_docs", 1).await;
 
     // The reconstructed body opens, and its text and attachment name
     // match the fake's message.

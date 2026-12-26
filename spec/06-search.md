@@ -178,7 +178,10 @@ timers, receipts and rebuild orchestration remain in their later steps.
 
 ### Runtime publication worker (M1.6e1b)
 
-- One counted engine worker coalesces startup and committed-import wakeups.
+- One counted engine worker coalesces startup and committed-work wakeups.
+  The writer tells it after every commit that queued index work, whichever
+  producer made it: an import, any account's sync, a repair or a rebuild. A
+  producer needs no wake of its own.
   A wake arriving during a pass or just before parking is retained. Capture,
   object reads and extraction use the blocking pool outside the writer;
   publication uses Index priority and retains the 200-document/2,000,000-byte
