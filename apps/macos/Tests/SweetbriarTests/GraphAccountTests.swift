@@ -46,6 +46,18 @@ struct GraphAccountTests {
         #expect(query["code_challenge_method"] == "S256")
         #expect(query["client_secret"] == nil)
         #expect(query["login_hint"] == nil)
+        #expect(query["prompt"] == "select_account")
+    }
+
+    /// Without IDs of the user's own, Sweetbriar's registration takes a
+    /// work or school account of any organization, not a personal one.
+    @Test func theAuthorizeURLNeedsNoIDsOfTheUser() throws {
+        #expect(GraphAuth.canonicalUUID(GraphAuth.client) == GraphAuth.client)
+        let url = try #require(GraphAuth.authorizeURL(
+            tenant: nil, client: GraphAuth.client, state: Self.state, challenge: Self.challenge))
+        #expect(url.host() == "login.microsoftonline.com")
+        #expect(url.path() == "/organizations/oauth2/v2.0/authorize")
+        #expect(url.query()?.contains("client_id=\(GraphAuth.client)&") == true)
     }
 
     /// An imported account's address reaches Microsoft whole: a plus
@@ -58,6 +70,7 @@ struct GraphAccountTests {
         let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery)
         #expect(query.split(separator: "&").contains("login_hint=alex%2Bmail%26x%3D1@example.org"))
         #expect(!query.contains("+"))
+        #expect(!query.contains("prompt="))
     }
 
     @Test func theChallengeIsTheS256HashOfTheVerifier() {

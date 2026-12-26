@@ -40,15 +40,24 @@ Choose **File → Add Microsoft 365 Account…** for a work or school
 mailbox in the Microsoft public cloud. Sweetbriar connects to Exchange Online
 directly through Microsoft Graph, including when IMAP is disabled.
 
-1. Ask your administrator for the directory (tenant) ID and application
-   (client) ID of an approved Microsoft Entra public client. To register
-   one, choose [Mobile and desktop applications](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-redirect-uri)
-   and set the custom redirect URI to `ch.lkmc.sweetbriar://auth`.
-2. Allow delegated Microsoft Graph permissions `User.Read`, `Mail.ReadWrite`,
-   `Mail.Send` and `offline_access`. Sweetbriar needs no client secret.
-3. Enter the two IDs and sign in with Microsoft. This pilot saves the
-   refresh token in the Mac’s login keychain under a separate Microsoft
-   365 service. Access tokens stay in memory.
+Choose **Sign In** and pick your account on Microsoft’s page. This pilot
+saves the refresh token in the Mac’s login keychain under a separate
+Microsoft 365 service. Access tokens stay in memory.
+
+**If Microsoft asks for an administrator’s approval**, send your
+administrator [this approval link](https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=b27154b6-7506-48c5-896c-29df2a123f97&redirect_uri=ch.lkmc.sweetbriar://auth&scope=offline_access%20https://graph.microsoft.com/User.Read%20https://graph.microsoft.com/Mail.ReadWrite%20https://graph.microsoft.com/Mail.Send).
+It allows Sweetbriar for the whole organization, with the delegated
+permissions `User.Read`, `Mail.ReadWrite`, `Mail.Send` and
+`offline_access`. Each person still signs in and reaches only their own
+mail. Afterwards the browser may say that it can’t open the address; the
+approval is saved all the same. Then sign in again.
+
+**If your organization prefers its own app registration**, an administrator
+registers a [mobile and desktop application](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-redirect-uri)
+in Microsoft Entra with the redirect URI `ch.lkmc.sweetbriar://auth`, the
+same four permissions and no client secret. Turn on **Use my
+organization’s own app registration** and enter its directory (tenant) ID
+and application (client) ID.
 
 Sweetbriar downloads mail for offline reading and search. It checks for
 changes every five minutes while running. It picks up moves, read status and
@@ -56,15 +65,16 @@ stars from Microsoft. The archive retains downloaded originals after
 remote removal. Archive, Move to Trash, Move to Folder, read status, stars
 and Undo sync back to Microsoft 365.
 
-**If you already added this mailbox**, add it again with the same tenant
-and sign in to grant filing and sending permissions. Choose your primary
-Microsoft 365 address in **From** to send. The Out Box supports Undo Send
+**If you already added this mailbox**, add it again and sign in to grant
+filing and sending permissions. Choose your primary Microsoft 365 address
+in **From** to send. The Out Box supports Undo Send
 and scheduled sends. Microsoft saves the sent copy. Accepted means Microsoft
 took the message for processing. If the outcome is unknown, check **Sent
 Items** before choosing **Send Again** to avoid a duplicate.
 
 Pause or resume in **Settings → Accounts**. To renew access, add the same
-mailbox again. Its local mail and account stay in place.
+mailbox again, with your organization’s registration if it uses its own.
+Its local mail and account stay in place.
 
 ## Import account settings
 
@@ -77,8 +87,8 @@ and allow access when macOS asks.
 
 Review the server, username and primary address for each account.
 Enter a password or app password and choose **Add Account** to connect.
-For an Exchange account in Microsoft 365 choose **Sign In…** and enter the
-two IDs described under [Microsoft 365 mail](#microsoft-365-mail).
+For an Exchange account in Microsoft 365 choose **Sign In…** and sign in as
+described under [Microsoft 365 mail](#microsoft-365-mail).
 Sweetbriar can’t connect to an organization’s own Exchange server or to
 personal Outlook.com accounts.
 Sweetbriar skips unsupported accounts and marks addresses already set up.

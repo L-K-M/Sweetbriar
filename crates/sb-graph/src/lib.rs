@@ -113,10 +113,20 @@ pub enum Grant {
     Refresh(Secret),
 }
 
-fn form(tenant: &str, client: &str, grant: &Grant) -> Result<String, Error> {
-    for id in [tenant, client] {
+/// Where a grant is redeemed: the tenant's own address, or the shared one
+/// that takes a work or school account of any tenant.
+fn token_path(tenant: Option<&str>) -> Result<String, Error> {
+    if let Some(id) = tenant {
         id.parse::<Uuid>().map_err(|_| Error::Invalid)?;
     }
+    Ok(format!(
+        "/{}/oauth2/v2.0/token",
+        tenant.unwrap_or("organizations")
+    ))
+}
+
+fn form(client: &str, grant: &Grant) -> Result<String, Error> {
+    client.parse::<Uuid>().map_err(|_| Error::Invalid)?;
     fn field(secret: &Secret) -> Result<&str, Error> {
         std::str::from_utf8(secret.expose())
             .ok()
@@ -327,13 +337,15 @@ impl Client {
         }
     }
 
+    /// Without a tenant the account decides which one it is; ask
+    /// [`Client::organization`] for it.
     pub async fn sign_in(
-        tenant: &str,
+        tenant: Option<&str>,
         client: &str,
         grant: Grant,
     ) -> Result<(Self, Secret), Error> {
-        let body = form(tenant, client, &grant)?;
-        let request = Request::post(format!("/{tenant}/oauth2/v2.0/token"))
+        let body = form(client, &grant)?;
+        let request = Request::post(token_path(tenant)?)
             .header("Host", LOGIN)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .body(Full::new(Bytes::from_owner(Zeroizing::new(
@@ -366,6 +378,28 @@ impl Client {
         let mut url = path(&[])?;
         url.set_query(Some("$select=id,userPrincipalName,mail,displayName"));
         self.read(url).await
+    }
+
+    /// The ID of the tenant that signed the user in.
+    pub async fn organization(&mut self) -> Result<String, Error> {
+        #[derive(Deserialize)]
+        struct Organization {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        struct Organizations {
+            value: Vec<Organization>,
+        }
+        let url = graph_url("https://graph.microsoft.com/v1.0/organization?$select=id")?;
+        let found: Organizations = self.read(url).await?;
+        let [Organization { id }] = &found.value[..] else {
+            return Err(Error::Invalid);
+        };
+        let id: Uuid = id
+            .to_ascii_lowercase()
+            .parse()
+            .map_err(|_| Error::Invalid)?;
+        Ok(id.to_string())
     }
 
     pub async fn inbox(&mut self) -> Result<Folder, Error> {

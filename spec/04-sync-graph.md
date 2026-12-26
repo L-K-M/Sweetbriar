@@ -7,13 +7,21 @@ It never permanently deletes mail.
 
 ## Sign-in and credentials
 
-The owner supplies the tenant and application (client) UUIDs of an Entra
-public client registered for `ch.lkmc.sweetbriar://auth`. Use the system
-authentication session and authorization code flow with fresh random
-state and S256 PKCE. For an account imported from another app (spec/08)
-pass its address as `login_hint`. Reject malformed or mismatched
-callbacks. Request delegated User.Read, Mail.ReadWrite, Mail.Send and
-offline_access. No client secret.
+Sweetbriar has its own Entra registration, a public client for work and
+school accounts of any organization with the redirect address
+`ch.lkmc.sweetbriar://auth`. The app carries its application (client) ID,
+which names the app and is no secret. Sign in at the shared
+`organizations` address, then read the tenant's ID from Graph's
+`/organization`, for which User.Read is enough. An organization may
+require its own registration instead: the user then enters its tenant and
+application IDs and signs in at that tenant's address.
+
+Use the system authentication session and authorization code flow with
+fresh random state and S256 PKCE. For an account imported from another app
+(spec/08) pass its address as `login_hint`; otherwise ask Microsoft's page
+to offer a choice of accounts. Reject malformed or mismatched callbacks.
+Microsoft puts a slash after the registered address. Request delegated
+User.Read, Mail.ReadWrite, Mail.Send and offline_access. No client secret.
 Check /me and Inbox access before connecting. Bind the account to the
 tenant and directory object ID, including after refresh. Signing in again
 to the same mailbox resumes it without duplicating the account.
@@ -41,7 +49,9 @@ endpoint's `error_codes` and from the start of the callback's
 `error_description` (`AADSTS…`), and show none of the server's text. The
 account then waits for the administrator's approval and offers sign in
 again. A declined consent (65004) can also mean that the user has just
-asked for approval, so say both.
+asked for approval, so say both. By Microsoft's current default users
+can't grant an app access to their mail themselves unless Microsoft lists
+the app by name, so say before sign-in that approval may be needed.
 
 ## Retrieval and persistence
 
@@ -143,6 +153,8 @@ IMAP disabled. Check initial and subsequent sync, search, offline reading,
 pause, restart and reauthorization. Record results separately.
 
 [Authorization](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow)
+· [Organization](https://learn.microsoft.com/en-us/graph/api/organization-list)
+· [Consent policies](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/manage-app-consent-policies)
 · [Sign-in codes](https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes)
 · [Search folders](https://learn.microsoft.com/en-us/graph/api/resources/mailsearchfolder)
 · [Delta](https://learn.microsoft.com/en-us/graph/delta-query-messages)

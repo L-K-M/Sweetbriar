@@ -12,7 +12,7 @@ enum GraphAuthError: LocalizedError, Equatable {
         case .stateMismatch: "Microsoft's reply didn't match this sign-in attempt. Start sign-in again."
         case .administrator: "Only an administrator can allow this app. Ask yours to approve it, then sign in again."
         case .denied: "Access wasn't granted. If you asked an administrator for approval, sign in again once you have it."
-        case .refused: "Microsoft refused the sign-in. Check both IDs, or ask your administrator about the app registration."
+        case .refused: "Microsoft refused the sign-in. Ask your administrator to allow Sweetbriar, or check the IDs if you entered your own."
         case .busy: "Microsoft's sign-in isn't available right now. Try again in a few minutes."
         case .cancelled: "Sign-in was cancelled. Nothing was connected."
         case .unavailable: "The sign-in window couldn't open. Try again."
@@ -22,6 +22,9 @@ enum GraphAuthError: LocalizedError, Equatable {
 
 /// The flow's rules, free of windows and sessions so tests can check them.
 enum GraphAuth {
+    /// Sweetbriar's registration with Microsoft for work and school
+    /// accounts of any organization. It names the app and is no secret.
+    static let client = "b27154b6-7506-48c5-896c-29df2a123f97"
     static let redirectScheme = "ch.lkmc.sweetbriar"
     static let redirectURI = "ch.lkmc.sweetbriar://auth"
     static let scopes = [
@@ -53,17 +56,21 @@ enum GraphAuth {
         base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
     }
 
-    /// `loginHint` is the address Microsoft's page offers first.
+    /// Without a `tenant` the page takes a work or school account of any
+    /// organization. `loginHint` is the address it offers first; without
+    /// one it asks, rather than taking the account last used in the browser.
     static func authorizeURL(
-        tenant: String, client: String, state: String, challenge: String, loginHint: String? = nil
+        tenant: String?, client: String, state: String, challenge: String, loginHint: String? = nil
     ) -> URL? {
-        var components = URLComponents(string: "https://login.microsoftonline.com/\(tenant)/oauth2/v2.0/authorize")
+        var components = URLComponents(string: "https://login.microsoftonline.com/\(tenant ?? "organizations")/oauth2/v2.0/authorize")
         components?.queryItems = [
             "client_id": client, "response_type": "code", "response_mode": "query", "redirect_uri": redirectURI,
             "scope": scopes.joined(separator: " "), "state": state, "code_challenge": challenge,
             "code_challenge_method": "S256",
         ].map { URLQueryItem(name: $0.key, value: $0.value) }
-        if let loginHint { components?.queryItems?.append(URLQueryItem(name: "login_hint", value: loginHint)) }
+        components?.queryItems?.append(
+            loginHint.map { URLQueryItem(name: "login_hint", value: $0) }
+                ?? URLQueryItem(name: "prompt", value: "select_account"))
         // `URLComponents` leaves a plus sign as it is, and a server reads
         // that as a space.
         let query = components?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
@@ -176,17 +183,24 @@ private final class GraphAuthSession: NSObject, ASWebAuthenticationPresentationC
     }
 }
 
+/// The app registration to sign in with: Sweetbriar's, or one of the
+/// user's organization, whose IDs stay as typed until sign-in.
+struct GraphRegistration: Equatable {
+    var isOwn = false
+    var tenant = ""
+    var client = ""
+}
+
 struct GraphAccountSheet: View {
     let writes: ArchiveWriteTasks
     let revision: UInt64
-    let connect: @MainActor (String, String, Data, Data) async throws -> Void
+    let connect: @MainActor (_ tenant: String?, _ client: String, _ code: Data, _ verifier: Data) async throws -> Void
     let dismiss: @MainActor () -> Void
     /// The address of an imported account.
     var address: String?
-    /// Leaves the form with the IDs as they stand.
-    var back: ((_ tenant: String, _ client: String) -> Void)?
-    @State var tenant = ""
-    @State var client = ""
+    /// Leaves the form with the registration as it stands.
+    var back: ((GraphRegistration) -> Void)?
+    @State var registration = GraphRegistration()
     @State private var message: String?
     @State private var session: GraphAuthSession?
     @State private var connecting = false
@@ -199,11 +213,18 @@ struct GraphAccountSheet: View {
             }
             Text("Use a work or school account. Sweetbriar reads your profile, downloads mail for offline use and sends mail from your Microsoft 365 address. Moves, read status and stars also change in Microsoft 365. Your sign-in token is saved in this Mac’s login keychain.")
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Ask your administrator for these IDs from the app registration in Microsoft Entra.")
+            Text("Your organization may ask an administrator to approve Sweetbriar first.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Form {
-                TextField("Directory (tenant) ID", text: $tenant)
-                TextField("Application (client) ID", text: $client)
+            Group {
+                Toggle("Use my organization’s own app registration", isOn: $registration.isOwn)
+                if registration.isOwn {
+                    Form {
+                        TextField("Directory (tenant) ID", text: $registration.tenant)
+                        TextField("Application (client) ID", text: $registration.client)
+                    }
+                    Text("Ask your administrator for these IDs from the app registration in Microsoft Entra.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
             .disabled(session != nil || connecting)
             if let message {
@@ -211,7 +232,7 @@ struct GraphAccountSheet: View {
             }
             HStack {
                 if let back, session == nil, !connecting {
-                    Button("Back") { back(tenant, client) }
+                    Button("Back") { back(registration) }
                 }
                 if session != nil || connecting {
                     ProgressView().controlSize(.small)
@@ -238,13 +259,18 @@ struct GraphAccountSheet: View {
     }
 
     private func signIn() {
-        guard let tenantID = GraphAuth.canonicalUUID(tenant) else {
-            message = "Enter the directory ID as a UUID."
-            return
-        }
-        guard let clientID = GraphAuth.canonicalUUID(client) else {
-            message = "Enter the application ID as a UUID."
-            return
+        var tenantID: String?
+        var clientID = GraphAuth.client
+        if registration.isOwn {
+            guard let tenant = GraphAuth.canonicalUUID(registration.tenant) else {
+                message = "Enter the directory ID as a UUID."
+                return
+            }
+            guard let client = GraphAuth.canonicalUUID(registration.client) else {
+                message = "Enter the application ID as a UUID."
+                return
+            }
+            (tenantID, clientID) = (tenant, client)
         }
         guard let verifier = GraphAuth.randomString(), let state = GraphAuth.randomString(),
               let url = GraphAuth.authorizeURL(
@@ -255,6 +281,7 @@ struct GraphAccountSheet: View {
             return
         }
         message = nil
+        let (tenant, client) = (tenantID, clientID)
         let browser = GraphAuthSession(anchor: window)
         session = browser
         Task {
@@ -268,7 +295,7 @@ struct GraphAccountSheet: View {
                 if !writes.run(revision: revision, {
                     defer { connecting = false }
                     do {
-                        try await connect(tenantID, clientID, Data(code.utf8), Data(verifier.utf8))
+                        try await connect(tenant, client, Data(code.utf8), Data(verifier.utf8))
                         dismiss()
                     } catch {
                         message = error.localizedDescription

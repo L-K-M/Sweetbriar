@@ -21,8 +21,8 @@ struct AccountImportView: View {
     @State private var preview: AccountImportPreview?
     @State private var review: ImapAccountSetupModel?
     @State private var signIn: ImportedExchangeAccount?
-    /// The IDs last entered: an organization's accounts share them.
-    @State private var registration = (tenant: "", client: "")
+    /// The registration last used: an organization's accounts share it.
+    @State private var registration = GraphRegistration()
     @State private var connected = false
     /// The mailbox Microsoft signed in instead of the imported one.
     @State private var otherMailbox: (address: String, imported: String)?
@@ -44,7 +44,8 @@ struct AccountImportView: View {
                 GraphAccountSheet(
                     writes: writes, revision: revision,
                     connect: { tenant, client, code, verifier in
-                        registration = (tenant, client)
+                        registration = tenant.map { GraphRegistration(isOwn: true, tenant: $0, client: client) }
+                            ?? GraphRegistration()
                         let id = try await source.connectGraph(
                             tenant: tenant, client: client, code: code, verifier: verifier)
                         didAdd()
@@ -64,11 +65,11 @@ struct AccountImportView: View {
                         }
                     },
                     address: signIn.email,
-                    back: { tenant, client in
-                        registration = (tenant, client)
+                    back: { entered in
+                        registration = entered
                         self.signIn = nil
                     },
-                    tenant: registration.tenant, client: registration.client
+                    registration: registration
                 )
                 .id(signIn.id)
             } else {

@@ -12,13 +12,23 @@ fn grants_encode_opaque_fields_and_rotate_credentials() {
         code: Secret::new(b"+&=".to_vec()),
         verifier: Secret::new(b"proof".to_vec()),
     };
-    let body = form(ID, ID, &code).unwrap();
+    let body = form(ID, &code).unwrap();
     assert!(body.contains("code=%2B%26%3D&code_verifier=proof"));
     assert!(body.contains("redirect_uri=ch.lkmc.sweetbriar%3A%2F%2Fauth"));
     assert!(!body.contains("client_secret"));
-    assert!(form("../common", ID, &code).is_err());
+    assert!(form("../common", &code).is_err());
+    assert_eq!(
+        token_path(Some(ID)).unwrap(),
+        format!("/{ID}/oauth2/v2.0/token")
+    );
+    assert_eq!(
+        token_path(None).unwrap(),
+        "/organizations/oauth2/v2.0/token"
+    );
+    assert!(token_path(Some("../common")).is_err());
+    assert!(token_path(Some("")).is_err());
     assert!(
-        form(ID, ID, &refresh())
+        form(ID, &refresh())
             .unwrap()
             .ends_with("refresh_token=old%2B%26")
     );
