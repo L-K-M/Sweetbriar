@@ -2384,7 +2384,9 @@ fn an_opened_message_interrupts_a_long_pass() {
 
     let opened = block_on(engine.open_body(oldest, crate::BodyKind::PlainText));
     assert!(opened.is_err(), "it isn't downloaded yet");
-    eventually("every body", || acquired(&engine, &account) == 3);
+    eventually("every body and the rest of the pass", || {
+        acquired(&engine, &account) == 3 && commands(&server, "EXAMINE Zuletzt") == 1
+    });
 
     assert_eq!(body_uids(&server)[0], 1, "the opened message first");
     let lines: Vec<String> = server
