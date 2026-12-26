@@ -16,6 +16,7 @@
 //                                resetRequired   time, then the pages
 //                                                and the selection
 
+import Foundation
 import Observation
 
 /// The window queries a list model needs from the core (spec/07
@@ -74,6 +75,11 @@ public protocol WindowEventSource: Sendable {
 @MainActor
 @Observable
 public final class ListWindowModel {
+    /// Names the rows one `hide` took out.
+    public struct HiddenRows: Hashable, Sendable {
+        private let id = UUID()
+    }
+
     /// Rows per page (spec/08: fixed 200-row pages).
     public static let pageSize = 200
     /// Search's first page: 50 rows, then the index and 200-row pages
@@ -92,7 +98,7 @@ public final class ListWindowModel {
     /// The window's id index: every row's occurrence id in window
     /// order (spec/07). Selection is held by these ids. Until
     /// `hasExactIndex`, only the opening page's ids: a provisional
-    /// prefix.
+    /// prefix. Rows that `hide` took out are not in it.
     public private(set) var ids: [Int64] = []
 
     /// Whether `ids` is the window's whole index rather than the
@@ -140,6 +146,8 @@ public final class ListWindowModel {
         guard self.paused != paused, !closed else { return }
         self.paused = paused
         guard !paused else { return }
+        // What changed meanwhile, or a refresh that came due then.
+        if changedGeneration > generation { refreshSoon() }
         applyVisibility()
     }
 
@@ -194,6 +202,39 @@ public final class ListWindowModel {
     /// or one of the other windows (spec/07 "Windows"). A command that
     /// acts on the whole list asks for it.
     public var windowSpec: WindowSpec { spec }
+
+    /// The id index as the core gave it, hidden rows included. Pages,
+    /// reads and anchors count in its ranks; everything the list asks
+    /// for counts in `ids`'.
+    @ObservationIgnored
+    private var coreIDs: [Int64] = [] {
+        didSet { applyHidden() }
+    }
+
+    /// The ranks in `coreIDs` of the hidden rows, ascending.
+    @ObservationIgnored
+    private var hiddenRanks: [Int] = []
+
+    /// The rows commands in progress took out, by command.
+    @ObservationIgnored
+    private var hidden: [HiddenRows: Set<Int64>] = [:]
+
+    /// Commands that ended well, with the index fetches begun by then:
+    /// their rows stay out until a later fetch says what is left.
+    @ObservationIgnored
+    private var settling: [HiddenRows: UInt64] = [:]
+    @ObservationIgnored
+    private var fetchesBegun: UInt64 = 0
+
+    /// When the last index fetch ended, and how long it took.
+    @ObservationIgnored
+    private var lastFetch: (ended: ContinuousClock.Instant, took: Duration)?
+    /// A refresh waiting out `refreshInterval`.
+    @ObservationIgnored
+    private var delayedRefresh: Task<Void, Never>?
+    /// The newest generation an invalidation named.
+    @ObservationIgnored
+    private var changedGeneration: UInt64 = 0
 
     // The bookkeeping below is invisible to Observation: only `ids`,
     // `generation`, `lastError` and each `Page`'s rows are observed,
@@ -340,15 +381,22 @@ public final class ListWindowModel {
     ///     fake in tests.
     ///   - spec: which window to list.
     ///   - clock: the display-frame source deliveries are paced by.
+    ///   - refreshInterval: the least time between two refreshes that
+    ///     changes elsewhere ask for (spec/08 "Changes that arrive in a
+    ///     burst").
     public init(
         source: any ListWindowSource,
         spec: WindowSpec,
-        clock: any FrameClock
+        clock: any FrameClock,
+        refreshInterval: Duration = .milliseconds(200)
     ) {
         self.source = source
         self.spec = spec
         self.clock = clock
+        self.refreshInterval = refreshInterval
     }
+
+    private let refreshInterval: Duration
 
     /// One page of the window as an observable object. `rows` is nil
     /// until the page lands, so a SwiftUI row view watches only its
@@ -384,7 +432,7 @@ public final class ListWindowModel {
 
     /// How many pages the id index makes.
     private var pageCount: Int {
-        (ids.count + Self.pageSize - 1) / Self.pageSize
+        (coreIDs.count + Self.pageSize - 1) / Self.pageSize
     }
 
     /// Rows cached right now — for tests and the cap's own accounting.
@@ -430,8 +478,7 @@ public final class ListWindowModel {
             guard !hasExactIndex else { return }
             subscription?.cancel()
             dropAllRows()
-            ids = []
-            reverseIndex = nil
+            coreIDs = []
             onIndexChanged()
             await source.closeWindow(id: window.windowId)
             windowId = nil
@@ -458,8 +505,7 @@ public final class ListWindowModel {
     /// "Opening a store window").
     private func showProvisional(_ window: ListWindow) {
         generation = window.generation
-        ids = window.rows.map(\.occurrenceId)
-        reverseIndex = nil
+        coreIDs = window.rows.map(\.occurrenceId)
         if let status = window.search {
             statuses[window.generation] = status
         }
@@ -473,13 +519,125 @@ public final class ListWindowModel {
     /// the fill's rebuild, and must not roll the window back to an
     /// older (perhaps empty) index that no read would ever correct.
     /// Returns whether it was installed.
-    private func install(_ index: WindowIDs) -> Bool {
-        guard !hasExactIndex || index.generation >= generation else { return false }
-        generation = index.generation
-        ids = index.ids
-        reverseIndex = nil
+    private func install(_ fresh: WindowIDs) -> Bool {
+        guard !hasExactIndex || fresh.generation >= generation else { return false }
+        generation = fresh.generation
         hasExactIndex = true
+        coreIDs = fresh.ids
         return true
+    }
+
+    /// Take `ids` out of the list while a command that files them away
+    /// runs, so they leave as the user asks and not when the command is
+    /// through (spec/08 "Keyboard filing"). End it with `restore` or
+    /// `settle`.
+    public func hide(_ ids: Set<Int64>) -> HiddenRows {
+        let rows = HiddenRows()
+        guard !closed, !ids.isEmpty else { return rows }
+        hidden[rows] = ids
+        applyHidden()
+        onIndexChanged()
+        let kept = selection.subtracting(ids)
+        if kept != selection {
+            selection = kept
+            onSelectionChanged(kept)
+        }
+        applyVisibility()
+        return rows
+    }
+
+    /// The command was refused: its rows return, selected again if
+    /// nothing else is.
+    public func restore(_ rows: HiddenRows) {
+        guard let ids = hidden.removeValue(forKey: rows), !closed else { return }
+        applyHidden()
+        onIndexChanged()
+        if selection.isEmpty {
+            let back = Set(ranks(of: ids).keys)
+            if !back.isEmpty {
+                selection = back
+                onSelectionChanged(back)
+            }
+        }
+        applyVisibility()
+    }
+
+    /// The command is done: what the core lists from here on decides.
+    /// A window that still lists the rows, as All Mail does an archived
+    /// message, shows them again after its next index.
+    public func settle(_ rows: HiddenRows) {
+        guard let ids = hidden[rows], !closed else { return }
+        guard !paused, coreIDs.contains(where: ids.contains) else {
+            hidden[rows] = nil
+            let before = self.ids.count
+            applyHidden()
+            if self.ids.count != before { onIndexChanged() }
+            return
+        }
+        settling[rows] = fetchesBegun
+        scheduleFetch(.refresh)
+    }
+
+    /// `endSettled` for a fetch that brought no index.
+    private func showSettled(throughFetch number: UInt64) {
+        let before = ids.count
+        endSettled(throughFetch: number)
+        if ids.count != before { onIndexChanged() }
+    }
+
+    /// Let go of the settled commands whose rows a fetch begun after
+    /// them has decided on.
+    private func endSettled(throughFetch number: UInt64) {
+        let done = settling.filter { $0.value < number }.keys
+        guard !done.isEmpty else { return }
+        for rows in done {
+            settling[rows] = nil
+            hidden[rows] = nil
+        }
+        applyHidden()
+    }
+
+    /// `ids` and `hiddenRanks` from `coreIDs` and the hidden rows.
+    private func applyHidden() {
+        reverseIndex = nil
+        let out = hidden.values.reduce(into: Set<Int64>()) { $0.formUnion($1) }
+        guard !out.isEmpty else {
+            hiddenRanks = []
+            ids = coreIDs
+            return
+        }
+        var ranks: [Int] = []
+        ids = coreIDs.enumerated().compactMap { rank, id in
+            guard out.contains(id) else { return id }
+            ranks.append(rank)
+            return nil
+        }
+        hiddenRanks = ranks
+    }
+
+    /// The rank in `coreIDs` of the row the list shows at `rank`.
+    private func indexRank(of rank: Int) -> Int {
+        // The hidden rows above it: those at most `rank` shown rows down.
+        var low = 0
+        var high = hiddenRanks.count
+        while low < high {
+            let middle = (low + high) / 2
+            if hiddenRanks[middle] - middle <= rank {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        return rank + low
+    }
+
+    /// The ranks the list shows page `k`'s rows at.
+    public func rows(inPage k: Int) -> Range<Int> {
+        let start = min(k * Self.pageSize, coreIDs.count)
+        let end = min(start + Self.pageSize, coreIDs.count)
+        let above = hiddenRanks.prefix { $0 < start }.count
+        let within = hiddenRanks.dropFirst(above).prefix { $0 < end }.count
+        return start - above ..< end - above - within
     }
 
     /// The rows the list is showing, as window ranks. Pins the pages
@@ -509,10 +667,10 @@ public final class ListWindowModel {
     /// Never fetches: `setVisible` decides what is read. An
     /// out-of-range index gets an inert, unattached placeholder.
     public func page(containing index: Int) -> Page {
-        let k = index / Self.pageSize
         guard index >= 0, index < ids.count else {
-            return Page(index: k)
+            return Page(index: index / Self.pageSize)
         }
+        let k = indexRank(of: index) / Self.pageSize
         if let page = pages[k] {
             touch(k)
             return page
@@ -528,7 +686,12 @@ public final class ListWindowModel {
     /// fetches.
     public func row(at index: Int) -> ListRow? {
         guard index >= 0, index < ids.count else { return nil }
-        return pages[index / Self.pageSize]?.row(at: index % Self.pageSize)
+        return cachedRow(at: indexRank(of: index))
+    }
+
+    /// The cached row at a rank in `coreIDs`.
+    private func cachedRow(at rank: Int) -> ListRow? {
+        pages[rank / Self.pageSize]?.row(at: rank % Self.pageSize)
     }
 
     /// The occurrence id of the row at `index`, straight from the id
@@ -633,7 +796,7 @@ public final class ListWindowModel {
     /// for it. Nil for any other selection, which the command sends as
     /// ids or refuses.
     public func wholeWindowSelection(of selected: Set<Int64>) -> MessageSelection? {
-        guard !closed, let windowId, case .mailbox = spec, hasExactIndex,
+        guard !closed, let windowId, case .mailbox = spec, hasExactIndex, hiddenRanks.isEmpty,
             selected.count > FilingSelection.explicitLimit, selected.count == ids.count,
             ids.allSatisfy(selected.contains)
         else { return nil }
@@ -644,9 +807,12 @@ public final class ListWindowModel {
     /// current generation. A command that acts on the whole list —
     /// Message → Mark All as Read — takes it. An empty list has no
     /// token: the core refuses a change over no messages, and a
-    /// command that would only be refused is no command.
+    /// command that would only be refused is no command. Nor has one
+    /// with rows on their way out, which the token would still hold.
     public var wholeWindow: MessageSelection? {
-        guard !closed, let windowId, hasExactIndex, !ids.isEmpty else { return nil }
+        guard !closed, let windowId, hasExactIndex, hiddenRanks.isEmpty, !ids.isEmpty else {
+            return nil
+        }
         return .window(windowId: windowId, generation: generation)
     }
 
@@ -658,10 +824,10 @@ public final class ListWindowModel {
     /// and aren't cached. Throws `FilingRefusal`.
     public func filingSelection(of selected: Set<Int64>) async throws -> FilingSelection {
         guard !closed, let windowId, !selected.isEmpty else { throw FilingRefusal.listChanged }
-        let index = ids
+        let index = coreIDs
         let generation = generation
         let positions = ranks(of: selected)
-        let ranks = selected.compactMap { positions[$0] }.sorted()
+        let ranks = selected.compactMap { positions[$0] }.map(indexRank(of:)).sorted()
         guard ranks.count == selected.count else { throw FilingRefusal.listChanged }
 
         let withinLimit = ranks.count <= FilingSelection.explicitLimit
@@ -688,7 +854,7 @@ public final class ListWindowModel {
         } else {
             throw FilingRefusal.tooManyRows
         }
-        let sample = ranks.first { row(at: $0) != nil } ?? ranks[0]
+        let sample = ranks.first { cachedRow(at: $0) != nil } ?? ranks[0]
         let rows = try await rows(at: [sample], in: index, window: windowId, generation: generation)
         return FilingSelection(parts: [
             FilingPart(accountId: rows[0].accountId, selection: selection, count: ranks.count)
@@ -703,7 +869,7 @@ public final class ListWindowModel {
         var found: [Int64: ListRow] = [:]
         var missingPages: Set<Int> = []
         for rank in ranks {
-            if let cached = row(at: rank), cached.occurrenceId == index[rank] {
+            if let cached = cachedRow(at: rank), cached.occurrenceId == index[rank] {
                 found[cached.occurrenceId] = cached
             } else {
                 missingPages.insert(rank / Self.pageSize)
@@ -777,12 +943,22 @@ public final class ListWindowModel {
     /// rows the new index still puts where they were, shown until
     /// their re-read lands. A fetch asked for meanwhile runs next.
     private func fetchIndex(_ wid: UInt64, mode: FetchMode) async throws {
+        fetchesBegun &+= 1
+        let number = fetchesBegun
+        let began = ContinuousClock.now
+        let known = changedGeneration
         defer {
             fetching = false
+            let ended = ContinuousClock.now
+            lastFetch = (ended: ended, took: ended - began)
             runPendingFetch()
+            // One that failed isn't tried again until something changes.
+            if changedGeneration > max(known, generation) { refreshSoon() }
             resumeIdleWaiters()
         }
         guard !closed else { return }
+        delayedRefresh?.cancel()
+        delayedRefresh = nil
         holdingReads = true
         for (_, entry) in inFlight {
             entry.task.cancel()
@@ -792,14 +968,18 @@ public final class ListWindowModel {
             index = try await source.windowIDs(id: wid)
         } catch {
             holdingReads = false
+            // Nothing newer says what is left: show what there is.
+            showSettled(throughFetch: number)
             pump()
             throw error
         }
         guard !closed, install(index) else {
             holdingReads = false
+            showSettled(throughFetch: number)
             pump()
             return
         }
+        endSettled(throughFetch: number)
         serials = [:]
         pendingDelivery = [:]
         failedPages = []
@@ -851,6 +1031,31 @@ public final class ListWindowModel {
         }
     }
 
+    /// Refresh for a change that came from elsewhere: at once after a
+    /// quiet spell, else once `refreshInterval` has passed since the
+    /// last fetch. A sync's burst of commits then costs a few indexes a
+    /// second rather than one each, and a fetch that is slow, over a
+    /// large mailbox, leaves the core four times as long to itself.
+    private func refreshSoon() {
+        // The fetch under way may bring the change; its end looks again.
+        guard !closed, !paused, !fetching, delayedRefresh == nil else { return }
+        guard let lastFetch, !opening else {
+            scheduleFetch(.refresh)
+            return
+        }
+        let due = lastFetch.ended + max(refreshInterval, lastFetch.took * 4)
+        guard due > .now else {
+            scheduleFetch(.refresh)
+            return
+        }
+        delayedRefresh = Task { [weak self] in
+            try? await Task.sleep(until: due, clock: .continuous)
+            guard !Task.isCancelled, let self else { return }
+            self.delayedRefresh = nil
+            self.scheduleFetch(.refresh)
+        }
+    }
+
     /// Start the fetch asked for while the slot was busy, if any.
     private func runPendingFetch() {
         guard let mode = pendingFetch else { return }
@@ -881,11 +1086,11 @@ public final class ListWindowModel {
     }
 
     private func handle(_ event: WindowEvent) {
-        guard !paused else { return }
         switch event {
         case .invalidated(let changed):
             guard !hasExactIndex || changed > generation else { return }
-            scheduleFetch(.refresh)
+            changedGeneration = max(changedGeneration, changed)
+            refreshSoon()
         case .resetRequired:
             scheduleFetch(.rebuild)
         }
@@ -952,7 +1157,7 @@ public final class ListWindowModel {
     /// the selection's lookups it holds page reads and lets those
     /// still unwinding finish first, so at most two reads run.
     private func refreshEmptyStatus(_ wid: UInt64) async {
-        guard case .search = spec, ids.isEmpty, statuses[generation] == nil else { return }
+        guard case .search = spec, coreIDs.isEmpty, statuses[generation] == nil else { return }
         let gen = generation
         let held = holdingReads
         holdingReads = true
@@ -1014,11 +1219,11 @@ public final class ListWindowModel {
         for (k, page) in pages {
             guard let rows = page.rows else { continue }
             let s = k * Self.pageSize
-            let L = min(Self.pageSize, ids.count - s)
+            let L = min(Self.pageSize, coreIDs.count - s)
             let held = partialPages.contains(k) ? min(rows.count, L) : L
             let matches = L > 0
                 && rows.count == held
-                && rows.map(\.occurrenceId).elementsEqual(ids[s ..< s + held])
+                && rows.map(\.occurrenceId).elementsEqual(coreIDs[s ..< s + held])
             if !matches {
                 page.rows = nil
                 loadedPageCount -= 1
@@ -1049,6 +1254,7 @@ public final class ListWindowModel {
         if closed { return }
         closed = true
         subscription?.cancel()
+        delayedRefresh?.cancel()
         // No fetch runs after a close: waiting rebuilds return.
         pendingFetch = nil
         let waiters = idleWaiters
@@ -1107,8 +1313,8 @@ public final class ListWindowModel {
         let lo = max(0, min(visible.lowerBound, ids.count))
         let shown = lo ..< max(lo, min(visible.upperBound, ids.count))
         guard !shown.isEmpty else { return nil }
-        let first = shown.lowerBound / Self.pageSize
-        let last = min((shown.upperBound - 1) / Self.pageSize, pageCount - 1)
+        let first = indexRank(of: shown.lowerBound) / Self.pageSize
+        let last = min(indexRank(of: shown.upperBound - 1) / Self.pageSize, pageCount - 1)
         return first <= last ? first ... last : nil
     }
 
@@ -1139,10 +1345,10 @@ public final class ListWindowModel {
     private func startRead(_ k: Int) {
         guard let wid = windowId else { return }
         let s = k * Self.pageSize
-        let L = min(Self.pageSize, ids.count - s)
-        guard L > 0, s + L / 2 < ids.count else { return }
+        let L = min(Self.pageSize, coreIDs.count - s)
+        guard L > 0, s + L / 2 < coreIDs.count else { return }
         let gen = generation
-        let centerId = ids[s + L / 2]
+        let centerId = coreIDs[s + L / 2]
         nextSerial &+= 1
         serials[k] = nextSerial
         let serial = nextSerial
@@ -1242,7 +1448,8 @@ public final class ListWindowModel {
     /// generation, a superseded request, or a page no longer wanted
     /// is dropped. A landed page whose ids aren't exactly
     /// `ids[s..<s+L]` — or, for a short opening page, their prefix —
-    /// and any `resetRequired`, rebuilds the model.
+    /// rebuilds the model. One that `resetRequired` says is outdated is
+    /// a change like any other: the refresh it asks for is paced.
     private func deliver(_ batch: [PageCompletion]) {
         // Signpost "apply" (plan M0.10): the frame's delivery handling —
         // landing rows plus the lists' reload work below.
@@ -1250,11 +1457,12 @@ public final class ListWindowModel {
         defer { ListPrototypeSignposts.end("apply", span) }
         var landed: [Int] = []
         var reset = false
+        var outdated = false
         for completion in batch {
             if pendingDelivery[completion.page] == completion.serial {
                 pendingDelivery[completion.page] = nil
             }
-            if closed || reset { continue }
+            if closed || reset || outdated { continue }
             guard completion.generation == generation,
                   serials[completion.page] == completion.serial,
                   wanted.contains(completion.page) || landsUnasked(completion)
@@ -1262,7 +1470,7 @@ public final class ListWindowModel {
             switch completion.result {
             case .success(let window):
                 let s = completion.page * Self.pageSize
-                let L = min(Self.pageSize, ids.count - s)
+                let L = min(Self.pageSize, coreIDs.count - s)
                 // An opening page cut short by its limit holds page
                 // 0's prefix; whichever lands first, it or the index.
                 let partial = completion.origin == .opening
@@ -1271,10 +1479,10 @@ public final class ListWindowModel {
                 let held = partial ? min(window.rows.count, L) : L
                 guard s >= 0,
                       L > 0,
-                      s + L <= ids.count,
+                      s + L <= coreIDs.count,
                       window.rows.count == held,
                       window.rows.map(\.occurrenceId)
-                          .elementsEqual(ids[s ..< s + held])
+                          .elementsEqual(coreIDs[s ..< s + held])
                 else {
                     reset = true
                     continue
@@ -1308,8 +1516,9 @@ public final class ListWindowModel {
             case .failure(let error):
                 if error is CancellationError { continue }
                 if let failure = error as? CoreFailure,
-                   case .resetRequired = failure {
-                    reset = true
+                   case .resetRequired(let current) = failure {
+                    changedGeneration = max(changedGeneration, current)
+                    outdated = true
                     continue
                 }
                 failedPages.insert(completion.page)
@@ -1328,6 +1537,10 @@ public final class ListWindowModel {
         // reads that failed were issued before it began.
         if reset, !fetching {
             scheduleFetch(.rebuild)
+        } else if outdated, !fetching, !paused {
+            // Until the new index every read would end the same way.
+            holdingReads = true
+            refreshSoon()
         }
         evictOverflow()
         publishStatus()

@@ -429,7 +429,8 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   - **Changes that arrive in a burst,** as a sync's do, share a refresh:
     the first after a quiet spell runs at once, and each further one
     waits until 200 ms after the last ended, or four times as long as it
-    took.
+    took. A page read answered `ResetRequired` meanwhile is one more such
+    change, and page reads wait for the refresh.
   - **What a refresh redraws:** rows that stay keep their cells, and a
     re-read page redraws only the rows whose content changed. Rows that
     come or go above the viewport don't move what it shows; at the
