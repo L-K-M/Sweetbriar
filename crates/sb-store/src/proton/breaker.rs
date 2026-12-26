@@ -26,11 +26,9 @@ use crate::StoreError;
 use crate::schema::classify;
 
 /// More unexplained disappearances than this in one mailbox in one
-/// pass open an event (04-sync-imap "The breaker").
-pub const MAX_DISAPPEARANCES_PER_MAILBOX: usize = 25;
-/// A mailbox holding at least this many messages opens an event when
-/// more than half of them disappear in one pass.
-pub const MIN_MAILBOX_FOR_SHARE: usize = 8;
+/// pass open an event (04-sync-imap "The breaker"). It is the only
+/// threshold: fewer never ask, even when they empty the mailbox.
+pub const MAX_DISAPPEARANCES_PER_MAILBOX: usize = 50;
 
 /// What a classification did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -344,9 +342,9 @@ fn is_explained(
 }
 
 /// The event kind and the mailbox's count before the pass, when
-/// `disappeared` unexplained deletes from the mailbox breach a
-/// threshold (04-sync-imap "Pause, conservative defaults"). A delete
-/// with no location counts only against the per-mailbox count.
+/// `disappeared` unexplained deletes from the mailbox are more than the
+/// threshold (04-sync-imap "Pause"). A delete with no location has no
+/// mailbox to count.
 /// `explained` is the mailbox's own explained deletes: they were in
 /// the mailbox before the pass, so they belong in its count, but they
 /// never count as disappearances (spec/04-sync-proton "Running an
@@ -357,11 +355,13 @@ pub(crate) fn breach(
     disappeared: usize,
     explained: usize,
 ) -> Result<Option<(&'static str, Option<usize>)>, StoreError> {
+    if disappeared <= MAX_DISAPPEARANCES_PER_MAILBOX {
+        return Ok(None);
+    }
     let Some(mailbox_id) = mailbox_id else {
-        return Ok(
-            (disappeared > MAX_DISAPPEARANCES_PER_MAILBOX).then_some(("bulk_disappearance", None))
-        );
+        return Ok(Some(("bulk_disappearance", None)));
     };
+
     let remaining: i64 = tx
         .query_row(
             "SELECT COUNT(*) FROM occurrences WHERE mailbox_id = ?1 AND state = 'present'",
@@ -370,13 +370,12 @@ pub(crate) fn breach(
         )
         .map_err(|e| classify(e, "count a mailbox's present messages"))?;
     let remaining = usize::try_from(remaining).unwrap_or(usize::MAX);
-    let before = remaining + disappeared + explained;
-    if remaining == 0 {
-        return Ok(Some(("folder_emptied", Some(before))));
-    }
-    let bulk = disappeared > MAX_DISAPPEARANCES_PER_MAILBOX
-        || (before >= MIN_MAILBOX_FOR_SHARE && disappeared * 2 > before);
-    Ok(bulk.then_some(("bulk_disappearance", Some(before))))
+    let kind = if remaining == 0 {
+        "folder_emptied"
+    } else {
+        "bulk_disappearance"
+    };
+    Ok(Some((kind, Some(remaining + disappeared + explained))))
 }
 
 /// Apply one delete: the message's withheld occurrences become

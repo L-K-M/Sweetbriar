@@ -1067,19 +1067,14 @@ fn a_message_that_left_inbox_is_withheld_then_gone(kind: Kind) {
     shutdown_promptly(engine);
 
     // The second one decides it. Bridge says that the message is still
-    // present in the other mailboxes, so it left INBOX rather than
-    // disappeared (spec/04's single-folder move), and no event opens. A
-    // generic account can't tell, and INBOX went from one message to none:
-    // the user decides, and until then nothing is applied.
+    // present in the other mailboxes, so it left INBOX (spec/04's
+    // single-folder move). A generic account can't tell, but one message
+    // is too few to ask about, even though INBOX is now empty.
     let engine = kind.open(&scratch, &secrets);
-    let (decided, events) = match kind {
-        Kind::Bridge => ("vanished", 0),
-        Kind::Generic => ("vanish_pending", 1),
-    };
     eventually("the second inventory decides", || {
-        inbox_states(&engine, &account) == [decided]
-            && breaker_events(&engine, &account).len() == events
+        inbox_states(&engine, &account) == ["vanished"]
     });
+    assert!(breaker_events(&engine, &account).is_empty());
     assert_eq!(occurrences(&engine, &account).len(), MEMBERS.len() - 1);
     let stored = kind.stored(MEMBERS.len());
     assert_eq!(messages(&engine, &account), (stored, stored));

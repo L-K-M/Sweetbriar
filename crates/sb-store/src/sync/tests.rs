@@ -1442,6 +1442,17 @@ fn resolve(
     }))
 }
 
+/// More messages than may disappear at once without a question.
+const TOO_MANY: u32 = 51;
+
+/// UIDs 1 to `count` in `mailbox`.
+fn many_messages(store: &Store, mailbox: i64, count: u32) {
+    let headers: Vec<SyncedHeader> = (1..=count)
+        .map(|uid| header(uid, Some(&format!("pm-{uid}")), "Mail"))
+        .collect();
+    commit(store, mailbox, None, count + 1, headers).unwrap();
+}
+
 fn three_messages(store: &Store, mailbox: i64) {
     commit(
         store,
@@ -1482,7 +1493,7 @@ fn one_inventory_only_withholds_and_the_second_decides() {
         "one observation is not a disappearance"
     );
 
-    // One of three: under every threshold, so it applies.
+    // One message is below the threshold, so it applies.
     let second = inventory(&store, inbox, &[1, 3]).unwrap();
 
     assert_eq!(second.classified, 1);
@@ -1499,10 +1510,31 @@ fn one_inventory_only_withholds_and_the_second_decides() {
 }
 
 #[test]
-fn a_mailbox_emptied_at_once_opens_an_event_and_holds_its_messages() {
+fn a_mailbox_emptied_of_up_to_50_messages_asks_nothing() {
+    for count in [1, TOO_MANY - 1] {
+        let (_scratch, store) = scratch();
+        let (inbox, _) = syncing(&store);
+        many_messages(&store, inbox, count);
+        inventory(&store, inbox, &[]).unwrap();
+
+        let second = inventory(&store, inbox, &[]).unwrap();
+
+        assert_eq!(second.opened, 0, "{count} messages");
+        assert_eq!(second.classified, count as usize);
+        assert!(
+            states(&store, inbox)
+                .iter()
+                .all(|(_, state)| state == "vanished")
+        );
+        assert!(breaker_events(&store).is_empty());
+    }
+}
+
+#[test]
+fn a_mailbox_emptied_of_more_than_50_messages_opens_an_event_and_holds_them() {
     let (_scratch, store) = scratch();
     let (inbox, _) = syncing(&store);
-    three_messages(&store, inbox);
+    many_messages(&store, inbox, TOO_MANY);
     inventory(&store, inbox, &[]).unwrap();
 
     let second = inventory(&store, inbox, &[]).unwrap();
@@ -1528,7 +1560,7 @@ fn a_mailbox_emptied_at_once_opens_an_event_and_holds_its_messages() {
     );
     let applied = resolve(&store, &events[0].0, BreakerResolution::Accept).unwrap();
 
-    assert_eq!(applied.applied, 3);
+    assert_eq!(applied.applied, TOO_MANY as usize);
     assert!(
         states(&store, inbox)
             .iter()
@@ -1538,48 +1570,127 @@ fn a_mailbox_emptied_at_once_opens_an_event_and_holds_its_messages() {
 }
 
 #[test]
-fn more_than_25_disappearances_open_an_event_even_when_the_mailbox_keeps_messages() {
-    let (_scratch, store) = scratch();
-    let (inbox, _) = syncing(&store);
-    let headers: Vec<SyncedHeader> = (1..=30)
-        .map(|uid| header(uid, Some(&format!("pm-{uid}")), "Mail"))
-        .collect();
-    commit(&store, inbox, None, 31, headers).unwrap();
-    let kept: Vec<u32> = (1..=4).collect();
-    inventory(&store, inbox, &kept).unwrap();
+fn only_more_than_50_disappearances_open_an_event_in_a_mailbox_that_keeps_messages() {
+    for (gone, opened) in [(TOO_MANY - 1, 0), (TOO_MANY, 1)] {
+        let (_scratch, store) = scratch();
+        let (inbox, _) = syncing(&store);
+        many_messages(&store, inbox, gone + 4);
+        let kept: Vec<u32> = (1..=4).collect();
+        inventory(&store, inbox, &kept).unwrap();
 
-    let second = inventory(&store, inbox, &kept).unwrap();
+        let second = inventory(&store, inbox, &kept).unwrap();
 
-    assert_eq!(second.opened, 1);
-    assert_eq!(second.classified, 0);
-    assert_eq!(
-        states(&store, inbox)
-            .iter()
-            .filter(|(_, state)| state == "vanish_pending")
-            .count(),
-        26
-    );
-    assert_eq!(breaker_events(&store)[0].1, "open");
+        assert_eq!(second.opened, opened, "{gone} gone");
+        let state = if opened == 1 {
+            "vanish_pending"
+        } else {
+            "vanished"
+        };
+        assert_eq!(
+            states(&store, inbox)
+                .iter()
+                .filter(|(_, found)| found == state)
+                .count(),
+            gone as usize
+        );
+        assert_eq!(breaker_events(&store).len(), opened);
+    }
 }
 
 #[test]
 fn messages_that_come_back_are_present_again_and_clear_their_event() {
     let (_scratch, store) = scratch();
     let (inbox, _) = syncing(&store);
-    three_messages(&store, inbox);
+    many_messages(&store, inbox, TOO_MANY);
     inventory(&store, inbox, &[]).unwrap();
     inventory(&store, inbox, &[]).unwrap();
     assert_eq!(breaker_events(&store)[0].1, "open");
 
-    let back = inventory(&store, inbox, &[1, 2, 3]).unwrap();
+    let listed: Vec<u32> = (1..=TOO_MANY).collect();
+    let back = inventory(&store, inbox, &listed).unwrap();
 
-    assert_eq!(back.reappeared, 3);
+    assert_eq!(back.reappeared, TOO_MANY as usize);
     assert!(
         states(&store, inbox)
             .iter()
             .all(|(_, state)| state == "present")
     );
     assert_eq!(breaker_events(&store)[0].1, "cleared");
+}
+
+/// The subjects of the mailbox's list rows, as the message list reads
+/// them.
+fn listed_subjects(store: &Store, mailbox: i64) -> Vec<String> {
+    writing(store, move |tx| {
+        let mut statement = tx
+            .prepare("SELECT subject FROM d_list_rows WHERE mailbox_id = ?1 ORDER BY subject")
+            .unwrap();
+        let rows = statement
+            .query_map(params![mailbox], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        Ok(rows)
+    })
+}
+
+/// A message read, filed or deleted in another mail app leaves the
+/// message list with the first inventory that misses it, and one that
+/// comes back returns to it.
+#[test]
+fn a_message_gone_from_the_server_leaves_the_list_until_it_returns() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    three_messages(&store, inbox);
+    assert_eq!(listed_subjects(&store, inbox), ["A", "B", "C"]);
+    let before = generation(&store);
+
+    inventory(&store, inbox, &[1, 3]).unwrap();
+    assert_eq!(listed_subjects(&store, inbox), ["A", "C"]);
+    assert!(generation(&store) > before, "open lists are told");
+
+    inventory(&store, inbox, &[1, 2, 3]).unwrap();
+    assert_eq!(listed_subjects(&store, inbox), ["A", "B", "C"]);
+
+    let settled = generation(&store);
+    inventory(&store, inbox, &[1, 2, 3]).unwrap();
+    assert_eq!(generation(&store), settled, "nothing changed");
+}
+
+/// A server that lost sight of a message and lists it again: within one
+/// epoch its UID still names it, so it is the same message, with the
+/// tags and notes it had.
+#[test]
+fn a_vanished_message_listed_again_is_the_same_message() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, None, "A"), header(2, None, "B")],
+    )
+    .unwrap();
+    let message = message_id_of(&store, inbox, 2);
+    inventory(&store, inbox, &[1]).unwrap();
+    inventory(&store, inbox, &[1]).unwrap();
+    assert_eq!(states(&store, inbox)[1].1, "vanished");
+
+    let back = inventory(&store, inbox, &[1, 2]).unwrap();
+
+    assert_eq!(back.reappeared, 1);
+    assert_eq!(
+        states(&store, inbox),
+        [(1, "present".to_owned()), (2, "present".to_owned())]
+    );
+    assert_eq!(message_id_of(&store, inbox, 2), message);
+    let known = writing(&store, move |tx| {
+        crate::sync::mailbox_cursor(tx, "a", inbox, EPOCH)
+    })
+    .current_uids;
+    assert_eq!(known, [1, 2], "nothing is fetched again");
+    assert_eq!(listed_subjects(&store, inbox), ["A", "B"]);
 }
 
 #[test]
@@ -1627,25 +1738,28 @@ fn a_message_present_in_another_mailbox_applies_as_a_move() {
 fn an_open_event_pauses_the_account_and_an_unknown_event_is_not_found() {
     let (_scratch, store) = scratch();
     let (inbox, all) = syncing(&store);
-    three_messages(&store, inbox);
+    many_messages(&store, inbox, TOO_MANY);
     inventory(&store, inbox, &[]).unwrap();
     inventory(&store, inbox, &[]).unwrap();
     let event = breaker_events(&store)[0].0.clone();
-    // While INBOX's event is open, All Mail's disappearance is
+    // While INBOX's event is open, All Mail's disappearances are
     // recorded but not decided.
-    commit(&store, all, None, 2, vec![header(1, Some("pm-9"), "Other")]).unwrap();
+    let others: Vec<SyncedHeader> = (1..=TOO_MANY)
+        .map(|uid| header(uid, Some(&format!("other-{uid}")), "Other"))
+        .collect();
+    commit(&store, all, None, TOO_MANY + 1, others).unwrap();
     inventory(&store, all, &[]).unwrap();
     let paused = inventory(&store, all, &[]).unwrap();
     assert_eq!(paused.classified, 0);
-    assert_eq!(states(&store, all), vec![(1, "vanish_pending".to_owned())]);
+    let withheld = |state: &(u32, String)| state.1 == "vanish_pending";
+    assert!(states(&store, all).iter().all(withheld));
 
     // Resolving INBOX's event lifts the pause: All Mail's own
-    // disappearance is then decided, and emptying it opens its own
-    // event.
+    // disappearances are then decided, and open an event of their own.
     let applied = resolve(&store, &event, BreakerResolution::Accept).unwrap();
-    assert_eq!(applied.applied, 3, "the event's own three");
+    assert_eq!(applied.applied, TOO_MANY as usize, "the event's own");
     assert_eq!(applied.opened, 1, "the paused mailbox emptied");
-    assert_eq!(states(&store, all), vec![(1, "vanish_pending".to_owned())]);
+    assert!(states(&store, all).iter().all(withheld));
     assert_eq!(breaker_events(&store).len(), 2);
 
     let unknown = resolve(&store, "imap-a-99", BreakerResolution::Accept);

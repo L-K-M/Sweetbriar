@@ -128,6 +128,17 @@ fn ids(prefix: &str, count: usize, location: &'static str) -> Vec<(String, &'sta
         .collect()
 }
 
+/// The ids `{prefix}{from}` to `{prefix}{to}`.
+fn names(prefix: &str, from: usize, to: usize) -> Vec<String> {
+    (from..=to).map(|n| format!("{prefix}{n}")).collect()
+}
+
+/// Deletes of the messages `{prefix}{from}` to `{prefix}{to}`.
+fn deletes_of(prefix: &str, from: usize, to: usize) -> Vec<ProtonChange> {
+    let names = names(prefix, from, to);
+    deletes(&names.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
 /// Apply one chunk at the account's cursor and revision; `last` moves
 /// the cursor and runs the breaker.
 fn apply(store: &Store, changes: Vec<ProtonChange>, last: bool) -> AppliedEvents {
@@ -227,7 +238,7 @@ fn retention_and_a_few_deletes_apply_at_once() {
     let (_scratch, store) = listed("proton-breaker-apply", messages);
 
     // Trash and Spam empty themselves (retention), even entirely; one
-    // of ten Inbox messages is under every threshold.
+    // Inbox message is below the threshold.
     let applied = apply(&store, deletes(&["t1", "s1", "m1"]), true);
     assert_eq!(
         (applied.withheld, applied.breaker),
@@ -250,12 +261,12 @@ fn retention_and_a_few_deletes_apply_at_once() {
 
 #[test]
 fn a_mass_delete_over_two_chunks_opens_an_event_that_pauses_the_account() {
-    let (_scratch, store) = listed("proton-breaker-mass", ids("m", 10, "0"));
+    let (_scratch, store) = listed("proton-breaker-mass", ids("m", 100, "0"));
 
-    // Six of ten, across the two chunks of one response: one pass.
-    let first = apply(&store, deletes(&["m1", "m2", "m3"]), false);
+    // 51 messages, across the two chunks of one response: one pass.
+    let first = apply(&store, deletes_of("m", 1, 30), false);
     assert_eq!(first.breaker, Classified::default());
-    let last = apply(&store, deletes(&["m4", "m5", "m6"]), true);
+    let last = apply(&store, deletes_of("m", 31, 51), true);
     assert_eq!(last.breaker.opened, 1);
     let event_id = format!("proton-{ACCOUNT}-1");
     assert_eq!(
@@ -264,19 +275,18 @@ fn a_mass_delete_over_two_chunks_opens_an_event_that_pauses_the_account() {
             event_id.clone(),
             "bulk_disappearance".to_owned(),
             "open".to_owned(),
-            r#"{"disappeared":6,"mailbox_messages":10}"#.to_owned()
+            r#"{"disappeared":51,"mailbox_messages":100}"#.to_owned()
         )]
     );
     assert_eq!(states(&store, "m1"), pending());
 
     // While the event is open a single delete waits too.
-    let paused = apply(&store, deletes(&["m7"]), true);
+    let paused = apply(&store, deletes(&["m52"]), true);
     assert_eq!(paused.breaker, Classified::default());
-    assert_eq!(states(&store, "m7"), pending());
-    assert_eq!(recorded(&store), 7);
+    assert_eq!(states(&store, "m52"), pending());
+    assert_eq!(recorded(&store), 52);
 
-    // Keep leaves the six withheld and lifts the pause: m7, one of
-    // four, applies.
+    // Keep leaves the 51 withheld and lifts the pause: m52 applies.
     let kept = resolve(&store, &event_id, BreakerResolution::Keep).unwrap();
     assert_eq!(
         kept,
@@ -286,56 +296,65 @@ fn a_mass_delete_over_two_chunks_opens_an_event_that_pauses_the_account() {
             opened: 0
         }
     );
-    assert_eq!(states(&store, "m7"), vanished());
+    assert_eq!(states(&store, "m52"), vanished());
     assert_eq!(states(&store, "m1"), pending());
     assert_eq!(events(&store)[0].2, "kept");
 
     // A kept event can still be accepted.
     resolve(&store, &event_id, BreakerResolution::Accept).unwrap();
-    for n in 1..=6 {
-        assert_eq!(states(&store, &format!("m{n}")), vanished());
+    for id in names("m", 1, 51) {
+        assert_eq!(states(&store, &id), vanished());
     }
     assert_eq!(events(&store)[0].2, "accepted");
     assert_eq!(recorded(&store), 0);
 }
 
+/// 50 messages gone at once ask nothing, even when they were the whole
+/// folder or most of it; 51 do.
 #[test]
-fn more_than_25_deletes_from_a_large_mailbox_open_an_event() {
+fn only_more_than_50_deletes_from_a_folder_open_an_event() {
+    for held in [50, 60] {
+        let (_scratch, store) = listed("proton-breaker-below", ids("m", held, "0"));
+        let applied = apply(&store, deletes_of("m", 1, 50), true);
+        assert_eq!(
+            applied.breaker,
+            Classified {
+                applied: 50,
+                explained: 0,
+                opened: 0
+            },
+            "{held} held"
+        );
+        assert!(events(&store).is_empty());
+    }
+
     let (_scratch, store) = listed("proton-breaker-count", ids("m", 100, "0"));
-    let gone: Vec<String> = (1..=26).map(|n| format!("m{n}")).collect();
-    let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
-    let applied = apply(&store, deletes(&gone), true);
+    let applied = apply(&store, deletes_of("m", 1, 51), true);
     assert_eq!(applied.breaker.opened, 1);
     assert_eq!(
         events(&store)[0].3,
-        r#"{"disappeared":26,"mailbox_messages":100}"#
+        r#"{"disappeared":51,"mailbox_messages":100}"#
     );
 }
 
 #[test]
 fn an_emptied_folder_opens_an_event_that_messages_reappearing_clear() {
-    let mut messages = ids("a", 2, "6");
+    let mut messages = ids("a", 51, "6");
     messages.extend(ids("m", 3, "0"));
     let (_scratch, store) = listed("proton-breaker-emptied", messages);
 
-    let applied = apply(&store, deletes(&["a1", "a2"]), true);
+    let applied = apply(&store, deletes_of("a", 1, 51), true);
     assert_eq!(applied.breaker.opened, 1);
     assert_eq!(events(&store)[0].1, "folder_emptied");
 
     // A replayed delete changes nothing; one message back is not all.
     apply(&store, deletes(&["a1"]), true);
-    assert_eq!(recorded(&store), 2);
-    apply(
-        &store,
-        vec![ProtonChange::Upsert(Box::new(message("a1", "6")))],
-        true,
-    );
+    assert_eq!(recorded(&store), 51);
+    let back = |id: &str| ProtonChange::Upsert(Box::new(message(id, "6")));
+    apply(&store, vec![back("a1")], true);
     assert_eq!(events(&store)[0].2, "open");
-    apply(
-        &store,
-        vec![ProtonChange::Upsert(Box::new(message("a2", "6")))],
-        true,
-    );
+    let rest = names("a", 2, 51).iter().map(|id| back(id)).collect();
+    apply(&store, rest, true);
     assert_eq!(events(&store)[0].2, "cleared");
     assert_eq!(states(&store, "a2"), vec!["present"; 2]);
     assert_eq!(recorded(&store), 0);
@@ -347,8 +366,8 @@ fn an_emptied_folder_opens_an_event_that_messages_reappearing_clear() {
 
 #[test]
 fn only_an_open_event_is_kept_and_an_open_or_kept_one_accepted() {
-    let (_scratch, store) = listed("proton-breaker-refused", ids("a", 1, "6"));
-    apply(&store, deletes(&["a1"]), true);
+    let (_scratch, store) = listed("proton-breaker-refused", ids("a", 51, "6"));
+    apply(&store, deletes_of("a", 1, 51), true);
     let event_id = format!("proton-{ACCOUNT}-1");
 
     assert!(matches!(
@@ -372,58 +391,46 @@ fn only_an_open_event_is_kept_and_an_open_or_kept_one_accepted() {
 
 #[test]
 fn resolving_between_a_responses_chunks_leaves_its_pass_whole() {
-    let mut messages = ids("a", 1, "6");
-    messages.extend(ids("m", 100, "0"));
+    let mut messages = ids("a", 51, "6");
+    messages.extend(ids("m", 90, "0"));
     let (_scratch, store) = listed("proton-breaker-mid-response", messages);
-    apply(&store, deletes(&["a1"]), true);
+    apply(&store, deletes_of("a", 1, 51), true);
     let emptied = format!("proton-{ACCOUNT}-1");
 
     // The user keeps the first event between the two chunks of a
-    // response deleting 26 Inbox messages: the 20 already recorded are
+    // response deleting 51 Inbox messages: the 30 already recorded are
     // not a pass of their own.
-    let first: Vec<String> = (1..=20).map(|n| format!("m{n}")).collect();
-    let first: Vec<&str> = first.iter().map(String::as_str).collect();
-    apply(&store, deletes(&first), false);
+    apply(&store, deletes_of("m", 1, 30), false);
     let kept = resolve(&store, &emptied, BreakerResolution::Keep).unwrap();
     assert_eq!(kept, Classified::default());
     assert_eq!(states(&store, "m1"), pending());
 
-    let last = apply(
-        &store,
-        deletes(&["m21", "m22", "m23", "m24", "m25", "m26"]),
-        true,
-    );
+    let last = apply(&store, deletes_of("m", 31, 51), true);
     assert_eq!(last.breaker.opened, 1);
     assert_eq!(
         events(&store)[1].3,
-        r#"{"disappeared":26,"mailbox_messages":100}"#
+        r#"{"disappeared":51,"mailbox_messages":90}"#
     );
 }
 
 #[test]
-fn deletes_in_no_folder_count_only_against_the_cap() {
-    // 25 of 40 and then the last 15: in a folder, the share and the
-    // emptied rules would open; with no folder neither has a size.
-    let (_scratch, store) = listed("proton-breaker-no-folder", ids("n", 40, WORK));
-    let all: Vec<String> = (1..=40).map(|n| format!("n{n}")).collect();
-    let all: Vec<&str> = all.iter().map(String::as_str).collect();
-    for pass in [&all[..25], &all[25..]] {
-        let applied = apply(&store, deletes(pass), true);
-        assert_eq!(
-            applied.breaker,
-            Classified {
-                applied: pass.len(),
-                explained: 0,
-                opened: 0
-            }
-        );
-    }
+fn deletes_in_no_folder_open_an_event_without_a_mailbox() {
+    let (_scratch, store) = listed("proton-breaker-no-folder", ids("n", 50, WORK));
+    let applied = apply(&store, deletes_of("n", 1, 50), true);
+    assert_eq!(
+        applied.breaker,
+        Classified {
+            applied: 50,
+            explained: 0,
+            opened: 0
+        }
+    );
     assert_eq!(states(&store, "n40"), vanished());
     assert!(events(&store).is_empty());
 
-    // Past the cap, an event opens with no mailbox and no size.
-    let (_scratch, store) = listed("proton-breaker-no-folder-cap", ids("n", 26, WORK));
-    let applied = apply(&store, deletes(&all[..26]), true);
+    // Above the threshold, an event opens with no mailbox and no size.
+    let (_scratch, store) = listed("proton-breaker-no-folder-cap", ids("n", 51, WORK));
+    let applied = apply(&store, deletes_of("n", 1, 51), true);
     assert_eq!(applied.breaker.opened, 1);
     assert_eq!(
         events(&store),
@@ -431,7 +438,7 @@ fn deletes_in_no_folder_count_only_against_the_cap() {
             format!("proton-{ACCOUNT}-1"),
             "bulk_disappearance".to_owned(),
             "open".to_owned(),
-            r#"{"disappeared":26,"mailbox_messages":null}"#.to_owned()
+            r#"{"disappeared":51,"mailbox_messages":null}"#.to_owned()
         )]
     );
     let no_mailbox: i64 = reading(&store, |tx| {
@@ -531,34 +538,34 @@ fn other_account(store: &Store) -> &'static str {
     OTHER
 }
 
-/// A mailbox whose deletes are all explained opens nothing: 30 in
-/// Inbox, past the cap, apply and never count.
+/// A mailbox whose deletes are all explained opens nothing: 60 in
+/// Inbox, above the threshold, apply and never count.
 #[test]
 fn explained_deletes_apply_without_counting_toward_the_thresholds() {
     let (_scratch, store) = listed("proton-breaker-explained", ids("m", 100, "0"));
-    for n in 1..=30 {
+    for n in 1..=60 {
         explained_delete(&store, &format!("d{n}"), &format!("m{n}"));
     }
-    let gone: Vec<String> = (1..=30).map(|n| format!("m{n}")).collect();
+    let gone: Vec<String> = (1..=60).map(|n| format!("m{n}")).collect();
     let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
     let applied = apply(&store, deletes(&gone), true);
     assert_eq!(
         applied.breaker,
         Classified {
-            applied: 30,
-            explained: 30,
+            applied: 60,
+            explained: 60,
             opened: 0
         }
     );
-    for n in 1..=30 {
+    for n in 1..=60 {
         assert_eq!(states(&store, &format!("m{n}")), vanished());
     }
-    assert_eq!(states(&store, "m31"), vec!["present"; 2]);
+    assert_eq!(states(&store, "m61"), vec!["present"; 2]);
     assert!(events(&store).is_empty());
     assert_eq!(recorded(&store), 0);
 }
 
-/// A `pending` intent explains nothing: 26 deletes in Inbox still open
+/// A `pending` intent explains nothing: 51 deletes in Inbox still open
 /// an event, and the intent's message waits with the rest.
 #[test]
 fn a_pending_intent_explains_nothing() {
@@ -573,7 +580,7 @@ fn a_pending_intent_explains_nothing() {
         "{\"v\":1,\"to_mailbox_id\":6}",
         "pending",
     );
-    let gone: Vec<String> = (1..=26).map(|n| format!("m{n}")).collect();
+    let gone: Vec<String> = (1..=51).map(|n| format!("m{n}")).collect();
     let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
     let applied = apply(&store, deletes(&gone), true);
     assert_eq!(
@@ -587,7 +594,7 @@ fn a_pending_intent_explains_nothing() {
     assert_eq!(states(&store, "m1"), pending());
     assert_eq!(
         events(&store)[0].3,
-        r#"{"disappeared":26,"mailbox_messages":100}"#
+        r#"{"disappeared":51,"mailbox_messages":100}"#
     );
 }
 
@@ -596,7 +603,7 @@ fn a_pending_intent_explains_nothing() {
 /// nothing either.
 #[test]
 fn only_a_done_move_or_trash_intent_for_the_same_message_explains() {
-    // m1's intent, m2..m27 deleted: 26 unexplained.
+    // m1's intent, m2..m52 deleted: 51 unexplained.
     let (_scratch, store) = listed("proton-breaker-other-occurrence", ids("m", 100, "0"));
     let occurrences = occurrence_ids(&store, "m1");
     insert_intent(
@@ -608,7 +615,7 @@ fn only_a_done_move_or_trash_intent_for_the_same_message_explains() {
         "{\"v\":1}",
         "done",
     );
-    let gone: Vec<String> = (2..=27).map(|n| format!("m{n}")).collect();
+    let gone: Vec<String> = (2..=52).map(|n| format!("m{n}")).collect();
     let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
     let applied = apply(&store, deletes(&gone), true);
     assert_eq!(applied.breaker.opened, 1);
@@ -628,7 +635,7 @@ fn only_a_done_move_or_trash_intent_for_the_same_message_explains() {
         "{\"v\":1,\"to_mailbox_id\":6}",
         "done",
     );
-    let gone: Vec<String> = (1..=26).map(|n| format!("m{n}")).collect();
+    let gone: Vec<String> = (1..=51).map(|n| format!("m{n}")).collect();
     let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
     let applied = apply(&store, deletes(&gone), true);
     assert_eq!(applied.breaker.opened, 1);
@@ -646,7 +653,7 @@ fn only_a_done_move_or_trash_intent_for_the_same_message_explains() {
         "{\"v\":1,\"add\":[\"\\Seen\"],\"remove\":[]}",
         "done",
     );
-    let gone: Vec<String> = (1..=26).map(|n| format!("m{n}")).collect();
+    let gone: Vec<String> = (1..=51).map(|n| format!("m{n}")).collect();
     let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
     let applied = apply(&store, deletes(&gone), true);
     assert_eq!(applied.breaker.opened, 1);
@@ -654,26 +661,26 @@ fn only_a_done_move_or_trash_intent_for_the_same_message_explains() {
 }
 
 /// Explained and unexplained deletes in one mailbox count only the
-/// unexplained toward its thresholds: 30 explained plus 3 open
-/// nothing; 30 explained plus 26 open one event holding 26.
+/// unexplained toward the threshold: 30 explained plus 50 open
+/// nothing; 30 explained plus 51 open one event holding 51.
 #[test]
 fn a_mix_counts_only_the_unexplained() {
     let (_scratch, store) = listed("proton-breaker-mix", ids("m", 100, "0"));
     for n in 1..=30 {
         explained_delete(&store, &format!("d{n}"), &format!("m{n}"));
     }
-    let gone: Vec<String> = (1..=33).map(|n| format!("m{n}")).collect();
+    let gone: Vec<String> = (1..=80).map(|n| format!("m{n}")).collect();
     let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
     let applied = apply(&store, deletes(&gone), true);
     assert_eq!(
         applied.breaker,
         Classified {
-            applied: 33,
+            applied: 80,
             explained: 30,
             opened: 0
         }
     );
-    for n in 1..=33 {
+    for n in 1..=80 {
         assert_eq!(states(&store, &format!("m{n}")), vanished());
     }
     assert!(events(&store).is_empty());
@@ -682,7 +689,7 @@ fn a_mix_counts_only_the_unexplained() {
     for n in 1..=30 {
         explained_delete(&store, &format!("d{n}"), &format!("m{n}"));
     }
-    let gone: Vec<String> = (1..=56).map(|n| format!("m{n}")).collect();
+    let gone: Vec<String> = (1..=81).map(|n| format!("m{n}")).collect();
     let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
     let applied = apply(&store, deletes(&gone), true);
     assert_eq!(
@@ -693,11 +700,10 @@ fn a_mix_counts_only_the_unexplained() {
             opened: 1
         }
     );
-    // The 30 explained are back in the mailbox's pre-pass count, so
-    // the share rule sees 26 of 100, not 26 of 70.
+    // The 30 explained are in the mailbox's count before the pass.
     assert_eq!(
         events(&store)[0].3,
-        r#"{"disappeared":26,"mailbox_messages":100}"#
+        r#"{"disappeared":51,"mailbox_messages":100}"#
     );
     assert_eq!(states(&store, "m1"), vanished());
     assert_eq!(states(&store, "m31"), pending());

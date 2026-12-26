@@ -77,6 +77,7 @@ const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35, 41];
 /// version 45 adds the four columns that watch for an answer (05).
 /// Version 46 records a Microsoft 365 filing grant.
 /// Version 47 records the Graph send request boundary.
+/// Version 48 drops the list rows IMAP inventories left behind.
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -265,6 +266,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 47,
         run: migration_47,
+    },
+    Migration {
+        version: 48,
+        run: migration_48,
     },
 ];
 
@@ -1351,6 +1356,40 @@ fn migration_47(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
            CHECK (graph_requested_at IS NULL OR proton_draft_id IS NULL);",
     )
     .map_err(bug)
+}
+
+/// Version 48 (spec/02 "Derived tables"): an IMAP message gone from its
+/// mailbox kept its list row, since the inventory never dropped it.
+/// Drop those rows and mark another one of each message as its
+/// representative. Both only touch derived data.
+fn migration_48(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    let dropped = tx
+        .execute(
+            "DELETE FROM d_list_rows WHERE occurrence_id IN
+               (SELECT occurrence_id FROM occurrences WHERE state <> 'present')",
+            [],
+        )
+        .map_err(bug)?;
+    if dropped == 0 {
+        return Ok(());
+    }
+
+    tx.execute(
+        "UPDATE d_list_rows SET representative = 1 WHERE occurrence_id IN
+           (SELECT occurrence_id FROM
+              (SELECT r.occurrence_id, row_number() OVER
+                 (PARTITION BY r.message_id
+                  ORDER BY CASE m.kind WHEN 'folder' THEN 0 WHEN 'label' THEN 1 ELSE 2 END,
+                           r.occurrence_id) AS rank
+               FROM d_list_rows r JOIN mailboxes m ON m.mailbox_id = r.mailbox_id
+               WHERE NOT EXISTS (SELECT 1 FROM d_list_rows other
+                                 WHERE other.message_id = r.message_id
+                                   AND other.representative = 1))
+            WHERE rank = 1)",
+        [],
+    )
+    .map_err(bug)?;
+    list_rows::advance_generation(tx).map(drop)
 }
 
 /// One version-4 UUID from the randomness seam. A seam that can't

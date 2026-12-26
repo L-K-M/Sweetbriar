@@ -50,6 +50,11 @@ fn relist(store: &Store, cursor: &str, messages: Vec<(String, &'static str)>) {
     relist_in_pages(store, cursor, messages, usize::MAX);
 }
 
+/// Inbox's messages from `m{first}` to `m60`.
+fn inbox_from(first: usize) -> Vec<(String, &'static str)> {
+    (first..=60).map(|n| (format!("m{n}"), "0")).collect()
+}
+
 /// m1 to m10 in Inbox but those `missing`.
 fn inbox_without(missing: &[&str]) -> Vec<(String, &'static str)> {
     ids("m", 10, "0")
@@ -92,13 +97,13 @@ fn a_delete_event_confirms_what_a_listing_missed() {
 
 #[test]
 fn a_listing_missing_too_much_opens_one_epoch_change() {
-    let mut messages = ids("m", 10, "0");
+    let mut messages = ids("m", 60, "0");
     messages.extend(ids("a", 2, "6"));
     let (_scratch, store) = listed("proton-refresh-epoch", messages);
 
-    // Six of ten Inbox messages and one of two in Archive: one event
-    // holds all seven, and the account pauses.
-    let mut kept = inbox_without(&["m1", "m2", "m3", "m4", "m5", "m6"]);
+    // 51 of 60 Inbox messages and one of two in Archive: one event
+    // holds all 52, and the account pauses.
+    let mut kept = inbox_from(52);
     kept.push(("a2".to_owned(), "6"));
     relist(&store, "r1", kept);
     let event_id = format!("proton-{ACCOUNT}-1");
@@ -108,17 +113,17 @@ fn a_listing_missing_too_much_opens_one_epoch_change() {
             event_id.clone(),
             "epoch_change".to_owned(),
             "open".to_owned(),
-            r#"{"disappeared":7,"mailbox_messages":null}"#.to_owned()
+            r#"{"disappeared":52,"mailbox_messages":null}"#.to_owned()
         )]
     );
     assert_eq!(states(&store, "a1"), pending());
-    let paused = apply(&store, deletes(&["m7"]), true);
+    let paused = apply(&store, deletes(&["m52"]), true);
     assert_eq!(paused.breaker, Classified::default());
 
-    // Accept applies the seven, then the delete the pause held.
+    // Accept applies the 52, then the delete the pause held.
     let resolved = resolve(&store, &event_id, BreakerResolution::Accept).unwrap();
     assert_eq!(resolved.applied, 1);
-    for id in ["m1", "m6", "a1", "m7"] {
+    for id in ["m1", "m51", "a1", "m52"] {
         assert_eq!(states(&store, id), vanished(), "{id}");
     }
     assert_eq!(recorded(&store), 0);
@@ -126,21 +131,19 @@ fn a_listing_missing_too_much_opens_one_epoch_change() {
 
 #[test]
 fn a_kept_epoch_change_holds_its_messages_through_later_listings() {
-    let (_scratch, store) = listed("proton-refresh-kept", ids("m", 10, "0"));
-    relist(
-        &store,
-        "r1",
-        inbox_without(&["m1", "m2", "m3", "m4", "m5", "m6"]),
-    );
+    let (_scratch, store) = listed("proton-refresh-kept", ids("m", 60, "0"));
+    relist(&store, "r1", inbox_from(52));
     let event_id = format!("proton-{ACCOUNT}-1");
     resolve(&store, &event_id, BreakerResolution::Keep).unwrap();
 
     // Missed again, still held by the kept event; m1 returns.
-    relist(&store, "r2", inbox_without(&["m2", "m3", "m4", "m5", "m6"]));
+    let mut kept = inbox_from(52);
+    kept.push(("m1".to_owned(), "0"));
+    relist(&store, "r2", kept);
     assert_eq!(states(&store, "m2"), pending());
     assert_eq!(states(&store, "m1"), vec!["present"; 2]);
     assert_eq!(events(&store).len(), 1);
-    assert_eq!(recorded(&store), 5);
+    assert_eq!(recorded(&store), 50);
 }
 
 #[test]
