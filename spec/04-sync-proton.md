@@ -130,7 +130,9 @@ where Proton differs.
   upload from the draft (05 step 3). Network errors back off
   exponentially from 1 s
   to 5 min, and, as for IMAP, a session that hasn't completed a pass
-  doesn't reset the backoff. A request that may have reached Proton (a
+  doesn't reset the backoff. `retry_connections` (07) ends a wait after
+  a network or server error, a queued send's included, and starts the
+  backoff over; it never shortens a `Retry-After`. A request that may have reached Proton (a
   timeout, or a connection lost after it was sent) is retried only when
   its method is idempotent; a sign-in or refresh is never replayed. A
   request holds its in-flight slot until its body has been read.

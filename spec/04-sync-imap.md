@@ -84,7 +84,9 @@ docs (checked 2026-10-12). They must be requalified on the owner's Mac
   - reconnects back off exponentially (1 s to 5 min). A session that
     fails before completing a sync pass doesn't end the backoff: the
     wait before the next reconnect keeps growing until a session
-    completes a pass.
+    completes a pass. `retry_connections` (07) ends any wait and starts
+    the backoff over: after a sleep or a network change the reason for
+    it is usually gone.
 - **Fault handling:** a malformed response (e.g. raw UTF-8 in an ENVELOPE,
   Gluon issue #498) closes the connection. Nothing parsed after the fault
   is applied. Header fields are read from `BODY.PEEK[HEADER.FIELDS (…)]`

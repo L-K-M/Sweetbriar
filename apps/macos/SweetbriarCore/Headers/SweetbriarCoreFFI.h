@@ -338,6 +338,11 @@ uint64_t uniffi_sb_ffi_fn_method_core_resolve_breaker_event(uint64_t ptr, uint64
 uint64_t uniffi_sb_ffi_fn_method_core_resume_account(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer account_id
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_RETRY_CONNECTIONS
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_RETRY_CONNECTIONS
+uint64_t uniffi_sb_ffi_fn_method_core_retry_connections(uint64_t ptr
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SET_APP_ACTIVE
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SET_APP_ACTIVE
 uint64_t uniffi_sb_ffi_fn_method_core_set_app_active(uint64_t ptr, int8_t active
@@ -1272,6 +1277,12 @@ uint16_t uniffi_sb_ffi_checksum_method_core_resolve_breaker_event(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_RESUME_ACCOUNT
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_RESUME_ACCOUNT
 uint16_t uniffi_sb_ffi_checksum_method_core_resume_account(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_RETRY_CONNECTIONS
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_RETRY_CONNECTIONS
+uint16_t uniffi_sb_ffi_checksum_method_core_retry_connections(void
     
 );
 #endif

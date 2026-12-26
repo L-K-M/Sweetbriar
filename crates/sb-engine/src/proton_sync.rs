@@ -13,7 +13,7 @@
 //! disconnect, which removes the session, ends it.
 
 use crate::account_health::{LiveCondition, LiveStatus};
-use crate::account_sync::AccountJobs;
+use crate::account_sync::{AccountJobs, nudged};
 use crate::engine::{Engine, Spawn, Worker, validate_idempotency_key};
 use crate::policy::proton_api;
 use crate::proton::{
@@ -226,6 +226,15 @@ impl Engine {
         self.account_jobs().poll_wait().notify_one();
     }
 
+    /// `retry_connections()` (spec/07 "Account management"): a lifecycle
+    /// signal, not a command, for a Mac that woke or whose network
+    /// changed. Every worker connects now instead of waiting out its
+    /// backoff, and replaces a session from before; a wait the server
+    /// asked for keeps its time.
+    pub fn retry_connections(&self) {
+        self.account_jobs().retry_connections();
+    }
+
     /// `set_app_active(active)` (spec/07 "Account management"): a
     /// lifecycle signal, not a command. No key, no receipt, nothing
     /// stored. A Proton worker waits 30 s between event polls while
@@ -365,6 +374,7 @@ pub(crate) fn start(
         poll: jobs.poll_signal(),
         active: jobs.app_active(),
         wake: jobs.poll_wait(),
+        network: jobs.network_signal(),
     };
     let spawned = spawner.spawn_worker(move |worker| async move {
         run(
@@ -386,12 +396,14 @@ pub(crate) fn start(
 }
 
 /// What a worker's wait between event polls listens to: the poll hint,
-/// the app-active signal for the cadence (spec/04 "Sync loop" step 2)
-/// and the test wake that re-reads the clock.
+/// the app-active signal for the cadence (spec/04 "Sync loop" step 2),
+/// the test wake that re-reads the clock, and the signal that ends a
+/// backoff.
 struct PollSignals {
     poll: watch::Receiver<()>,
     active: watch::Receiver<bool>,
     wake: Arc<tokio::sync::Notify>,
+    network: watch::Receiver<()>,
 }
 
 #[allow(clippy::too_many_arguments)] // the shared Proton state, the account and its signals
@@ -433,7 +445,13 @@ async fn run_loop(
     stop: watch::Receiver<bool>,
     signals: PollSignals,
 ) {
-    let PollSignals { poll, active, wake } = signals;
+    let PollSignals {
+        poll,
+        active,
+        wake,
+        mut network,
+    } = signals;
+    let mut send_network = network.clone();
     let Ok(client) = worker.resources().proton_client() else {
         return;
     };
@@ -490,6 +508,7 @@ async fn run_loop(
             advanced: AtomicBool::new(false),
             skipped: &mut skipped,
             send_backoff: &mut send_backoff,
+            send_network: &mut send_network,
             send_evidence: evidence,
             verifications,
             restore_backoff: Mutex::new(None),
@@ -498,9 +517,15 @@ async fn run_loop(
         // submitted commits or not as a whole, and the next attempt
         // starts from what the store says.
         let mut wait = stop.clone();
-        let outcome = tokio::select! {
-            outcome = attempt.sync() => outcome,
-            () = stopped(&mut wait) => return,
+        let outcome = {
+            let mut syncing = std::pin::pin!(attempt.sync());
+            loop {
+                tokio::select! {
+                    outcome = &mut syncing => break outcome,
+                    () = nudged(&mut network) => client.retry_now(),
+                    () = stopped(&mut wait) => return,
+                }
+            }
         };
         match outcome {
             Halt::Stopped | Halt::Ended => return,
@@ -521,10 +546,10 @@ async fn run_loop(
             delay = FIRST_RETRY_DELAY;
         }
         tokio::select! {
-            () = tokio::time::sleep(delay) => {}
+            () = tokio::time::sleep(delay) => delay = (delay * 2).min(MAX_RETRY_DELAY),
+            () = nudged(&mut network) => delay = FIRST_RETRY_DELAY,
             () = stopped(&mut wait) => return,
         }
-        delay = (delay * 2).min(MAX_RETRY_DELAY);
     }
 }
 
@@ -557,6 +582,9 @@ struct Attempt<'a> {
     /// The send attempts' pre-request backoff, in memory only
     /// (spec/05 step 7).
     send_backoff: &'a mut SendBackoff,
+    /// Raised when the network may answer again, which ends the send
+    /// attempts' backoff.
+    send_network: &'a mut watch::Receiver<()>,
     /// The latest Proton evidence observed per unresolved attempt,
     /// shared with the engine's `out_box()` (spec/05 step 6).
     send_evidence: &'a Arc<SendEvidence>,
@@ -845,6 +873,10 @@ impl Attempt<'_> {
             }
             // The outbox's queued attempts, one at a time, before the
             // body batch (spec/05 step 4).
+            if self.send_network.has_changed().unwrap_or(false) {
+                self.send_network.mark_unchanged();
+                self.send_backoff.reset();
+            }
             if let Err(halt) = submit_queued_attempts(
                 self.worker,
                 self.sessions,

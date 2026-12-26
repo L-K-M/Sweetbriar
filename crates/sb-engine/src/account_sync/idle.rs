@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use sb_resources::{Connector, IdleEvent, ImapError, MailboxNotice, Reconnector};
 use tokio::sync::watch;
 
-use super::{AccountConnector, stopped};
+use super::{AccountConnector, nudged, stopped};
 
 /// The mailbox the watcher idles on (spec/04: one IDLE on INBOX).
 pub(super) const INBOX: &str = "INBOX";
@@ -101,12 +101,15 @@ impl Schedule {
 }
 
 /// Idle on INBOX until the worker stops or drops its receiver. A
-/// failed session reconnects through the backoff; a failure the
-/// backoff will not retry, or a server without IDLE, ends the watcher
+/// failed session reconnects through the backoff, and a network that
+/// changed or came back replaces the session at once, since an idle
+/// socket can be dead for its whole renewal without saying so; a failure
+/// the backoff will not retry, or a server without IDLE, ends the watcher
 /// and leaves the worker polling.
 pub(super) async fn watch_inbox(
     mut connector: AccountConnector,
     stop: watch::Receiver<bool>,
+    mut network: watch::Receiver<()>,
     state: watch::Sender<IdleState>,
 ) {
     let mut reconnector = Reconnector::new();
@@ -115,17 +118,29 @@ pub(super) async fn watch_inbox(
         let connected = match failure.take() {
             None => tokio::select! {
                 result = connector.connect() => result,
+                () = nudged(&mut network) => continue,
                 () = ended(&stop, &state) => return,
             },
             Some(failure) => {
-                let retried = reconnector
-                    .retry(failure, &mut connector, ended(&stop, &state), |_| {})
-                    .await;
-                // Cancelled, or a pause the sync worker records itself.
-                let Ok(connection) = retried else {
-                    return;
+                let mut again = false;
+                let interrupted = async {
+                    tokio::select! {
+                        () = nudged(&mut network) => again = true,
+                        () = ended(&stop, &state) => {}
+                    }
                 };
-                Ok(connection)
+                let retried = reconnector
+                    .retry(failure, &mut connector, interrupted, |_| {})
+                    .await;
+                match retried {
+                    Ok(connection) => Ok(connection),
+                    Err(_) if again => {
+                        reconnector = Reconnector::new();
+                        continue;
+                    }
+                    // Stopped, or a pause the sync worker records itself.
+                    Err(_) => return,
+                }
             }
         };
         let mut connection = match connected {
@@ -146,10 +161,14 @@ pub(super) async fn watch_inbox(
         // Dropping the IDLE future on stop closes the socket at once;
         // a graceful DONE could hold shutdown for its 30 s deadline.
         let watched = tokio::select! {
-            result = connection.watch_idle(pending(), |event| hint(&state, &event)) => result,
+            result = connection.watch_idle(pending(), |event| hint(&state, &event)) => Some(result),
+            () = nudged(&mut network) => None,
             () = ended(&stop, &state) => return,
         };
         state.send_if_modified(|current| std::mem::replace(&mut current.live, false));
+        let Some(watched) = watched else {
+            continue;
+        };
         match watched {
             Err(ImapError::IdleUnavailable) => return,
             Err(error) => failure = Some(error),
