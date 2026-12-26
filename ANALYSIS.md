@@ -87,8 +87,8 @@ Settings), #726 (Activity cancelling IMAP filing intents) and #724 (a
 restore marking open send recipients unknown). #723 also fixes "An
 interrupted IMAP intent stays in flight for good", which has left this
 file, and a generic move or copy that the server answered without
-`COPYUID` being sent again. #706 and #708 are alternative fixes for
-unstyled HTML in Dark Mode, as are #705 and #716 for a note typed into a
+`COPYUID` being sent again. #706 was chosen over #708 for unstyled HTML
+in Dark Mode. #705 and #716 are alternative fixes for a note typed into a
 closing window, and #720 covers the row dates this pass also noticed.
 Its remaining findings are below; entries only helper reviews vouch for
 say so. It ran no VoiceOver, Light Mode, real-account or Release-timing
@@ -449,7 +449,7 @@ on a synthetic message with `font-family:-apple-system,…;color:#222` on
 `body`: the rendition file held only `<p>Hello,</p>…` with no `style`
 anywhere.
 
-PR #708 makes the result readable (a base font, and a canvas chosen
+PR #706 makes the result readable (a base font, and a canvas chosen
 from what the surviving markup paints), but the sender's own
 typography is still lost.
 
@@ -1590,7 +1590,7 @@ Missing features — nice-to-have
 Deferred by spec rather than forgotten: remote-content loading in the
 reader, IDN and homoglyph warnings on link hover, per-tab window
 swatches, Save As… for attachments, and a jump-to-mailbox command
-palette. The reader's Dark Mode HTML canvas also needs a spec line.
+palette.
 
 Fix: Give each a spec line before implementation.
 
@@ -2116,8 +2116,8 @@ Sanitized HTML shows with WebKit defaults: small margins and an
 oversized blocked-image placeholder
 ([sanitizer](crates/sb-mime/src/render.rs),
 [reader](apps/macos/Sweetbriar/Reader/HTMLReaderView.swift)). The Dark
-Mode contrast defect and the base font are PR #708, or the alternative
-PR #706; the sender's lost body styles are tracked under Important.
+Mode contrast defect and the base font are PR #706; the sender's lost
+body styles are tracked under Important.
 
 Fix: Specify restrained margins, spacing and overflow behaviour,
 keeping sender inline styles and the content-blocking boundary; test no
@@ -2777,14 +2777,14 @@ instead, falling back to the letter.
 
 Ideas — nice-to-have
 
-PR #708 shows a message that sets no background on the window's surface
-and one that sets a text colour on white. Make the trade-off the user's
+PR #706 shows a message that sets no colour on the window's surface and
+one that sets any on white. Make the trade-off the user's
 with Settings → Reading → "Use dark backgrounds for messages", off by
 default as Mail's iOS setting: off keeps sender HTML on white in both
 appearances, which is what mail is authored for; on uses the window
 surface for messages that set no background.
 
-Fix: a reader setting over the canvas rule in #708, with the remote
+Fix: a reader setting over the canvas rule in #706, with the remote
 content and appearance settings as the pattern.
 
 ### A reader distraction-free toggle

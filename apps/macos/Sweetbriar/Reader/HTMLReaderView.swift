@@ -208,14 +208,20 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// Re-resolve the canvas when Dark Mode or Increase Contrast changes.
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            webView.underPageBackgroundColor = NSColor.windowBackgroundColor
-        }
         // The loaded style has the old color baked in; re-load the body.
         let rendition = currentRendition
         let ticket = ticket
-        guard let rendition, ticket == currentTicket() else { return }
+        guard let rendition, ticket == currentTicket() else {
+            updateOverscroll(.adaptive)
+            return
+        }
         Task { @MainActor in await self.show(rendition, ticket: ticket) }
+    }
+
+    private func updateOverscroll(_ paint: CanvasPaint) {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            webView.underPageBackgroundColor = Self.canvasColor(for: paint)
+        }
     }
 
     /// The zoom the message's own layout is shown at, so the reader's
@@ -244,6 +250,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         initialNavigationPending = false
         currentRendition = nil
         webView.isHidden = true
+        updateOverscroll(.adaptive)
         webView.stopLoading()
         cidHandler.replace(with: nil, ticket: ticket)
         // The bar stays open across messages, as Safari's does across
@@ -265,12 +272,14 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
         guard isPreparing(preparation, ticket: ticket) else { return }
         do {
-            let html = try await Task.detached(priority: .userInitiated) {
-                String(decoding: try Data(contentsOf: rendition.htmlFile), as: UTF8.self)
+            let (html, paint) = try await Task.detached(priority: .userInitiated) {
+                let html = String(decoding: try Data(contentsOf: rendition.htmlFile), as: UTF8.self)
+                return (html, Self.canvasPaint(for: html))
             }.value
             guard isPreparing(preparation, ticket: ticket) else { return }
             currentRendition = rendition
-            let styled = Self.canvasStyle(effectiveAppearance) + html
+            updateOverscroll(paint)
+            let styled = Self.canvasStyle(effectiveAppearance, paint: paint) + html
             // Substitute data needs no file: exemption or WebKit file access.
             // The base is unique per selection; the body is supplied directly.
             var base = URLComponents()
@@ -297,26 +306,182 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         self.preparation == preparation && ticket == currentTicket()
     }
 
-    /// The doctype and a short style that paint the canvas the window's own
-    /// surface. The doctype pins standards mode: the rendition is a body
-    /// fragment with no doctype of its own, and `loadHTMLString` without one
-    /// would render in quirks mode. The style precedes the rendition, so a
-    /// message's own `background` — inline or later in the document — still
-    /// wins.
-    static func canvasStyle(_ appearance: NSAppearance) -> String {
-        var hex = "#ffffff"
-        appearance.performAsCurrentDrawingAppearance {
-            let color = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? .white
-            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
-            color.getRed(&red, green: &green, blue: &blue, alpha: nil)
-            hex = String(
-                format: "#%02x%02x%02x",
-                Int((red * 255).rounded()),
-                Int((green * 255).rounded()),
-                Int((blue * 255).rounded())
-            )
+    /// How the canvas paints a body (spec/08 "Reader", "Canvas").
+    enum CanvasPaint: Equatable, Sendable {
+        /// The body declares no colour or background: it reads as the
+        /// app's own text in the current appearance.
+        case adaptive
+        /// The body declares some colour or background: the sender's
+        /// design, on the white page it was drawn for.
+        case page
+    }
+
+    /// The colour properties the sanitizer keeps (`render_css.rs`).
+    /// Border colours don't decide whether text stays legible.
+    nonisolated private static let colourProperties: Set<String> = [
+        "color", "background-color", "background-image",
+    ]
+
+    /// Whether the sanitized body sets a colour or background of its
+    /// own. The sanitizer drops `<style>` and every colour attribute and
+    /// re-serializes each kept `style` as `name:value;` pairs, so the
+    /// `style` attribute values are the only place a colour can be.
+    ///
+    /// Only attributes inside tags are read. The rendition is html5ever's
+    /// serialization: text escapes `<` and `>` but keeps `"`, and an
+    /// attribute value is double-quoted with `"` escaped but may hold
+    /// `<` and `>`. So outside a quoted value every `<` opens a tag or a
+    /// comment, and inside a tag every `"` opens or closes a value; text
+    /// that mentions `style="` can neither fake a colour nor swallow the
+    /// quote that opens a real one.
+    nonisolated static func canvasPaint(for html: String) -> CanvasPaint {
+        let bytes = Array(html.utf8)
+        let quote = UInt8(ascii: "\""), open = UInt8(ascii: "<"), close = UInt8(ascii: ">")
+        let comment = Array("<!--".utf8), commentEnd = Array("-->".utf8)
+        let style = Array("style".utf8)
+        var index = 0
+        while index < bytes.count {
+            guard bytes[index] == open else {
+                index += 1
+                continue
+            }
+            if bytes[index...].starts(with: comment) {
+                index = Self.index(of: commentEnd, in: bytes, from: index + comment.count)
+                    .map { $0 + commentEnd.count } ?? bytes.count
+                continue
+            }
+            // A tag: its name, then attributes, up to a `>` outside a value.
+            index += 1
+            var name: [UInt8] = []
+            while index < bytes.count, bytes[index] != close {
+                let byte = bytes[index]
+                if byte == quote {
+                    let start = index + 1
+                    let end = bytes[start...].firstIndex(of: quote) ?? bytes.count
+                    if name == style, Self.declaresColour(bytes[start..<end]) { return .page }
+                    name = []
+                    index = end + 1
+                } else if byte == UInt8(ascii: "=") {
+                    index += 1
+                } else if byte == UInt8(ascii: " ") || byte == UInt8(ascii: "/") || byte < 0x20 {
+                    name = []
+                    index += 1
+                } else {
+                    // ASCII letters fold to lowercase; other bytes stay.
+                    name.append(byte >= 0x41 && byte <= 0x5a ? byte + 0x20 : byte)
+                    index += 1
+                }
+            }
+            index += 1
         }
-        return "<!DOCTYPE html><style>html,body{background:\(hex)}</style>"
+        return .adaptive
+    }
+
+    /// Whether a serialized `style` value (`name:value;` pairs) sets a
+    /// colour or background. The value is attribute text: the serializer
+    /// writes `"` as `&quot;`, `&` as `&amp;` and a no-break space as
+    /// `&nbsp;`, so those are decoded back to the sanitizer's CSS first.
+    /// A font family may be a CSS string, so a `;` inside a string,
+    /// behind an escape or in a `url(…)` doesn't end a declaration.
+    nonisolated private static func declaresColour(_ value: ArraySlice<UInt8>) -> Bool {
+        let css = Array(
+            String(decoding: value, as: UTF8.self)
+                .replacingOccurrences(of: "&quot;", with: "\"")
+                .replacingOccurrences(of: "&nbsp;", with: "\u{00A0}")
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .utf8)
+        var start = 0, index = 0, depth = 0
+        var openQuote: UInt8?
+        while index < css.count {
+            let byte = css[index]
+            if byte == UInt8(ascii: "\\") {
+                // An escape: the next byte is text, whatever it is.
+                index += 2
+                continue
+            }
+            if let quote = openQuote {
+                if byte == quote { openQuote = nil }
+            } else if byte == UInt8(ascii: "\"") || byte == UInt8(ascii: "'") {
+                openQuote = byte
+            } else if byte == UInt8(ascii: "(") {
+                depth += 1
+            } else if byte == UInt8(ascii: ")") {
+                depth = max(depth - 1, 0)
+            } else if byte == UInt8(ascii: ";"), depth == 0 {
+                if namesColour(css[start..<index]) { return true }
+                start = index + 1
+            }
+            index += 1
+        }
+        return namesColour(css[start...])
+    }
+
+    /// Whether a declaration's property is a colour or background.
+    nonisolated private static func namesColour(_ declaration: ArraySlice<UInt8>) -> Bool {
+        let name = String(decoding: declaration.prefix { $0 != UInt8(ascii: ":") }, as: UTF8.self)
+            .trimmingCharacters(in: .whitespaces).lowercased()
+        return colourProperties.contains(name)
+    }
+
+    /// The first index of `needle` in `bytes` at or after `start`.
+    nonisolated private static func index(of needle: [UInt8], in bytes: [UInt8], from start: Int) -> Int? {
+        guard !needle.isEmpty, start <= bytes.count - needle.count else { return nil }
+        for candidate in start...(bytes.count - needle.count)
+        where bytes[candidate..<(candidate + needle.count)].elementsEqual(needle) {
+            return candidate
+        }
+        return nil
+    }
+
+    /// The doctype and the style that precede the rendition. The doctype
+    /// pins standards mode: the rendition is a body fragment with no
+    /// doctype of its own, and `loadHTMLString` without one would render
+    /// in quirks mode. A body with no colour of its own takes the
+    /// window's surface and the appearance's text and link colours:
+    /// WebKit's default black text on a dark surface was unreadable. A
+    /// body with colours of its own gets a white page in a light colour
+    /// scheme, as Mail shows a message that doesn't adapt: half a design
+    /// on a dark canvas can leave dark text on it. The base font is the
+    /// plain-text reader's; a font the sender sets wins, as does a
+    /// background set later in the document.
+    static func canvasStyle(_ appearance: NSAppearance, paint: CanvasPaint) -> String {
+        let font = "font-family:-apple-system,sans-serif;font-size:\(Int(NSFont.systemFontSize))px"
+        let doctype = "<!DOCTYPE html>"
+        switch paint {
+        case .page:
+            return doctype + "<style>:root{color-scheme:light}html,body{background:#ffffff}"
+                + "body{color:#000000;\(font)}</style>"
+        case .adaptive:
+            let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            var surface = "#ffffff", text = "#000000", link = "#0068da"
+            appearance.performAsCurrentDrawingAppearance {
+                surface = hex(.windowBackgroundColor)
+                text = hex(.textColor)
+                link = hex(.linkColor)
+            }
+            return doctype + "<style>:root{color-scheme:\(dark ? "dark" : "light")}"
+                + "html,body{background:\(surface)}body{color:\(text);\(font)}"
+                + "a[href]{color:\(link)}</style>"
+        }
+    }
+
+    /// The colour of the overscroll area around a body shown with
+    /// `paint`: the canvas its style paints, so a white page doesn't
+    /// rubber-band into the window's surface.
+    static func canvasColor(for paint: CanvasPaint) -> NSColor {
+        paint == .page ? .white : .windowBackgroundColor
+    }
+
+    /// `color` as `#rrggbb` in sRGB, resolved for the current drawing
+    /// appearance.
+    static func hex(_ color: NSColor) -> String {
+        let resolved = color.usingColorSpace(.sRGB) ?? .black
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+        resolved.getRed(&red, green: &green, blue: &blue, alpha: nil)
+        return String(
+            format: "#%02x%02x%02x",
+            Int((red * 255).rounded()), Int((green * 255).rounded()), Int((blue * 255).rounded())
+        )
     }
 
     /// Shared by the delegate and tests. Admit the exact initial body once;
