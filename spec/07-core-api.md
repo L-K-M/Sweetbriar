@@ -879,7 +879,7 @@ async fn coverage(scope: SearchScope) -> Result<Coverage, CoreError>;
 async fn parse_search(text: String, context: ParseContext) -> Result<String, CoreError>;
 async fn format_search(query_json: String) -> Result<String, CoreError>;
 // Parse returns canonical v1 JSON; format returns canonical text (06).
-// ParseContext { tz: String, clock: i64 }; SearchParseCode is the enum in 06.
+// ParseContext { tz: String, clock: i64, typing: bool }; SearchParseCode is the enum in 06.
 ```
 
 #### Service Search boundary (M1.6k)
@@ -1431,8 +1431,9 @@ callback crosses for it.
 
 ### Parser FFI boundary (M1.6l1)
 
-The FFI owns a `ParseContext { tz: String, clock: i64 }` record with required
-fields; clock is UTC milliseconds. Its `Core::parse_search(token, text, context)`
+The FFI owns a `ParseContext { tz: String, clock: i64, typing: bool }` record
+with required fields; clock is UTC milliseconds and `typing` says that the
+text's last word may still grow (06 "Text still being typed"). Its `Core::parse_search(token, text, context)`
 and `format_search(token, query_json)` are cancellable queries through the
 existing lifecycle read-lock/work boundary. The Swift Bridge owns its separate
 Sendable context and returns canonical JSON/text through `parseSearch` and
