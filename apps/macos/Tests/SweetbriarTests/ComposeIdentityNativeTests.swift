@@ -1476,6 +1476,18 @@ extension ComposeIdentityNativeTests {
         }
     }
 
+    @Test func theSendLaterNoteCanNotBeChosen() async throws {
+        let (appearance, cue) = try await washFixtures(.wash)
+        try await withNativeIdentity(appearance: appearance, cue: cue) { c, _ in
+            let menu = try #require(c.sendLaterButton.menu)
+            c.menuNeedsUpdate(menu)
+            menu.update()
+            #expect(menu.items.last?.title == "Sweetbriar must be open then")
+            #expect(menu.items.last?.isEnabled == false)
+            #expect(menu.items.dropFirst().first?.isEnabled == true)
+        }
+    }
+
     @Test func sendNamesTheAccountOnlyInColorWashAndStrong() async throws {
         let (appearance, cue) = try await washFixtures(.wash)
         try await withNativeIdentity(appearance: appearance, cue: cue) { c, _ in
@@ -1494,6 +1506,9 @@ extension ComposeIdentityNativeTests {
             let ink = send.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
             #expect(washNear(ink, "#ffffff"))
             #expect(send.cell?.lineBreakMode == .byTruncatingMiddle)
+            // The controls beside Send leave the account's name whole.
+            content.layoutSubtreeIfNeeded()
+            #expect(send.frame.width >= send.intrinsicContentSize.width)
             #expect(await cue.setMode(.strong))
             try #require(await identityEventually { c.washView.isHidden })
             #expect(send.title == "Send as Account a")

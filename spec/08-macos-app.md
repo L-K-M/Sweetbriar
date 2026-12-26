@@ -909,10 +909,11 @@ A message window is the reader for one message on its own, with its own
     crash are deleted at the next launch, unread.
 - **Sending** shows the Out Box entry. During the undo window (default
   7 s, set in settings) **Undo Send** cancels it.
-- **Send Later** sits beside Send, with Send's admission. Its menu
-  offers this morning (8:00) or this evening (18:00) while they are at
-  least an hour away, tomorrow morning and Monday morning, and
-  "Choose a Time…", which asks in a sheet; Message → Send Later… opens
+- **Send Later** is the arrow at Send's edge, with Send's admission. It
+  shows no words, so Send keeps room for the account's name; its help tag
+  and its accessibility label name it. Its menu offers this morning (8:00)
+  or this evening (18:00) while they are at least an hour away, tomorrow
+  morning and Monday morning, and "Choose a Time…", which asks in a sheet; Message → Send Later… opens
   the same sheet. The menu and the sheet say that Sweetbriar must be open
   then (05 step 2). The window then closes without a countdown: the Out
   Box shows the message and cancels it.
