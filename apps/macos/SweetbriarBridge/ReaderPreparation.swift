@@ -97,7 +97,11 @@ final class ReaderPreparation {
 
             let opened = try await source.openBody(messageID: id, preferred: kind)
             let lease = ReaderLeaseOwner(lease: opened, source: source)
-            guard !Task.isCancelled, opened.kind != .source else { return nil }
+            // The reader asks for text once it can't block remote content;
+            // a selection refuses the HTML such a request can still bring.
+            guard !Task.isCancelled, opened.kind != .source,
+                opened.kind == .plainText || kind == .sanitizedHtml
+            else { return nil }
 
             let manifest = try await RenditionManifest.read(besideBodyOf: opened)
             let text = opened.kind == .plainText ? try await opened.decodedText() : nil
