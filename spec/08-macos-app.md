@@ -820,6 +820,46 @@ A message window is the reader for one message on its own, with its own
     crash are deleted at the next launch, unread.
 - **Sending** shows the Out Box entry. During the undo window (default
   7 s, set in settings) **Undo Send** cancels it.
+  - **The send-off** (docs/design/postmark.md). A held send with a
+    resolved identity turns the window's content into an envelope in
+    the sending account's tokens: the strip fill for paper, the marker
+    for the stamp, the monogram on the stamp. The letter folds in two
+    (in three in a tall window) and turns over. The envelope shows the
+    return address with the account's name, the first recipient in
+    full, the others named on one line, the attachments and the
+    subject. 0.55 s after Send (0.67 s for three folds) a postmark
+    lands, the account's name around its ring and the time inside; its
+    ink dries over the undo window. "Sending in N s" and Undo Send sit
+    beneath it. Without a resolved identity the window shows only that
+    status line.
+  - It adds no time and blocks nothing. The fold runs inside the hold;
+    when the hold ends the envelope leaves through the top in 0.3 s and
+    the window closes. Undo Send, Escape, ⌘Z or pulling the envelope
+    down 60 pt turns it back over and unfolds it into the editor, with
+    the focus and selection it had, and announces "Send cancelled.
+    Editing restored." An attempt that can no longer be undone leaves;
+    the envelope never unfolds mail that is being sent.
+  - Holding Space shows the letter as it was, with the countdown. The
+    pointer lights the wet ink; nothing else follows it. Reduce Motion
+    replaces the fold and the flights with a 150 ms dissolve. Increase
+    Contrast and Differentiate Without Color outline the envelope; the
+    account is named in type and on the ring, and accounts differ in
+    their cancellation (waves or bars), never in color alone. Minimal
+    leaves a page-colored envelope with only the stamp colored.
+  - Names in right-to-left scripts keep their lines in order
+    (first-strong isolates; the ring's lettering is shaped). Larger
+    body text enlarges the envelope and its lettering up to 1.5 times.
+    Where that doesn't fit, the other recipients' line goes first, then
+    the lettering shrinks toward its usual size, and only then do the
+    first recipient's and the sender's addresses go. Lettering never
+    overlaps the stamp, the postmark or other lettering.
+  - VoiceOver hears one announcement, account first: "Sending as
+    <account>, <address>, to <first recipient> and N more, in N
+    seconds. Undo is available." The envelope is one element naming
+    the sender, account, recipients, subject and attachments.
+  - Four quiet paper sounds (fold, strike, unfold, depart) play as
+    interface sounds, so the system's "Play user interface sound
+    effects" setting silences them, and only for a visible window.
 - **Composer probes (M0):** CJK marked text, right-to-left text, and undo
   across formatting. Pasted HTML, inline images and the external editor
   came in M4.4e.
@@ -1183,6 +1223,10 @@ run on the CI artifact.
     a number that is past its speed limit (11 "Speed limits").
 - **Composer Probe** (plan M0.11) opens a compose window: the composer's
   editor in plain or Markdown mode, without the core.
+- **Send-Off Demo** opens a real compose window over three made-up
+  accounts held in memory, so the send-off ("Composer") can be tried
+  without the archive or the network; its sends go nowhere. Launching
+  the app with `-sendOffDemo YES` opens it at once.
 
 ## Accessibility (pilot gates)
 
