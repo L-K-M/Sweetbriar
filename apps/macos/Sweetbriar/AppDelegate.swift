@@ -106,6 +106,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 source: bridge, poster: UNUserNotificationCenterPoster())
             self.newMailNotifier = notifier
             notifier.start()
+            // The window may already show an Inbox: start from what
+            // it shows now, not from an empty state.
+            self.reconcileNewMailNotifications(isActive: NSApplication.shared.isActive)
         }
 
         let backups = SharedBackups(
@@ -145,6 +148,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow.onOpenActivity = { [weak self] in self?.showActivity() }
         mainWindow.onAccountAdded = { [weak self] in self?.settingsWindow?.reloadAccounts() }
         mainWindow.onComposeFromMessage = { [weak self] in self?.composeFromMessage($0) }
+        mainWindow.onInboxStateChanged = { [weak self] in
+            self?.reconcileNewMailNotifications(isActive: NSApplication.shared.isActive)
+        }
         mainWindow.showWindow(nil)
         mainWindow.start()
 
@@ -288,10 +294,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     @objc private func applicationDidBecomeActive() {
         Task { @MainActor in await self.reportAppActive(true) }
+        reconcileNewMailNotifications(isActive: true)
     }
 
     @objc private func applicationDidResignActive() {
         Task { @MainActor in await self.reportAppActive(false) }
+        reconcileNewMailNotifications(isActive: false)
+    }
+
+    /// Hand the notifier what the app shows of the accounts' Inboxes:
+    /// it withdraws the notifications that no longer have anything to
+    /// point at (spec/10 "Notifications").
+    private func reconcileNewMailNotifications(isActive: Bool) {
+        guard let notifier = newMailNotifier else { return }
+        let state = mainWindow?.inboxState(isActive: isActive)
+            ?? NewMailInboxState(isActive: isActive)
+        Task { @MainActor in await notifier.updateInboxState(state) }
     }
 
     private func reportAppActive(_ active: Bool) async {
@@ -628,7 +646,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         completionHandler([.banner, .list, .sound])
     }
 
-    /// A tapped banner opens the account it names. Other actions (none
+    /// A tapped banner opens the account it names and takes its
+    /// notification out of Notification Center. Other actions (none
     /// ship yet) and background deliveries change nothing here.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
@@ -646,6 +665,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             NSApp.activate(ignoringOtherApps: true)
             self.mainWindow?.showWindow(nil)
             self.mainWindow?.revealAccountInbox(accountId: accountId)
+            await self.newMailNotifier?.notificationTapped(accountId: accountId)
         }
         completionHandler()
     }

@@ -7,6 +7,13 @@ enum NewMailNotificationTarget {
     /// The `userInfo` key `NewMailNotification` writes.
     static let accountIDKey = "accountId"
 
+    /// The request identifier one account's notification uses, so a
+    /// later arrival replaces the earlier entry instead of adding one
+    /// (spec/10 "Notifications").
+    static func identifier(forAccountId accountId: String) -> String {
+        "new-mail.\(accountId)"
+    }
+
     /// The named account, or nil for a missing, non-string or empty
     /// value; an unknown account is the main window's business.
     static func accountID(from userInfo: [AnyHashable: Any]) -> String? {
