@@ -467,6 +467,19 @@ test, except where the spec says "manual qualification".
   charsets, format=flowed, TNEF, malformed MIME, huge headers, deep
   nesting and hostile HTML (scripts, CSS exfiltration, remote images,
   CID traversal).
+- **Reader fidelity:** `fixtures/fidelity/` holds synthetic messages in
+  the shape of common mail: a receipt, a shipping notice, an itinerary, a
+  bank notice, a newsletter, a password reset, an invitation, a code
+  review, a bilingual message and a reply. `cargo xtask reader-fidelity
+  <directory>` compares the words, numbers, links, tables and images of
+  each message's HTML body with those of the sender's layout after
+  sanitizing and of the reading document. It lists what was lost, added
+  or changed, and apart from that what the reader withholds on purpose
+  (10 "Rendering"). An xtask test fails on any difference from the
+  committed `fixtures/fidelity/baseline.txt`, for better or worse; a
+  change that is meant writes the file again with `--out`, so its effect
+  on each message is in the diff under review. The report quotes the
+  messages, unlike `reading-corpus`: it is for synthetic or public mail.
 - **Imports:** Apple Mail `.mbox` export samples; mboxo and mboxrd files.
 - **Bridge-shaped mailboxes:** dumps for the fake IMAP server.
 - **Proton-shaped accounts:** synthetic users, keys, labels and
