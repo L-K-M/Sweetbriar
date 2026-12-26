@@ -64,7 +64,7 @@ Account health counts the records and Activity shows the count.
 
 ## Filing and flags (G3)
 
-Request Mail.ReadWrite for filing. Existing read-only accounts retain
+Request Mail.ReadWrite for filing and Mail.Send for submission. Existing read-only accounts retain
 retrieval and must sign in again to enable writes. Check the actual
 token scopes and store the grant at sign-in (migration 46). Discover
 Archive, Deleted Items, Sent Items and Drafts by well-known ID.

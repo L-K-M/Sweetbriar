@@ -14,6 +14,22 @@ Rests on research [04-data-safety](../research/04-data-safety.md)
 (compose behaviour), [12-markdown-first](../research/12-markdown-first.md)
 and [raw/plan-proton-bridge/codex.md](../research/raw/plan-proton-bridge/codex.md).
 
+## Microsoft 365
+
+For Microsoft 365 use [Graph](04-sync-graph.md) directly. The verified
+primary address in the signed-in directory profile is the sole sending
+identity. Recheck that address, account and route before submission.
+Local identity edits cannot grant send authority.
+
+Steps 1 and 2 of the Out Box apply, including the recipient fence,
+scheduling, Undo Send and the route generation check. In steps 3 to 6
+Graph uses one MIME request. Include the frozen Bcc envelope only in
+the submission to Microsoft. Mark the request boundary durably first.
+Accept only 202. Permanent refusals return the draft for editing.
+An ambiguous result requires the user's explicit resolution. Recovery
+must never submit an attempt that crossed the boundary. Graph saves
+the Sent copy. There is no Proton draft or upload state on this path.
+
 ## Identities and From resolution
 
 - **The From list** offers the account's identities with `sendable` set
