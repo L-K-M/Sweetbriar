@@ -77,6 +77,8 @@ enum ReadKind {
     Examine,
     Select,
     Unselect,
+    /// `EXAMINE` sent only to deselect, on a server without `UNSELECT`.
+    Leave,
     UidSearch,
     FlagSweep,
     HeaderFetch,
@@ -99,6 +101,7 @@ impl ReadKind {
             Self::Examine => "EXAMINE",
             Self::Select => "SELECT",
             Self::Unselect => "UNSELECT",
+            Self::Leave => "EXAMINE",
             Self::UidSearch => "UID SEARCH",
             Self::FlagSweep => "UID FETCH",
             Self::HeaderFetch => "UID FETCH",
@@ -242,8 +245,8 @@ impl Connection {
     /// Establish a read-only selection with its own checked epoch. Counts
     /// describe this observation; only a later complete UID inventory can
     /// supply disappearance evidence. Missing newer codes remain unknown.
-    /// Selecting again uses UNSELECT. When it is unavailable, this closes
-    /// the session and returns [`ImapError::FreshConnectionRequired`].
+    /// Selecting again uses UNSELECT first. A server without it gets the
+    /// command twice instead, and only the second answer counts.
     pub async fn examine(
         &mut self,
         name: &str,
@@ -286,19 +289,25 @@ impl Connection {
             // A drain cannot identify old bytes still in flight. Returning
             // the server to authenticated state gives the stream an explicit
             // boundary before the next selection's epoch fields. CLOSE would
-            // risk expunging messages and is never a fallback.
-            if !self
+            // risk expunging messages and is never a fallback. EXAMINE of
+            // the next mailbox leaves the old one too, without expunging
+            // (RFC 3501, 6.3.1), and its completion is the same boundary.
+            // Its own fields may still be the old selection's, so nothing
+            // is read from them.
+            let (leave, leaving) = if self
                 .capabilities
                 .iter()
                 .any(|cap| matches!(cap, Capability::Unselect))
             {
-                self.wire = None;
-                self.selection = None;
-                return Err(ImapError::FreshConnectionRequired);
-            }
-            notices = self
-                .read_metadata(CommandBody::Unselect, ReadKind::Unselect, |_| Ok(()))
-                .await?;
+                (CommandBody::Unselect, ReadKind::Unselect)
+            } else {
+                (
+                    CommandBody::examine(encoded_name(name, "EXAMINE")?)
+                        .map_err(|_| ImapError::command("EXAMINE", "invalid mailbox name"))?,
+                    ReadKind::Leave,
+                )
+            };
+            notices = self.read_metadata(leave, leaving, |_| Ok(())).await?;
             self.selection = None;
         }
         let mut builder = ExamineBuilder::default();
@@ -445,7 +454,7 @@ where
         check_selected_epoch(&response, selection.as_ref(), kind)?;
         notice(&response, selection.as_ref(), &mut notices)?;
     }
-    if matches!(kind, ReadKind::Examine) {
+    if matches!(kind, ReadKind::Examine | ReadKind::Leave) {
         *selection = None;
     }
     let command = Command {
@@ -513,10 +522,13 @@ where
                     (ReadKind::HeaderFetch, Response::Data(Data::Fetch { .. })) => true,
                     (ReadKind::SelectedCapability, Response::Data(Data::Capability(_))) => true,
                     (
-                        ReadKind::Examine,
+                        ReadKind::Examine | ReadKind::Leave,
                         Response::Data(Data::Flags(_) | Data::Exists(_) | Data::Recent(_)),
                     ) => true,
-                    (ReadKind::Examine, Response::Status(Status::Untagged(body))) => {
+                    (
+                        ReadKind::Examine | ReadKind::Leave,
+                        Response::Status(Status::Untagged(body)),
+                    ) => {
                         body.kind == StatusKind::Ok
                             && matches!(
                                 body.code,
@@ -552,10 +564,13 @@ fn check_selected_epoch(
     selection: Option<&MailboxContext>,
     kind: ReadKind,
 ) -> Result<(), ImapError> {
-    // UNSELECT/EXAMINE establish a new boundary with fresh epoch evidence.
+    // UNSELECT and EXAMINE establish a new boundary with fresh epoch evidence.
     // Reads that retain a selection, including LIST, cannot hide a change
     // from a later UID read on this connection.
-    if matches!(kind, ReadKind::Unselect | ReadKind::Examine) {
+    if matches!(
+        kind,
+        ReadKind::Unselect | ReadKind::Leave | ReadKind::Examine
+    ) {
         return Ok(());
     }
     let Some(selection) = selection else {

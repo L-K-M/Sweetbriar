@@ -349,9 +349,6 @@ async fn sync_mailbox(
     epoch_changes: &mut Vec<i64>,
     carried: &mut Carried<'_>,
 ) -> Result<(), PassError> {
-    // Switching selections takes UNSELECT, which Bridge advertises; a
-    // server without it ends the pass (`FreshConnectionRequired`), so
-    // the generic policy will need a session per mailbox.
     let selection = connection.examine(&target.remote_name).await?.observation;
     let uidvalidity = selection.uid_validity.get();
     let mailbox_id = target.mailbox_id;

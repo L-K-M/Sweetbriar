@@ -59,9 +59,6 @@ pub enum ImapError {
     /// A tagged completion did not belong to the command being run,
     /// or was buffered outside an exchange. The session is closed.
     UnexpectedCompletion,
-    /// Selecting again needs a fresh connection because the server did not
-    /// advertise UNSELECT. No CLOSE or EXPUNGE fallback is permitted.
-    FreshConnectionRequired,
     /// A UID read requires an established read-only selection. This local
     /// precondition failure does not close an authenticated connection.
     NotSelected,
@@ -216,9 +213,6 @@ impl fmt::Display for ImapError {
             }
             Self::UnexpectedCompletion => {
                 f.write_str("an unexpected command completion closed the connection")
-            }
-            Self::FreshConnectionRequired => {
-                f.write_str("open a fresh connection before selecting again")
             }
             Self::IdleUnavailable => f.write_str("the server does not advertise IDLE"),
             Self::NotSelected => f.write_str("establish a read-only selection before reading UIDs"),

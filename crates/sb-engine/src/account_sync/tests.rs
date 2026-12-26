@@ -688,6 +688,45 @@ fn a_restarted_worker_resumes_from_its_checkpoints_without_duplicates() {
     assert_eq!(header_fetches(&server), MEMBERS.len());
 }
 
+/// `script` on a server that doesn't advertise UNSELECT: it is left with
+/// an EXAMINE of the mailbox that comes next.
+fn without_unselect(mut script: Script) -> Script {
+    for index in 0..script.steps.len() {
+        if format!("{:?}", script.steps[index].expect).contains("UNSELECT") {
+            script.steps[index] = script.steps[index + 1].clone();
+        }
+        for reply in &mut script.steps[index].send {
+            if let Reply::Untagged(text) = reply
+                && text.starts_with("CAPABILITY")
+            {
+                *text = text.replace(" UNSELECT", "");
+            }
+        }
+    }
+    script
+}
+
+#[test]
+fn a_server_without_unselect_syncs_every_mailbox() {
+    let scratch = ScratchDir::new("account-worker-no-unselect");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        without_unselect(sync_script(Inbox::Listed)),
+        without_unselect(sync_script(Inbox::Listed)),
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+
+    eventually("the first pass", || all_synced(&engine, &account));
+
+    assert_eq!(occurrences(&engine, &account).len(), MEMBERS.len());
+    assert_eq!(commands(&server, "UNSELECT"), 0);
+    assert_eq!(server.unexpected_count(), 0);
+    shutdown_promptly(engine);
+}
+
 /// A resumed session whose INBOX flags changed: UID 7 is unread
 /// again, every other mailbox as the profile has it.
 fn flags_changed_script() -> Script {
