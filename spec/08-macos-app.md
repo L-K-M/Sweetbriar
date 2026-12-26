@@ -225,6 +225,13 @@ welcome's two actions open the same sheets.
   trust can't be added.
 - An account added without its password stored says so and shows as
   needing attention, as the Proton sign-in does.
+- **Changing the password:** "Change Password…" in Settings → Accounts,
+  and on the health row of an account whose password was refused or
+  isn't stored, opens a sheet on the main window with one password
+  field. It names the account and its username, which stay as they are.
+  It drives 07's `update_imap_password`, so the server has to accept the
+  password first; a refusal shows under the field and changes nothing.
+  A Bridge account has no such button: its password comes from Bridge.
 
 ### Importing account settings (M2.19)
 

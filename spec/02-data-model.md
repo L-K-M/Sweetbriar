@@ -1971,6 +1971,10 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
   ```
 
   It only adds a table, so it takes no snapshot.
+- **Migration 43** moves the stored pause reasons of generic IMAP
+  accounts from Bridge's wording to their own (04-sync-imap "Account
+  states and health"). It changes one text column, so it takes no
+  snapshot.
 - **Before any migration that rewrites or drops data,** the engine takes a
   `VACUUM INTO` snapshot, keeping the last two. Migration 28 is the first;
   migration 1 has none. A new store migrating from version 0 holds

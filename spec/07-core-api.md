@@ -61,7 +61,7 @@ async fn Core::shutdown(self);   // flush writer, release the lease
 
 | Area | Commands |
 |---|---|
-| Accounts | `begin_proton_sign_in(params)`, `continue_proton_sign_in(sign_in_id, step)`, `cancel_proton_sign_in(sign_in_id)` (M2.13), `add_bridge_account(params)` (merged; the app no longer offers it), `add_imap_account(params)` (M2.18), `update_account(id, params)`, `pause_account(id)`, `resume_account(id)`, `verify_proton_account(id, answer)`, `disconnect_account(id)`, `set_account_appearance(id, expected_revision, appearance)`, `set_account_logo(id, expected_revision, png)` (`png` none clears; 02 "Account logos", M6.6b) |
+| Accounts | `begin_proton_sign_in(params)`, `continue_proton_sign_in(sign_in_id, step)`, `cancel_proton_sign_in(sign_in_id)` (M2.13), `add_bridge_account(params)` (merged; the app no longer offers it), `add_imap_account(params)` (M2.18), `update_imap_password(id, password)`, `update_account(id, params)`, `pause_account(id)`, `resume_account(id)`, `verify_proton_account(id, answer)`, `disconnect_account(id)`, `set_account_appearance(id, expected_revision, appearance)`, `set_account_logo(id, expected_revision, png)` (`png` none clears; 02 "Account logos", M6.6b) |
 | Identities | `upsert_identity(params)`, `set_default_identity(id)`, `set_identity_appearance(id, expected_revision, appearance)` |
 | Import/export | `start_import(paths, target)` → job id, `confirm_import(job_id, variants)` (09), `cancel_job(id)`, `start_export(scope, format, destination)` |
 | Search index | `start_search_rebuild()` → job id, `resume_search_rebuild(job_id)`, `retry_search_index()`; `cancel_job(id)` also routes to rebuild jobs |
@@ -330,6 +330,16 @@ async fn Core::shutdown(self);   // flush writer, release the lease
   anything. The rows, the receipt and the secret then follow
   `add_bridge_account`'s order and its credential pause. There is no
   SMTP endpoint: sending stays with Proton accounts (00).
+- **A generic account's new password:** `update_imap_password(id,
+  password)` takes the password as bytes. The probe logs in to the
+  stored server first, with `add_imap_account`'s refusals; a refusal
+  changes nothing, so the old password stays. Then the secret replaces
+  the stored one under the same `credential_ref`, the running session
+  ends, and a connection or credential pause lifts in the receipt's
+  transaction. An account the user paused stays paused. The server and
+  the username are the same, so `config_generation` and the waiting
+  intents stay. Any other kind of account is `InvalidInput` on
+  `account`. A repeated key answers its receipt and sends nothing.
 - **Bridge certificate discovery (M2.3c2a):** two queries feed
   `certificate_sha256`, one per spec/10 pin path, and neither stores
   anything. `certificate_fingerprint_from_pem(bytes)` answers the DER
@@ -696,8 +706,8 @@ a receipt or file-export command; Service/FFI exposure remains M1.7e/f.
     body availability;
   - `accounts()` → every account's id, kind (`Local`, `Imap` or
     `Proton`), display name, state and reason, sort order and, for a
-    Proton account, its sign-in username (08 "Signing in again"),
-    ordered by sort order then id;
+    Proton or generic IMAP account, its sign-in username (08 "Signing in
+    again", "Changing the password"), ordered by sort order then id;
   - `identities(account_id)`;
   - `compose_catalog(preferred_account_id?)` (M1.9c2b1) → every retained
     identity in account-sort/account-id/identity-id order, with account
