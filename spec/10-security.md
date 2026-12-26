@@ -154,6 +154,13 @@ and D24, D29.
     domain (`text_domain`), a raw IP (`raw_ip`), user info
     (`user_info`); hosts are compared parsed, not as strings.
   - The `WKWebView` setup in 08 adds a second, independent layer.
+- **mailto URLs** are untrusted input, whoever opens them. Only the
+  path's addresses and the `to`, `cc`, `bcc`, `subject` and `body`
+  headers are read; `attach`, `attachment`, `from`, `in-reply-to` and
+  every other header are ignored, and so is a fragment. CR, LF, NUL
+  and other control characters are removed from addresses and the
+  subject, so nothing can inject a header; in the body CRLF, CR and LF
+  become LF and other control characters except tab are removed.
 - **Attachments:** the user opens them explicitly. Files are written to a
   per-lease cache directory with the quarantine attribute set, so
   Gatekeeper applies.
