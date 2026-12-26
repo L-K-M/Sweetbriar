@@ -317,3 +317,68 @@ func inboxEntryIDFallsBackToTheFirstSelectableMailbox() async throws {
     await noDestination.reload()
     #expect(noDestination.inboxEntryID(accountId: archive.accountId) == nil)
 }
+
+/// Folders nest as their names spell it with the server's delimiter
+/// (spec/08 "Sidebar"), whatever order the core lists them in.
+@Suite struct MailboxTreeTests {
+    private func box(
+        _ id: Int64, _ name: String, role: MailboxRole? = nil, kind: MailboxKind = .folder,
+        delimiter: String? = "/"
+    ) -> Mailbox {
+        Mailbox(
+            mailboxId: id, accountId: "a", name: name, delimiter: delimiter, role: role, kind: kind,
+            selectable: true, total: 0, unread: 0)
+    }
+
+    @Test func foldersNestBelowTheirNearestListedAncestor() {
+        let places = MailboxTree.places([
+            box(1, "Clients"), box(2, "Clients 2025"), box(3, "Clients/Acme"),
+            box(4, "Clients/Acme/Offers"), box(5, "Old/2024/Travel"), box(6, "Clients/Birch/Notes"),
+        ])
+        #expect(places.map(\.title) == [
+            "Clients", "Acme", "Offers", "Birch/Notes", "Clients 2025", "Old/2024/Travel",
+        ])
+        #expect(places.map(\.parent) == [nil, 1, 3, 1, nil, nil])
+    }
+
+    @Test func eachLevelLeadsWithTheFoldersThatHaveARole() {
+        let places = MailboxTree.places([
+            box(1, "Archive", role: .archive), box(2, "INBOX", role: .inbox), box(3, "Notes"),
+            box(4, "Sent", role: .sent), box(5, "[Gmail]"), box(6, "[Gmail]/Drafts", role: .drafts),
+            box(7, "Work", kind: .label, delimiter: nil),
+            box(8, "[Gmail]/All Mail", role: .all, kind: .virtual),
+        ])
+        #expect(places.map(\.mailbox.mailboxId) == [2, 4, 1, 3, 5, 6, 8, 7])
+        #expect(places.first { $0.mailbox.mailboxId == 8 }?.title == "All Mail")
+    }
+
+    @Test func namesWithoutADelimiterStayFlat() {
+        let flat = MailboxTree.places([
+            box(1, "Travel", delimiter: nil), box(2, "Travel/2024.mbox", delimiter: nil),
+            box(3, "Trailing/"), box(4, "Other", delimiter: ""),
+        ])
+        #expect(flat.allSatisfy { $0.parent == nil })
+        #expect(flat.map(\.title) == ["Travel", "Travel/2024.mbox", "Trailing/", "Other"])
+    }
+}
+
+/// Entries keep their ids and the core's full names, and say which entry
+/// they are nested in.
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func nestedMailboxesNameTheirParentEntry() async throws {
+    let fake = FakeSidebarSource()
+    var parent = mailbox(1, "Clients", unread: 0, selectable: false)
+    parent.kind = .folder
+    var child = mailbox(2, "Clients.Acme", unread: 1)
+    child.delimiter = "."
+    await fake.set(archive, [parent, child], generation: 1)
+    let model = SidebarModel(source: fake)
+    await model.reload()
+
+    let entries = model.sections[1].entries
+    #expect(entries.map(\.title) == ["Clients", "Acme"])
+    #expect(entries.map(\.path) == ["Clients", "Clients.Acme"])
+    #expect(entries[1].parentID == entries[0].id)
+    #expect(model.mailbox(forEntry: entries[1].id)?.mailboxId == 2)
+}

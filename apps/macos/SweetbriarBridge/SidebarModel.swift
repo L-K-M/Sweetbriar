@@ -39,6 +39,8 @@ public final class SidebarModel {
         /// `unified`, or the account's id.
         public var id: String
         public var title: String
+        /// In display order, each entry directly after its parent or that
+        /// parent's other descendants.
         public var entries: [Entry]
         /// The account an account section lists; `nil` for unified.
         public var account: Account?
@@ -57,13 +59,23 @@ public final class SidebarModel {
         /// entry's.
         public var id: String
         public var title: String
+        /// The title with the names of the entries it is nested in, for
+        /// places that show it alone.
+        public var path: String
+        /// The entry of the same section it is nested in.
+        public var parentID: String?
         /// Unread messages, for mailboxes; nil where none is shown.
         public var unread: UInt64?
         public var target: Target
 
-        public init(id: String, title: String, unread: UInt64?, target: Target) {
+        public init(
+            id: String, title: String, path: String? = nil, parentID: String? = nil,
+            unread: UInt64?, target: Target
+        ) {
             self.id = id
             self.title = title
+            self.path = path ?? title
+            self.parentID = parentID
             self.unread = unread
             self.target = target
         }
@@ -377,16 +389,21 @@ public final class SidebarModel {
         return Section(id: unifiedSectionID, title: "Unified", entries: entries)
     }
 
-    /// One account's section: its mailboxes in the core's order,
-    /// named as stored (spec/08: imported mailboxes are flat).
+    /// One account's section: its mailboxes, nested as the server names
+    /// them (spec/08: imported mailboxes are flat).
     private static func section(for account: Account, _ mailboxes: [Mailbox]) -> Section {
         Section(
             id: account.accountId,
             title: account.displayName,
-            entries: mailboxes.map { mailbox in
-                Entry(
+            entries: MailboxTree.places(mailboxes).map { place in
+                let mailbox = place.mailbox
+                return Entry(
                     id: mailboxEntryID(account: account.accountId, mailbox: mailbox.mailboxId),
-                    title: mailbox.name,
+                    title: place.title,
+                    path: mailbox.name,
+                    parentID: place.parent.map {
+                        mailboxEntryID(account: account.accountId, mailbox: $0)
+                    },
                     unread: mailbox.unread,
                     target: mailbox.selectable
                         ? .window(.mailbox(mailbox.mailboxId))

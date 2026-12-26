@@ -36,6 +36,54 @@ struct SidebarAppearanceTests {
         #expect(outline.selectedRow == 1)
     }
 
+    /// A folder's disclosure is remembered like a section's, and choosing
+    /// a mailbox by command opens the folders it is in.
+    @Test func nestedFoldersCollapseAndOpenAgainForAChoice() async throws {
+        let suite = "Sweetbriar.SidebarAppearance.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let boxes = ["Clients", "Clients/Acme", "Clients/Acme/Offers"].enumerated().map { index, name in
+            Mailbox(
+                mailboxId: Int64(index + 1), accountId: "account-1", name: name, delimiter: "/",
+                role: nil, kind: .folder, selectable: true, total: 0, unread: 0)
+        }
+        let model = SidebarModel(source: SidebarAccounts(boxes: boxes))
+        await model.reload()
+        let appearance = AppearanceModel(source: SidebarAppearanceSource())
+        func open() throws -> (SidebarViewController, NSOutlineView) {
+            let sidebar = SidebarViewController(model: model, appearance: appearance, defaults: defaults)
+            let outline = try #require((sidebar.view as? NSScrollView)?.documentView as? NSOutlineView)
+            sidebar.reloadSections()
+            return (sidebar, outline)
+        }
+        func titles(_ outline: NSOutlineView) -> [String] {
+            let labels = (0..<outline.numberOfRows).compactMap {
+                outline.view(atColumn: 0, row: $0, makeIfNecessary: true)?.accessibilityLabel()
+            }
+            return Array(labels.drop { $0 != "Account, Work" }.dropFirst())
+        }
+
+        let (first, outline) = try open()
+        #expect(titles(outline) == ["Clients", "Acme", "Offers"])
+        let offers = outline.numberOfRows - 1
+        #expect(outline.level(forRow: offers) == outline.level(forRow: offers - 2) + 2)
+        var chosen: [WindowSpec] = []
+        first.onChoose = { chosen.append($0) }
+        first.choose(entryID: "account-1/3")
+        outline.collapseItem(outline.item(atRow: offers - 1))
+        #expect(titles(outline) == ["Clients", "Acme"])
+        #expect(first.chosenEntry?.title == "Offers", "closing a folder chooses nothing else")
+        #expect(chosen == [.mailbox(3)])
+        outline.collapseItem(outline.item(atRow: offers - 2))
+        #expect(titles(outline) == ["Clients"])
+
+        let (reopened, again) = try open()
+        #expect(titles(again) == ["Clients"])
+        reopened.choose(entryID: "account-1/3")
+        #expect(titles(again) == ["Clients", "Acme", "Offers"])
+        #expect(again.selectedRow == again.numberOfRows - 1)
+    }
+
     @Test func theUnreadBadgeKeepsItsCountAccessible() async throws {
         let suite = "Sweetbriar.SidebarAppearance.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

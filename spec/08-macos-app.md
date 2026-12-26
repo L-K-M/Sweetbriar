@@ -52,8 +52,9 @@ The main window is laid out as Mail's on macOS 26:
   chosen mailbox or view, "Drafts (local)", "Out Box" or "Search"); the
   subtitle gives its account and its count once exact, with the unread
   count where the sidebar shows one ("Work · 240 messages, 3 unread"),
-  or a search's result count. The window keeps the accessibility
-  identifier `Sweetbriar` whatever its title.
+  or a search's result count. For a nested folder it also says
+  where that is ("Work · Projects · 12 messages"). The window keeps the
+  accessibility identifier `Sweetbriar` whatever its title.
 - **Toolbar.** New Message; Reply, Reply All and Forward; Archive, Move
   to Trash and Move to…; a Labels menu with Add Label… and Remove
   Label…; Mark as Read and Star; then the search field. Each item is a
@@ -345,15 +346,19 @@ IMAP settings, separate from importing messages. No discovery on launch.
   `flag`, Out Box `tray.and.arrow.up`, a saved view
   `folder.badge.gearshape`. An entry that opens nothing is dimmed,
   symbol included.
-- **Sidebar sections** can collapse independently and remember their
-  state across launches. Choosing a mailbox by command expands its
-  section. The unread count sits in a capsule and stays in the row's
+- **Sidebar sections,** and folders that hold others, can collapse
+  independently and remember their state across launches. Choosing a
+  mailbox by command expands its section and the folders it is in. The unread count sits in a capsule and stays in the row's
   accessibility label.
 - **Mailboxes** come from `mailboxes(account_id)` (07), with unread
   counts. Imported mailboxes are flat, named after their sources; no
-  role or hierarchy is read into a file name. IMAP hierarchy uses the
-  server's delimiter (M2). A mailbox that isn't selectable opens no
-  window.
+  role or hierarchy is read into a file name. Hierarchy uses the
+  server's delimiter (M2): a mailbox is nested in the nearest listed
+  mailbox its name starts with and shows the rest of its name. An
+  ancestor the server doesn't list gets no row. Beside each other, the
+  folders with a role come first: Inbox, Drafts, Sent, Archive, Junk,
+  Trash. Go to… and the filing palettes show the whole name. A mailbox
+  that isn't selectable opens no window.
 - **Saved views** are listed in the unified section in `saved_views()`
   order, after Drafts (local) and Out Box. Choosing one opens a
   `View(id)` window (07). Its context menu offers Rename and Delete;

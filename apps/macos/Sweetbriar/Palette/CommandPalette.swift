@@ -173,7 +173,7 @@ final class CommandPaletteController: NSObject {
                 .filter { SidebarViewController.isChoosable($0) }
                 .map { entry in
                     CommandPaletteEntry(
-                        kind: .place, title: entry.title,
+                        kind: .place, title: entry.path,
                         secondaryText: SidebarViewController.accountLabel(
                             section, among: model.sections),
                         payload: .place(entry.id))
