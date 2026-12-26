@@ -173,7 +173,10 @@ is advisory. The `fault-injection` job runs the sampled crash suites
 at every cut point (`SB_FAULT_SCALE=full`) and the power-loss
 simulation on both layers (spec/11). The `proptest` job runs the Proton
 sync model and the outbox model with `SB_PROPTEST_SCALE=20` times the
-cases a pull request runs. M1.1
+cases a pull request runs. The `soak` job repeats one app session for 25
+minutes and fails if its memory grew; run it for a minute with `cargo
+test -p sb-service --lib a_long_session_keeps_its_memory -- --ignored
+--nocapture`. M1.1
 enables the 60-second Linux MIME fuzz run; reproduction and its
 isolated nightly toolchain are documented in `fuzz/README.md`.
 M2.17's `go-proton-api` job runs the read-only sync lane against Proton's

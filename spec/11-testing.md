@@ -12,6 +12,7 @@ Rests on research [04-data-safety](../research/04-data-safety.md)
 | **Unit** | Pure functions: parsers, query AST, color tokens, state transitions | Linux CI, every PR |
 | **Store** | Schema, migrations, publication protocol, GC, backup and restore, against a temp directory | Linux CI, every PR |
 | **Model** | `proptest` state machines: intent planning and reconciliation against an in-memory IMAP model; Proton listing, events and the breaker against an in-memory Proton server, cut after any write; outbox transitions | Linux CI, every PR (bounded cases); nightly (more cases) |
+| **Soak** | one app session (events, lists, bodies, search, flags) repeated on an archive that doesn't grow, against the in-memory Proton server; the resident size of the last quarter stays within 24 MiB of the second quarter's | Linux CI, nightly (25 minutes; `SB_SOAK_SECONDS` sets the length) |
 | **Protocol** | The IMAP and SMTP engine against a scripted fake server (below) and against Dovecot in Docker | Linux CI, every PR |
 | **Fault injection** | Crash cuts and I/O faults at every durable transition (below) | Linux CI, every PR (sampled); nightly (full) |
 | **Fuzz** | MIME parser, mbox splitter, query parser (`cargo-fuzz`) | Nightly, Linux |
@@ -521,7 +522,7 @@ The repository is public, so GitHub-hosted runners are free.
 |---|---|---|---|
 | `ci.yml` | every PR and push to `main` | `ubuntu-24.04` | `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `cargo doc` (deny broken links); `cargo xtask check-layers` (with the pinned nightly installed for rustdoc JSON); `cargo deny check`; `cargo about generate` to a temp file and diff against `THIRD_PARTY_NOTICES.md`; Dovecot protocol suite |
 | `macos.yml` | **every** PR and push to `main` | `macos-26`; its `changes` and `macos` jobs on `ubuntu-24.04` | A `changes` job (path filter on `crates/`, `xtask/`, `apps/`, `Cargo.toml`, `Cargo.lock`, `.cargo/`, `rust-toolchain.toml` and `.github/workflows/macos.yml`); the build jobs run only if it matched (job-level `if:`): `cargo test` (aarch64); `cargo xtask check-layers` (rustdoc JSON on macOS); `cargo xtask ffi`; `cargo xtask check-ffi` (drift); `xcodegen generate`; `xcodebuild build` + `test` with Swift 6 strict concurrency; upload `.xcresult` on failure. A final `macos` job always runs and succeeds when the build jobs succeeded or were skipped, so the merge gate always has a result |
-| `nightly.yml` | schedule (daily) + manual | `ubuntu-24.04`, `macos-26`, `xcode-27` (advisory) | full fault-injection and proptest runs, fuzzing (time-boxed), XCUITest smoke, unsigned `.dmg` artifact |
+| `nightly.yml` | schedule (daily) + manual | `ubuntu-24.04`, `macos-26`, `xcode-27` (advisory) | full fault-injection and proptest runs, the memory soak, fuzzing (time-boxed), XCUITest smoke, unsigned `.dmg` artifact |
 | `release.yml` | tag `v*` | `macos-26` | unsigned (ad-hoc) `.dmg` attached to the GitHub Release; Developer ID signing, notarization and Sparkle come later (plan) |
 
 **Rules:**
