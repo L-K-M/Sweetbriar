@@ -17,7 +17,7 @@ const JSON_LIMIT: usize = 8 * 1024 * 1024;
 const MIME_LIMIT: usize = 200 * 1024 * 1024;
 const REDIRECT: &str = "ch.lkmc.sweetbriar://auth";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Invalid,
     Network,
@@ -45,6 +45,8 @@ pub struct Folder {
     pub removed: Option<serde_json::Value>,
 }
 
+/// A change names the ID and, after the first listing, only the
+/// properties that changed.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
@@ -243,6 +245,13 @@ impl Client {
                 url
             }
         };
+        self.read(url).await
+    }
+
+    /// One message's flags, for a change that names only some of them.
+    pub async fn message(&mut self, id: &str) -> Result<Message, Error> {
+        let mut url = path(&["messages", id])?;
+        url.set_query(Some("$select=id,isRead,isDraft,flag"));
         self.read(url).await
     }
 
