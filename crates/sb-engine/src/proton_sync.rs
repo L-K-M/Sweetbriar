@@ -24,6 +24,7 @@ use crate::proton_send::{
 };
 use crate::proton_verification::ProtonVerifications;
 use crate::replies;
+use crate::threads::schedule_threads;
 use sb_resources::proton_bodies::{
     BodyFailure, MAX_PENDING_BODIES, PendingBody, acquire_proton_body, bump_key_generation,
     pending_proton_bodies, record_body_failure,
@@ -641,10 +642,7 @@ impl Attempt<'_> {
         }
         loop {
             let halt = match self.bootstrap().await {
-                Ok(()) => {
-                    self.record_sync();
-                    self.follow().await
-                }
+                Ok(()) => self.follow().await,
                 Err(halt) => halt,
             };
             if !matches!(halt, Halt::Refresh) {
@@ -741,8 +739,9 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    /// One successful pass over Proton: the last sync time moves and
-    /// any retry condition clears (plan M2.7b2).
+    /// Proton answered a whole listing or event poll: the last sync time
+    /// moves and any retry condition clears (plan M2.7b2). A start that
+    /// finds the listing complete has asked nothing yet.
     fn record_sync(&self) {
         let now_ms = self.worker.resources().now().as_millis();
         self.worker.statuses().set(
@@ -895,7 +894,9 @@ impl Attempt<'_> {
             finish_listing(tx, &id, &totals, revision, now)?;
             clear_account_intents_waiting(tx, &id, WaitReason::Resync, now.as_millis())
         })
-        .await
+        .await?;
+        self.record_sync();
+        Ok(())
     }
 
     /// spec/04-sync-proton "Sync loop" steps 2 and 3: poll the
@@ -972,6 +973,9 @@ impl Attempt<'_> {
                 if let Err(halt) = self.drain_bodies(&mut bodies, &poll).await {
                     return halt;
                 }
+                if !bodies.has_more() {
+                    self.thread_new_messages();
+                }
                 let held = match self.earliest_held_window().await {
                     Ok(held) => held,
                     Err(halt) => return halt,
@@ -996,6 +1000,9 @@ impl Attempt<'_> {
                 .await
                 {
                     Next::Poll => {
+                        // A long backlog gets its threads once a poll, not
+                        // once a batch: each rebuild reads every message.
+                        self.thread_new_messages();
                         owes_body = bodies.owes_body;
                         break;
                     }
@@ -1004,6 +1011,13 @@ impl Attempt<'_> {
                 }
             }
         }
+    }
+
+    /// The messages this pass stored get their threads now (spec/02
+    /// "Threads"), not at the next open. Nothing happens when it stored
+    /// none; a refusal means shutdown began.
+    fn thread_new_messages(&self) {
+        schedule_threads(self.worker, self.worker.threads());
     }
 
     /// When the account's first open undo window ends, so the wait
