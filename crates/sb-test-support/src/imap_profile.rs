@@ -34,7 +34,7 @@ const LIST_LINES: &[&str] = &[
 const UIDVALIDITY: u32 = 4100;
 
 /// The header fields spec/04's sync loop fetches.
-const HEADER_FIELDS: &str = "DATE FROM REPLY-TO TO CC SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES LIST-ID DELIVERED-TO X-ORIGINAL-TO X-PM-INTERNAL-ID";
+const HEADER_FIELDS: &str = "DATE FROM REPLY-TO TO CC SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES LIST-ID CONTENT-TYPE DELIVERED-TO X-ORIGINAL-TO X-PM-INTERNAL-ID";
 
 /// The fields as the client sends them in a command: uppercased and
 /// sorted, so a step's expectation matches the wire.

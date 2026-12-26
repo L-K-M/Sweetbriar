@@ -94,6 +94,8 @@ pub struct Connection {
     gate: Gate,
     capabilities: Vec<Capability<'static>>,
     selection: Option<MailboxContext>,
+    /// The selection reported `EXISTS 0` and nothing has changed since.
+    known_empty: bool,
     pending_notices: Vec<MailboxNotice>,
 }
 
@@ -129,6 +131,7 @@ impl Connection {
             gate: Gate::new(),
             capabilities: Vec::new(),
             selection: None,
+            known_empty: false,
             pending_notices: Vec::new(),
         };
         connection.setup(&options).await?;
@@ -157,6 +160,7 @@ impl Connection {
             gate,
             capabilities: Vec::new(),
             selection: None,
+            known_empty: false,
             pending_notices: Vec::new(),
         };
         connection

@@ -85,6 +85,15 @@ pub enum ImapError {
         /// The failing operation's message.
         message: String,
     },
+    /// The server answered a mutation with a tagged NO: it changed
+    /// nothing, and the session stays usable.
+    Refused {
+        /// The command that was refused.
+        operation: &'static str,
+        /// Whether its response code says that asking again won't help
+        /// (spec/04 "Intents and the mutation matrix").
+        lasting: bool,
+    },
     /// A command exchange failed; `message` is the typed cause's text.
     Command {
         /// The command that failed.
@@ -217,6 +226,7 @@ impl fmt::Display for ImapError {
             Self::Closed => f.write_str("the IMAP connection is closed"),
             Self::TimedOut { operation } => write!(f, "IMAP {operation} timed out"),
             Self::Io { kind, message } => write!(f, "IMAP I/O error ({kind:?}): {message}"),
+            Self::Refused { operation, .. } => write!(f, "the server refused {operation}"),
             Self::Command { operation, message } => {
                 write!(f, "IMAP {operation} failed: {message}")
             }
