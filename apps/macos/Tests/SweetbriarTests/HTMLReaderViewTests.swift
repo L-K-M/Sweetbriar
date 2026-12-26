@@ -317,17 +317,93 @@ func htmlReaderBodyReadErrorsAreReportedWithoutDisplayingHTML() async throws {
 }
 
 /// The rendition is a body fragment, so the canvas must carry the window's
-/// own surface rather than WebKit's default white.
+/// own surface rather than WebKit's default white (spec/08 "Reader",
+/// "Canvas and base style").
 @Test @MainActor
-func htmlReaderCanvasMatchesTheWindowSurface() {
+func htmlReaderCanvasMatchesTheWindowSurface() throws {
     let pane = HTMLReaderView(currentTicket: { 1 })
     // The under-page color is set, so the overscroll area is not white.
     #expect(pane.webView.underPageBackgroundColor != nil)
-    let style = HTMLReaderView.canvasStyle(NSApp.effectiveAppearance)
-    // The doctype comes first, so the loaded document is standards mode,
-    // not quirks: a doctype anywhere else in the string would be ignored.
+    let dark = try #require(NSAppearance(named: .darkAqua))
+    let style = HTMLReaderView.canvasStyle(dark, colors: RenditionColors())
+    // The doctype comes first, so the loaded document is standards
+    // mode, not quirks: a doctype anywhere else would be ignored.
     #expect(style.hasPrefix("<!DOCTYPE html><style>html,body{background:#"))
+    #expect(style.contains(";color:#"))
+    #expect(style.contains("}a:link{color:#"))
     #expect(style.hasSuffix("</style>"))
+    // The default text is solved for the surface: light on the dark one.
+    var surface = "", text = ""
+    dark.performAsCurrentDrawingAppearance {
+        surface = HTMLReaderView.hex(NSColor.windowBackgroundColor)
+        text = HTMLReaderView.hex(NSColor.labelColor)
+    }
+    #expect(style.contains("background:\(surface);color:\(text)"))
+    #expect(surface != text)
+}
+
+/// A message that sets a text colour and no background is shown on
+/// white in both appearances, so its own colours stay readable; one
+/// that paints a background keeps it; every rendition gets the base
+/// font.
+@Test @MainActor
+func htmlReaderCanvasLeavesTheMessagesOwnColoursReadable() throws {
+    let dark = try #require(NSAppearance(named: .darkAqua))
+    let light = try #require(NSAppearance(named: .aqua))
+    let colored = HTMLReaderView.canvasStyle(dark, colors: RenditionColors(color: true))
+    #expect(colored.hasPrefix("<!DOCTYPE html><style>html,body{background:#ffffff}"))
+    #expect(!colored.contains(";color:"))
+    #expect(colored == HTMLReaderView.canvasStyle(light, colors: RenditionColors(color: true)))
+    let painted = HTMLReaderView.canvasStyle(dark, colors: RenditionColors(background: true))
+    #expect(!painted.contains("background"))
+    #expect(painted.hasPrefix("<!DOCTYPE html><style>body{font-family:"))
+    for style in [colored, painted] {
+        #expect(style.contains("font-size:13px"))
+        #expect(style.contains("line-height:1.4"))
+        #expect(style.hasSuffix("</style>"))
+    }
+    #expect(HTMLReaderView.canvasColor(RenditionColors(color: true)) == .white)
+    #expect(HTMLReaderView.canvasColor(RenditionColors(background: true)) == nil)
+    #expect(HTMLReaderView.canvasColor(RenditionColors()) != nil)
+}
+
+/// The canvas rule reads the rendition's own attributes, never its
+/// prose: a background wins over a colour, and a kept `style` is the
+/// only place a colour counts.
+@Test @MainActor
+func htmlReaderReadsColorsFromAttributesOnly() {
+    #expect(HTMLReaderView.renditionColors(in: "<p>Hello</p>") == RenditionColors())
+    #expect(HTMLReaderView.renditionColors(in: "<p>Set your color: red and background: blue</p>")
+        == RenditionColors())
+    #expect(HTMLReaderView.renditionColors(in: "<p style=\"color:#222\">x</p>")
+        == RenditionColors(color: true))
+    #expect(HTMLReaderView.renditionColors(in: "<P STYLE='COLOR: #222'>x</P>")
+        == RenditionColors(color: true))
+    #expect(HTMLReaderView.renditionColors(in: "<td bgcolor=\"#ffffff\">x</td>")
+        == RenditionColors(background: true))
+    #expect(HTMLReaderView.renditionColors(in: "<td style=\"background-color:#fff;color:#333\">")
+        == RenditionColors(background: true))
+    #expect(HTMLReaderView.renditionColors(in: "<td style=\"color:#333;background:#fff\">")
+        == RenditionColors(background: true))
+    #expect(HTMLReaderView.renditionColors(in: "<a title=\"color: red > background\" href=\"https://x.test\">")
+        == RenditionColors())
+    #expect(HTMLReaderView.renditionColors(in: "<p style=color:red>x</p>")
+        == RenditionColors(color: true))
+    #expect(HTMLReaderView.renditionColors(in: "<p style=\"font-size:12px\">x</p>")
+        == RenditionColors())
+}
+
+/// A shown rendition that sets a colour and no background carries a
+/// white canvas into the overscroll area too.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func htmlReaderShowsAColoredMessageOnAWhiteCanvas() async throws {
+    let pane = HTMLReaderView(currentTicket: { 1 })
+    let rendition = try htmlFixture("<p style=\"color:#222\">Dark text</p>")
+    defer { try? FileManager.default.removeItem(at: rendition.directory) }
+    await pane.show(rendition, ticket: 1)
+    try #require(await waitForHTML { !pane.webView.isHidden })
+    let canvas = try #require(pane.webView.underPageBackgroundColor)
+    #expect(HTMLReaderView.hex(canvas) == "#ffffff")
 }
 
 /// Edit → Find reaches an HTML body (spec/08 "Reader"): WKWebView answers

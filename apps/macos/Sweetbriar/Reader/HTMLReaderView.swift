@@ -117,6 +117,17 @@ final class ReaderCIDHandler: NSObject, WKURLSchemeHandler {
     }
 }
 
+/// What a rendition's own markup paints, as far as the reader's canvas
+/// has to respect it (spec/08 "Reader", "Canvas and base style").
+struct RenditionColors: Equatable {
+    /// A `background` or `background-color` declaration in a kept
+    /// `style`, or a `bgcolor` attribute.
+    var background = false
+    /// A `color` declaration in a kept `style`, with no background
+    /// beside it.
+    var color = false
+}
+
 /// The caller supplies the model's live ticket so invalidation is
 /// effective even before the next show.
 @MainActor
@@ -178,7 +189,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         webView.allowsBackForwardNavigationGestures = false
         // The rendition is a body fragment, so a message that sets no
         // background would paint WebKit's default white canvas. The
-        // under-page color carries the window's surface into the overscroll
+        // under-page color carries the resolved canvas into the overscroll
         // area; the loaded style carries it behind the body itself.
         webView.underPageBackgroundColor = NSColor.windowBackgroundColor
         webView.translatesAutoresizingMaskIntoConstraints = false
@@ -208,13 +219,15 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// Re-resolve the canvas when Dark Mode or Increase Contrast changes.
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            webView.underPageBackgroundColor = NSColor.windowBackgroundColor
-        }
         // The loaded style has the old color baked in; re-load the body.
         let rendition = currentRendition
         let ticket = ticket
-        guard let rendition, ticket == currentTicket() else { return }
+        guard let rendition, ticket == currentTicket() else {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                webView.underPageBackgroundColor = NSColor.windowBackgroundColor
+            }
+            return
+        }
         Task { @MainActor in await self.show(rendition, ticket: ticket) }
     }
 
@@ -270,7 +283,11 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
             }.value
             guard isPreparing(preparation, ticket: ticket) else { return }
             currentRendition = rendition
-            let styled = Self.canvasStyle(effectiveAppearance) + html
+            let colors = Self.renditionColors(in: html)
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                webView.underPageBackgroundColor = Self.canvasColor(colors)
+            }
+            let styled = Self.canvasStyle(effectiveAppearance, colors: colors) + html
             // Substitute data needs no file: exemption or WebKit file access.
             // The base is unique per selection; the body is supplied directly.
             var base = URLComponents()
@@ -297,26 +314,132 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         self.preparation == preparation && ticket == currentTicket()
     }
 
-    /// The doctype and a short style that paint the canvas the window's own
-    /// surface. The doctype pins standards mode: the rendition is a body
-    /// fragment with no doctype of its own, and `loadHTMLString` without one
-    /// would render in quirks mode. The style precedes the rendition, so a
-    /// message's own `background` — inline or later in the document — still
-    /// wins.
-    static func canvasStyle(_ appearance: NSAppearance) -> String {
-        var hex = "#ffffff"
+    /// The doctype and the style injected ahead of a rendition (spec/08
+    /// "Reader", "Canvas and base style"). The doctype pins standards
+    /// mode: the rendition is a body fragment with no doctype of its
+    /// own, and `loadHTMLString` without one would render in quirks
+    /// mode. The style precedes the rendition, so the message's own
+    /// inline styles still win.
+    ///
+    /// A message that paints a background keeps it and gets only the
+    /// base font. One that sets a text colour without a background is
+    /// shown on white, so its colours stay readable in Dark Mode: the
+    /// sanitizer keeps neither `<body>` nor `<style>`, so a message that
+    /// set its colour on the body arrives with none, and WebKit's
+    /// default is black. A message that sets neither is shown on the
+    /// window's surface with colours solved for it.
+    static func canvasStyle(_ appearance: NSAppearance, colors: RenditionColors) -> String {
+        let base = "body{font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,"
+            + "sans-serif;font-size:13px;line-height:1.4}"
+        if colors.background { return "<!DOCTYPE html><style>\(base)</style>" }
+        if colors.color { return "<!DOCTYPE html><style>html,body{background:#ffffff}\(base)</style>" }
+        var surface = "#ffffff", text = "#000000", link = "#0000ee"
         appearance.performAsCurrentDrawingAppearance {
-            let color = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? .white
-            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
-            color.getRed(&red, green: &green, blue: &blue, alpha: nil)
-            hex = String(
-                format: "#%02x%02x%02x",
-                Int((red * 255).rounded()),
-                Int((green * 255).rounded()),
-                Int((blue * 255).rounded())
-            )
+            surface = Self.hex(NSColor.windowBackgroundColor)
+            text = Self.hex(NSColor.labelColor)
+            link = Self.hex(NSColor.linkColor)
         }
-        return "<!DOCTYPE html><style>html,body{background:\(hex)}</style>"
+        return "<!DOCTYPE html><style>html,body{background:\(surface);color:\(text)}"
+            + "a:link{color:\(link)}\(base)</style>"
+    }
+
+    /// The color the web view's overscroll area takes for a rendition:
+    /// the canvas the injected style paints, or nil when the message
+    /// paints its own background and the page's own color shows.
+    static func canvasColor(_ colors: RenditionColors) -> NSColor? {
+        if colors.background { return nil }
+        return colors.color ? .white : NSColor.windowBackgroundColor
+    }
+
+    /// `#rrggbb` for a dynamic color, resolved in the current appearance.
+    static func hex(_ color: NSColor) -> String {
+        let resolved = color.usingColorSpace(.sRGB) ?? .white
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+        resolved.getRed(&red, green: &green, blue: &blue, alpha: nil)
+        return String(
+            format: "#%02x%02x%02x",
+            Int((red * 255).rounded()),
+            Int((green * 255).rounded()),
+            Int((blue * 255).rounded())
+        )
+    }
+
+    /// What a rendition's own markup paints: a background (`background`
+    /// or `background-color` in a kept `style`, or a `bgcolor`
+    /// attribute) and a text colour. Only attributes are read, so prose
+    /// that mentions a colour or a background doesn't count. A
+    /// background wins over a colour: a `background-color` declaration
+    /// names both.
+    static func renditionColors(in html: String) -> RenditionColors {
+        var found = RenditionColors()
+        let bytes = Array(html.utf8)
+        var index = 0
+        while index < bytes.count {
+            guard bytes[index] == 0x3C /* < */ else {
+                index += 1
+                continue
+            }
+            index += 1
+            // The tag name, then attributes up to the tag's end. A
+            // quoted value may hold `>`, so the scan tracks the quote.
+            while index < bytes.count, Self.isNameByte(bytes[index]) { index += 1 }
+            while index < bytes.count, bytes[index] != 0x3E /* > */ {
+                guard !Self.isSpace(bytes[index]), bytes[index] != 0x2F /* / */ else {
+                    index += 1
+                    continue
+                }
+                let nameStart = index
+                while index < bytes.count, Self.isNameByte(bytes[index]) { index += 1 }
+                let name = bytes[nameStart..<index]
+                while index < bytes.count, Self.isSpace(bytes[index]) { index += 1 }
+                guard index < bytes.count, bytes[index] == 0x3D /* = */ else { continue }
+                index += 1
+                while index < bytes.count, Self.isSpace(bytes[index]) { index += 1 }
+                guard index < bytes.count else { break }
+                var value: ArraySlice<UInt8>
+                if bytes[index] == 0x22 /* " */ || bytes[index] == 0x27 /* ' */ {
+                    let quote = bytes[index]
+                    index += 1
+                    let start = index
+                    while index < bytes.count, bytes[index] != quote { index += 1 }
+                    value = bytes[start..<min(index, bytes.count)]
+                    if index < bytes.count { index += 1 }
+                } else {
+                    let start = index
+                    while index < bytes.count, !Self.isSpace(bytes[index]), bytes[index] != 0x3E {
+                        index += 1
+                    }
+                    value = bytes[start..<index]
+                }
+                if Self.equalsIgnoringCase(name, "style") {
+                    let declarations = String(decoding: value, as: UTF8.self).lowercased()
+                    if declarations.contains("background") {
+                        found.background = true
+                    } else if declarations.contains("color") {
+                        found.color = true
+                    }
+                } else if Self.equalsIgnoringCase(name, "bgcolor") {
+                    found.background = true
+                }
+            }
+            if index < bytes.count { index += 1 }
+        }
+        return found
+    }
+
+    private static func isSpace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
+    }
+
+    private static func isNameByte(_ byte: UInt8) -> Bool {
+        (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x61 && byte <= 0x7A)
+            || (byte >= 0x30 && byte <= 0x39) || byte == 0x2D || byte == 0x5F || byte == 0x3A
+    }
+
+    private static func equalsIgnoringCase(_ name: ArraySlice<UInt8>, _ expected: String) -> Bool {
+        let lower = expected.utf8.map { $0 | 0x20 }
+        guard name.count == lower.count else { return false }
+        return zip(name, lower).allSatisfy { $0 | 0x20 == $1 }
     }
 
     /// Shared by the delegate and tests. Admit the exact initial body once;
