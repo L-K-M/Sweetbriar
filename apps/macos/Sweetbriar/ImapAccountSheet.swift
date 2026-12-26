@@ -98,6 +98,8 @@ struct ImapAccountSetupView: View {
     var back: (() -> Void)?
     var addAnother: (() -> Void)?
 
+    @FocusState private var focus: ImapAccountSetupModel.Field?
+
     /// Room for every form row without scrolling at the default size.
     private static let formMinimumHeight: CGFloat = 400
 
@@ -125,9 +127,35 @@ struct ImapAccountSetupView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Form {
+                Section("Sign-in") {
+                    TextField("Email address", text: $model.email, prompt: Text("you@example.com"))
+                        .textContentType(.emailAddress)
+                        .autocorrectionDisabled()
+                        .focused($focus, equals: .email)
+                    inline("identities")
+                    SecureField("Password", text: $model.password)
+                        .textContentType(.password)
+                        .focused($focus, equals: .password)
+                    inline("password")
+                    if let note = model.providerNote {
+                        Text(note)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    TextField(
+                        "Username", text: $model.username,
+                        prompt: Text(model.email.isEmpty ? "Usually the email address" : model.email)
+                    )
+                    .textContentType(.username)
+                    .autocorrectionDisabled()
+                    .focused($focus, equals: .username)
+                    inline("username")
+                }
                 Section("Server") {
                     TextField("Server", text: $model.host, prompt: Text("imap.example.com"))
                         .autocorrectionDisabled()
+                        .focused($focus, equals: .host)
                     inline("host")
                     LabeledContent("Port") {
                         HStack {
@@ -147,23 +175,8 @@ struct ImapAccountSetupView: View {
                     inline("imap_security")
                     inline("certificate")
                 }
-                Section("Sign-in") {
-                    TextField("Username", text: $model.username)
-                        .textContentType(.username)
-                        .autocorrectionDisabled()
-                    inline("username")
-                    SecureField("Password", text: $model.password)
-                        .textContentType(.password)
-                    inline("password")
-                }
-                Section("Account") {
-                    TextField(
-                        "Email address", text: $model.email,
-                        prompt: Text(model.username.contains("@") ? model.username : "you@example.com")
-                    )
-                    .autocorrectionDisabled()
+                Section("Names") {
                     TextField("Your name", text: $model.senderName, prompt: Text("Optional"))
-                    inline("identities")
                     TextField(
                         "Account name", text: $model.displayName,
                         prompt: Text(model.address.isEmpty ? "Shown in the sidebar" : model.address)
@@ -171,6 +184,11 @@ struct ImapAccountSetupView: View {
                     inline("display_name")
                 }
             }
+            // Tab, Return and a click elsewhere all finish a field.
+            .onChange(of: focus) { finished, _ in
+                if let finished { model.commit(finished) }
+            }
+            .onSubmit { if let focus { model.commit(focus) } }
             .formStyle(.grouped)
             .disabled(model.phase == .submitting)
             // A grouped Form scrolls, so its ideal height is tiny and a

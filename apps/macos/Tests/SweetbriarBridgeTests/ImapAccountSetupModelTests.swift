@@ -1,6 +1,7 @@
 // `ImapAccountSetupModel` (plan M2.18, spec/10 "Generic IMAP"): the
 // standard ports follow the security choice unless a port was typed;
-// no submission while a field is missing; one idempotency key for every
+// a known domain fills only what the sheet itself last wrote; no
+// submission while a field is missing; one idempotency key for every
 // attempt; a refusal kept by its field, or above the buttons when no
 // field shows it; an account added without its password.
 
@@ -50,12 +51,20 @@ private func filled(_ source: FakeImapAccountSetupSource) -> ImapAccountSetupMod
     return model
 }
 
+/// Compare a password with what it should be without putting either
+/// value into a failure message (spec/10).
+private func expectPassword(_ password: String, is expected: String,
+                            sourceLocation: SourceLocation = #_sourceLocation) {
+    let same = password.utf8.elementsEqual(expected.utf8)
+    #expect(same, "the password isn't the expected one", sourceLocation: sourceLocation)
+}
+
 @MainActor
 @Test func imapDefaultsAndMissingFields() {
     let model = ImapAccountSetupModel(source: FakeImapAccountSetupSource())
     #expect(model.port == 993)
     #expect(model.security == .tls)
-    #expect(model.missing == ["the server", "the username", "the password", "an email address"])
+    #expect(model.missing == ["an email address", "the server", "the password"])
     #expect(!model.canSubmit)
 
     model.host = "imap.example.org"
@@ -94,11 +103,13 @@ private func filled(_ source: FakeImapAccountSetupSource) -> ImapAccountSetupMod
     await model.submit()
     #expect(model.phase == .editing)
     #expect(model.generalFailure == "The server did not answer: connection refused.")
-    #expect(model.password == "app-password", "the password stays for a retry")
+    // Kept for a retry, and never shown in a failure message.
+    expectPassword(model.password, is: "app-password")
 
     await model.submit()
     #expect(model.phase == .added(accountId: "account-1", needsAttention: nil))
-    #expect(model.password.isEmpty, "the password is cleared once stored")
+    let cleared = model.password.isEmpty
+    #expect(cleared, "the password is cleared once stored")
     #expect(source.requests.map(\.key) == ["sheet-key", "sheet-key"])
 
     let request = source.requests[1].request
@@ -106,7 +117,8 @@ private func filled(_ source: FakeImapAccountSetupSource) -> ImapAccountSetupMod
     #expect(request.imapPort == 993)
     #expect(request.imapSecurity == .tls)
     #expect(request.username == "owner@example.org")
-    #expect(request.password == Data("app-password".utf8))
+    let sentPassword = request.password == Data("app-password".utf8)
+    #expect(sentPassword)
     #expect(request.displayName == "owner@example.org", "an empty name uses the address")
     #expect(request.identities == [
         BridgeIdentity(
@@ -157,4 +169,144 @@ private func filled(_ source: FakeImapAccountSetupSource) -> ImapAccountSetupMod
     await model.submit()
     #expect(source.requests.isEmpty)
     #expect(model.phase == .editing)
+}
+
+@MainActor
+@Test func aKnownDomainFillsTheServerFieldsTheUserLeftAlone() {
+    let model = ImapAccountSetupModel(source: FakeImapAccountSetupSource())
+    model.username = " Owner@Gmail.COM "
+    model.commit(.username)
+    #expect(model.username == "Owner@Gmail.COM")
+    #expect(model.host == "imap.gmail.com")
+    #expect(model.port == 993)
+    #expect(model.security == .tls)
+    #expect(model.providerNote == "Gmail needs an app password. "
+        + "Create one in your Google Account settings.")
+
+    model.email = " owner@fastmail.com "
+    model.commit(.email)
+    #expect(model.email == "owner@fastmail.com")
+    #expect(model.host == "imap.fastmail.com", "the sheet's own value follows the address")
+    #expect(model.providerNote == "Fastmail needs an app password. "
+        + "Create one in your Fastmail settings.")
+}
+
+@MainActor
+@Test func theUsersOwnServerFieldsAreNeverReplaced() {
+    let model = ImapAccountSetupModel(source: FakeImapAccountSetupSource())
+    model.host = "mail.example.org"
+    model.security = .startTls
+    model.port = 1993
+    model.email = "owner@gmail.com"
+    model.commit(.email)
+    #expect(model.host == "mail.example.org")
+    #expect(model.port == 1993)
+    #expect(model.security == .startTls)
+
+    model.email = "owner@yahoo.com"
+    model.commit(.email)
+    #expect(model.host == "mail.example.org")
+    #expect(model.port == 1993)
+    #expect(model.security == .startTls)
+}
+
+@MainActor
+@Test func anEditedSheetValueBecomesTheUsers() {
+    let model = ImapAccountSetupModel(source: FakeImapAccountSetupSource())
+    model.email = "owner@gmail.com"
+    model.commit(.email)
+    model.host = "imap.googlemail.com"
+    model.email = "owner@yahoo.com"
+    model.commit(.email)
+    #expect(model.host == "imap.googlemail.com")
+    #expect(model.providerNote == "Yahoo needs an app password. "
+        + "Create one in your Yahoo account security settings.")
+}
+
+@MainActor
+@Test func aDomainWithoutSettingsFillsNothing() {
+    let model = ImapAccountSetupModel(source: FakeImapAccountSetupSource())
+    model.email = "owner@example.org"
+    model.commit(.email)
+    #expect(model.host.isEmpty)
+    #expect(model.providerNote == nil)
+
+    model.email = "owner@outlook.com"
+    model.commit(.email)
+    #expect(model.host.isEmpty)
+    #expect(model.port == 993)
+    #expect(model.security == .tls)
+    #expect(model.providerNote == "Microsoft doesn't accept a password for this address, "
+        + "so it can't be added here.")
+}
+
+@MainActor
+@Test func finishingAFieldDropsSurroundingWhitespaceAndLineBreaks() {
+    let model = ImapAccountSetupModel(source: FakeImapAccountSetupSource())
+    model.host = " imap.example.org \n"
+    model.username = " owner@example.org\t"
+    model.email = " owner@example.org \n"
+    model.commit(.host)
+    model.commit(.username)
+    model.commit(.email)
+    #expect(model.host == "imap.example.org")
+    #expect(model.username == "owner@example.org")
+    #expect(model.email == "owner@example.org")
+}
+
+@MainActor
+@Test func aPastedAppPasswordLosesItsSpaces() async {
+    let source = FakeImapAccountSetupSource(answers: [.success(FakeImapAccountSetupSource.added())])
+    let model = filled(source)
+    model.email = "owner@gmail.com"
+    model.commit(.email)
+    model.password = "  abcd efgh ijkl mnop\n"
+    model.commit(.password)
+    expectPassword(model.password, is: "abcdefghijklmnop")
+
+    model.password = "\tabcd efgh ijkl mnop "
+    await model.submit()
+    let sent = source.requests[0].request.password == Data("abcdefghijklmnop".utf8)
+    #expect(sent, "Add Account cleans the password too")
+}
+
+@MainActor
+@Test func aTypedInnerSpaceIsKept() {
+    let model = ImapAccountSetupModel(source: FakeImapAccountSetupSource())
+    model.email = "owner@icloud.com"
+    model.commit(.email)
+    model.password = " abcd efgh ijkl mnop "
+    model.commit(.password)
+    expectPassword(model.password, is: "abcd efgh ijkl mnop")
+
+    model.email = "owner@gmail.com"
+    model.commit(.email)
+    model.password = " abcd efgh ijkl mno "
+    model.commit(.password)
+    let kept = model.password.utf8.elementsEqual("abcd efgh ijkl mno".utf8)
+    #expect(kept, "only 16 letters or digits are joined")
+}
+
+@MainActor
+@Test func aWhitespaceOnlyPasswordIsStillMissing() {
+    let model = filled(FakeImapAccountSetupSource())
+    model.password = " \n "
+    #expect(model.missing.contains("the password"))
+    #expect(!model.canSubmit)
+}
+
+@MainActor
+@Test func anAddressAndAPasswordAreEnoughForAKnownProvider() async {
+    let source = FakeImapAccountSetupSource(answers: [.success(FakeImapAccountSetupSource.added())])
+    let model = ImapAccountSetupModel(source: source)
+    model.email = "owner@posteo.de"
+    model.commit(.email)
+    model.password = "secret"
+    #expect(model.missing.isEmpty)
+
+    await model.submit()
+
+    let request = source.requests[0].request
+    #expect(request.host == "posteo.de")
+    #expect(request.username == "owner@posteo.de", "an empty username uses the address")
 }
