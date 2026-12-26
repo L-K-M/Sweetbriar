@@ -1522,6 +1522,35 @@ fn look_after_move_script() -> Script {
     script
 }
 
+/// Move INBOX's message to Archive, as the user does.
+fn file_to_archive(engine: &Engine, account: &str) {
+    let (occurrence, archive) = {
+        let account = account.to_owned();
+        engine
+            .resources()
+            .read(move |tx| {
+                let one = |sql: &str| {
+                    tx.query_row(sql, [account.as_str()], |row| row.get::<_, i64>(0))
+                        .unwrap()
+                };
+                Ok((
+                    one("SELECT o.occurrence_id FROM occurrences o
+                         JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                         WHERE o.account_id = ?1 AND m.remote_name = 'INBOX'"),
+                    one("SELECT mailbox_id FROM mailboxes
+                         WHERE account_id = ?1 AND remote_name = 'Archive'"),
+                ))
+            })
+            .unwrap()
+    };
+    block_on(engine.move_messages(
+        "look-after-move",
+        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
+        archive,
+    ))
+    .expect("the move is planned");
+}
+
 /// The full pass is up to a quarter of an hour away; the user sees a
 /// message they filed in its new mailbox before that (spec/04 step 5).
 #[test]
@@ -1542,32 +1571,8 @@ fn a_filed_message_shows_in_its_new_mailbox_at_once() {
     let idles = commands(&server, "IDLE");
     let engine = open(&scratch, &secrets);
     rests(&server, idles);
-    let (occurrence, archive) = {
-        let account = account.clone();
-        engine
-            .resources()
-            .read(move |tx| {
-                let one = |sql: &str| {
-                    tx.query_row(sql, [account.as_str()], |row| row.get::<_, i64>(0))
-                        .unwrap()
-                };
-                Ok((
-                    one("SELECT o.occurrence_id FROM occurrences o
-                         JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
-                         WHERE o.account_id = ?1 AND m.remote_name = 'INBOX'"),
-                    one("SELECT mailbox_id FROM mailboxes
-                         WHERE account_id = ?1 AND remote_name = 'Archive'"),
-                ))
-            })
-            .unwrap()
-    };
     let passes = commands(&server, "EXAMINE");
-    block_on(engine.move_messages(
-        "look-after-move",
-        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
-        archive,
-    ))
-    .expect("the move is planned");
+    file_to_archive(&engine, &account);
 
     eventually("the message is in Archive", || {
         occurrences(&engine, &account)
@@ -1578,6 +1583,62 @@ fn a_filed_message_shows_in_its_new_mailbox_at_once() {
     assert_eq!(commands(&server, "STATUS"), SYNC_ORDER.len() - 1);
     // INBOX after the move and with the look, and the one that changed.
     assert_eq!(commands(&server, "EXAMINE") - passes, 3);
+    shutdown_promptly(engine);
+}
+
+/// A sweep that couldn't read every flag counts too few unread messages,
+/// and the server's count may match that one later. So the next look reads
+/// the mailbox again and doesn't ask (spec/04 step 5).
+#[test]
+fn a_look_reads_a_mailbox_again_whose_flags_were_not_all_read() {
+    let scratch = ScratchDir::new("account-worker-look-partial-sweep");
+    let secrets = Arc::new(FakeSecrets::new());
+    let profile = Profile::bridge();
+    let mut script = look_after_move_script();
+    let drafts = SYNC_ORDER
+        .iter()
+        .position(|name| *name == "Drafts")
+        .unwrap();
+    let sweep = script
+        .steps
+        .iter_mut()
+        .filter(|step| format!("{:?}", step.expect).contains("UID FETCH 1:*"))
+        .nth(drafts)
+        .unwrap();
+    // A row without its UID.
+    sweep
+        .send
+        .insert(0, Reply::untagged("1 FETCH (FLAGS (\\Seen))"));
+    script.steps.extend([
+        Step::on(
+            Expect::command("UNSELECT"),
+            vec![Reply::ok("UNSELECT completed")],
+        ),
+        profile.examine_step("Drafts"),
+        profile.uid_search_step("Drafts"),
+        profile.fetch_flags_step("Drafts"),
+    ]);
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        script,
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    let idles = commands(&server, "IDLE");
+    let engine = open(&scratch, &secrets);
+    rests(&server, idles);
+    let passes = commands(&server, "EXAMINE Drafts");
+    file_to_archive(&engine, &account);
+
+    eventually("Drafts is read again", || {
+        commands(&server, "EXAMINE Drafts") == passes + 1
+    });
+    assert_eq!(commands(&server, "STATUS Drafts"), 0);
     shutdown_promptly(engine);
 }
 

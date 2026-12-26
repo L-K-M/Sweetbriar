@@ -111,7 +111,7 @@ pub(super) struct Looks {
     last: HashMap<i64, MailboxStatus>,
     /// Mailboxes to read with the next look whatever their STATUS: a
     /// message was gone from them, which a second inventory decides
-    /// (spec/04 step 6).
+    /// (spec/04 step 6), or their flags couldn't all be read.
     again: HashSet<i64>,
     /// The server failed STATUS once: the full passes find everything.
     unusable: bool,
@@ -389,6 +389,11 @@ async fn sync_mailbox(
         unseen: u32::try_from(unseen.count()).unwrap_or(u32::MAX),
     };
     carried.looks.read(mailbox_id, status);
+    if sweep.coverage == FlagCoverage::Incomplete {
+        // The count of unread messages is a guess that the server's could
+        // match by chance.
+        carried.looks.read_again(mailbox_id);
+    }
     // Step 5: the flags of the occurrences this pass already knows.
     // A store failure only skips the sweep: the next pass reads them
     // again, and the rows fetched below carry their own flags.
