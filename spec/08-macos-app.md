@@ -689,6 +689,9 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
     spec/02's name bound. The note is saved on end-editing through
     `set_note`; empty text clears it. A failed write shows its error and
     leaves the previous tags and note.
+- **Sender warning:** "This message may not be from <domain>. Your mail
+  server says it failed that domain's sender check." with a warning sign,
+  under the header, for a message 10 "Trust display" names.
 - **Links** show their real destination on hover. A warning appears
   when:
   - the link text's domain differs from the target's;

@@ -1337,7 +1337,9 @@ struct NewMail { account_id: String, count: u32, message_ids: Vec<i64> }
 async fn open_body(message_id: i64, preferred: BodyKind) -> Result<BodyLease, CoreError>;
 // BodyKind: SanitizedHtml | PlainText | Source
 struct BodyLease { lease_id: LeaseId, kind: BodyKind, file_path: String, byte_length: u64,
-                   remote_content_blocked: u32, warnings: Vec<RenderWarning>,
+                   remote_content_blocked: u32,
+                   failed_sender: Option<String>,    // 10 "Trust display"
+                   warnings: Vec<RenderWarning>,
                    manifest_path: Option<String> }
 async fn open_attachment(message_id: i64, part_id: String) -> Result<AttachmentLease, CoreError>;
 fn release_lease(lease_id: LeaseId);

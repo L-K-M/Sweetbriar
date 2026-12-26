@@ -168,10 +168,24 @@ and D24, D29.
 - **Attachments:** the user opens them explicitly. Files are written to a
   per-lease cache directory with the quarantine attribute set, so
   Gatekeeper applies.
-- **Trust display:** `Authentication-Results` is not shown for Proton
-  accounts in the pilot, through Bridge or the API. Proton's own
-  verification and the API's signature results need a trust design
-  first.
+- **Trust display:** for a generic IMAP account the reader warns when the
+  account's own mail server reports that a message failed its sender's
+  DMARC policy, and says nothing otherwise: no result means nobody
+  checked, and a pass doesn't make a message trustworthy.
+  - The result is read from the `Authentication-Results` fields (RFC
+    8601) at the top of the original, as long as the server they name
+    belongs to the provider of the account's IMAP server: the same
+    registered domain, or a known pair such as `gmail.com` and
+    `google.com`. The first field that names another server ends the
+    search, because it came with the message and anyone may have
+    written it.
+  - Only `dmarc=fail` warns, and not when the server reports the policy
+    `p=none`: mailing lists fail that check every day.
+  - The warning names the domain in From. It blocks nothing.
+  - It is not shown for Proton accounts in the pilot, through Bridge or
+    the API: Proton's own verification and the API's signature results
+    need a trust design first. Microsoft 365 names no server in its
+    field, so its accounts show nothing either.
 
 ## Privacy
 
