@@ -22,10 +22,12 @@ use sb_resources::{
 use super::Worker;
 use crate::policy::Policy;
 
-/// How many intents one drain runs before the pass runs again.
+/// How many intents one drain runs before the worker looks for other
+/// work.
 const MAX_INTENTS_PER_DRAIN: usize = 8;
 
-/// Run the account's claimable intents. A transport failure ends the
+/// Run a batch of the account's claimable intents and answer whether more
+/// may be left. A transport failure ends the
 /// session, as a pass's does; the intent it interrupted is left
 /// `in_flight` and returns to `pending` at the next startup recovery.
 pub(super) async fn drain(
@@ -33,7 +35,7 @@ pub(super) async fn drain(
     account_id: &str,
     policy: Policy,
     connection: &mut Connection,
-) -> Result<(), ImapError> {
+) -> Result<bool, ImapError> {
     for _ in 0..MAX_INTENTS_PER_DRAIN {
         let id = account_id.to_owned();
         let now = worker.resources().now().as_millis();
@@ -45,11 +47,11 @@ pub(super) async fn drain(
             })
             .await;
         let Ok(Some(claimed)) = claimed else {
-            return Ok(());
+            return Ok(false);
         };
         run_one(worker, account_id, policy, connection, &claimed).await?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Run one claimed intent.

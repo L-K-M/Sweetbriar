@@ -103,14 +103,14 @@ There is no CONDSTORE, so sync per mailbox works like this:
 2. **Check the epoch.** `EXAMINE` returns `UIDVALIDITY` and `UIDNEXT`.
    - If UIDVALIDITY differs from the stored value: see
      [Epoch changes](#epoch-changes).
-3. **Fetch new messages.** UIDs from the stored `uidnext` upward, in
-   batches of 250, fetching `(UID FLAGS INTERNALDATE RFC822.SIZE
-   BODY.PEEK[HEADER.FIELDS (DATE FROM REPLY-TO TO CC SUBJECT MESSAGE-ID
-   IN-REPLY-TO REFERENCES LIST-ID DELIVERED-TO X-ORIGINAL-TO
-   X-PM-INTERNAL-ID)])`.
-   - The fetch also backfills UIDs below `uidnext` that the last full
-     UID list reported but that have no occurrence (Bridge can
-     materialize messages late).
+3. **Fetch new messages.** The UIDs of the last full UID list that have no
+   occurrence, newest first, in batches of 250, fetching `(UID FLAGS
+   INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (DATE FROM REPLY-TO TO
+   CC SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES LIST-ID DELIVERED-TO
+   X-ORIGINAL-TO X-PM-INTERNAL-ID)])`.
+   - The first batch moves `uidnext` past every listed UID. A pass that
+     ends early leaves the older ones out, and the next pass finds them
+     in its UID list, as it does one that Bridge materialized late.
    - For each, the engine finds or creates the logical message by
      `(account, X-Pm-Internal-Id)`, stores the header literal and parsed
      fields in `message_headers` (02), inserts the occurrence and updates
@@ -123,6 +123,12 @@ There is no CONDSTORE, so sync per mailbox works like this:
 4. **Acquire bodies.** A separate queue fetches `BODY.PEEK[]` for logical
    messages without an acquisition.
    - Order: messages the user opened first, then newest first.
+   - A body that couldn't be fetched, or wasn't the message's, waits
+     30 s, then twice as long after each further failure, up to 6 h,
+     while the queue goes on with the others. The first failure that only
+     dropped the connection costs no wait. A refusal ends the session,
+     and the next one starts at once if this one got anything done,
+     otherwise through the reconnect backoff.
    - **Before attaching a body,** the engine checks that the mailbox's
      epoch is unchanged, then applies the policy's identity check:
      - **`proton_bridge`:** the fetched message's `X-Pm-Internal-Id`
@@ -161,10 +167,16 @@ There is no CONDSTORE, so sync per mailbox works like this:
 
 **Pace:** the inbox is polled every 60 s when IDLE is unavailable;
 everything else follows the intervals above. Interactive fetches (opening
-a message) always run before background work. A local change (a flag, a
-filing, a send) or an opened body wakes the account's worker between
-passes as an IDLE hint does: an INBOX pass runs at once, then the intents
-and the body queue, so neither waits for the next full pass.
+a message) always run before background work.
+
+- A local change (a flag, a filing, a send) or an opened body wakes the
+  account's worker: the intents run, then the body queue, then an INBOX
+  pass. A running pass stops for them between two mailboxes and between
+  two header batches, then goes on where it was, after checking the
+  mailbox's epoch again.
+- The intents and the body queue run in small batches, so that a hint, a
+  wake or a stop is answered between two of them. While more is left, the
+  next batch follows without a rest.
 
 **Coverage** per mailbox records:
 - `headers_complete`: every UID the server reported below `uidnext` (in
