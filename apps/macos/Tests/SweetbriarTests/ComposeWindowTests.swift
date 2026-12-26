@@ -1033,9 +1033,12 @@ struct ComposeWindowTests {
             let sending = Task { await controller.sendModel?.send() }
             try #require(await composeEventually { controller.sendModel?.isBusy == true })
             // The send freezes the editor, recipients and subject; the
-            // From popup and Attach… belong to the same fence.
-            #expect(!controller.identityControls.popup.isEnabled)
-            #expect(!controller.attachmentControls.attachButton.isEnabled)
+            // From popup and Attach… belong to the same fence. The window
+            // follows the model a turn later.
+            #expect(await composeEventually {
+                !controller.identityControls.popup.isEnabled
+                    && !controller.attachmentControls.attachButton.isEnabled
+            })
 
             await gate.open()
             try #require(await composeEventually {
