@@ -102,10 +102,13 @@ public struct AccountImportPreview: Sendable {
     public enum Source: Sendable, Equatable {
         case mailMaven(URL)
         case appleMail(processID: pid_t)
+        /// Thunderbird's default profile, or the profile folder given.
+        case thunderbird(profile: URL?)
     }
 
     public enum Failure: Error, LocalizedError {
         case unreadableBackup, invalidBackup, tooLarge, automationDenied, mailUnavailable, catalog
+        case unreadableProfile, profileTooLarge
 
         public var errorDescription: String? {
             switch self {
@@ -121,6 +124,11 @@ public struct AccountImportPreview: Sendable {
                 "Couldn’t read Apple Mail accounts. Open Mail and try again."
             case .catalog:
                 "Couldn’t check your existing accounts. Try again when the archive is available."
+            case .unreadableProfile:
+                "Couldn’t read Thunderbird’s profile. Check that ~/Library/Thunderbird "
+                    + "holds a profile folder with a prefs.js file."
+            case .profileTooLarge:
+                "Thunderbird’s profile is too large. Sweetbriar reads a prefs.js under 16 MB with up to 256 accounts."
             }
         }
     }
@@ -130,6 +138,7 @@ public struct AccountImportPreview: Sendable {
         switch source {
         case .mailMaven(let url): rows = try MailMavenBackup.read(url)
         case .appleMail(let pid): rows = try AppleMailAccounts.read(processID: pid)
+        case .thunderbird(let profile): rows = try ThunderbirdProfile.read(profile: profile)
         }
         try Task.checkCancellation()
         var preview = Self(rows: rows)

@@ -66,9 +66,18 @@ and [raw/plan-proton-bridge/codex.md](../research/raw/plan-proton-bridge/codex.m
 
     `<Date>` is the stored Date as an RFC 5322 date in UTC (02 keeps
     it as UTC milliseconds) and `<From>` the stored From, shown as
-    `Name <address>` or the bare address. An original whose body
-    isn't acquired gets the attribution or block alone, and no
-    acquisition is requested. Forwarded attachments are a later step.
+    `Name <address>` or the bare address. A reply to an original whose
+    body isn't acquired gets the attribution alone, and no acquisition
+    is requested. A forward of one is `Unavailable` and leaves no draft,
+    since its recipient would get nothing: the message joins its
+    account's body queue as if it had been opened, and the refusal says
+    to try again;
+  - **attachments:** a forward carries every attachment the reader lists
+    for the original, published before the revision that references them
+    (02). One that can't be decoded is left out and named in the body:
+    `[Attachment not included, it is damaged: <name>]`. The 25 MB and
+    100 file limits apply when sending, so the user can remove some
+    first. A reply carries none.
 - **Cross-account check:** a reply whose identity's account differs from
   the receiving occurrence's account shows a banner (08). Replies to
   local-archive messages are exempt: that account can't send. If it wasn't

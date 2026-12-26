@@ -48,7 +48,9 @@ pub use sb_store::accounts::{
 pub use sb_store::breaker::resolve_account_breaker_event;
 pub use sb_store::sync::ImapFilingOp;
 mod bodies;
-pub use bodies::{AttachmentLease, BodyKind, BodyLease, PublishedAttachment, PublishedBody};
+pub use bodies::{
+    AttachmentLease, BodyKind, BodyLease, ForwardSource, PublishedAttachment, PublishedBody,
+};
 pub use sb_mime::{RenderWarning, RenderWarningCode};
 mod acquire;
 mod activation;

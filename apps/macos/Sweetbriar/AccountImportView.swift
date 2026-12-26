@@ -12,7 +12,7 @@ struct AccountImportView: View {
     let revision: UInt64
     let canWrite: @MainActor () -> Bool
 
-    private enum Client { case mailMaven, backup, appleMail }
+    private enum Client { case mailMaven, backup, appleMail, thunderbird }
     @State private var client = Client.mailMaven
     @State private var choosingFile = false
     @State private var request: AccountImportPreview.Source?
@@ -88,6 +88,7 @@ struct AccountImportView: View {
                 Text("MailMaven on this Mac").tag(Client.mailMaven)
                 Text("MailMaven backup file").tag(Client.backup)
                 Text("Apple Mail").tag(Client.appleMail)
+                Text("Thunderbird on this Mac").tag(Client.thunderbird)
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
@@ -110,6 +111,8 @@ struct AccountImportView: View {
                         Text("Choose MailAccounts.plist from MailMaven’s SettingsBackup folder.")
                     case .appleMail:
                         Text("Open Mail first. macOS may ask you to allow Sweetbriar to read its account settings.")
+                    case .thunderbird:
+                        Text("Sweetbriar reads the default profile. Passwords stay in Thunderbird.")
                     }
                 }
                 .foregroundStyle(.secondary)
@@ -133,6 +136,8 @@ struct AccountImportView: View {
                 return
             }
             request = .appleMail(processID: app.processIdentifier)
+        case .thunderbird:
+            request = .thunderbird(profile: nil)
         }
     }
 
