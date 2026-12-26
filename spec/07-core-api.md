@@ -430,6 +430,15 @@ async fn Core::shutdown(self);   // flush writer, release the lease
     key, no receipt, nothing stored. The shell calls it when the app
     becomes or stops being active; workers poll at 04-sync-proton's
     active or idle cadence. It starts inactive.
+  - `retry_connections()` is a lifecycle signal of the same kind: the
+    network may answer again. The shell calls it when the Mac wakes and
+    when a network path appears or its interface changes. Every account
+    worker connects at once instead of waiting out a backoff, with the
+    backoff at its first step, and an IMAP worker and its IDLE watcher
+    replace a session from before, whose socket may be dead without
+    either end saying so. A pass under way finishes first. Proton and
+    Microsoft 365 workers poll at once. A wait the server asked for
+    (`Retry-After`) keeps its time.
 - **Identities (M4.1):** both commands take an idempotency key and
   return a receipt naming the identity.
   - `upsert_identity(params)` inserts or updates the identity its id
