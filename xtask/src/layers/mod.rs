@@ -1,17 +1,19 @@
 //! `cargo xtask check-layers` — the spec/01 layering check. Three
-//! checks, all on data the Rust toolchain produces itself (nothing
-//! re-implements name resolution):
+//! checks on data the Rust toolchain produces itself (nothing
+//! re-implements name resolution), and one on the source text:
 //!
 //! - `meta`: the crate graph via `cargo metadata --no-deps`;
 //! - `rustdoc`: public re-exports via `cargo +nightly rustdoc
 //!   --output-format json`;
-//! - `depinfo`: source boundaries via `cargo check`'s dep-info files.
+//! - `depinfo`: source boundaries via `cargo check`'s dep-info files;
+//! - `platform`: `cfg(target_os)` outside `sb-platform`.
 //!
 //! Whatever can't be resolved with certainty is rejected, not guessed.
 
 mod config;
 mod depinfo;
 mod meta;
+mod platform;
 mod rustdoc;
 
 use std::fmt;
@@ -110,7 +112,8 @@ impl fmt::Display for Violation {
 }
 
 /// The outcome of a check run: crate-graph results first, then
-/// re-exports, then source boundaries (spec/01's order).
+/// re-exports, source boundaries and platform differences (spec/01's
+/// order).
 pub struct Report {
     pub violations: Vec<Violation>,
 }
@@ -176,17 +179,19 @@ pub fn check_at(root: &Path, layers_path: &Path, target: &Path) -> Result<Report
         &[Features::All]
     };
 
-    // All three checks run even when one finds violations; an Error
+    // All checks run even when one finds violations; an Error
     // (missing toolchain, missing dep-info, wrong JSON version) aborts.
     let mut graph = meta::check_graph(&members, &config, root);
     let mut reexports = rustdoc::check(root, &config, &members, target, &host, configs)?;
     let mut sources = depinfo::check(root, &members, target, &host, configs)?;
-    for section in [&mut graph, &mut reexports, &mut sources] {
+    let mut platform = platform::check(root, &config, &members)?;
+    for section in [&mut graph, &mut reexports, &mut sources, &mut platform] {
         section.sort_by(|a, b| (&a.file, a.line, &a.message).cmp(&(&b.file, b.line, &b.message)));
         section.dedup_by(|a, b| a.file == b.file && a.line == b.line && a.message == b.message);
     }
     graph.extend(reexports);
     graph.extend(sources);
+    graph.extend(platform);
     Ok(Report { violations: graph })
 }
 

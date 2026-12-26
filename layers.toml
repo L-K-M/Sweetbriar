@@ -16,8 +16,9 @@
 #
 # On top of the graph the checker enforces the re-export rules
 # (`pub use` of another first-party crate names items only; sb-service
-# re-exports nothing; exported macros aren't re-exported) and the
-# source boundaries (`#[path]`, `include!()`, `extern crate`).
+# re-exports nothing; exported macros aren't re-exported), the source
+# boundaries (`#[path]`, `include!()`, `extern crate`) and that only
+# sb-platform asks which system it is built for ([platform_cfg]).
 
 [crates]
 # L1 — app/CLI shells over the service API only.
@@ -45,3 +46,9 @@ sb_types = { layer = 6 }
 sb_test_support = { role = "dev" }
 xtask           = { role = "tool" }
 sb_bindgen      = { role = "tool" }
+
+# Production files outside sb-platform that may use `cfg(target_os)`, and
+# why the difference can't come through one of its seams (spec/01 rule 6).
+[platform_cfg]
+"crates/sb-store/src/store.rs"   = "SQLite has the fullfsync pragmas on macOS alone; each connection sets them"
+"crates/sb-resources/src/lib.rs" = "only the macOS pilot has a separate Keychain service for Microsoft 365"

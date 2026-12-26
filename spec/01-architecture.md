@@ -123,8 +123,8 @@ rule at compile time: a crate can name only the crates it depends on.
 
 Because every layer is made of crates, Cargo blocks skip-layer and
 upward references at compile time. `cargo xtask check-layers` checks the
-rest, using only data the Rust toolchain itself produces, so it never
-guesses at name resolution. It reads `layers.toml`, which maps each
+rest. For names it uses only data the Rust toolchain itself produces, so
+it never guesses at name resolution. It reads `layers.toml`, which maps each
 workspace crate to a layer or role (dev-only, tool) and lists the
 allowed first-party dependencies.
 
@@ -152,6 +152,11 @@ allowed first-party dependencies.
   directory or its build-script output, whether compiled or read as text
   (dep-info can't tell the two apart). Other data files read with
   `include_str!`/`include_bytes!`, such as test fixtures, are exempt.
+- **Platform differences** (rule 6): no layered crate but `sb-platform`
+  uses `cfg(target_os)` or `cfg(target_vendor)` in production code, except
+  the files `layers.toml` names in `[platform_cfg]`, each with a reason. An
+  entry that is no longer needed fails too. This check reads the source
+  text, since a `cfg` that is off leaves no trace in toolchain output.
 - **Toolchain:** rustdoc's JSON output is unstable, so it uses a pinned
   nightly (`nightly-2026-10-10`, JSON format 61). Building still uses
   the stable pin. Moving the nightly pin is its own PR.
