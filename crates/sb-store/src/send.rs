@@ -309,11 +309,50 @@ pub fn send_draft(
     undo_seconds: i64,
     now: Timestamp,
 ) -> Result<(), StoreError> {
+    let hold_until = undo_window_end(undo_seconds, now)?;
+    hold_draft(tx, attempt, object, hold_until, None, now)
+}
+
+/// [`send_draft`] for a time the user chose (spec/05 step 1): held until
+/// `send_at`, or until the undo window ends if that is later.
+pub fn schedule_send(
+    tx: &Transaction,
+    attempt: &SendAttempt,
+    object: &PublishedObject,
+    send_at: Timestamp,
+    undo_seconds: i64,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    let ahead = send_at.as_millis().saturating_sub(now.as_millis());
+    if !(1..=MAX_SCHEDULE_AHEAD_MS).contains(&ahead) {
+        return Err(StoreError::InvalidInput {
+            message: "a scheduled send's time must lie ahead, by a year at most".to_owned(),
+        });
+    }
+    let hold_until = undo_window_end(undo_seconds, now)?.max(send_at.as_millis());
+    hold_draft(tx, attempt, object, hold_until, Some(send_at), now)
+}
+
+fn undo_window_end(undo_seconds: i64, now: Timestamp) -> Result<i64, StoreError> {
     if undo_seconds <= 0 {
         return Err(StoreError::InvalidInput {
             message: "the undo-send window must be positive".to_owned(),
         });
     }
+    undo_seconds
+        .checked_mul(1000)
+        .and_then(|window| now.as_millis().checked_add(window))
+        .ok_or_else(|| StoreError::internal("the hold_until timestamp overflows"))
+}
+
+fn hold_draft(
+    tx: &Transaction,
+    attempt: &SendAttempt,
+    object: &PublishedObject,
+    hold_until: i64,
+    send_at: Option<Timestamp>,
+    now: Timestamp,
+) -> Result<(), StoreError> {
     let err = |e| classify(e, "queue a send attempt");
     let (state, current): (String, Option<String>) = tx
         .query_row(
@@ -400,20 +439,12 @@ pub fn send_draft(
     } else {
         "pending"
     };
-    let hold_until = now
-        .as_millis()
-        .checked_add(
-            undo_seconds
-                .checked_mul(1000)
-                .ok_or_else(|| StoreError::internal("the undo-send window overflows"))?,
-        )
-        .ok_or_else(|| StoreError::internal("the hold_until timestamp overflows"))?;
     let now_ms = now.as_millis();
     tx.execute(
         "INSERT INTO send_attempts (attempt_id, draft_id, revision_id, account_id,
             config_generation, identity_id, mime_sha256, message_id_header, envelope_from,
-            state, hold_until, sent_copy, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'held', ?10, ?11, ?12, ?12)",
+            state, hold_until, sent_copy, created_at, updated_at, send_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'held', ?10, ?11, ?12, ?12, ?13)",
         params![
             attempt.attempt_id,
             attempt.draft_id,
@@ -426,7 +457,8 @@ pub fn send_draft(
             attempt.envelope_from,
             hold_until,
             sent_copy,
-            now_ms
+            now_ms,
+            send_at.map(|at| at.as_millis())
         ],
     )
     .map_err(err)?;
@@ -522,16 +554,57 @@ pub fn cancel_send(tx: &Transaction, attempt_id: &str, now: Timestamp) -> Result
     Ok(())
 }
 
+/// `send_scheduled_now(attempt_id)` (spec/05 step 2): a scheduled attempt
+/// that is still `held` becomes `queued`, whether its time is ahead, has
+/// come or was missed. Any other attempt is `Conflict`.
+pub fn send_scheduled_now(
+    tx: &Transaction,
+    attempt_id: &str,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    let err = |e| classify(e, "send a scheduled attempt now");
+    let queued = tx
+        .execute(
+            "UPDATE send_attempts SET state = 'queued', updated_at = ?2
+             WHERE attempt_id = ?1 AND state = 'held' AND send_at IS NOT NULL",
+            params![attempt_id, now.as_millis()],
+        )
+        .map_err(err)?;
+    if queued == 1 {
+        return Ok(());
+    }
+    let known: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM send_attempts WHERE attempt_id = ?1)",
+            params![attempt_id],
+            |row| row.get(0),
+        )
+        .map_err(err)?;
+    if !known {
+        return Err(StoreError::not_found(format!("send attempt {attempt_id}")));
+    }
+    Err(StoreError::conflict(format!(
+        "send attempt {attempt_id} isn't waiting for a scheduled time"
+    )))
+}
+
+/// Scheduled attempts due at or before this are missed at `now` (spec/05
+/// step 2): too late to go out without asking.
+fn missed_before(now: Timestamp) -> i64 {
+    now.as_millis().saturating_sub(MAX_SCHEDULE_DELAY_MS)
+}
+
 /// `queue_due_held(now)` (spec/05 step 2): every `held` attempt whose
 /// undo window has passed becomes `queued`, all accounts, in one
-/// statement. The `held` guard lets a cancel that committed first win.
-/// Returns how many attempts moved.
+/// statement, except a missed scheduled one. The `held` guard lets a
+/// cancel that committed first win. Returns how many attempts moved.
 pub fn queue_due_held(tx: &Transaction, now: Timestamp) -> Result<usize, StoreError> {
     let moved = tx
         .execute(
-            "UPDATE send_attempts SET state = 'queued', updated_at = ?2
-             WHERE state = 'held' AND hold_until IS NOT NULL AND hold_until <= ?1",
-            params![now.as_millis(), now.as_millis()],
+            "UPDATE send_attempts SET state = 'queued', updated_at = ?1
+             WHERE state = 'held' AND hold_until IS NOT NULL AND hold_until <= ?1
+               AND (send_at IS NULL OR send_at > ?2)",
+            params![now.as_millis(), missed_before(now)],
         )
         .map_err(|e| classify(e, "queue due held send attempts"))?;
     Ok(moved)
@@ -540,16 +613,19 @@ pub fn queue_due_held(tx: &Transaction, now: Timestamp) -> Result<usize, StoreEr
 /// The earliest `hold_until` among the account's `held` attempts, or
 /// `None` (spec/05 step 2). The account worker's poll deadline: a
 /// window that ends between two polls is observed without waiting the
-/// whole interval.
+/// whole interval. A missed scheduled attempt has none: it waits for the
+/// user, and its past time would end every wait at once.
 pub fn earliest_hold_until(
     tx: &Transaction,
     account_id: &str,
+    now: Timestamp,
 ) -> Result<Option<Timestamp>, StoreError> {
     let hold_until: Option<i64> = tx
         .query_row(
             "SELECT MIN(hold_until) FROM send_attempts
-             WHERE account_id = ?1 AND state = 'held' AND hold_until IS NOT NULL",
-            params![account_id],
+             WHERE account_id = ?1 AND state = 'held' AND hold_until IS NOT NULL
+               AND (send_at IS NULL OR send_at > ?2)",
+            params![account_id, missed_before(now)],
             |row| row.get(0),
         )
         .map_err(|e| classify(e, "read the earliest held send window"))?;
@@ -1619,6 +1695,11 @@ pub struct OutBoxRow {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub hold_until: Option<Timestamp>,
+    /// The time the user chose for a scheduled send (spec/05 step 1).
+    pub send_at: Option<Timestamp>,
+    /// A scheduled attempt still `held` too long after its time: nothing
+    /// sends it until the user says so (spec/05 step 2).
+    pub missed: bool,
     pub resolved_at: Option<Timestamp>,
     pub send_requested_at: Option<Timestamp>,
     /// The Proton draft the attempt created, which becomes the sent
@@ -1651,6 +1732,10 @@ pub struct OutBox {
     pub history: Vec<OutBoxRow>,
 }
 
+/// How late a scheduled send still goes out by itself (spec/05 step 2).
+const MAX_SCHEDULE_DELAY_MS: i64 = 4 * 60 * 60 * 1000;
+/// How far ahead a send can be scheduled (spec/05 step 1).
+const MAX_SCHEDULE_AHEAD_MS: i64 = 366 * MILLIS_PER_DAY;
 /// The history part's window, in days (spec/07).
 const OUT_BOX_HISTORY_DAYS: i64 = 30;
 const MILLIS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
@@ -1684,7 +1769,7 @@ pub fn out_box(tx: &Transaction, now: Timestamp) -> Result<OutBox, StoreError> {
                        s.state, s.created_at, s.updated_at, s.hold_until, s.resolved_at,
                        s.send_requested_at, s.proton_draft_id, s.final_reply, s.resolution,
                        s.sent_copy, s.config_generation, a.config_generation AS account_generation,
-                       s.envelope_from,
+                       s.envelope_from, s.send_at,
                        (SELECT count(*) FROM logical_messages lm
                         JOIN occurrences o ON o.message_id = lm.message_id
                          AND o.account_id = lm.account_id AND o.state = 'present'
@@ -1704,7 +1789,8 @@ pub fn out_box(tx: &Transaction, now: Timestamp) -> Result<OutBox, StoreError> {
              SELECT attempt_id, draft_id, account_id, identity_id, subject, state,
                     created_at, updated_at, hold_until, resolved_at, send_requested_at,
                     proton_draft_id, final_reply, resolution, sent_copy, newer_attempts,
-                    config_generation, account_generation, sent_copy_hits, envelope_from
+                    config_generation, account_generation, sent_copy_hits, envelope_from,
+                    send_at
              FROM candidates
              WHERE state IN ('held','queued','submitting')
                 OR (state = 'outcome_unknown' AND resolution IS NULL)
@@ -1739,6 +1825,7 @@ pub fn out_box(tx: &Transaction, now: Timestamp) -> Result<OutBox, StoreError> {
         let sent_copy_hits: i64 = row.get(18).map_err(err)?;
         let proton_draft_id: Option<String> = row.get(11).map_err(err)?;
         let updated_at = Timestamp::from_millis(row.get(7).map_err(err)?);
+        let send_at: Option<i64> = row.get(20).map_err(err)?;
         // The Sent copy question only applies to an accepted attempt
         // whose provider saves it, and only when a draft id can name
         // the message the sync inserted.
@@ -1766,6 +1853,9 @@ pub fn out_box(tx: &Transaction, now: Timestamp) -> Result<OutBox, StoreError> {
                     .get::<_, Option<i64>>(8)
                     .map_err(err)?
                     .map(Timestamp::from_millis),
+                send_at: send_at.map(Timestamp::from_millis),
+                missed: state == AttemptState::Held
+                    && send_at.is_some_and(|at| at <= missed_before(now)),
                 resolved_at: row
                     .get::<_, Option<i64>>(9)
                     .map_err(err)?

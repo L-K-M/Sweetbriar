@@ -12,6 +12,7 @@ private actor FakeSendSource: SendSource {
         var draftId: String
         var revisionId: String
         var acks: [String]
+        var sendAtMs: Int64?
     }
     struct Cancel: Equatable {
         var key: String
@@ -59,6 +60,23 @@ private actor FakeSendSource: SendSource {
         return SendQueued(
             receipt: Receipt(command: "send_draft", resultJson: "{}", createdAtMs: 0),
             attemptId: attemptId)
+    }
+
+    func scheduleSend(
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String], sendAtMs: Int64
+    ) async throws -> SendQueued {
+        sends.append(
+            Send(
+                key: idempotencyKey, draftId: draftId, revisionId: revisionId, acks: acks,
+                sendAtMs: sendAtMs))
+        if let error { throw error }
+        return SendQueued(
+            receipt: Receipt(command: "schedule_send", resultJson: "{}", createdAtMs: 0),
+            attemptId: attemptId)
+    }
+
+    func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        fatalError("not part of the compose send flow")
     }
 
     func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt {
@@ -237,6 +255,45 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
         await sleepBox.release()
         #expect(await eventually({ close.calls == 1 }))
         #expect(model.state == .idle, "the hold ended without Undo")
+    }
+
+    /// A scheduled send has no countdown: the window closes and the Out
+    /// Box holds the message (spec/08 "Sending").
+    @Test func aScheduledSendClosesTheWindowAtOnce() async throws {
+        let source = FakeSendSource()
+        await source.configure(notice: makeNotice(ack: "ack-1"))
+        let settle = SettleSpy()
+        let close = CloseSpy()
+        let model = makeModel(source, FakeSendSettingsSource(), GatedSleep(), settle, close)
+
+        #expect(await model.schedule(at: Date(timeIntervalSince1970: 1_900_000_000)))
+
+        let send = try #require(await source.sends.first)
+        #expect(send.sendAtMs == 1_900_000_000_000)
+        #expect(send.revisionId == "revision-1" && send.acks == ["ack-1"])
+        #expect(settle.calls == 1 && close.calls == 1)
+        #expect(model.state == .idle)
+    }
+
+    /// Another time is another action; the same time again is a retry.
+    @Test func aRefusedScheduleKeepsTheWindowAndItsKey() async throws {
+        let source = FakeSendSource()
+        await source.configure(error: CoreFailure.unavailable(reason: "not now"))
+        let close = CloseSpy()
+        let model = makeModel(source, FakeSendSettingsSource(), GatedSleep(), SettleSpy(), close)
+        let time = Date(timeIntervalSince1970: 1_900_000_000)
+
+        #expect(await !model.schedule(at: time))
+        guard case .failed = model.state else {
+            Issue.record("the refusal shows: \(model.state)")
+            return
+        }
+        #expect(close.calls == 0)
+        await model.schedule(at: time)
+        await model.schedule(at: time.addingTimeInterval(60))
+
+        let keys = await source.sends.map(\.key)
+        #expect(keys.count == 3 && keys[0] == keys[1] && keys[1] != keys[2])
     }
 
     @Test func anUnacknowledgedNoticeAsksAndSendPassesItsAck() async throws {

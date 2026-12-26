@@ -133,6 +133,11 @@ pub struct OutBoxRow {
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub hold_until_ms: Option<i64>,
+    /// The time the user chose for a scheduled send (spec/05 step 1).
+    pub send_at_ms: Option<i64>,
+    /// A scheduled attempt still `held` too long after its time: nothing
+    /// sends it until the user says so (spec/05 step 2).
+    pub missed: bool,
     pub resolved_at_ms: Option<i64>,
     pub send_requested_at_ms: Option<i64>,
     /// The Proton draft the attempt created, which becomes the sent
@@ -173,6 +178,8 @@ impl From<sb_service::OutBoxRow> for OutBoxRow {
             created_at_ms: value.created_at_ms,
             updated_at_ms: value.updated_at_ms,
             hold_until_ms: value.hold_until_ms,
+            send_at_ms: value.send_at_ms,
+            missed: value.missed,
             resolved_at_ms: value.resolved_at_ms,
             send_requested_at_ms: value.send_requested_at_ms,
             proton_draft_id: value.proton_draft_id,
@@ -368,6 +375,46 @@ impl Core {
             })
             .await?;
         Ok(SendQueued::from(queued))
+    }
+
+    /// `schedule_send(draft_id, revision_id, acks, send_at_ms)` (spec/07
+    /// "Commands"): `send_draft` for a time the user chose, in UTC
+    /// milliseconds. A time that isn't ahead, or is more than a year
+    /// ahead, is `InvalidInput`.
+    pub async fn schedule_send(
+        &self,
+        token: Arc<CancelToken>,
+        idempotency_key: String,
+        draft_id: String,
+        revision_id: String,
+        acks: Vec<String>,
+        send_at_ms: i64,
+    ) -> Result<SendQueued, CoreError> {
+        let queued = self
+            .command(&token, async |core| {
+                core.schedule_send(&idempotency_key, &draft_id, &revision_id, acks, send_at_ms)
+                    .await
+            })
+            .await?;
+        Ok(SendQueued::from(queued))
+    }
+
+    /// `send_scheduled_now(attempt_id)` (spec/07 "Commands"): a scheduled
+    /// attempt still `held`, missed or not, becomes `queued`; any other
+    /// attempt is `Conflict`, an unknown one `NotFound`. A repeated key
+    /// replays its receipt, which answers `{"attempt_id": ...}`.
+    pub async fn send_scheduled_now(
+        &self,
+        token: Arc<CancelToken>,
+        idempotency_key: String,
+        attempt_id: String,
+    ) -> Result<Receipt, CoreError> {
+        let receipt = self
+            .command(&token, async |core| {
+                core.send_scheduled_now(&idempotency_key, &attempt_id).await
+            })
+            .await?;
+        Ok(Receipt::from_service(&receipt))
     }
 
     /// `cancel_send(attempt_id)` (spec/07 "Commands"): a `held` or

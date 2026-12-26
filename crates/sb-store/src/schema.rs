@@ -72,7 +72,8 @@ const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35, 41];
 /// last complete inventory (04 "Coverage"). Version 41 adds Microsoft 365
 /// registrations, mail provenance and per-folder delta links; version 42
 /// adds `graph_unfetched`, the messages it listed and did not deliver;
-/// version 43 rewords the generic IMAP pauses that spoke of Bridge.
+/// version 43 rewords the generic IMAP pauses that spoke of Bridge;
+/// version 44 adds `send_attempts.send_at`, a scheduled send's time (05).
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -245,6 +246,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 43,
         run: migration_43,
+    },
+    Migration {
+        version: 44,
+        run: migration_44,
     },
 ];
 
@@ -1299,6 +1304,13 @@ fn migration_43(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
            ('Bridge isn''t running', 'Bridge password changed or account signed out in Bridge');",
     )
     .map_err(bug)
+}
+
+/// Version 44 (spec/02, spec/05 step 1): the time the user chose for a
+/// scheduled send; null for one that waits out its undo window only.
+fn migration_44(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch("ALTER TABLE send_attempts ADD COLUMN send_at INTEGER;")
+        .map_err(bug)
 }
 
 /// One version-4 UUID from the randomness seam. A seam that can't

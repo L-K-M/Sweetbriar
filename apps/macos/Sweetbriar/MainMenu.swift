@@ -126,6 +126,8 @@ final class MainMenuBuilder: NSObject {
         static let attachFiles = command("attachFiles")
         /// Message → Send (spec/08 "Sending").
         static let sendMessage = command("sendMessage")
+        /// Message → Send Later… (spec/08 "Sending").
+        static let sendMessageLater = command("sendMessageLater")
         /// Format → Make Plain Text or Make Markdown.
         static let toggleFormat = command("toggleFormat")
         /// View → Go to or Run… (spec/08 "Command palette").
@@ -566,6 +568,9 @@ final class MainMenuBuilder: NSObject {
         // button does (spec/08 "Sending").
         menu.addItem(Self.item(
             "Send", action: #selector(ComposeCommands.sendMessage(_:)), key: "D", id: ItemID.sendMessage))
+        menu.addItem(Self.item(
+            "Send Later…", action: #selector(ComposeCommands.sendMessageLater(_:)),
+            id: ItemID.sendMessageLater))
         menu.addItem(.separator())
         // ⌘O, nil-target: the main window opens its list's single
         // selection in its own window (spec/08 "Message window").
@@ -989,6 +994,7 @@ extension MainMenuBuilder: NSMenuItemValidation {
     func saveDraft(_ sender: Any?)
     func attachFiles(_ sender: Any?)
     func sendMessage(_ sender: Any?)
+    func sendMessageLater(_ sender: Any?)
     func toggleComposeFormat(_ sender: Any?)
 }
 

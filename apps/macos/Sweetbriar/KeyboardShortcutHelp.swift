@@ -81,6 +81,7 @@ enum ShortcutCatalog {
         ]),
         ShortcutCatalogSection(title: "Message", rows: [
             ShortcutCatalogRow(action: "Send", keys: "⇧⌘D"),
+            ShortcutCatalogRow(action: "Send Later…", keys: ""),
             ShortcutCatalogRow(action: "Open in New Window", keys: "⌘O"),
             ShortcutCatalogRow(action: "Reply", keys: "⌘R"),
             ShortcutCatalogRow(action: "Reply All", keys: "⇧⌘R"),

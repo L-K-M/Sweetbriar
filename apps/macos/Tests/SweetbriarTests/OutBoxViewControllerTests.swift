@@ -52,6 +52,14 @@ private actor FakeOutBoxSource: SendSource {
         throw CoreFailure.unavailable(reason: "not part of the Out Box pane")
     }
 
+    func scheduleSend(
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String], sendAtMs: Int64
+    ) async throws -> SendQueued {
+        throw CoreFailure.unavailable(reason: "not part of the Out Box pane")
+    }
+    func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        throw CoreFailure.unavailable(reason: "not part of the Out Box pane")
+    }
     func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt {
         cancels += 1
         await cancelGate?.wait()

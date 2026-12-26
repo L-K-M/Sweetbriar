@@ -978,9 +978,10 @@ impl Attempt<'_> {
     /// (spec/05 step 2).
     async fn earliest_held_window(&self) -> Result<Option<sb_resources::Timestamp>, Halt> {
         let id = self.account_id.to_owned();
+        let now = self.worker.resources().now();
         match self
             .worker
-            .blocking(move |resources| resources.read(|tx| earliest_hold_until(tx, &id)))
+            .blocking(move |resources| resources.read(|tx| earliest_hold_until(tx, &id, now)))
             .await
         {
             Ok(Ok(held)) => Ok(held),

@@ -1500,7 +1500,7 @@ fn earliest_hold_until_is_the_account_s_first_open_window() {
     let (_scratch, _paths, store) = scratch();
     seed(&store);
     let earliest = |account: &'static str| {
-        reading(&store, move |tx| earliest_hold_until(tx, account)).map(|t| t.as_millis())
+        reading(&store, move |tx| earliest_hold_until(tx, account, now())).map(|t| t.as_millis())
     };
     assert_eq!(earliest("acct"), None, "no attempt is held yet");
 
@@ -2305,3 +2305,147 @@ fn frozen_bytes_read_by_sha_returns_the_published_bytes() {
 }
 
 mod model;
+
+const HOUR_MS: i64 = 60 * 60 * 1000;
+
+fn later(milliseconds: i64) -> Timestamp {
+    Timestamp::from_millis(now().as_millis() + milliseconds)
+}
+
+/// Schedule the seed revision as attempt `a1`, with a 7 s undo window.
+fn schedule(store: &Store, send_at: Timestamp) -> Result<(), StoreError> {
+    let object = publish(store);
+    let scheduled = attempt(&object);
+    block_on(store.write(WritePriority::User, move |tx| {
+        schedule_send(tx, &scheduled, &object, send_at, 7, now())
+    }))
+}
+
+fn state_of_a1(store: &Store) -> String {
+    one(
+        store,
+        "SELECT state FROM send_attempts WHERE attempt_id = 'a1'",
+    )
+}
+
+#[test]
+fn a_scheduled_send_waits_for_its_time() {
+    let (_scratch, _paths, store) = scratch();
+    seed(&store);
+    schedule(&store, later(HOUR_MS)).unwrap();
+
+    let row = reading(&store, |tx| out_box(tx, now())).live.remove(0);
+    assert_eq!(row.send_at, Some(later(HOUR_MS)));
+    assert_eq!(row.hold_until, Some(later(HOUR_MS)));
+    assert!(!row.missed);
+    assert_eq!(
+        reading(&store, |tx| earliest_hold_until(tx, "acct", now())),
+        Some(later(HOUR_MS))
+    );
+
+    writing(&store, |tx| {
+        assert_eq!(queue_due_held(tx, later(HOUR_MS - 1))?, 0);
+        assert_eq!(queue_due_held(tx, later(HOUR_MS))?, 1);
+        Ok(())
+    });
+    assert_eq!(state_of_a1(&store), "queued");
+}
+
+#[test]
+fn a_time_inside_the_undo_window_still_leaves_time_to_undo() {
+    let (_scratch, _paths, store) = scratch();
+    seed(&store);
+    schedule(&store, later(1_000)).unwrap();
+    let row = reading(&store, |tx| out_box(tx, now())).live.remove(0);
+    assert_eq!(row.hold_until, Some(later(7_000)));
+}
+
+#[test]
+fn a_schedule_lies_ahead_by_a_year_at_most() {
+    let (_scratch, _paths, store) = scratch();
+    seed(&store);
+    for at in [later(-1), now(), later(367 * 24 * HOUR_MS)] {
+        let refused = schedule(&store, at).unwrap_err();
+        assert!(
+            matches!(refused, StoreError::InvalidInput { .. }),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(one_i64(&store, "SELECT count(*) FROM send_attempts"), 0);
+    schedule(&store, later(365 * 24 * HOUR_MS)).unwrap();
+}
+
+/// A Mac that slept through the time sends within four hours of it, and
+/// asks after that.
+#[test]
+fn a_missed_schedule_waits_for_the_user() {
+    let (_scratch, _paths, store) = scratch();
+    seed(&store);
+    schedule(&store, later(HOUR_MS)).unwrap();
+    let missed = later(5 * HOUR_MS);
+    writing(&store, move |tx| {
+        assert_eq!(queue_due_held(tx, missed)?, 0);
+        Ok(())
+    });
+    assert_eq!(state_of_a1(&store), "held");
+    let row = reading(&store, move |tx| out_box(tx, missed))
+        .live
+        .remove(0);
+    assert!(row.missed);
+    // Its past time isn't a deadline: a worker would never rest.
+    assert_eq!(
+        reading(&store, move |tx| earliest_hold_until(tx, "acct", missed)),
+        None
+    );
+
+    writing(&store, move |tx| send_scheduled_now(tx, "a1", missed));
+    assert_eq!(state_of_a1(&store), "queued");
+}
+
+#[test]
+fn a_schedule_just_inside_the_limit_is_sent() {
+    let (_scratch, _paths, store) = scratch();
+    seed(&store);
+    schedule(&store, later(HOUR_MS)).unwrap();
+    writing(&store, |tx| {
+        assert_eq!(queue_due_held(tx, later(5 * HOUR_MS - 1))?, 1);
+        Ok(())
+    });
+}
+
+#[test]
+fn only_a_waiting_scheduled_send_goes_out_early() {
+    let (_scratch, _paths, store) = scratch();
+    seed(&store);
+    let now_ = |id: &'static str| {
+        block_on(store.write(WritePriority::User, move |tx| {
+            send_scheduled_now(tx, id, now())
+        }))
+    };
+    assert!(matches!(now_("a1"), Err(StoreError::NotFound { .. })));
+    // An ordinary send in its undo window.
+    queue(&store);
+    assert!(matches!(now_("a1"), Err(StoreError::Conflict { .. })));
+    writing(&store, |tx| cancel_send(tx, "a1", now()));
+
+    save_second_revision(&store);
+    let object = publish(&store);
+    let mut scheduled = attempt(&object);
+    scheduled.attempt_id = "a2".to_owned();
+    scheduled.revision_id = "r2".to_owned();
+    writing(&store, move |tx| {
+        schedule_send(tx, &scheduled, &object, later(HOUR_MS), 7, now())
+    });
+    now_("a2").unwrap();
+    assert!(matches!(now_("a2"), Err(StoreError::Conflict { .. })));
+}
+
+#[test]
+fn a_scheduled_send_can_be_cancelled_until_its_time() {
+    let (_scratch, _paths, store) = scratch();
+    seed(&store);
+    schedule(&store, later(HOUR_MS)).unwrap();
+    writing(&store, |tx| cancel_send(tx, "a1", later(HOUR_MS / 2)));
+    assert_eq!(state_of_a1(&store), "cancelled");
+    assert_eq!(one(&store, "SELECT state FROM drafts"), "editing");
+}
