@@ -283,7 +283,7 @@ public final class ComposeIdentityModel {
     }
     private static func appending(_ signature: String?, to body: String) -> String {
         guard let signature, !signature.isEmpty else { return body }
-        return body.isEmpty ? signature : body + "\n\n" + signature
+        return body + "\n\n" + signature
     }
     private static func same(_ lhs: String?, _ rhs: String?) -> Bool {
         switch (lhs, rhs) {
