@@ -1109,6 +1109,40 @@ and the undo toast offers **Undo** for 10 s.
   selected, so nothing is marked read. The next arrow key continues
   from the first one's rank.
 
+## Command palette ("go to or run")
+
+`⌘K` (View → Go to or Run…) opens one searchable list of what the
+reader can do and where they can go: the sidebar's places and the menu
+bar's commands. The item is enabled whenever a main window is open, and
+opens the palette on it. It does not open while that window has
+another sheet.
+
+- **Places** are every mailbox and saved view the sidebar can choose,
+  in sidebar order, with the account's name as the row's secondary
+  text; the unified mailboxes and saved views show the Unified heading.
+- **Commands** are the main menu's leaf items that have an action,
+  collected from `NSApp.mainMenu` when the palette opens and validated
+  as the menu validates them, so a command the menu would show disabled
+  is not listed. A row shows the item's menu path as its secondary text
+  ("Edit > Find") and its shortcut at the trailing edge. Services, Open
+  Recent, the Window menu's window list, Undo, Redo, the text-editing
+  commands (Cut, Copy, Paste and the like), Quit and the palette's own
+  item are left out.
+- **Typing** keeps the entries whose title or secondary text contains
+  every typed word, ignoring case and diacritics. The entries whose
+  every typed word starts a word come first; then places before
+  commands, each in sidebar and menu order. An empty field shows every
+  entry in that order.
+- **Up and Down** move the choice without leaving the field, Return
+  runs it and Escape closes the palette. Both give the window back the
+  focus it had. A place is chosen in the sidebar as a click chooses it.
+  A command is sent through the item's own target and action once the
+  palette has closed and the main window is key again, so it meets the
+  responder chain the menu would have used.
+- **No matches:** the list says "No matches".
+- **VoiceOver** reads each row's title, secondary text and shortcut,
+  and the field has a label of its own.
+
 ## Menus and commands
 
 - **Every action is a command** with a stable identifier, in the
@@ -1134,8 +1168,9 @@ and the undo toast offers **Undo** for 10 s.
     Next and Previous through the HTML body's own find bar (a search
     field, Previous and Next, "Not found", Done; Escape closes it), which
     stays open across messages;
-  - **View:** Show or Hide Sidebar (⌃⌘S), Message Source (⌥⌘U), Reading
-    View (⌥⌘R), the toolbar items and Enter Full Screen;
+  - **View:** Show or Hide Sidebar (⌃⌘S), Go to or Run… (⌘K), Message
+    Source (⌥⌘U), Reading View (⌥⌘R), the toolbar items and Enter Full
+    Screen;
   - **Mailbox:** Inbox, Flagged, Drafts (local) and Out Box (⌘1–⌘4),
     chosen as a sidebar click chooses them;
   - **Message:** Send (⇧⌘D), Open in New Window (⌘O), Reply (⌘R), Reply
