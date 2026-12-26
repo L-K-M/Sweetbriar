@@ -14,7 +14,7 @@ use sb_test_support::{
 
 use crate::{
     ADD_BRIDGE_ACCOUNT, AddressMode, BridgeAccountParams, BridgeIdentity, CertificatePin,
-    CredentialPause, EndpointSecurity, Engine, EngineError, IdentitySendable, Secret,
+    CredentialPause, EndpointSecurity, Engine, EngineError, FolderRole, IdentitySendable, Secret,
 };
 
 const PASSWORD: &str = "bridge-engine-secret-91C2";
@@ -466,6 +466,50 @@ fn update_account_renames_with_a_receipt_and_replays() {
     let error = block_on(engine.update_account("missing", "no-such-account", "Owner"))
         .expect_err("an unknown account is not found");
     assert!(matches!(error, EngineError::NotFound { .. }), "{error:?}");
+}
+
+#[test]
+fn choose_folder_answers_one_receipt_and_refuses_the_local_archive() {
+    let secrets = Arc::new(FakeSecrets::new());
+    let (_scratch, engine) = engine("engine-account-folder", secrets);
+    block_on(
+        engine
+            .resources()
+            .write(sb_resources::WritePriority::User, |tx| {
+                tx.execute_batch(
+            "INSERT INTO accounts (account_id, kind, provider, display_name, state, sort_order,
+               created_at) VALUES ('g', 'imap', 'generic_imap', 'Work', 'paused', 1, 0);
+             INSERT INTO mailboxes (mailbox_id, account_id, remote_name, kind, selectable,
+               sync_state) VALUES (71, 'g', 'Old mail', 'folder', 1, 'synced');",
+        )
+        .unwrap();
+                Ok(())
+            }),
+    )
+    .unwrap();
+    let chosen = |engine: &Engine| {
+        let folder = block_on(engine.mailboxes("g")).unwrap().mailboxes.remove(0);
+        (folder.role, folder.role_chosen)
+    };
+
+    let receipt =
+        block_on(engine.choose_folder("folder-1", "g", FolderRole::Archive, Some(71))).unwrap();
+    assert_eq!(receipt.command(), "choose_folder");
+    assert_eq!(chosen(&engine), (Some(crate::MailboxRole::Archive), true));
+    let replayed =
+        block_on(engine.choose_folder("folder-1", "g", FolderRole::Archive, None)).unwrap();
+    assert_eq!(replayed, receipt, "the stored receipt comes back");
+    assert_eq!(chosen(&engine), (Some(crate::MailboxRole::Archive), true));
+    block_on(engine.choose_folder("folder-2", "g", FolderRole::Archive, None)).unwrap();
+    assert_eq!(chosen(&engine), (None, false));
+
+    let archive = local_archive(&engine);
+    let error = block_on(engine.choose_folder("folder-3", &archive, FolderRole::Trash, None))
+        .expect_err("the local archive has no server folders");
+    assert!(
+        matches!(error, EngineError::InvalidInput { .. }),
+        "{error:?}"
+    );
 }
 
 #[test]

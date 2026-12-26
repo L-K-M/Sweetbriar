@@ -145,6 +145,12 @@ struct AccountsSettingsView: View {
                 .disabled(model.busyAccountId != nil)
                 .accessibilityIdentifier("account-rename-\(account.accountId)")
             }
+            if model.offersFolders(account), let mailboxes = model.mailboxes[account.accountId] {
+                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                    folderRow("Archive folder", .archive, of: account, in: mailboxes)
+                    folderRow("Trash folder", .trash, of: account, in: mailboxes)
+                }
+            }
             HStack(spacing: 8) {
                 if AccountsSettingsModel.offersPause(account) {
                     Button(AccountsSettingsModel.pauseTitle(for: account)) {
@@ -172,6 +178,42 @@ struct AccountsSettingsView: View {
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 6).stroke(.secondary))
+    }
+
+    /// Where Archive or Move to Trash files this account's messages
+    /// (spec/08 "Settings").
+    private func folderRow(
+        _ title: String, _ role: FolderRole, of account: Account, in mailboxes: [Mailbox]
+    ) -> some View {
+        GridRow {
+            Text(title)
+            Picker(
+                title,
+                selection: Binding(
+                    get: { AccountsSettingsModel.chosenFolder(for: role, in: mailboxes)?.mailboxId },
+                    set: { mailboxId in
+                        run {
+                            await model.chooseFolder(
+                                accountId: account.accountId, role: role, mailboxId: mailboxId)
+                        }
+                    }
+                )
+            ) {
+                Text(AccountsSettingsModel.automaticTitle(for: role, in: mailboxes))
+                    .tag(Int64?.none)
+                Divider()
+                ForEach(
+                    AccountsSettingsModel.folderChoices(for: role, in: mailboxes), id: \.mailboxId
+                ) { mailbox in
+                    Text(mailbox.name).tag(Int64?.some(mailbox.mailboxId))
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .disabled(model.busyAccountId != nil)
+            .accessibilityIdentifier(
+                "account-\(role == .archive ? "archive" : "trash")-folder-\(account.accountId)")
+        }
     }
 
     private var previewsSection: some View {

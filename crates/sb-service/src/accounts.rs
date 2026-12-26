@@ -8,6 +8,14 @@ use std::fmt;
 
 use crate::{Core, CoreError, Receipt};
 
+/// A role the user can give a folder of their choice (spec/04 "Generic
+/// IMAP roles").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderRole {
+    Archive,
+    Trash,
+}
+
 /// `imap_security` / `smtp_security` (spec/02): `Tls` is Bridge's
 /// "SSL" (implicit TLS), `StartTls` its default (spec/04).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -575,6 +583,28 @@ impl Core {
         let receipt = self
             .engine()
             .update_account(idempotency_key, account_id, display_name)
+            .await?;
+        Ok(Receipt::from_engine(&receipt))
+    }
+
+    /// `choose_folder(account_id, role, mailbox_id)` (spec/07 "Account
+    /// management") under an idempotency key: a generic IMAP account's
+    /// Archive or Trash folder, or `None` to follow the server and the
+    /// folder names.
+    pub async fn choose_folder(
+        &self,
+        idempotency_key: &str,
+        account_id: &str,
+        role: FolderRole,
+        mailbox_id: Option<i64>,
+    ) -> Result<Receipt, CoreError> {
+        let role = match role {
+            FolderRole::Archive => sb_engine::FolderRole::Archive,
+            FolderRole::Trash => sb_engine::FolderRole::Trash,
+        };
+        let receipt = self
+            .engine()
+            .choose_folder(idempotency_key, account_id, role, mailbox_id)
             .await?;
         Ok(Receipt::from_engine(&receipt))
     }

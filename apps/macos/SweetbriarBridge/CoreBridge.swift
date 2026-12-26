@@ -1303,6 +1303,21 @@ extension CoreBridge: AccountSettingsSource {
         return Receipt(receipt)
     }
 
+    /// `choose_folder` under a shell-made idempotency key: a generic
+    /// IMAP account's Archive or Trash folder (spec/07).
+    public func chooseFolder(accountId: String, role: FolderRole, mailboxId: Int64?) async throws
+        -> Receipt
+    {
+        let token = SweetbriarCore.CancelToken()
+        let receipt = try await Self.withCancellation(token: token) {
+            try await self.core.chooseFolder(
+                token: token, idempotencyKey: UUID().uuidString,
+                accountId: accountId, role: role.generated, mailboxId: mailboxId
+            )
+        }
+        return Receipt(receipt)
+    }
+
     /// `pause_account` under a shell-made idempotency key: an active
     /// account's worker stops before the receipt (spec/07).
     public func pauseAccount(accountId: String) async throws -> Receipt {
@@ -1736,6 +1751,7 @@ extension Mailbox {
             name: generated.name,
             delimiter: generated.delimiter,
             role: generated.role.map(MailboxRole.init),
+            roleChosen: generated.roleChosen,
             kind: kind,
             selectable: generated.selectable,
             total: generated.total,

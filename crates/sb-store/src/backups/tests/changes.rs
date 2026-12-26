@@ -267,6 +267,9 @@ fn a_store_migrating_in_starts_due() {
          ALTER TABLE send_recipients DROP COLUMN scheme;
          ALTER TABLE message_headers DROP COLUMN automatic;
          ALTER TABLE d_message_summary DROP COLUMN automatic;
+         DROP INDEX mailboxes_chosen_role;
+         ALTER TABLE mailboxes DROP COLUMN chosen_role;
+         ALTER TABLE mailboxes DROP COLUMN listed_role;
          PRAGMA user_version = 24;",
     );
 

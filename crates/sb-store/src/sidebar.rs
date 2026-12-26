@@ -72,6 +72,9 @@ pub struct StoredMailbox {
     pub name: String,
     pub delimiter: Option<String>,
     pub role: Option<MailboxRole>,
+    /// Whether the user chose this folder for its role (spec/04 "Generic
+    /// IMAP roles").
+    pub role_chosen: bool,
     pub kind: MailboxKind,
     pub selectable: bool,
     pub total: u64,
@@ -169,7 +172,8 @@ pub fn mailboxes(tx: &Transaction, account: &str) -> Result<Option<MailboxList>,
                m.selectable,
                (SELECT count(*) FROM d_list_rows r WHERE r.mailbox_id = m.mailbox_id),
                (SELECT count(*) FROM d_list_rows r
-                WHERE r.mailbox_id = m.mailbox_id AND r.unread = 1)
+                WHERE r.mailbox_id = m.mailbox_id AND r.unread = 1),
+               m.chosen_role IS NOT NULL AND m.chosen_role IS m.role
              FROM mailboxes m WHERE m.account_id = ?1
              ORDER BY CASE m.kind WHEN 'folder' THEN 0 WHEN 'label' THEN 1 ELSE 2 END,
                m.remote_name, m.mailbox_id",
@@ -187,13 +191,24 @@ pub fn mailboxes(tx: &Transaction, account: &str) -> Result<Option<MailboxList>,
                 row.get::<_, bool>(6)?,
                 row.get::<_, i64>(7)?,
                 row.get::<_, i64>(8)?,
+                row.get::<_, bool>(9)?,
             ))
         })
         .map_err(sql_error)?;
     let mut mailboxes = Vec::new();
     for row in rows {
-        let (mailbox_id, account_id, name, delimiter, role, kind, selectable, total, unread) =
-            row.map_err(sql_error)?;
+        let (
+            mailbox_id,
+            account_id,
+            name,
+            delimiter,
+            role,
+            kind,
+            selectable,
+            total,
+            unread,
+            role_chosen,
+        ) = row.map_err(sql_error)?;
         let role = match role {
             Some(text) => {
                 Some(MailboxRole::parse(&text).ok_or_else(|| unknown("mailbox role", &text))?)
@@ -206,6 +221,7 @@ pub fn mailboxes(tx: &Transaction, account: &str) -> Result<Option<MailboxList>,
             name,
             delimiter,
             role,
+            role_chosen,
             kind: match kind.as_str() {
                 "folder" => MailboxKind::Folder,
                 "label" => MailboxKind::Label,

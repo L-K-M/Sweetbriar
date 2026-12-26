@@ -8,10 +8,10 @@
 
 use sb_resources::{
     AccountKind, AccountState, AddedAccount, BridgeAccountError, BridgeAccountParams,
-    CertificatePin, EndpointSecurity, HUMAN_VERIFICATION_REASON, ImapAccountParams, Receipt,
-    Secret, SecretError, UPDATE_IMAP_PASSWORD, WritePriority, accept_imap_password, accounts,
-    activate_after_verification, certificate_pin_from_pem, pause_account, replay, resume_account,
-    run_once, update_account,
+    CertificatePin, EndpointSecurity, FolderRole, HUMAN_VERIFICATION_REASON, ImapAccountParams,
+    Receipt, Secret, SecretError, UPDATE_IMAP_PASSWORD, WritePriority, accept_imap_password,
+    accounts, activate_after_verification, certificate_pin_from_pem, choose_folder, pause_account,
+    replay, resume_account, run_once, update_account,
 };
 
 use std::sync::Arc;
@@ -28,6 +28,7 @@ use crate::threads::ThreadRebuilds;
 
 /// The commands' names in `command_receipts` (spec/07).
 const UPDATE_ACCOUNT: &str = "update_account";
+const CHOOSE_FOLDER: &str = "choose_folder";
 const PAUSE_ACCOUNT: &str = "pause_account";
 const RESUME_ACCOUNT: &str = "resume_account";
 /// `verify_proton_account`'s name in `command_receipts` (spec/07).
@@ -202,6 +203,37 @@ impl Engine {
                 .write(WritePriority::User, move |tx| {
                     run_once(tx, &key, UPDATE_ACCOUNT, now, |tx| {
                         update_account(tx, &id, &name)?;
+                        Ok("{}".to_owned())
+                    })
+                })
+                .await
+                .map_err(EngineError::from)
+        })
+        .await
+    }
+
+    /// `choose_folder(account_id, role, mailbox_id)` (spec/07) under
+    /// `idempotency_key`: the folder a generic IMAP account archives into
+    /// or moves deleted messages to, or `None` to follow the server and
+    /// the folder names. It changes nothing on the server. An unknown
+    /// account or mailbox is `NotFound`; one the choice doesn't fit is
+    /// `InvalidInput`.
+    pub async fn choose_folder(
+        &self,
+        idempotency_key: &str,
+        account_id: &str,
+        role: FolderRole,
+        mailbox_id: Option<i64>,
+    ) -> Result<Receipt, EngineError> {
+        validate_idempotency_key(idempotency_key)?;
+        let (key, id) = (idempotency_key.to_owned(), account_id.to_owned());
+        self.command(move |worker| async move {
+            let now = worker.resources().now();
+            worker
+                .resources()
+                .write(WritePriority::User, move |tx| {
+                    run_once(tx, &key, CHOOSE_FOLDER, now, |tx| {
+                        choose_folder(tx, &id, role, mailbox_id)?;
                         Ok("{}".to_owned())
                     })
                 })

@@ -98,9 +98,9 @@ pub use sb_resources::{
 };
 pub use sb_resources::{
     AccountColor, AccountKind, AccountState, AppearanceAssignment, ExportSelection, FlagChange,
-    ImportJobCheckpoint, ImportJobState, ImportProblem, ImportProblemKind, ImportTotals,
-    IntentEffect, IntentFilter, IntentFlag, IntentKind, IntentState, MailboxKind, MailboxList,
-    MailboxRole, MboxQuoting, MboxVariant, QuarantineReason, Receipt, RecoveryState,
+    FolderRole, ImportJobCheckpoint, ImportJobState, ImportProblem, ImportProblemKind,
+    ImportTotals, IntentEffect, IntentFilter, IntentFlag, IntentKind, IntentState, MailboxKind,
+    MailboxList, MailboxRole, MboxQuoting, MboxVariant, QuarantineReason, Receipt, RecoveryState,
     SourceInventory, SourceKind, SourcePosition, StoredAccount, StoredIntent, StoredMailbox,
     StoredRecovery, Timestamp, default_cache_root, default_data_root,
 };

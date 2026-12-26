@@ -14,6 +14,14 @@ use crate::api::{Core, Receipt};
 use crate::cancel::CancelToken;
 use crate::error::CoreError;
 
+/// A role the user can give a folder of their choice (spec/04 "Generic
+/// IMAP roles").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FolderRole {
+    Archive,
+    Trash,
+}
+
 /// `imap_security` / `smtp_security`: `Tls` is Bridge's "SSL"
 /// (implicit TLS), `StartTls` its default (spec/04).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -543,6 +551,31 @@ impl Core {
         let receipt = self
             .command(&token, async |core| {
                 core.update_account(&idempotency_key, &account_id, &display_name)
+                    .await
+            })
+            .await?;
+        Ok(Receipt::from_service(&receipt))
+    }
+
+    /// `choose_folder(account_id, role, mailbox_id)` (spec/07 "Account
+    /// management") under an idempotency key the shell made: a generic
+    /// IMAP account's Archive or Trash folder, or none to follow the
+    /// server and the folder names. A command.
+    pub async fn choose_folder(
+        &self,
+        token: Arc<CancelToken>,
+        idempotency_key: String,
+        account_id: String,
+        role: FolderRole,
+        mailbox_id: Option<i64>,
+    ) -> Result<Receipt, CoreError> {
+        let role = match role {
+            FolderRole::Archive => sb_service::FolderRole::Archive,
+            FolderRole::Trash => sb_service::FolderRole::Trash,
+        };
+        let receipt = self
+            .command(&token, async |core| {
+                core.choose_folder(&idempotency_key, &account_id, role, mailbox_id)
                     .await
             })
             .await?;

@@ -303,6 +303,11 @@ uint64_t uniffi_sb_ffi_fn_method_core_bridge_certificate(uint64_t ptr, uint64_t 
 uint64_t uniffi_sb_ffi_fn_method_core_cancel_proton_sign_in(uint64_t ptr, uint64_t token, RustBuffer sign_in_id
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_CHOOSE_FOLDER
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_CHOOSE_FOLDER
+uint64_t uniffi_sb_ffi_fn_method_core_choose_folder(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer account_id, RustBuffer role, RustBuffer mailbox_id
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_CONNECT_GRAPH
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_CONNECT_GRAPH
 uint64_t uniffi_sb_ffi_fn_method_core_connect_graph(uint64_t ptr, uint64_t token, RustBuffer key, RustBuffer tenant, RustBuffer client, RustBuffer code, RustBuffer verifier
@@ -1265,6 +1270,12 @@ uint16_t uniffi_sb_ffi_checksum_method_core_bridge_certificate(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_CANCEL_PROTON_SIGN_IN
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_CANCEL_PROTON_SIGN_IN
 uint16_t uniffi_sb_ffi_checksum_method_core_cancel_proton_sign_in(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_CHOOSE_FOLDER
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_CHOOSE_FOLDER
+uint16_t uniffi_sb_ffi_checksum_method_core_choose_folder(void
     
 );
 #endif

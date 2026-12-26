@@ -359,6 +359,14 @@ Items, Papierkorb, Sent Items, Gesendet, Drafts, Entwürfe, Junk or Spam
 selectable folder at the top level or directly below INBOX counts, and
 a folder marked for one role takes no other.
 
+The user can choose the Archive and the Trash folder of a generic IMAP
+account themselves (`choose_folder`, 07): any selectable folder that
+plays no other role. `mailboxes.chosen_role` keeps the choice and
+`listed_role` what the listing said; `role` is the choice while its
+folder is listed and the listing's role otherwise. So a choice outlasts
+every sync and takes the role from the folder that had it, and taking the
+choice back restores that folder at once.
+
 **Generic IMAP policy** (Dovecot in CI; generic accounts later):
 - A selection that spans mailboxes files what can move. A message
   already in the destination, one with no folder occurrence and one no

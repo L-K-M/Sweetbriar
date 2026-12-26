@@ -519,11 +519,15 @@ CREATE TABLE mailboxes (
   remote_total INTEGER CHECK (remote_total >= 0),   -- Proton's total at the last finished listing (migration 29)
   listed_uids INTEGER CHECK (listed_uids IS NULL OR listed_uids >= 0), -- IMAP UIDs below uidnext at the last complete inventory (migration 40)
   graph_cursor TEXT,
+  listed_role TEXT CHECK (listed_role IN ('inbox','sent','drafts','trash','junk','archive','all','flagged')), -- IMAP: the role the last listing gave it (migration 50)
+  chosen_role TEXT CHECK (chosen_role IN ('archive','trash')), -- the role the user gave it (04 "Generic IMAP roles")
   UNIQUE (account_id, remote_name),
   UNIQUE (mailbox_id, account_id)
 ) STRICT;
 CREATE UNIQUE INDEX mailboxes_provider_key ON mailboxes(account_id, provider_key)
   WHERE provider_key IS NOT NULL;
+CREATE UNIQUE INDEX mailboxes_chosen_role ON mailboxes(account_id, chosen_role)
+  WHERE chosen_role IS NOT NULL;
 
 CREATE TABLE logical_messages (
   message_id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2010,6 +2014,8 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
   a derived table, so it takes no snapshot.
 - **Migration 49** adds `automatic` to `message_headers` and
   `d_message_summary`, null for the mail stored before (05 "Answers").
+- **Migration 50** adds `listed_role`, copied from `role` for IMAP
+  accounts, and `chosen_role` to `mailboxes` (04 "Generic IMAP roles").
 - **Before any migration that rewrites or drops data,** the engine takes a
   `VACUUM INTO` snapshot, keeping the last two. Migration 28 is the first;
   migration 1 has none. A new store migrating from version 0 holds

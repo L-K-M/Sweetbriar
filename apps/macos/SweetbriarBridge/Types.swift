@@ -358,6 +358,9 @@ public struct Mailbox: Sendable, Equatable {
     public var name: String
     public var delimiter: String?
     public var role: MailboxRole?
+    /// Whether the user chose this folder for its role (spec/04 "Generic
+    /// IMAP roles").
+    public var roleChosen: Bool
     public var kind: MailboxKind
     public var selectable: Bool
     public var total: UInt64
@@ -369,6 +372,7 @@ public struct Mailbox: Sendable, Equatable {
         name: String,
         delimiter: String?,
         role: MailboxRole?,
+        roleChosen: Bool = false,
         kind: MailboxKind,
         selectable: Bool,
         total: UInt64,
@@ -379,6 +383,7 @@ public struct Mailbox: Sendable, Equatable {
         self.name = name
         self.delimiter = delimiter
         self.role = role
+        self.roleChosen = roleChosen
         self.kind = kind
         self.selectable = selectable
         self.total = total
