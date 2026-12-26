@@ -9,6 +9,9 @@ import AppKit
 import SwiftUI
 import SweetbriarBridge
 
+/// What setting up an account by hand or from an import needs of the core.
+typealias MailAccountSetupSource = ImapAccountSetupSource & ComposeCatalogSource & GraphAccountSetupSource
+
 /// Presents the setup sheet on `window` and reports an added account.
 @MainActor
 final class ImapAccountSheet {
@@ -18,12 +21,12 @@ final class ImapAccountSheet {
     var onAdded: @MainActor () -> Void = {}
 
     private weak var window: NSWindow?
-    private let source: any ImapAccountSetupSource & ComposeCatalogSource
+    private let source: any MailAccountSetupSource
     private var sheet: NSWindow?
     private let writes: ArchiveWriteTasks
     private let canWrite: @MainActor () -> Bool
 
-    init(window: NSWindow, source: any ImapAccountSetupSource & ComposeCatalogSource, writes: ArchiveWriteTasks? = nil,
+    init(window: NSWindow, source: any MailAccountSetupSource, writes: ArchiveWriteTasks? = nil,
          canWrite: @escaping @MainActor () -> Bool = { true }) {
         self.window = window
         self.source = source

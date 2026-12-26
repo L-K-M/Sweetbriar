@@ -5,7 +5,12 @@ import Testing
 
 private actor ImportCatalog: ComposeCatalogSource {
     let fail: Bool
-    init(fail: Bool = false) { self.fail = fail }
+    /// Microsoft 365 mailboxes by account ID, primary address last.
+    let connected: [(id: String, email: String)]
+    init(fail: Bool = false, connected: [(id: String, email: String)] = []) {
+        self.fail = fail
+        self.connected = connected
+    }
 
     func composeCatalog(preferredAccountId: String?) async throws -> ComposeCatalog {
         if fail { throw CoreFailure.unavailable(reason: "private detail") }
@@ -13,7 +18,14 @@ private actor ImportCatalog: ComposeCatalogSource {
             identityId: "1", accountId: "work", accountName: "Renamed", accountKind: .imap,
             email: "ALEX@example.org", displayName: "", replyTo: nil, signatureSource: nil,
             isDefault: true, sendable: .unavailable, revision: 1)
-        return ComposeCatalog(identities: [existing], defaultIdentityId: nil)
+        let mailboxes = connected.enumerated().map { index, mailbox in
+            ComposeIdentity(
+                identityId: "m\(index)", accountId: mailbox.id, accountName: "", accountKind: .graph,
+                email: mailbox.email, displayName: "", replyTo: nil, signatureSource: nil,
+                isDefault: !connected[(index + 1)...].contains { $0.id == mailbox.id },
+                sendable: .validated, revision: 1)
+        }
+        return ComposeCatalog(identities: [existing] + mailboxes, defaultIdentityId: nil)
     }
 }
 
@@ -45,7 +57,7 @@ struct AccountImportTests {
         let url = file()
         defer { try? FileManager.default.removeItem(at: url) }
         let rows: [Any] = [
-            "malformed", row(type: 2), row(type: 4), row(type: 8), row(type: 3),
+            "malformed", row(type: 2), row(type: 5),
             row(host: "127.0.0.1"), row(port: 0), row(port: 65536),
             row(host: "imap.example.org\u{202e}moc"), row(host: "host:password@evil.test"),
             row(), ["type": 6, "hostname": "imap.example.com", "login_name": "test@example.com",
@@ -131,6 +143,117 @@ struct AccountImportTests {
         #expect(!preview.hasAnotherAccount(after: last))
         #expect(source.requests.map(\.key) == [first.idempotencyKey, last.idempotencyKey])
         #expect(source.requests.last?.request.password == Data("only for last".utf8))
+    }
+
+    /// An Exchange entry as MailMaven saves it: no server name or login
+    /// unless it has one, and the service addresses one per line.
+    private func exchange(
+        type: Int, email: String?, login: String? = nil, service: String? = nil, host: String? = nil
+    ) -> [String: Any] {
+        var entry: [String: Any] = [
+            "type": type, "name": " Office ", "port_number": 0, "ssl": true, "provider_type": 4,
+            "authentication_method": "oauth", "properties": "private detail"
+        ]
+        entry["login_name"] = login
+        entry["hostname"] = host
+        entry["ews_service_url"] = service
+        entry["email_address_list"] = email.map { [["address": $0, "address_comment": "Alex"]] }
+        return entry
+    }
+
+    @Test @MainActor
+    func exchangeAccountsLeadToMicrosoft365() async throws {
+        let url = file()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let cloud = "https://outlook.office365.com/EWS/Exchange.asmx"
+        let rows: [[String: Any]] = [
+            exchange(type: 8, email: "graph@example.org"),
+            exchange(type: 4, email: "ews@example.org", login: "ews@example.org", service: cloud + "\nhttps://old.example.org/"),
+            // MailMaven itself uses Microsoft's server when none is saved.
+            exchange(type: 9, email: nil, login: "login@example.org"),
+            exchange(type: 8, email: "Alex@example.org"),
+            exchange(type: 4, email: "own@example.org", login: #"OFFICE\alex"#,
+                     service: "https://Mail.example.org/EWS/Exchange.asmx"),
+            exchange(type: 4, email: "host@example.org", host: "exchange.example.org"),
+            exchange(type: 4, email: "fake@example.org", service: "https://office365.com.example.org/"),
+            // Without an address there is nothing to sign in as.
+            exchange(type: 8, email: nil, login: #"OFFICE\alex"#),
+            exchange(type: 8, email: "graph@example.org\u{202e}moc"),
+            // MailMaven's own local store isn't an account.
+            ["type": 3, "name": "Maven Local"], ["type": 10, "name": "Maven Local"]
+        ]
+        try PropertyListSerialization.data(
+            fromPropertyList: ["accounts": rows], format: .binary, options: 0).write(to: url)
+        var preview = try await AccountImportPreview.load(.mailMaven(url), catalog: ImportCatalog())
+        #expect(preview.accounts.isEmpty)
+        #expect(!preview.isEmpty)
+        #expect(preview.skipped == 2)
+        try #require(preview.exchange.count == 7)
+        #expect(preview.exchange.map(\.email) == [
+            "graph@example.org", "ews@example.org", "login@example.org", "Alex@example.org",
+            "own@example.org", "host@example.org", "fake@example.org"
+        ])
+        #expect(preview.exchange.map(\.server) == [
+            .microsoft365, .microsoft365, .microsoft365, .microsoft365,
+            .own("mail.example.org"), .own("exchange.example.org"), .own("office365.com.example.org")
+        ])
+        #expect(preview.exchange.allSatisfy { $0.displayName == "Office" })
+        #expect(!String(reflecting: preview.exchange).contains("private detail"))
+
+        // The archive holds alex@example.org already.
+        #expect(preview.exchange.map(preview.alreadyAdded) == [false, false, false, true, false, false, false])
+        let archive = ImportCatalog(connected: [
+            ("a", "Graph@example.org"), ("b", "old@example.org"), ("b", "other@example.org"), ("c", "ews@example.org")
+        ])
+        let graph = preview.exchange[0], ews = preview.exchange[1], login = preview.exchange[2]
+        #expect(await preview.recordSignIn(graph, connected: "a", catalog: archive) == nil)
+        #expect(preview.alreadyAdded(graph))
+        // Microsoft's page signed in another mailbox than the one asked for.
+        #expect(await preview.recordSignIn(ews, connected: "b", catalog: archive) == "other@example.org")
+        #expect(!preview.alreadyAdded(ews))
+        #expect(await preview.recordSignIn(ews, connected: "c", catalog: archive) == nil)
+        #expect(preview.alreadyAdded(ews))
+        // The account is connected even if the archive can't name it now.
+        #expect(preview.hasAnotherAccount)
+        #expect(await preview.recordSignIn(login, connected: "d", catalog: ImportCatalog(fail: true)) == nil)
+        #expect(preview.alreadyAdded(login))
+        // What is left can't be added, so there is nothing to go back for.
+        #expect(!preview.hasAnotherAccount)
+    }
+
+    @Test @MainActor
+    func anImapAccountLeavesExchangeOnesToAdd() async throws {
+        let url = file()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var imap = row(type: 1)
+        imap["email_address_list"] = [["address": "imap@example.org"]]
+        let rows = [imap, exchange(type: 8, email: "graph@example.org")]
+        try PropertyListSerialization.data(
+            fromPropertyList: ["accounts": rows], format: .binary, options: 0).write(to: url)
+        var preview = try await AccountImportPreview.load(.mailMaven(url), catalog: ImportCatalog())
+        let source = FakeImapAccountSetupSource()
+        let model = try #require(preview.accounts.first).review(using: source)
+        model.password = "fresh"
+        await model.submit()
+        #expect(preview.hasAnotherAccount(after: model))
+        preview.recordAddition(model)
+        #expect(preview.hasAnotherAccount)
+        let mailbox = try #require(preview.exchange.first)
+        let archive = ImportCatalog(connected: [("a", "graph@example.org")])
+        #expect(await preview.recordSignIn(mailbox, connected: "a", catalog: archive) == nil)
+        #expect(!preview.hasAnotherAccount)
+    }
+
+    /// Microsoft's own addresses are personal accounts, which need
+    /// another sign-in than an organization's.
+    @Test(arguments: [
+        ("alex@outlook.com", true), ("alex@Hotmail.co.uk", true), ("alex@live.nl", true), ("alex@msn.com", true),
+        ("alex@outlook.com.au", true), ("alex@live.example.com", false), ("alex@myoutlook.com", false),
+        ("alex@example.org", false)
+    ])
+    func personalAccountsAreToldApart(_ email: String, _ personal: Bool) throws {
+        let account = try #require(ImportedExchangeAccount(name: "", host: "outlook.com", username: "", email: email))
+        #expect(account.server == (personal ? .personal : .microsoft365))
     }
 
     @Test func unreadableMalformedOversizeAndEmptyBackup() throws {

@@ -719,6 +719,7 @@ the provider policies (`proton_bridge`, `generic_imap`) live in
 ### M2.19 Import IMAP account settings (native, macos-ci)
 
 - **Goal:** reuse account settings from MailMaven and Apple Mail.
+  MailMaven's Microsoft 365 accounts lead to the Graph sign-in.
 - **Spec:** 08 (Importing account settings), 10 (Credentials).
 - **Depends on:** M2.18.
 - **Deliverables:** native settings readers, preview and handoff to

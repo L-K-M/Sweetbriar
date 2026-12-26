@@ -3,9 +3,10 @@ import SwiftUI
 import SweetbriarBridge
 import UniformTypeIdentifiers
 
-/// Source → preview → the normal setup form, all in the same sheet.
+/// Source → preview → the normal setup form or Microsoft 365 sign-in,
+/// all in the same sheet.
 struct AccountImportView: View {
-    let source: any ImapAccountSetupSource & ComposeCatalogSource
+    let source: any MailAccountSetupSource
     let finish: (Bool) -> Void
     let didAdd: () -> Void
     let writes: ArchiveWriteTasks
@@ -19,6 +20,12 @@ struct AccountImportView: View {
     @State private var failure: AccountImportPreview.Failure?
     @State private var preview: AccountImportPreview?
     @State private var review: ImapAccountSetupModel?
+    @State private var signIn: ImportedExchangeAccount?
+    /// The IDs last entered: an organization's accounts share them.
+    @State private var registration = (tenant: "", client: "")
+    @State private var connected = false
+    /// The mailbox Microsoft signed in instead of the imported one.
+    @State private var otherMailbox: (address: String, imported: String)?
 
     var body: some View {
         Group {
@@ -33,6 +40,37 @@ struct AccountImportView: View {
                     } : nil
                 )
                 .id(review.idempotencyKey)
+            } else if let signIn {
+                GraphAccountSheet(
+                    writes: writes, revision: revision,
+                    connect: { tenant, client, code, verifier in
+                        registration = (tenant, client)
+                        let id = try await source.connectGraph(
+                            tenant: tenant, client: client, code: code, verifier: verifier)
+                        didAdd()
+                        connected = true
+                        guard var updated = preview else { return }
+                        let other = await updated.recordSignIn(signIn, connected: id, catalog: source)
+                        otherMailbox = other.map { ($0, signIn.email) }
+                        preview = updated
+                    },
+                    // Cancel ends the import. A finished sign-in returns
+                    // to the accounts still to add.
+                    dismiss: {
+                        if connected, preview?.hasAnotherAccount == true {
+                            self.signIn = nil
+                        } else {
+                            finish(false)
+                        }
+                    },
+                    address: signIn.email,
+                    back: { tenant, client in
+                        registration = (tenant, client)
+                        self.signIn = nil
+                    },
+                    tenant: registration.tenant, client: registration.client
+                )
+                .id(signIn.id)
             } else {
                 VStack(alignment: .leading, spacing: 14) {
                     if let preview {
@@ -42,7 +80,10 @@ struct AccountImportView: View {
                     }
                     HStack {
                         if preview != nil {
-                            Button("Back") { self.preview = nil }
+                            Button("Back") {
+                                self.preview = nil
+                                otherMailbox = nil
+                            }
                         }
                         Spacer()
                         Button("Cancel") { finish(false) }
@@ -83,7 +124,7 @@ struct AccountImportView: View {
     private var sources: some View {
         Group {
             Text("Import Accounts").font(.title2.bold())
-            Text("Choose where to look for IMAP settings. You’ll review each account and enter its password before Sweetbriar connects.")
+            Text("Choose where to look for accounts. You’ll review each one and enter its password or sign in before Sweetbriar connects.")
             Picker("Import from", selection: $client) {
                 Text("MailMaven on this Mac").tag(Client.mailMaven)
                 Text("MailMaven backup file").tag(Client.backup)
@@ -143,45 +184,106 @@ struct AccountImportView: View {
 
     @ViewBuilder
     private func accounts(_ preview: AccountImportPreview) -> some View {
-        Text(preview.accounts.isEmpty ? "No IMAP accounts found" : "Choose an Account")
+        Text(preview.isEmpty ? "No accounts to import" : "Choose an Account")
             .font(.title2.bold())
-        if !preview.accounts.isEmpty {
-            List(preview.accounts.indices, id: \.self) { index in
-                let account = preview.accounts[index]
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: account.email).fontWeight(.medium)
-                        if !account.displayName.isEmpty && account.displayName != account.email {
-                            Text(verbatim: account.displayName)
+        if !preview.isEmpty {
+            List {
+                ForEach(preview.accounts.indices, id: \.self) { index in
+                    let account = preview.accounts[index]
+                    row(account.email, name: account.displayName,
+                        server: "\(account.host):\(account.port) · \(account.security == .tls ? "SSL/TLS" : "STARTTLS")") {
+                        if preview.alreadyAdded(account) {
+                            Text("Already in Sweetbriar").foregroundStyle(.secondary)
+                        } else {
+                            Button("Review…") { review = account.review(using: source) }
+                                .accessibilityLabel("Review \(account.email)")
+                                .disabled(!canWrite())
                         }
-                        Text(verbatim: "\(account.host):\(account.port) · \(account.security == .tls ? "SSL/TLS" : "STARTTLS")")
-                            .foregroundStyle(.secondary)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    Spacer()
-                    if preview.alreadyAdded(account) {
-                        Text("Already in Sweetbriar").foregroundStyle(.secondary)
-                    } else {
-                        Button("Review…") { review = account.review(using: source) }
-                            .accessibilityLabel("Review \(account.email)")
-                            .disabled(!canWrite())
                     }
                 }
-                .padding(.vertical, 4)
+                ForEach(preview.exchange) { account in
+                    row(account.email, name: account.displayName, server: Self.name(of: account.server)) {
+                        if preview.alreadyAdded(account) {
+                            Text("Already in Sweetbriar").foregroundStyle(.secondary)
+                        } else if account.server == .microsoft365 {
+                            Button("Sign In…") {
+                                connected = false
+                                otherMailbox = nil
+                                signIn = account
+                            }
+                                .accessibilityLabel("Sign in to \(account.email)")
+                                .disabled(!canWrite())
+                        } else {
+                            Text("Can’t be added").foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
             .listStyle(.inset)
-            .frame(height: CGFloat(min(3, preview.accounts.count)) * 82)
+            // Three-line rows and the list's own margins, so that up to
+            // three accounts show without a scroll bar.
+            .frame(height: CGFloat(min(3, preview.accounts.count + preview.exchange.count)) * 72 + 20)
+        }
+        if let otherMailbox {
+            Text("You signed in as \(otherMailbox.address), and that mailbox is now in Sweetbriar. \(otherMailbox.imported) is still listed because the addresses differ.")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if preview.exchange.contains(where: { if case .own = $0.server { true } else { false } }) {
+            note("Sweetbriar can’t connect to an organization’s own Exchange server. If yours offers IMAP, use File → Add IMAP Account instead.")
+        }
+        if preview.exchange.contains(where: { $0.server == .personal }) {
+            note("Sweetbriar’s Microsoft 365 sign-in is for work and school accounts, not personal Outlook.com ones.")
         }
         if preview.skipped > 0 {
             let skipped = preview.skipped == 1 ? "Skipped one entry." : "Skipped \(preview.skipped) entries."
-            Text("\(skipped) Only IMAP accounts with a server name, username and email address can be imported. Add Proton accounts separately.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        } else if preview.accounts.isEmpty {
+            note("\(skipped) \(importable) Add Proton accounts separately.")
+        } else if preview.isEmpty {
             Text("Go back to try another source, or use File → Add IMAP Account to enter settings yourself.")
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// What the chosen source can give, for the entries it couldn't.
+    private var importable: String {
+        switch client {
+        case .mailMaven, .backup:
+            "Only IMAP and Microsoft 365 accounts with complete settings can be imported."
+        case .appleMail, .thunderbird:
+            "Only IMAP accounts with a server name, username and email address can be imported."
+        }
+    }
+
+    private static func name(of server: ImportedExchangeAccount.Server) -> String {
+        switch server {
+        case .microsoft365: "Microsoft 365"
+        case .personal: "Outlook.com"
+        case .own(let host): "Exchange · \(host)"
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func row(
+        _ email: String, name: String, server: String, @ViewBuilder action: () -> some View
+    ) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: email).fontWeight(.medium)
+                if !name.isEmpty && name != email {
+                    Text(verbatim: name)
+                }
+                Text(verbatim: server).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            Spacer()
+            action()
+        }
+        .padding(.vertical, 4)
     }
 }

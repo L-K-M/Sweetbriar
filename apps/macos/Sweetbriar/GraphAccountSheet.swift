@@ -53,13 +53,21 @@ enum GraphAuth {
         base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
     }
 
-    static func authorizeURL(tenant: String, client: String, state: String, challenge: String) -> URL? {
+    /// `loginHint` is the address Microsoft's page offers first.
+    static func authorizeURL(
+        tenant: String, client: String, state: String, challenge: String, loginHint: String? = nil
+    ) -> URL? {
         var components = URLComponents(string: "https://login.microsoftonline.com/\(tenant)/oauth2/v2.0/authorize")
         components?.queryItems = [
             "client_id": client, "response_type": "code", "response_mode": "query", "redirect_uri": redirectURI,
             "scope": scopes.joined(separator: " "), "state": state, "code_challenge": challenge,
             "code_challenge_method": "S256",
         ].map { URLQueryItem(name: $0.key, value: $0.value) }
+        if let loginHint { components?.queryItems?.append(URLQueryItem(name: "login_hint", value: loginHint)) }
+        // `URLComponents` leaves a plus sign as it is, and a server reads
+        // that as a space.
+        let query = components?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        components?.percentEncodedQuery = query
         return components?.url
     }
 
@@ -172,8 +180,12 @@ struct GraphAccountSheet: View {
     let revision: UInt64
     let connect: @MainActor (String, String, Data, Data) async throws -> Void
     let dismiss: @MainActor () -> Void
-    @State private var tenant = ""
-    @State private var client = ""
+    /// The address of an imported account.
+    var address: String?
+    /// Leaves the form with the IDs as they stand.
+    var back: ((_ tenant: String, _ client: String) -> Void)?
+    @State var tenant = ""
+    @State var client = ""
     @State private var message: String?
     @State private var session: GraphAuthSession?
     @State private var connecting = false
@@ -181,6 +193,9 @@ struct GraphAccountSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Add Microsoft 365 Account").font(.headline)
+            if let address {
+                Text(verbatim: address).fontWeight(.medium).textSelection(.enabled)
+            }
             Text("Use a work or school account. Sweetbriar reads your profile, downloads mail for offline use and sends mail from your Microsoft 365 address. Moves, read status and stars also change in Microsoft 365. Your sign-in token is saved in this Mac’s login keychain.")
                 .fixedSize(horizontal: false, vertical: true)
             Text("Ask your administrator for these IDs from the app registration in Microsoft Entra.")
@@ -194,6 +209,9 @@ struct GraphAccountSheet: View {
                 Text(message).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
+                if let back, session == nil, !connecting {
+                    Button("Back") { back(tenant, client) }
+                }
                 if session != nil || connecting {
                     ProgressView().controlSize(.small)
                     Text(connecting ? "Connecting mailbox…" : "Waiting for Microsoft…")
@@ -229,7 +247,8 @@ struct GraphAccountSheet: View {
         }
         guard let verifier = GraphAuth.randomString(), let state = GraphAuth.randomString(),
               let url = GraphAuth.authorizeURL(
-                tenant: tenantID, client: clientID, state: state, challenge: GraphAuth.challenge(for: verifier)
+                tenant: tenantID, client: clientID, state: state, challenge: GraphAuth.challenge(for: verifier),
+                loginHint: address
               ), let window = NSApp.keyWindow else {
             message = GraphAuthError.unavailable.localizedDescription
             return

@@ -1173,10 +1173,19 @@ extension CoreBridge: AccountSetupSource {
     }
 }
 
-extension CoreBridge {
-    public func connectGraph(tenant: String, client: String, code: Data, verifier: Data) async throws {
+/// Finishes a Microsoft 365 sign-in (spec/04-sync-graph).
+public protocol GraphAccountSetupSource: Sendable {
+    /// The connected account's ID. Microsoft's page decides which mailbox
+    /// that is.
+    @discardableResult
+    func connectGraph(tenant: String, client: String, code: Data, verifier: Data) async throws -> String
+}
+
+extension CoreBridge: GraphAccountSetupSource {
+    @discardableResult
+    public func connectGraph(tenant: String, client: String, code: Data, verifier: Data) async throws -> String {
         let token = SweetbriarCore.CancelToken()
-        _ = try await Self.withCancellation(token: token) {
+        return try await Self.withCancellation(token: token) {
             try await self.core.connectGraph(
                 token: token, key: UUID().uuidString.lowercased(), tenant: tenant,
                 client: client, code: code, verifier: verifier
