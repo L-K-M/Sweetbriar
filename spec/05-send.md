@@ -454,7 +454,15 @@ it: a paused account's mail can't hold back another's.
   - comes from one of the attempt's recipients under the same base subject
     (02 "Threads"). A Proton event brings no threading headers, so this is
     what recognizes most answers before their bodies are fetched.
-  An automatic reply is an answer too: nothing stored tells it apart.
+- **An automatic reply is no answer.** A message is automatic when its
+  `Auto-Submitted` field (RFC 3834) says anything but `no`, when it has an
+  `X-Autoreply` or `X-Autorespond` field, when its `Precedence` is
+  `auto_reply`, or when Proton marks it as an autoresponse. Other
+  providers' automatic replies on a Proton account show only in the header
+  block that comes with the body. So when only such a message could be the
+  answer, the decision waits for its body: 15 minutes at most from when the
+  message was first seen, then it counts as an answer. Not sending, or not
+  asking again, is what the user can still correct.
 
 ## The Sent copy
 

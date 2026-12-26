@@ -56,6 +56,8 @@ pub struct MessageSummary {
     /// `Delivered-To` and `X-Original-To` address values, in header
     /// order, for reply identity (spec/05).
     delivered_to: Vec<String>,
+    /// Whether a program sent the message by itself (RFC 3834).
+    automatic: bool,
     has_attachments: bool,
     /// Bounded plain-text preview of the body (≤ `SNIPPET_BYTES`),
     /// already charset-decoded and HTML-reduced where applicable.
@@ -63,6 +65,13 @@ pub struct MessageSummary {
 }
 
 impl MessageSummary {
+    /// Whether a program sent the message by itself, such as an
+    /// out-of-office reply (`automatic` column). The parser version
+    /// doesn't cover it: only mail that just arrived is asked.
+    pub fn automatic(&self) -> bool {
+        self.automatic
+    }
+
     /// The extraction rules version (`parser_version` column).
     pub fn parser_version(&self) -> u32 {
         PARSER_VERSION
@@ -161,6 +170,9 @@ impl MessageSummary {
     }
     pub(crate) fn set_delivered_to(&mut self, v: Vec<String>) {
         self.delivered_to = v;
+    }
+    pub(crate) fn set_automatic(&mut self, v: bool) {
+        self.automatic = v;
     }
     pub(crate) fn set_has_attachments(&mut self, v: bool) {
         self.has_attachments = v;

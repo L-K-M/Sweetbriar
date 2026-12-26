@@ -506,6 +506,41 @@ fn a_later_listed_page_keeps_the_body_header_block() {
     assert_eq!(subject.as_deref(), Some("Body"));
 }
 
+/// Proton marks an automatic reply in the metadata, and its header block
+/// need not say so; one that does is known only by its body (spec/05
+/// "Answers"). Neither takes the other's word back.
+#[test]
+fn a_body_keeps_what_the_metadata_said_about_an_automatic_reply() {
+    let (_scratch, store) = proton_store("proton-body-automatic");
+    let automatic = |key: &str| {
+        let message = message_id(&store, key);
+        reading(&store, |tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT automatic FROM message_headers WHERE message_id = ?1",
+                    [message],
+                    |row| row.get::<_, Option<bool>>(0),
+                )
+                .unwrap())
+        })
+    };
+    for (key, listed_as, in_the_body, kept) in [
+        ("m1", Some(true), Some(false), Some(true)),
+        ("m2", None, Some(true), Some(true)),
+        ("m3", None, Some(false), Some(false)),
+    ] {
+        let mut page = listed(key, &["0"], 1_700_000_000_000);
+        page.columns.automatic = listed_as;
+        commit_page(&store, vec![page], key).unwrap();
+        assert_eq!(automatic(key), listed_as);
+        let object = store.objects().publish(key.as_bytes()).unwrap();
+        let mut body = body_with(object, key, 1);
+        body.columns.automatic = in_the_body;
+        commit_body(&store, body).unwrap();
+        assert_eq!(automatic(key), kept, "{key}");
+    }
+}
+
 #[test]
 fn pending_bodies_order_then_newest_and_skip_unfetchable_messages() {
     let (_scratch, store) = proton_store("proton-body-pending");

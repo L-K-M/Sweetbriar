@@ -136,7 +136,10 @@ fn finish(resources: &Resources, mut prepared: RepairPrepared) -> usize {
 fn expected(bytes: &[u8]) -> ImportSummary {
     let parsed = sb_mime::parse(bytes, &Limits::default());
     assert!(matches!(parsed, ParseOutcome::Parsed(_)), "{parsed:?}");
-    crate::acquire::summary(&parsed)
+    ImportSummary {
+        automatic: None,
+        ..crate::acquire::summary(&parsed)
+    }
 }
 
 fn object_path(scratch: &ScratchDir, object: &ObjectId) -> std::path::PathBuf {

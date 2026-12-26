@@ -618,6 +618,7 @@ pub(crate) fn read_version_for(
         references_json,
         list_id,
         delivered_to_json,
+        automatic: None,
         has_attachments: stored.attachments,
         snippet,
     }))

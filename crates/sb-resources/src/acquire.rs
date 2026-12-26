@@ -956,6 +956,7 @@ pub(crate) fn summary(outcome: &ParseOutcome) -> ImportSummary {
         references_json: strings(summary.references()),
         list_id: owned(summary.list_id()),
         delivered_to_json: strings(summary.delivered_to()),
+        automatic: Some(summary.automatic()),
         has_attachments: summary.has_attachments(),
         snippet: owned(summary.snippet()),
     }

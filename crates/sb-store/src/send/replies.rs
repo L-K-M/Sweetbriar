@@ -44,7 +44,15 @@ pub struct PossibleAnswer {
     pub subject: Option<String>,
     /// Its References and In-Reply-To ids.
     pub names: Vec<String>,
+    /// Nothing says yet whether a program sent it: its headers come with
+    /// its body, which should be here within `HEADERS_WAIT_MS`.
+    pub may_be_automatic: bool,
 }
+
+/// How long a message may keep an answer undecided because its headers
+/// aren't here. After that it counts as an answer like any other: not
+/// sending, or not asking again, is what the user can still correct.
+const HEADERS_WAIT_MS: i64 = 15 * 60 * 1000;
 
 /// `set_reply_reminder(attempt_id, remind_at)` (spec/05 "Answers"): ask
 /// for a reminder at `remind_at`, replacing any the attempt has, or end
@@ -177,10 +185,13 @@ pub fn due_reply_watches(
 }
 
 /// The stored mail dated from `since` on, in any mailbox, that somebody
-/// other than the user's own identities sent.
+/// other than the user's own identities sent, without what is known to be
+/// automatic. A message whose body is stored or can't be read says all it
+/// ever will. `now` is what a message's age is measured from.
 pub fn mail_from_others_since(
     tx: &Transaction,
     since: Timestamp,
+    now: Timestamp,
 ) -> Result<Vec<PossibleAnswer>, StoreError> {
     let err = |e| classify(e, "read the mail that may answer");
     let source = Source::Stored;
@@ -189,33 +200,45 @@ pub fn mail_from_others_since(
     let (summary, validity) = (source.joins(), source.validity());
     let mut statement = tx
         .prepare(&format!(
-            "SELECT sender, subject, names, reply, validity FROM (
+            "SELECT sender, subject, names, reply, validity,
+                    automatic IS NULL AND NOT settled FROM (
                  SELECT COALESCE(json_extract(h.from_json, '$[0].address'), {from}) AS sender,
                         COALESCE(h.subject, {subject}) AS subject,
                         COALESCE(h.references_json, {references}) AS names,
                         COALESCE(h.in_reply_to, {reply}) AS reply,
+                        COALESCE(h.automatic, (SELECT s.automatic FROM d_message_summary s
+                                 WHERE s.acquisition_id = lm.acquisition_id)) AS automatic,
+                        lm.acquisition_id IS NOT NULL
+                          OR EXISTS (SELECT 1 FROM proton_body_failures f
+                                     WHERE f.message_id = lm.message_id)
+                          OR (SELECT MIN(o.first_seen_at) FROM occurrences o
+                              WHERE o.message_id = lm.message_id) <= ?2 AS settled,
                         {validity} AS validity
                  FROM d_list_rows r JOIN {MESSAGES} ON lm.message_id = r.message_id
                  LEFT JOIN {HEADERS} {summary}
                  WHERE r.representative = 1 AND r.sort_date >= ?1)
-             WHERE sender IS NOT NULL
+             WHERE sender IS NOT NULL AND automatic IS NOT 1
                AND NOT EXISTS (SELECT 1 FROM identities i WHERE lower(i.email) = lower(sender))"
         ))
         .map_err(err)?;
     let rows = statement
-        .query_map(params![since.as_millis()], |row| {
-            message_source::check(row, 4)?;
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<String>>(3)?,
-            ))
-        })
+        .query_map(
+            params![since.as_millis(), now.as_millis() - HEADERS_WAIT_MS],
+            |row| {
+                message_source::check(row, 4)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, bool>(5)?,
+                ))
+            },
+        )
         .map_err(err)?;
     let mut mail = Vec::new();
     for row in rows {
-        let (from, subject, references, reply) = row.map_err(err)?;
+        let (from, subject, references, reply, may_be_automatic) = row.map_err(err)?;
         let mut names: Vec<String> = match references {
             Some(json) => serde_json::from_str(&json).map_err(|_| {
                 StoreError::corrupt("a message's references are not a JSON array of ids")
@@ -227,6 +250,7 @@ pub fn mail_from_others_since(
             from,
             subject,
             names,
+            may_be_automatic,
         });
     }
     Ok(mail)

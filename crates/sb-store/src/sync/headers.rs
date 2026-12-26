@@ -54,6 +54,9 @@ pub struct HeaderColumns {
     pub in_reply_to: Option<String>,
     pub references_json: Option<String>,
     pub list_id: Option<String>,
+    /// Whether a program sent the message by itself (RFC 3834); `None`
+    /// until the headers that say so were read.
+    pub automatic: Option<bool>,
 }
 
 impl HeaderColumns {
@@ -352,8 +355,8 @@ fn find_or_create_message(
         "INSERT INTO message_headers
          (message_id, raw_fields, header_message_id, subject, from_json, reply_to_json,
           to_json, cc_json, delivered_to_json, date_header, in_reply_to, references_json,
-          list_id, fetched_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+          list_id, automatic, fetched_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             message_id,
             header.raw_fields,
@@ -368,6 +371,7 @@ fn find_or_create_message(
             columns.in_reply_to,
             columns.references_json,
             columns.list_id,
+            columns.automatic,
             now.as_millis(),
         ],
     )

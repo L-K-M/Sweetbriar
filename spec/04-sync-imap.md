@@ -111,7 +111,8 @@ There is no CONDSTORE, so sync per mailbox works like this:
    occurrence, newest first, in batches of 250, fetching `(UID FLAGS
    INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (DATE FROM REPLY-TO TO
    CC SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES LIST-ID CONTENT-TYPE
-   DELIVERED-TO X-ORIGINAL-TO X-PM-INTERNAL-ID)])`.
+   DELIVERED-TO X-ORIGINAL-TO AUTO-SUBMITTED X-AUTOREPLY X-AUTORESPOND
+   PRECEDENCE X-PM-INTERNAL-ID)])`.
    - The first batch moves `uidnext` past every listed UID. A pass that
      ends early leaves the older ones out, and the next pass finds them
      in its UID list, as it does one that Bridge materialized late.

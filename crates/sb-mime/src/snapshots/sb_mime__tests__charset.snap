@@ -26,6 +26,7 @@ Parsed(
         references: [],
         list_id: None,
         delivered_to: [],
+        automatic: false,
         has_attachments: false,
         snippet: Some(
             "café latin-1 café\r\n",

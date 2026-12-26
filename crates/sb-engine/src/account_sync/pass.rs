@@ -43,7 +43,7 @@ use crate::engine::Worker;
 use crate::policy::{ListedMailbox, Policy};
 
 /// spec/04 step 3's header fields.
-const HEADER_FIELDS: [&str; 14] = [
+const HEADER_FIELDS: [&str; 18] = [
     "DATE",
     "FROM",
     "REPLY-TO",
@@ -58,6 +58,11 @@ const HEADER_FIELDS: [&str; 14] = [
     "CONTENT-TYPE",
     "DELIVERED-TO",
     "X-ORIGINAL-TO",
+    // Whether a program sent the message by itself (spec/05 "Answers").
+    "AUTO-SUBMITTED",
+    "X-AUTOREPLY",
+    "X-AUTORESPOND",
+    "PRECEDENCE",
     "X-PM-INTERNAL-ID",
 ];
 

@@ -135,6 +135,15 @@ impl From<StoreError> for Halt {
     }
 }
 
+/// What a look for answers did (spec/05 "Answers").
+#[derive(Clone, Copy)]
+struct Replies {
+    /// A send or a reminder was settled.
+    settled: bool,
+    /// Another one waits for a body.
+    undecided: bool,
+}
+
 /// The bodies to fetch before the next event poll.
 #[derive(Default)]
 struct BodyQueue {
@@ -668,20 +677,25 @@ impl Attempt<'_> {
 
     /// Decide the sends and reminders that depend on an answer (spec/05
     /// "Answers"), from the mail a poll begun at `polled` brought.
-    async fn settle_replies(&self, polled: sb_resources::Timestamp) -> Result<(), Halt> {
+    async fn settle_replies(&self, polled: sb_resources::Timestamp) -> Result<Replies, Halt> {
         let id = self.account_id.to_owned();
-        let decided = self
+        let decisions = self
             .worker
             .blocking(move |resources| resources.read(|tx| replies::decisions(tx, &id, polled)))
             .await
             .map_err(|_| Halt::Stopped)??;
-        if decided.is_empty() {
-            return Ok(());
+        let replies = Replies {
+            settled: !decisions.decided.is_empty(),
+            undecided: decisions.undecided,
+        };
+        if !replies.settled {
+            return Ok(replies);
         }
         let id = self.account_id.to_owned();
         let now = self.worker.resources().now();
         self.write(move |tx| replies::settle(tx, &id, polled, now))
-            .await
+            .await?;
+        Ok(replies)
     }
 
     /// spec/05 step 6: read each unresolved Proton attempt's draft and
@@ -936,9 +950,10 @@ impl Attempt<'_> {
             if let Err(halt) = self.queue_due_held().await {
                 return halt;
             }
-            if let Err(halt) = self.settle_replies(polled).await {
-                return halt;
-            }
+            let mut replies = match self.settle_replies(polled).await {
+                Ok(replies) => replies,
+                Err(halt) => return halt,
+            };
             // The outbox's queued attempts, one at a time, before the
             // body batch (spec/05 step 4).
             if self.send_network.has_changed().unwrap_or(false) {
@@ -975,6 +990,18 @@ impl Attempt<'_> {
                 }
                 if !bodies.has_more() {
                     self.thread_new_messages();
+                    // The bodies now say who wrote what may be an answer.
+                    if replies.undecided {
+                        replies = match self.settle_replies(polled).await {
+                            Ok(replies) => replies,
+                            Err(halt) => return halt,
+                        };
+                        if replies.settled {
+                            // The next round submits what this queued.
+                            owes_body = bodies.owes_body;
+                            break;
+                        }
+                    }
                 }
                 let held = match self.earliest_held_window().await {
                     Ok(held) => held,

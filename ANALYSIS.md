@@ -100,9 +100,8 @@ event log, a sender warning, Send Later with reply reminders, signatures,
 a command palette, `mailto:` links, whole forwards, provider hints during
 setup and a password change for IMAP accounts. PRs #749 to #754 and the
 `stack-20261226` ones carry them, so the entries they settle have left
-this file. Its remaining findings are the hidden preview text, automatic
-replies, signatures in replies, the choice of an Archive folder and the
-macOS 27 UI tests below.
+this file. Its remaining findings are signatures in replies, the choice of
+an Archive folder and the macOS 27 UI tests below.
 
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
@@ -512,29 +511,6 @@ after recovery.
 ---
 
 ## Nice-to-have
-
-### Text the sender hid shows in the sender's layout
-
-Bugs — nice-to-have
-
-`cargo xtask reader-fidelity` reports it for `order-receipt.eml`: the
-sanitizer keeps no `display` property, so text with `display: none`, such
-as a receipt's preview line, stands at the top of the message.
-
-Fix: Keep `display: none` (that value only) through `render_css`, or drop
-such elements before sanitizing, and update
-`fixtures/fidelity/baseline.txt`.
-
-### An automatic reply counts as an answer
-
-Bugs — nice-to-have
-
-"Don't Send If Someone Replies First" and reminders (05 "Answers") take
-an out-of-office reply for an answer, because the store keeps no
-`Auto-Submitted` header.
-
-Fix: Store the field with the header columns (02) and leave such messages
-out of `replies.rs`.
 
 ### Replies and forwards start without a signature
 

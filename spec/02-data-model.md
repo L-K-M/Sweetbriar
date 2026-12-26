@@ -577,7 +577,8 @@ CREATE TABLE message_headers (                    -- headers fetched at sync, be
   in_reply_to       TEXT,
   references_json   TEXT,
   list_id           TEXT,
-  fetched_at        INTEGER NOT NULL
+  fetched_at        INTEGER NOT NULL,
+  automatic         INTEGER CHECK (automatic IS NULL OR automatic IN (0,1)) -- sent by a program (05 "Answers"); NULL: not known yet
 ) STRICT;
 ```
 
@@ -1701,7 +1702,8 @@ CREATE TABLE d_message_summary (                  -- parsed once per acquisition
   list_id         TEXT,
   delivered_to_json TEXT,                         -- Delivered-To and X-Original-To values, for reply identity (05)
   has_attachments INTEGER NOT NULL CHECK (has_attachments IN (0,1)),
-  snippet         TEXT                            -- bounded, plain text
+  snippet         TEXT,                           -- bounded, plain text
+  automatic       INTEGER CHECK (automatic IS NULL OR automatic IN (0,1)) -- as in message_headers; not part of a repaired version
 ) STRICT;
 
 CREATE TABLE d_threads (
@@ -2006,6 +2008,8 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
   not `present`, which an IMAP inventory used to leave behind, and marks
   another row of each such message as its representative. It only changes
   a derived table, so it takes no snapshot.
+- **Migration 49** adds `automatic` to `message_headers` and
+  `d_message_summary`, null for the mail stored before (05 "Answers").
 - **Before any migration that rewrites or drops data,** the engine takes a
   `VACUUM INTO` snapshot, keeping the last two. Migration 28 is the first;
   migration 1 has none. A new store migrating from version 0 holds

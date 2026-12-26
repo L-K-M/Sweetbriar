@@ -48,6 +48,10 @@ async fn dovecot_header_peek_keeps_an_unseen_message_unseen() {
         "LIST-ID",
         "DELIVERED-TO",
         "X-ORIGINAL-TO",
+        "AUTO-SUBMITTED",
+        "X-AUTOREPLY",
+        "X-AUTORESPOND",
+        "PRECEDENCE",
         "X-PM-INTERNAL-ID",
     ];
     let request = |mode| {

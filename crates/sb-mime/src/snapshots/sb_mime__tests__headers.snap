@@ -71,6 +71,7 @@ Parsed(
             "owner@example.com",
             "alias@example.com",
         ],
+        automatic: false,
         has_attachments: false,
         snippet: Some(
             "Plain body text here.\n",

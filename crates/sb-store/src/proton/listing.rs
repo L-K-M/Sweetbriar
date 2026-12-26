@@ -648,8 +648,8 @@ pub(crate) fn store_headers(
         "INSERT INTO message_headers
          (message_id, raw_fields, header_message_id, subject, from_json, reply_to_json,
           to_json, cc_json, delivered_to_json, date_header, in_reply_to, references_json,
-          list_id, fetched_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+          list_id, automatic, fetched_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT (message_id) DO UPDATE SET
            raw_fields = excluded.raw_fields, header_message_id = excluded.header_message_id,
            subject = excluded.subject, from_json = excluded.from_json,
@@ -657,6 +657,7 @@ pub(crate) fn store_headers(
            cc_json = excluded.cc_json, delivered_to_json = excluded.delivered_to_json,
            date_header = excluded.date_header, in_reply_to = excluded.in_reply_to,
            references_json = excluded.references_json, list_id = excluded.list_id,
+           automatic = CASE WHEN automatic = 1 THEN 1 ELSE excluded.automatic END,
            fetched_at = excluded.fetched_at",
         params![
             message_id,
@@ -672,6 +673,7 @@ pub(crate) fn store_headers(
             columns.in_reply_to,
             columns.references_json,
             columns.list_id,
+            columns.automatic,
             now.as_millis(),
         ],
     )

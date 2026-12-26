@@ -1319,6 +1319,10 @@ fn answer(time_ms: i64) -> FakeMessage {
         .with_labels(&["0", "5"])
         .with_subject("RE: Lunch on Friday")
         .from_address(EXTERNAL)
+        .with_header(&format!(
+            "Subject: RE: Lunch on Friday\r\nFrom: <{EXTERNAL}>\r\n\
+             Message-ID: <answer@example.org>\r\n"
+        ))
 }
 
 /// The answer reaches Proton while the worker sleeps, so only the poll
@@ -1336,6 +1340,28 @@ async fn a_scheduled_reply_stays_unsent_when_someone_answers_first() {
     assert_eq!(h.server.sends(), 0);
     let draft = h.core.draft(&row.draft_id).await.expect("the draft");
     assert_eq!(draft.state, DraftState::Editing, "nothing written is lost");
+}
+
+/// An out-of-office reply is no answer. Proton marks its own; anyone
+/// else's shows in its header block, which comes with the body, so the
+/// decision waits for that.
+#[tokio::test]
+async fn an_automatic_reply_does_not_hold_a_scheduled_reply_back() {
+    let block = format!(
+        "Subject: RE: Lunch on Friday\r\nFrom: <{EXTERNAL}>\r\n\
+         Message-ID: <away@example.org>\r\nAuto-Submitted: auto-replied\r\n"
+    );
+    let at = MODERN_MS + 1_000_000 + 60_000;
+    for away in [answer(at).autoresponse(), answer(at).with_header(&block)] {
+        let h = setup(vec![TestAccount::new(USER, PASSWORD)]).await;
+        let attempt_id = schedule_unanswered_reply(&h).await;
+        h.server.add_message(USER, away);
+
+        advance(&h, HOUR_MS).await;
+        let row = until_state(&h, &attempt_id, AttemptState::Accepted).await;
+        assert_eq!(row.answered_at_ms, None);
+        assert_eq!(h.server.sends(), 1);
+    }
 }
 
 #[tokio::test]
