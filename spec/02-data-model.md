@@ -1436,13 +1436,13 @@ CREATE TABLE send_attempts (
   updated_at        INTEGER NOT NULL,
   proton_draft_id   TEXT,                          -- the draft Proton created, which becomes the sent message (migration 34, 05)
   proton_uploads_json TEXT,                        -- the attachments uploaded so far, in the frozen MIME's order (migration 34, 05)
-  graph_requested_at INTEGER CHECK (graph_requested_at IS NULL OR proton_draft_id IS NULL), -- Graph request boundary (migration 47, 05)
   send_requested_at INTEGER CHECK (send_requested_at IS NULL OR proton_draft_id IS NOT NULL), -- Proton only, committed just before the send request (migration 34, 05)
   send_at           INTEGER,                       -- the time the user chose for a scheduled send (migration 44, 05)
   cancel_if_answered INTEGER NOT NULL DEFAULT 0 CHECK (cancel_if_answered IN (0,1)), -- a scheduled reply nobody may answer first (migration 45, 05)
   remind_at         INTEGER,                       -- when to say that nobody answered (migration 45, 05)
   unanswered_at     INTEGER,                       -- when the due reminder found no answer (migration 45, 05)
   answered_at       INTEGER,                       -- when the answer that cancelled the send or ended the reminder was found (migration 45, 05)
+  graph_requested_at INTEGER CHECK (graph_requested_at IS NULL OR proton_draft_id IS NULL), -- Graph request boundary (migration 47, 05)
   CHECK (resolution IS NULL OR state = 'outcome_unknown'),
   CHECK ((resolution IS NULL) = (resolved_at IS NULL)),
   FOREIGN KEY (revision_id, draft_id, account_id, identity_id)
