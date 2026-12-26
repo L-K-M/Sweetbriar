@@ -158,6 +158,27 @@ pub fn imap_endpoint(tx: &Transaction, account_id: &str) -> Result<ImapEndpoint,
     })
 }
 
+/// The endpoint of a generic IMAP account; `None` for an account that
+/// connects any other way, or not at all.
+pub fn generic_imap_endpoint(
+    tx: &Transaction,
+    account_id: &str,
+) -> Result<Option<ImapEndpoint>, StoreError> {
+    let generic: Option<bool> = tx
+        .query_row(
+            "SELECT provider = 'generic_imap' FROM accounts WHERE account_id = ?1",
+            params![account_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| classify(e, "read an account's provider"))?;
+    match generic {
+        Some(true) => imap_endpoint(tx, account_id).map(Some),
+        Some(false) => Ok(None),
+        None => Err(StoreError::not_found(format!("account {account_id}"))),
+    }
+}
+
 /// The IMAP accounts a sync worker runs for, in sidebar order: active
 /// ones, and ones paused for their connection (the worker keeps
 /// retrying, spec/04). A user-paused or disconnected account, one

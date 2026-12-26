@@ -25,7 +25,7 @@ use sb_platform::{Secret, SecretError, valid_credential_ref};
 use sb_store::accounts::{
     AddressMode, CredentialPause, EndpointSecurity, IdentitySendable, ImapEndpoint, ImapProvider,
     NewBridgeAccount, NewIdentity, NewImapAccount, NewImapEndpoint, credential_pause,
-    credential_ref, imap_endpoint, insert_bridge_account, insert_imap_account,
+    credential_ref, generic_imap_endpoint, insert_bridge_account, insert_imap_account,
     pause_for_credential, reactivate_after_credential,
 };
 use sb_store::{Receipt, StoreError, Transaction, WritePriority, replay, run_once};
@@ -689,20 +689,20 @@ impl Resources {
             .write(WritePriority::User, move |tx| {
                 match replay(tx, &key, UPDATE_IMAP_PASSWORD)? {
                     Some(receipt) => Ok((Some(receipt), None)),
-                    None => Ok((None, Some(imap_endpoint(tx, &id)?))),
+                    None => Ok((None, generic_imap_endpoint(tx, &id)?)),
                 }
             })
             .await
             .map_err(BridgeAccountError::Store)?;
-        let Some(endpoint) = endpoint else {
+        if earlier.is_some() {
             return Ok(earlier);
-        };
-        if endpoint.provider != ImapProvider::GenericImap {
+        }
+        let Some(endpoint) = endpoint else {
             return Err(invalid(
                 "account",
                 "only an IMAP account has a password to change here",
             ));
-        }
+        };
         let login = Password::from_secret(&password).map_err(|_| {
             invalid(
                 "password",

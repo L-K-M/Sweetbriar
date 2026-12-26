@@ -1520,24 +1520,36 @@ fn a_new_imap_password_leaves_a_paused_account_paused() {
 }
 
 #[test]
-fn a_bridge_account_takes_no_imap_password() {
+fn only_a_generic_account_takes_an_imap_password() {
     let scratch = ScratchDir::new("account-imap-password-bridge");
     let secrets = Arc::new(FakeSecrets::new());
     let server =
         FakeImapServer::serve(vec![bridge_script(true), sync_script(Inbox::Listed)]).unwrap();
     let engine = open(&scratch, &secrets);
-    let account = add(&engine, server.port());
+    let bridge = add(&engine, server.port());
+    let accounts = block_on(engine.accounts()).unwrap();
+    assert_eq!(accounts.len(), 2, "Bridge's and the local archive");
 
-    let refused = block_on(engine.update_imap_password(
+    for account in accounts {
+        let refused = block_on(engine.update_imap_password(
+            "password",
+            &account.account_id,
+            Secret::new(b"renewed-94AE".to_vec()),
+        ));
+        assert!(
+            matches!(&refused, Err(EngineError::InvalidInput { field, .. })
+                if field.as_str() == "account"),
+            "{refused:?}, Bridge's account is {bridge}"
+        );
+    }
+    let unknown = block_on(engine.update_imap_password(
         "password",
-        &account,
+        "no-such-account",
         Secret::new(b"renewed-94AE".to_vec()),
     ));
-
     assert!(
-        matches!(&refused, Err(EngineError::InvalidInput { field, .. })
-            if field.as_str() == "account"),
-        "{refused:?}"
+        matches!(&unknown, Err(EngineError::NotFound { .. })),
+        "{unknown:?}"
     );
     shutdown_promptly(engine);
 }

@@ -10,7 +10,8 @@ use sb_types::time::Timestamp;
 mod connection;
 pub use connection::{
     ConnectionPause, IMAP_PASSWORD_REFUSED, ImapEndpoint, ImapProvider, accept_imap_password,
-    clear_connection_pause, imap_endpoint, pause_for_connection, syncable_accounts,
+    clear_connection_pause, generic_imap_endpoint, imap_endpoint, pause_for_connection,
+    syncable_accounts,
 };
 
 use crate::StoreError;
