@@ -1664,10 +1664,11 @@ fn a_filed_message_shows_in_its_new_mailbox_at_once(kind: Kind) {
     let passes = commands(&server, "EXAMINE");
     file_to_archive(&engine, &account);
 
-    // INBOX after the move and with the look, and the one that changed.
-    // The move's own answer may already have put the message there.
-    eventually("the look has read Archive", || {
-        commands(&server, "EXAMINE") - passes == 3
+    // The look asks for a mailbox's STATUS and reads it before it asks for
+    // the next one's. The move's own answer may already have put the
+    // message in Archive, so only the last STATUS says the look is over.
+    eventually("the look has asked about every mailbox", || {
+        commands(&server, "STATUS") == SYNC_ORDER.len() - 1
     });
     eventually("the message is in Archive", || {
         occurrences(&engine, &account)
@@ -1677,7 +1678,8 @@ fn a_filed_message_shows_in_its_new_mailbox_at_once(kind: Kind) {
     if kind == Kind::Bridge {
         assert_eq!(messages(&engine, &account).0, 1, "the same message");
     }
-    assert_eq!(commands(&server, "STATUS"), SYNC_ORDER.len() - 1);
+    // INBOX after the move and with the look, and the one that changed.
+    assert_eq!(commands(&server, "EXAMINE") - passes, 3);
     shutdown_promptly(engine);
 }
 
