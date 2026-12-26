@@ -79,6 +79,18 @@ impl Policy {
         }
     }
 
+    /// Map a whole listing, in its order. A generic server that marks no
+    /// mailbox for a role gets it from the folder names (spec/04), which
+    /// takes the listing: a mark anywhere wins over a name.
+    pub(crate) fn map_listing(&self, listing: &[ListedMailbox<'_>]) -> Vec<MailboxMapping> {
+        let mut mappings: Vec<MailboxMapping> =
+            listing.iter().map(|row| self.map_mailbox(row)).collect();
+        if *self == Self::GenericImap {
+            generic_imap::roles_from_names(listing, &mut mappings);
+        }
+        mappings
+    }
+
     /// Map one listed mailbox to its `mailboxes` shape. `selectable`
     /// is a protocol rule shared by every policy; `kind` and `role`
     /// are the policy's own.

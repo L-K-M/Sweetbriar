@@ -206,21 +206,23 @@ async fn discover(
     connection: &mut Connection,
 ) -> Result<Vec<SyncTarget>, ImapError> {
     let listing = connection.list_mailboxes().await?.observation;
+    let rows: Vec<ListedMailbox<'_>> = listing
+        .iter()
+        .map(|summary| ListedMailbox {
+            name: &summary.name,
+            delimiter: summary.delimiter,
+            attributes: &summary.attributes,
+        })
+        .collect();
     let observed: Vec<ObservedMailbox> = listing
         .iter()
-        .map(|summary| {
-            let mapping = policy.map_mailbox(&ListedMailbox {
-                name: &summary.name,
-                delimiter: summary.delimiter,
-                attributes: &summary.attributes,
-            });
-            ObservedMailbox {
-                remote_name: summary.name.clone(),
-                delimiter: summary.delimiter,
-                kind: mapping.kind,
-                role: mapping.role,
-                selectable: mapping.selectable,
-            }
+        .zip(policy.map_listing(&rows))
+        .map(|(summary, mapping)| ObservedMailbox {
+            remote_name: summary.name.clone(),
+            delimiter: summary.delimiter,
+            kind: mapping.kind,
+            role: mapping.role,
+            selectable: mapping.selectable,
         })
         .collect();
     let id = account_id.to_owned();
