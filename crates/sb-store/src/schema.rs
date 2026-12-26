@@ -70,7 +70,8 @@ const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35, 41];
 /// IMAP inventory withholds for the breaker (04 "The breaker"); version
 /// 40 adds `mailboxes.listed_uids`, the UID count of an IMAP mailbox's
 /// last complete inventory (04 "Coverage"). Version 41 adds Microsoft 365
-/// registrations, mail provenance and per-folder delta links.
+/// registrations, mail provenance and per-folder delta links; version 42
+/// adds `graph_unfetched`, the messages it listed and did not deliver.
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -235,6 +236,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 41,
         run: migration_41,
+    },
+    Migration {
+        version: 42,
+        run: migration_42,
     },
 ];
 
@@ -1257,6 +1262,25 @@ fn migration_40(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
 fn migration_41(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
     tx.execute_batch(include_str!("schema/v41.sql"))
         .map_err(bug)
+}
+
+/// Version 42 (04-sync-graph "Retrieval and persistence"): the messages
+/// Microsoft 365 listed and did not deliver. Additive.
+fn migration_42(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "CREATE TABLE graph_unfetched (                 -- listed by Microsoft 365, not in the archive
+  account_id      TEXT NOT NULL,
+  provider_key    TEXT NOT NULL,                      -- the immutable Graph ID
+  mailbox_id      INTEGER NOT NULL,
+  reason          TEXT NOT NULL CHECK (reason IN ('refused','too_large')),
+  attempts        INTEGER NOT NULL CHECK (attempts > 0),
+  first_at        INTEGER NOT NULL,
+  next_attempt_at INTEGER,                            -- NULL: not asked for again
+  PRIMARY KEY (account_id, provider_key),
+  FOREIGN KEY (mailbox_id, account_id) REFERENCES mailboxes(mailbox_id, account_id)
+) STRICT, WITHOUT ROWID;",
+    )
+    .map_err(bug)
 }
 
 /// One version-4 UUID from the randomness seam. A seam that can't

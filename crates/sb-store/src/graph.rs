@@ -208,9 +208,127 @@ pub struct GraphMessage {
     pub account: String,
     pub mailbox: i64,
     pub key: String,
-    pub read: bool,
-    pub starred: bool,
-    pub draft: bool,
+    /// `None` when the change didn't name the property.
+    pub read: Option<bool>,
+    pub starred: Option<bool>,
+    pub draft: Option<bool>,
+}
+
+/// Why Microsoft 365 listed a message and did not deliver it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnfetchedReason {
+    /// Access to this one message was refused.
+    Refused,
+    /// The message exceeds the download limit.
+    TooLarge,
+}
+
+const FIRST_RETRY_MS: i64 = 60 * 60 * 1000;
+const LAST_RETRY_MS: i64 = 24 * FIRST_RETRY_MS;
+
+/// Record a message that could not be fetched, so the folder's delta
+/// link can move past it (04-sync-graph). A refused one is asked for
+/// again after an hour, then four times as long each time, up to a day;
+/// one over the limit is not, as its size won't change.
+pub fn note_unfetched(
+    tx: &Transaction,
+    m: &GraphMessage,
+    reason: UnfetchedReason,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    let earlier: i64 = tx
+        .query_row(
+            "SELECT attempts FROM graph_unfetched WHERE account_id=?1 AND provider_key=?2",
+            params![m.account, m.key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql)?
+        .unwrap_or(0);
+    let (name, next) = match reason {
+        UnfetchedReason::Refused => {
+            let wait = 4_i64
+                .checked_pow(u32::try_from(earlier).unwrap_or(u32::MAX))
+                .and_then(|factor| factor.checked_mul(FIRST_RETRY_MS))
+                .map_or(LAST_RETRY_MS, |wait| wait.min(LAST_RETRY_MS));
+            ("refused", Some(now.as_millis().saturating_add(wait)))
+        }
+        UnfetchedReason::TooLarge => ("too_large", None),
+    };
+    tx.execute(
+        "INSERT INTO graph_unfetched
+           (account_id,provider_key,mailbox_id,reason,attempts,first_at,next_attempt_at)
+         VALUES(?1,?2,?3,?4,1,?5,?6)
+         ON CONFLICT(account_id,provider_key) DO UPDATE SET mailbox_id=excluded.mailbox_id,
+           reason=excluded.reason,attempts=attempts+1,next_attempt_at=excluded.next_attempt_at",
+        params![m.account, m.key, m.mailbox, name, now.as_millis(), next],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
+/// The refused messages whose next attempt is due, oldest first.
+pub fn due_unfetched(
+    tx: &Transaction,
+    account: &str,
+    now: Timestamp,
+    limit: usize,
+) -> Result<Vec<GraphMessage>, StoreError> {
+    let mut statement = tx
+        .prepare(
+            "SELECT provider_key,mailbox_id FROM graph_unfetched
+             WHERE account_id=?1 AND next_attempt_at<=?2
+             ORDER BY next_attempt_at,provider_key LIMIT ?3",
+        )
+        .map_err(sql)?;
+    statement
+        .query_map(params![account, now.as_millis(), limit as i64], |r| {
+            Ok(GraphMessage {
+                account: account.to_owned(),
+                mailbox: r.get(1)?,
+                key: r.get(0)?,
+                read: None,
+                starred: None,
+                draft: None,
+            })
+        })
+        .map_err(sql)?
+        .collect::<Result<_, _>>()
+        .map_err(sql)
+}
+
+/// Drop the records of messages that left `mailbox`. One that moved is
+/// recorded under its new folder and stays.
+pub fn forget_unfetched(
+    tx: &Transaction,
+    account: &str,
+    mailbox: i64,
+    keys: &[String],
+) -> Result<(), StoreError> {
+    let mut statement = tx
+        .prepare(
+            "DELETE FROM graph_unfetched
+             WHERE account_id=?1 AND mailbox_id=?2 AND provider_key=?3",
+        )
+        .map_err(sql)?;
+    for key in keys {
+        statement
+            .execute(params![account, mailbox, key])
+            .map_err(sql)?;
+    }
+    Ok(())
+}
+
+/// How many listed messages the account's archive lacks.
+pub fn unfetched_count(tx: &Transaction, account: &str) -> Result<u64, StoreError> {
+    let count: i64 = tx
+        .query_row(
+            "SELECT count(*) FROM graph_unfetched WHERE account_id=?1",
+            [account],
+            |r| r.get(0),
+        )
+        .map_err(sql)?;
+    u64::try_from(count).map_err(|_| StoreError::corrupt("a negative message count"))
 }
 
 /// Reflect a move or flag change without replacing the archived original.
@@ -232,8 +350,10 @@ pub fn update_graph_message(
     let Some(id) = current else { return Ok(false) };
     if tx
         .execute(
-            "UPDATE occurrences SET state='present',mailbox_id=?2,f_seen=?3,f_flagged=?4,f_draft=?5,last_seen_at=?6
-        WHERE occurrence_id=?1 AND (state<>'present' OR mailbox_id<>?2 OR f_seen<>?3 OR f_flagged<>?4 OR f_draft<>?5)",
+            "UPDATE occurrences SET state='present',mailbox_id=?2,f_seen=ifnull(?3,f_seen),
+             f_flagged=ifnull(?4,f_flagged),f_draft=ifnull(?5,f_draft),last_seen_at=?6
+        WHERE occurrence_id=?1 AND (state<>'present' OR mailbox_id<>?2 OR f_seen<>ifnull(?3,f_seen)
+             OR f_flagged<>ifnull(?4,f_flagged) OR f_draft<>ifnull(?5,f_draft))",
             params![id, m.mailbox, m.read, m.starred, m.draft, now.as_millis()],
         )
         .map_err(sql)?
@@ -251,9 +371,19 @@ pub fn insert_graph_message(
     summary: &ImportSummary,
     now: Timestamp,
 ) -> Result<(), StoreError> {
+    tx.execute(
+        "DELETE FROM graph_unfetched WHERE account_id=?1 AND provider_key=?2",
+        params![m.account, m.key],
+    )
+    .map_err(sql)?;
     if update_graph_message(tx, m, now)? {
         return release_reservation(tx, object, ReservationRelease::Tolerated);
     }
+    let (Some(read), Some(starred), Some(draft)) = (m.read, m.starred, m.draft) else {
+        return Err(StoreError::InvalidInput {
+            message: "a new Microsoft 365 message needs its flags".to_owned(),
+        });
+    };
     let size = object.id().byte_length() as i64;
     let (acquisition, new) = store_acquisition(
         tx,
@@ -283,9 +413,9 @@ pub fn insert_graph_message(
             m.mailbox,
             logical,
             size,
-            m.read,
-            m.starred,
-            m.draft,
+            read,
+            starred,
+            draft,
             now.as_millis()
         ],
     )
