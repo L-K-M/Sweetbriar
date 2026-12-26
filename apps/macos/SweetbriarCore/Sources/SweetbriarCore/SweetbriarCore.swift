@@ -1330,6 +1330,12 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func protonVerification(token: CancelToken, accountId: String) async throws  -> ProtonVerificationChallenge?
     
     /**
+     * `report_hang(milliseconds)` (spec/07): the shell's main thread
+     * didn't answer for this long, for the event log (spec/10).
+     */
+    func reportHang(milliseconds: UInt32) async throws 
+    
+    /**
      * `resolve_breaker_event(key, id, resolution)` (spec/07 "Safety")
      * under an idempotency key the shell made: Accept applies the
      * event's withheld deletes, Keep leaves them withheld. A command:
@@ -2347,6 +2353,26 @@ open func protonVerification(token: CancelToken, accountId: String)async throws 
             completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterOptionTypeProtonVerificationChallenge.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `report_hang(milliseconds)` (spec/07): the shell's main thread
+     * didn't answer for this long, for the event log (spec/10).
+     */
+open func reportHang(milliseconds: UInt32)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_report_hang(
+                        self.uniffiCloneHandle(),FfiConverterUInt32.lower(milliseconds)
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_void,
+            completeFunc: ffi_sb_ffi_rust_future_complete_void,
+            freeFunc: ffi_sb_ffi_rust_future_free_void,
+            liftFunc: { $0 },
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -19660,6 +19686,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_proton_verification() != 53635) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_sb_ffi_checksum_method_core_report_hang() != 59088) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_resolve_breaker_event() != 55999) {

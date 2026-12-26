@@ -161,6 +161,7 @@ impl Resources {
             graph_secrets,
             proton,
             generic_imap_pin,
+            log,
         } = self;
         let rebuild = |store| Resources {
             store,
@@ -172,6 +173,7 @@ impl Resources {
             graph_secrets,
             proton,
             generic_imap_pin,
+            log,
         };
         match store.swap_restore(stage, cancelled) {
             Ok(store) => Ok(rebuild(store)),

@@ -723,7 +723,8 @@ async fn serve(
             .idle
             .as_mut()
             .map_or_else(IdleState::default, |idle| *idle.borrow_and_update());
-        let scope = schedule.scope(Instant::now(), seen);
+        let began = Instant::now();
+        let scope = schedule.scope(began, seen);
         let passed = tokio::select! {
             result = pass::run(
                 worker,
@@ -756,6 +757,7 @@ async fn serve(
         // The rebuild does nothing when no batch stored a new message,
         // and a refusal means shutdown began.
         schedule_threads(worker, carried.threads);
+        crate::events::log_slow(worker, "slow_imap_pass", account_id, began.elapsed());
         match passed {
             Ok(()) => {
                 completed_a_pass = true;

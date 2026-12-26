@@ -699,6 +699,12 @@ impl Core {
         self.engine().retry_connections();
     }
 
+    /// `report_hang(milliseconds)` (spec/07): the shell's main thread
+    /// didn't answer for this long, for the event log.
+    pub fn report_hang(&self, milliseconds: u32) {
+        self.engine().report_hang(milliseconds);
+    }
+
     /// `set_app_active(active)` (spec/07 "Account management"): a
     /// lifecycle signal, not a command — no key, no receipt, nothing
     /// stored. A Proton worker waits 30 s between event polls while

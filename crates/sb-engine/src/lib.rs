@@ -36,10 +36,11 @@ pub use diagnostics::{
 mod drafts;
 mod engine;
 mod error;
+mod events;
 mod filing;
 mod flags;
 pub use flags::UndoToken;
-pub use sb_resources::{SearchInput, SelectionFlags};
+pub use sb_resources::{LoggedEvent, LoggedValue, SearchInput, SelectionFlags};
 mod graph;
 mod health;
 #[cfg(test)]

@@ -14,12 +14,16 @@ use std::collections::HashMap;
 
 use sb_resources::proton_sync::ProtonListingState;
 use sb_resources::{
-    AccountKind, AccountState, Coverage, IntentCounts, ProtonAccount, accounts, intent_counts,
-    proton_account, redact_addresses, schema_version,
+    AccountKind, AccountState, Coverage, IntentCounts, LoggedEvent, ProtonAccount, accounts,
+    intent_counts, proton_account, redact_addresses, schema_version,
 };
 use serde_json::Value as Json;
 
 use crate::{AccountBreakerEvent, AccountCondition, Engine, EngineError, Integrity};
+
+/// Events the package holds: about a day of an account that keeps
+/// failing, and little enough to read before saving.
+const MAX_EVENTS: usize = 300;
 
 /// The diagnostics package's data (spec/10): everything the document
 /// reports, addresses already masked. Not serialized here; the service
@@ -32,6 +36,8 @@ pub struct DiagnosticsPackage {
     pub schema_version: i64,
     pub integrity: DiagnosticsIntegrity,
     pub accounts: Vec<DiagnosticsAccount>,
+    /// The event log's last lines, oldest first.
+    pub events: Vec<LoggedEvent>,
 }
 
 /// The store's integrity state (spec/03 "Integrity"). The finding's
@@ -113,6 +119,9 @@ impl Engine {
             .into_iter()
             .map(|row| (row.account_id.clone(), row))
             .collect::<HashMap<_, _>>();
+        let events = self
+            .read_through(|resources| Ok(resources.log().tail(MAX_EVENTS)))
+            .await?;
         let (schema_version, accounts, counts, proton) = self
             .read_through(|resources| {
                 resources.read(|tx| {
@@ -167,6 +176,7 @@ impl Engine {
             schema_version,
             integrity: mask_integrity(self.health().integrity),
             accounts: rows,
+            events,
         })
     }
 }

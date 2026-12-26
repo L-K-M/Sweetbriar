@@ -888,7 +888,15 @@ impl Attempt<'_> {
         let mut stop = self.stop.clone();
         let mut active = self.active.clone();
         loop {
-            match self.poll_once().await {
+            let began = std::time::Instant::now();
+            let outcome = self.poll_once().await;
+            crate::events::log_slow(
+                self.worker,
+                "slow_proton_poll",
+                self.account_id,
+                began.elapsed(),
+            );
+            match outcome {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(halt) => return halt,

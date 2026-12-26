@@ -34,6 +34,23 @@ pub struct DiagnosticsPackage {
     pub schema_version: i64,
     pub integrity: DiagnosticsIntegrity,
     pub accounts: Vec<DiagnosticsAccount>,
+    /// The event log's last lines, oldest first.
+    pub events: Vec<DiagnosticsEvent>,
+}
+
+/// One line of the core's event log (spec/10): its words are fixed ones,
+/// account ids and source locations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticsEvent {
+    pub at_ms: i64,
+    pub event: String,
+    pub details: Vec<(String, DiagnosticsEventValue)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiagnosticsEventValue {
+    Number(i64),
+    Word(String),
 }
 
 /// The store's integrity state (spec/03 "Integrity").
@@ -107,6 +124,42 @@ impl Core {
     }
 }
 
+impl DiagnosticsEvent {
+    fn from_engine(event: sb_engine::LoggedEvent) -> Self {
+        Self {
+            at_ms: event.at_ms,
+            event: event.event,
+            details: event
+                .details
+                .into_iter()
+                .map(|(name, value)| {
+                    let value = match value {
+                        sb_engine::LoggedValue::Number(number) => {
+                            DiagnosticsEventValue::Number(number)
+                        }
+                        sb_engine::LoggedValue::Word(word) => DiagnosticsEventValue::Word(word),
+                    };
+                    (name, value)
+                })
+                .collect(),
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        let mut event = Map::new();
+        for (name, value) in &self.details {
+            let value = match value {
+                DiagnosticsEventValue::Number(number) => (*number).into(),
+                DiagnosticsEventValue::Word(word) => word.clone().into(),
+            };
+            event.insert(name.clone(), value);
+        }
+        event.insert("at".to_owned(), self.at_ms.into());
+        event.insert("event".to_owned(), self.event.clone().into());
+        Value::Object(event)
+    }
+}
+
 impl DiagnosticsPackage {
     fn from_engine(package: sb_engine::DiagnosticsPackage) -> Self {
         Self {
@@ -119,6 +172,11 @@ impl DiagnosticsPackage {
                 .accounts
                 .into_iter()
                 .map(DiagnosticsAccount::from_engine)
+                .collect(),
+            events: package
+                .events
+                .into_iter()
+                .map(DiagnosticsEvent::from_engine)
                 .collect(),
         }
     }
@@ -143,6 +201,10 @@ impl DiagnosticsPackage {
                     .map(DiagnosticsAccount::to_json)
                     .collect(),
             ),
+        );
+        root.insert(
+            "events".to_owned(),
+            Value::Array(self.events.iter().map(DiagnosticsEvent::to_json).collect()),
         );
         Value::Object(root).to_string()
     }

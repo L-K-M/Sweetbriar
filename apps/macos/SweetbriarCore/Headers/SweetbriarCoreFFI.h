@@ -328,6 +328,11 @@ uint64_t uniffi_sb_ffi_fn_method_core_pause_account(uint64_t ptr, uint64_t token
 uint64_t uniffi_sb_ffi_fn_method_core_proton_verification(uint64_t ptr, uint64_t token, RustBuffer account_id
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_REPORT_HANG
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_REPORT_HANG
+uint64_t uniffi_sb_ffi_fn_method_core_report_hang(uint64_t ptr, uint32_t milliseconds
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_RESOLVE_BREAKER_EVENT
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_RESOLVE_BREAKER_EVENT
 uint64_t uniffi_sb_ffi_fn_method_core_resolve_breaker_event(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer event_id, RustBuffer resolution
@@ -1275,6 +1280,12 @@ uint16_t uniffi_sb_ffi_checksum_method_core_pause_account(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_PROTON_VERIFICATION
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_PROTON_VERIFICATION
 uint16_t uniffi_sb_ffi_checksum_method_core_proton_verification(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_REPORT_HANG
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_REPORT_HANG
+uint16_t uniffi_sb_ffi_checksum_method_core_report_hang(void
     
 );
 #endif

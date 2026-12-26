@@ -225,10 +225,12 @@ async fn run(
             return;
         };
         let cached = api.is_some();
+        let began = std::time::Instant::now();
         let result = sync(worker, &account, &mut api, threads, &mut stop).await;
         if *stop.borrow() {
             return;
         }
+        crate::events::log_slow(worker, "slow_graph_sync", id, began.elapsed());
         let now = worker.resources().now().as_millis();
         let (seconds, condition) = match result {
             Ok(()) => {
