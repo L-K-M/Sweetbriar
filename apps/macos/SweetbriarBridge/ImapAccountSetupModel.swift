@@ -5,6 +5,10 @@
 //   fields ─► submit ─► added (needsAttention?)
 //                 └───► failed (field?) ─► fields kept for correction
 //
+// A known address's domain fills in the server fields the user has not
+// typed in (ImapProviders), and its provider's note shows under the
+// password field.
+//
 // Adding is the connection test: the core connects with the system's
 // certificate checks, logs in and reads the mailboxes before it stores
 // anything, so there is no separate test step that could pass while
@@ -21,6 +25,14 @@ public final class ImapAccountSetupModel {
     /// IMAP over implicit TLS and over STARTTLS (RFC 8314, RFC 3501).
     public static let tlsPort: UInt16 = 993
     nonisolated public static let startTlsPort: UInt16 = 143
+
+    /// The fields the sheet tidies once the user leaves them.
+    public enum Field: Sendable {
+        case host
+        case username
+        case password
+        case email
+    }
 
     /// Where submission stands.
     public enum Phase: Sendable, Equatable {
@@ -43,6 +55,7 @@ public final class ImapAccountSetupModel {
             port = Self.standardPort(security)
         }
     }
+    /// The username; empty uses the email address.
     public var username = ""
     /// Cleared once the account exists.
     public var password = ""
@@ -60,6 +73,12 @@ public final class ImapAccountSetupModel {
 
     private let source: any ImapAccountSetupSource
 
+    /// The server fields as the sheet itself last left them. A field
+    /// that holds something else is the user's and is never replaced.
+    private var sheetHost = ""
+    private var sheetPort = ImapAccountSetupModel.tlsPort
+    private var sheetSecurity: EndpointSecurity = .tls
+
     public init(source: any ImapAccountSetupSource, idempotencyKey: String = UUID().uuidString) {
         self.source = source
         self.idempotencyKey = idempotencyKey
@@ -69,11 +88,10 @@ public final class ImapAccountSetupModel {
     /// when the sheet can submit.
     public var missing: [String] {
         var missing: [String] = []
+        if !address.contains("@") { missing.append("an email address") }
         if trimmed(host).isEmpty { missing.append("the server") }
         if port == 0 { missing.append("the port") }
-        if trimmed(username).isEmpty { missing.append("the username") }
-        if password.isEmpty { missing.append("the password") }
-        if !address.contains("@") { missing.append("an email address") }
+        if cleanedPassword.isEmpty { missing.append("the password") }
         return missing
     }
 
@@ -84,6 +102,40 @@ public final class ImapAccountSetupModel {
     public var address: String {
         let email = trimmed(email)
         return email.isEmpty ? trimmed(username) : email
+    }
+
+    /// The username the server gets.
+    private var login: String {
+        let username = trimmed(username)
+        return username.isEmpty ? trimmed(email) : username
+    }
+
+    /// The provider the address's domain belongs to, or `nil`.
+    public var provider: ImapProvider? {
+        ImapProviders.provider(forAddress: address)
+    }
+
+    /// The provider's one-sentence setup note for the password field;
+    /// `nil` for an unlisted domain or a provider that needs nothing
+    /// said.
+    public var providerNote: String? { provider?.note }
+
+    /// Tidy the field the user left: surrounding whitespace and
+    /// line breaks go, and an address field asks its provider for the
+    /// server settings the sheet may still fill in.
+    public func commit(_ field: Field) {
+        switch field {
+        case .host:
+            host = trimmed(host)
+        case .username:
+            username = trimmed(username)
+            fillServerFields()
+        case .password:
+            password = cleanedPassword
+        case .email:
+            email = trimmed(email)
+            fillServerFields()
+        }
     }
 
     /// The fields the sheet shows a refusal next to; any other refusal
@@ -125,8 +177,8 @@ public final class ImapAccountSetupModel {
         let request = ImapAccountRequest(
             displayName: name.isEmpty ? address : name,
             host: trimmed(host),
-            username: trimmed(username),
-            password: Data(password.utf8),
+            username: login,
+            password: Data(cleanedPassword.utf8),
             imapPort: port,
             imapSecurity: security,
             // Sending stays with Proton accounts (spec/00), so the
@@ -162,6 +214,29 @@ public final class ImapAccountSetupModel {
         guard let first = message.first else { return message }
         let capitalized = first.uppercased() + message.dropFirst()
         return capitalized.hasSuffix(".") ? capitalized : capitalized + "."
+    }
+
+    /// Fill in the server fields for the address's provider: the host
+    /// while it is empty or still holds what the sheet wrote, the port
+    /// and security while both still hold what the sheet wrote. A
+    /// provider without settings leaves every field alone.
+    private func fillServerFields() {
+        guard let settings = provider?.settings else { return }
+        let currentHost = trimmed(host)
+        if currentHost.isEmpty || currentHost == sheetHost {
+            host = settings.host
+            sheetHost = settings.host
+        }
+        if security == sheetSecurity, port == sheetPort {
+            security = settings.security
+            port = settings.port
+            sheetSecurity = settings.security
+            sheetPort = settings.port
+        }
+    }
+
+    private var cleanedPassword: String {
+        ImapProviders.cleanedPassword(password, for: provider)
     }
 
     private static func standardPort(_ security: EndpointSecurity) -> UInt16 {

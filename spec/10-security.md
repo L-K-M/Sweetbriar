@@ -103,6 +103,10 @@ and D24, D29.
 - **Generic IMAP** (M2.18) uses the platform verifier, with the host's
   name checked. Certificate errors are never accepted silently, and the
   app offers no way to trust a certificate the platform rejects.
+  - A known provider's server settings come from a static table in the
+    app (08 "IMAP account setup"). The sheet contacts nothing to find
+    them, a provider note opens no link, and a password is never
+    printed or logged.
 
 ## Hostile content
 
@@ -206,6 +210,23 @@ and D24, D29.
   text. Only messages that arrive in an account's Inbox through the
   event loop notify; a bootstrap, a refresh or a resumed account's
   resync never does (07 `subscribe_new_mail`, M2.7).
+  - Notification Center holds at most one notification per account:
+    its identifier is `new-mail.<account id>` and its thread
+    identifier is the account id, so a newer arrival replaces the
+    older one.
+  - The replacement counts every message that arrived since that
+    account's notification was last withdrawn or tapped, not only the
+    newest batch. With one unseen message the text follows the
+    previews setting; with more than one it says how many new
+    messages arrived.
+  - The account's notification is withdrawn when the app shows that
+    account's Inbox while the app is active, and when the account's
+    Inbox count falls to zero after it has shown the arrival. The All
+    Inboxes view shows every account's Inbox; a closed or minimized
+    window shows none. An arrival in an account whose Inbox the app is
+    showing while active posts nothing.
+  - The counts live in memory for the session. Nothing is written to
+    disk and no notification text is logged.
 
 ## Supply chain
 
