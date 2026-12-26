@@ -9,6 +9,7 @@ private final class PresentationSource: ReaderSource, @unchecked Sendable {
     var message: ReaderMessage
     let plainOnly: Bool
     var remoteContentBlocked: UInt32 = 3
+    var failedSender: String?
     /// Test hooks for the metadata writes; a handler may update `message`.
     var addTagHandler: (@MainActor (String) async throws -> Void)?
     var setNoteHandler: (@MainActor (String) async throws -> Void)?
@@ -39,7 +40,8 @@ private final class PresentationSource: ReaderSource, @unchecked Sendable {
         let kind: BodyKind = plainOnly && preferred == .sanitizedHtml ? .plainText : preferred
         let file = kind == .source ? "source.txt" : (kind == .plainText ? "body.txt" : "body.html")
         return BodyLease(leaseId: "presentation", kind: kind, filePath: directory.appendingPathComponent(file).path,
-                         byteLength: 0, remoteContentBlocked: remoteContentBlocked, warnings: [],
+                         byteLength: 0, remoteContentBlocked: remoteContentBlocked,
+                         failedSender: failedSender, warnings: [],
                          manifestPath: kind == .source ? nil : directory.appendingPathComponent("manifest.json").path)
     }
     func openAttachment(messageID: Int64, partID: String) async throws -> AttachmentLease {
@@ -74,6 +76,25 @@ func readerCopyUsesSingularForOneBlockedItem() async throws {
     await controller.show(selection: [42])
     #expect(!controller.remoteContent.isHidden)
     #expect(controller.remoteContent.stringValue == "1 remote content item blocked")
+    controller.close()
+}
+
+/// The warning names the domain, and the next message doesn't inherit it
+/// (spec/10 "Trust display").
+@Test @MainActor
+func aFailedSenderCheckWarnsAboveTheBody() async throws {
+    let source = try PresentationSource()
+    source.failedSender = "bank.test"
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    let controller = ReaderViewController(
+        model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    await controller.show(selection: [42])
+    #expect(controller.senderWarning.stringValue.contains("may not be from bank.test"))
+    #expect(!controller.senderWarning.isHiddenOrHasHiddenAncestor)
+
+    source.failedSender = nil
+    await controller.show(selection: [43])
+    #expect(controller.senderWarning.isHiddenOrHasHiddenAncestor)
     controller.close()
 }
 

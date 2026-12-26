@@ -56,6 +56,20 @@ final class ReaderViewController: NSViewController {
     /// The pane without a message, centered as Mail's: none or several
     /// selected.
     let placeholder = NSTextField(wrappingLabelWithString: "No message selected")
+    /// The account's own server says the message isn't from its sender.
+    let senderWarning = NSTextField(wrappingLabelWithString: "")
+    private lazy var senderWarningRow: NSStackView = {
+        let icon = NSImageView(
+            image: NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Warning")
+                ?? NSImage())
+        icon.contentTintColor = .systemOrange
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        let row = NSStackView(views: [icon, senderWarning])
+        row.alignment = .top
+        row.spacing = 6
+        row.isHidden = true
+        return row
+    }()
     let remoteContent = NSTextField(labelWithString: "")
     let sourceButton = NSButton(title: "View Source", target: nil, action: nil)
     let readingViewToggle = NSButton(checkboxWithTitle: "Reading View", target: nil, action: nil)
@@ -194,6 +208,8 @@ final class ReaderViewController: NSViewController {
         recipientsButton.action = #selector(toggleRecipients(_:))
         recipientsButton.setAccessibilityIdentifier("readerRecipients")
         details.addArrangedSubview(recipientsButton)
+        senderWarning.setAccessibilityIdentifier("readerSenderWarning")
+        details.addArrangedSubview(senderWarningRow)
         details.addArrangedSubview(accountChip)
         details.addArrangedSubview(tagPicker)
         details.addArrangedSubview(noteEditor)
@@ -294,6 +310,7 @@ final class ReaderViewController: NSViewController {
         headerTint = tint
         backdrop.tint = tint
         header.textColor = tint?.foreground ?? .labelColor
+        senderWarning.textColor = tint?.foreground ?? .labelColor
         if let message = model.currentMessage { renderHeader(message) }
         for label in [remoteContent, readingNote] {
             label.textColor = tint?.foreground ?? .secondaryLabelColor
@@ -414,6 +431,21 @@ final class ReaderViewController: NSViewController {
         default:
             nil
         }
+    }
+
+    /// The notes about the open body: whether it is from its sender, and
+    /// what was kept from loading.
+    private func renderNotes() {
+        let failed = model.currentLease?.failedSender
+        senderWarning.stringValue = failed.map(Self.senderWarningText) ?? ""
+        senderWarningRow.isHidden = failed == nil
+        let blocked = model.currentLease?.remoteContentBlocked ?? 0
+        remoteContent.stringValue = Self.remoteContentText(blocked)
+        remoteContent.isHidden = blocked == 0
+    }
+
+    private static func senderWarningText(_ domain: String) -> String {
+        "This message may not be from \(domain). Your mail server says it failed that domain's sender check."
     }
 
     /// "1 remote content item blocked", "3 remote content items blocked".
@@ -635,9 +667,7 @@ final class ReaderViewController: NSViewController {
                 renderHeader(message)
                 renderAccountChip(message)
                 sourceButton.title = model.isShowingSource ? "Sender Layout" : "View Source"
-                let blocked = model.currentLease?.remoteContentBlocked ?? 0
-                remoteContent.stringValue = Self.remoteContentText(blocked)
-                remoteContent.isHidden = blocked == 0
+                renderNotes()
                 renderMetadata(message)
                 rebuildAttachments()
             }
@@ -657,9 +687,7 @@ final class ReaderViewController: NSViewController {
             renderHeader(message)
             renderAccountChip(message)
             sourceButton.title = model.isShowingSource ? "Sender Layout" : "View Source"
-            let blocked = model.currentLease?.remoteContentBlocked ?? 0
-            remoteContent.stringValue = Self.remoteContentText(blocked)
-            remoteContent.isHidden = blocked == 0
+            renderNotes()
             renderMetadata(message)
             rebuildAttachments()
         }
@@ -711,9 +739,7 @@ final class ReaderViewController: NSViewController {
         renderHeader(message)
         renderAccountChip(message)
         sourceButton.title = model.isShowingSource ? "Sender Layout" : "View Source"
-        let blocked = model.currentLease?.remoteContentBlocked ?? 0
-        remoteContent.stringValue = Self.remoteContentText(blocked)
-        remoteContent.isHidden = blocked == 0
+        renderNotes()
         renderMetadata(message)
         rebuildAttachments()
     }

@@ -1910,6 +1910,7 @@ extension BodyLease {
             leaseId: generated.leaseId, kind: BodyKind(generated.kind),
             filePath: generated.filePath, byteLength: generated.byteLength,
             remoteContentBlocked: generated.remoteContentBlocked,
+            failedSender: generated.failedSender,
             warnings: generated.warnings.map {
                 RenderWarning(code: RenderWarningCode($0.code), partId: $0.partId)
             },

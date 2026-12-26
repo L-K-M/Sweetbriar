@@ -213,6 +213,7 @@ fn all_body_dto_fields_and_warning_codes_map() {
                 file_path: "body".into(),
                 byte_length: 1234,
                 remote_content_blocked: 42,
+                failed_sender: Some("bank.test".into()),
                 warnings: codes
                     .iter()
                     .enumerate()
@@ -229,6 +230,7 @@ fn all_body_dto_fields_and_warning_codes_map() {
                 file_path: "body".into(),
                 byte_length: 1234,
                 remote_content_blocked: 42,
+                failed_sender: Some("bank.test".into()),
                 warnings: codes
                     .iter()
                     .enumerate()

@@ -30,6 +30,10 @@ pub struct BodyLease {
     pub file_path: String,
     pub byte_length: u64,
     pub remote_content_blocked: u32,
+    /// The domain the message claims to come from, when the account's own
+    /// mail server says it failed that domain's check (spec/10 "Trust
+    /// display").
+    pub failed_sender: Option<String>,
     pub warnings: Vec<crate::RenderWarning>,
     pub manifest_path: Option<String>,
 }
@@ -213,6 +217,7 @@ impl Resources {
     ) -> Result<PublishedBody, StoreError> {
         let bytes = self.acquired_body(message)?;
         let cache = self.lease_cache()?;
+        let failed_sender = self.failed_sender(message, &bytes)?;
         if preferred == BodyKind::Source {
             let mut files = cache.reserve(&[bytes.len() as u64]).map_err(cache_error)?;
             let path = files
@@ -225,6 +230,7 @@ impl Resources {
                     file_path: path_text(&path)?,
                     byte_length: bytes.len() as u64,
                     remote_content_blocked: 0,
+                    failed_sender,
                     warnings: vec![],
                     manifest_path: None,
                 },
@@ -306,6 +312,7 @@ impl Resources {
                 file_path: path_text(&path)?,
                 byte_length: rendition.content().len() as u64,
                 remote_content_blocked: rendition.remote_content_blocked(),
+                failed_sender,
                 warnings: rendition.warnings().to_vec(),
                 manifest_path: Some(path_text(&manifest_path)?),
             },

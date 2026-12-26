@@ -26,6 +26,7 @@ mod render_css;
 mod rendition;
 mod search;
 mod search_document;
+mod sender_check;
 mod summary;
 mod walk;
 
@@ -63,6 +64,7 @@ pub use render::{HtmlSanitizeError, LinkRecord, LinkWarning, SanitizedHtml, sani
 pub use rendition::{MAX_RENDITION_BYTES, Manifest, RenderKind, Rendition, Resource, render};
 pub use search::{SearchAttachmentName, SearchBody, SearchBodyKind, SearchInputs, search_inputs};
 pub use search_document::{SEARCH_EXTRACTOR_VERSION, SearchDocument, SearchState, search_document};
+pub use sender_check::sender_failed_dmarc;
 pub use summary::{MailboxAddress, MessageSummary, PARSER_VERSION};
 
 use mail_parser::parsers::MessageStream;

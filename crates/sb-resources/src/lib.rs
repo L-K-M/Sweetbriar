@@ -41,9 +41,9 @@ pub use sb_platform::{Secret, SecretError, SecretStore};
 pub use sb_store::accounts::{
     AddressMode, ConnectionPause, CredentialPause, EndpointSecurity, IMAP_PASSWORD_REFUSED,
     IdentitySendable, ImapEndpoint, ImapProvider, accept_imap_password,
-    activate_after_verification, clear_connection_pause, clear_imap_cursors, imap_endpoint,
-    pause_account, pause_for_connection, pause_for_credential, resume_account, syncable_accounts,
-    update_account,
+    activate_after_verification, clear_connection_pause, clear_imap_cursors, generic_imap_host,
+    imap_endpoint, pause_account, pause_for_connection, pause_for_credential, resume_account,
+    syncable_accounts, update_account,
 };
 pub use sb_store::breaker::resolve_account_breaker_event;
 pub use sb_store::sync::ImapFilingOp;
@@ -122,6 +122,7 @@ mod repair;
 mod restore;
 mod search;
 mod seen;
+mod sender_check;
 pub use renditions::{RenditionCache, RenditionError, RenditionFiles, RenditionProtection};
 pub use repair::{
     RepairCapture, RepairCommit, RepairDiagnosis, RepairPersist, RepairPreparation, RepairPrepared,
