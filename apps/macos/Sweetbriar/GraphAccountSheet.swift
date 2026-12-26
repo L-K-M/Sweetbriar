@@ -223,10 +223,11 @@ struct GraphAccountSheet: View {
             }
             Text("Use a work or school account. Sweetbriar reads your profile, downloads mail for offline use and sends mail from your Microsoft 365 address. Moves, read status and stars also change in Microsoft 365. Your sign-in token is saved in this Mac’s login keychain.")
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Your organization may ask an administrator to approve Sweetbriar first.")
+            Text("An administrator of your organization may have to approve Sweetbriar first.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Group {
                 Toggle("Use my organization’s own app registration", isOn: $registration.isOwn)
+                    .onChange(of: registration.isOwn) { message = nil }
                 if registration.isOwn {
                     Form {
                         TextField("Directory (tenant) ID", text: $registration.tenant)
