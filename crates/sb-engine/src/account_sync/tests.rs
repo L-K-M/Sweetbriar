@@ -1175,6 +1175,81 @@ fn a_planned_flag_change_reaches_the_server_once_and_is_confirmed() {
     shutdown_promptly(engine);
 }
 
+/// The state and attempts of a flag change the server answers with
+/// `refusal`, once the worker has settled it.
+fn refused_flag_change(name: &str, refusal: &str, settled: &str) -> (String, i64) {
+    let scratch = ScratchDir::new(name);
+    let secrets = Arc::new(FakeSecrets::new());
+    let mut script = flag_intent_script();
+    script.steps.pop();
+    script.steps.pop();
+    script.steps.push(Step::on(
+        Expect::command("UID STORE"),
+        vec![Reply::TaggedNo(refusal.to_owned())],
+    ));
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        script,
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    let engine = open(&scratch, &secrets);
+    let id = account.clone();
+    let occurrence: i64 = engine
+        .resources()
+        .read(move |tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT o.occurrence_id FROM occurrences o
+                     JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                     WHERE o.account_id = ?1 AND m.remote_name = 'INBOX' AND o.uid = 7",
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap())
+        })
+        .unwrap();
+    block_on(engine.set_flags(
+        "refused-flag-1",
+        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
+        Vec::new(),
+        vec!["\\Seen".to_owned()],
+    ))
+    .expect("the flag change is planned");
+    eventually("the refusal is recorded", || {
+        intents(&engine, &account)
+            .iter()
+            .any(|(state, _, attempts)| state == settled && (*attempts > 0 || state == "parked"))
+    });
+    let (state, _, attempts) = intents(&engine, &account).remove(0);
+    assert_eq!(commands(&server, "UID STORE"), 1);
+    shutdown_promptly(engine);
+    (state, attempts)
+}
+
+/// A busy server's NO says nothing about the next attempt; only a
+/// response code that names a lasting refusal parks the change at once.
+#[test]
+fn a_refused_flag_change_waits_unless_the_refusal_lasts() {
+    assert_eq!(
+        refused_flag_change(
+            "account-worker-busy",
+            "[INUSE] mailbox is locked",
+            "pending"
+        ),
+        ("pending".to_owned(), 1)
+    );
+    assert_eq!(
+        refused_flag_change("account-worker-refused", "[NOPERM] read-only", "parked").0,
+        "parked"
+    );
+}
+
 /// A session that runs a pass and then files the shared message into
 /// Archive with `UID MOVE` (spec/04 "Generic IMAP policy").
 fn move_intent_script() -> Script {
@@ -1184,7 +1259,10 @@ fn move_intent_script() -> Script {
     script.steps.extend(profile.identity_steps("INBOX"));
     script.steps.push(Step::on(
         Expect::command("UID MOVE 7 Archive"),
-        vec![Reply::ok("[COPYUID 4100 7 12] MOVE completed")],
+        vec![
+            Reply::untagged("OK [COPYUID 4100 7 12] Moved UIDs."),
+            Reply::ok("MOVE completed"),
+        ],
     ));
     // The source UID is gone: no FETCH row answers.
     script.steps.push(Step::on(
