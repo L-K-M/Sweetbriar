@@ -298,7 +298,9 @@ async fn a_start_while_offline_retries_and_syncs_once_proton_answers() {
         matches!(condition, crate::AccountCondition::Offline { .. })
     })
     .await;
-    assert_eq!(fetch(&h, &id).await.state, AccountState::Active);
+    let row = fetch(&h, &id).await;
+    assert_eq!(row.state, AccountState::Active);
+    assert_eq!(row.last_sync_ms, None, "Proton hasn't answered yet");
 
     h.server.set_fault(None);
     h.server.add_message(

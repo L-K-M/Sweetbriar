@@ -1036,15 +1036,6 @@ main alike while another agent's Sweetbriar was frontmost. So did
 (its draft's `to` not empty after undo), alone and in the full bundle,
 on two unrelated branches; `main`'s macOS CI passes it.
 
-Linux CI failed `sb-service`'s
-`a_refused_refresh_offers_signing_in_again` on main (run 47904791201,
-`3a86406f`, 2026-12-07) and once on #725, both times at
-`account_health.rs:279`: `last_sync_ms` was `Some(1000000)` where the
-test expects `None`. It passed 20 times in a row locally on #725's
-commit. `last_sync_ms` is the live worker status, so the refused
-refresh seems to race a pass that still completes; the test waits for
-the condition and the worker's end, not for a pass that didn't happen.
-
 Fix: Make the waits condition-based and the selection-colour test
 independent of the window's key state, or mark the focus-dependent tests
 as needing a foreground session.

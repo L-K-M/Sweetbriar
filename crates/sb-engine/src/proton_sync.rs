@@ -642,10 +642,7 @@ impl Attempt<'_> {
         }
         loop {
             let halt = match self.bootstrap().await {
-                Ok(()) => {
-                    self.record_sync();
-                    self.follow().await
-                }
+                Ok(()) => self.follow().await,
                 Err(halt) => halt,
             };
             if !matches!(halt, Halt::Refresh) {
@@ -742,8 +739,9 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    /// One successful pass over Proton: the last sync time moves and
-    /// any retry condition clears (plan M2.7b2).
+    /// Proton answered a whole listing or event poll: the last sync time
+    /// moves and any retry condition clears (plan M2.7b2). A start that
+    /// finds the listing complete has asked nothing yet.
     fn record_sync(&self) {
         let now_ms = self.worker.resources().now().as_millis();
         self.worker.statuses().set(
@@ -896,7 +894,9 @@ impl Attempt<'_> {
             finish_listing(tx, &id, &totals, revision, now)?;
             clear_account_intents_waiting(tx, &id, WaitReason::Resync, now.as_millis())
         })
-        .await
+        .await?;
+        self.record_sync();
+        Ok(())
     }
 
     /// spec/04-sync-proton "Sync loop" steps 2 and 3: poll the
