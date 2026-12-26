@@ -1055,9 +1055,10 @@ Implements [15-account-colors](../research/15-account-colors.md):
   never sends anything. The reader's link rules and warnings still
   decide whether a clicked link opens at all; other links are
   unchanged.
-- A URL that arrives before the archive is open waits until the
-  session is ready, at most five at a time. An archive that can't open
-  drops them with one message.
+- A URL that arrives before a draft can be written waits until then, at
+  most five at a time: the archive may still be opening or unchecked, or
+  a restore may run. An archive that can't open, is damaged or has closed
+  drops them with one message and refuses later ones with its reason.
 - The URL is read as RFC 6068 says: recipients in the path and in
   `to=`, `cc=` and `bcc=`, then `subject=` and `body=`. Header names
   ignore case, repeated address headers combine, and the first subject

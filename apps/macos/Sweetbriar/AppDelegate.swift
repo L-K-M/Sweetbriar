@@ -28,12 +28,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var terminating = false
     /// Set once the archive closed; no new-mail notifier starts after.
     private var archiveIsClosed = false
-    /// Email links opened before the archive was open (spec/08 "mailto
-    /// links"); handed to compose windows once the session is ready.
-    private var mailtoLinks = MailtoLinkQueue()
-    /// Set once the session's core is open; a link opened later composes
-    /// at once.
-    private var sessionIsReady = false
+    /// Email links, and those that wait for the archive (spec/08 "mailto
+    /// links").
+    private lazy var mailto = MailtoOpener(
+        admission: { [weak self] in self?.backups?.draftAdmission ?? .later },
+        compose: { [weak self] in self?.composeWindows?.newMessage(link: $0) },
+        refuse: { [weak self] in self?.presentError("Couldn't open the email link", $0) })
     /// The roots this launch opened: the arguments', a test host's
     /// private pair, or nil for the platform's defaults.
     private(set) var archiveRoots: CoreConfig?
@@ -114,22 +114,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             notifier.start()
         }
 
-        // A `mailto:` URL can launch the app before the archive is open:
-        // its link waits in `mailtoLinks` until the session is ready, and
-        // is dropped when the archive can't open (spec/08 "mailto links").
         Task { @MainActor [weak self] in
-            guard let self, !self.terminating else { return }
             do {
                 _ = try await session.bridge()
             } catch {
-                guard !self.terminating, !self.mailtoLinks.pending.isEmpty else { return }
-                _ = self.mailtoLinks.take()
-                self.presentError("Couldn't open the email link", error)
-                return
+                guard let self, !self.terminating else { return }
+                self.mailto.fail(error)
             }
-            guard !self.terminating, !self.archiveIsClosed else { return }
-            self.sessionIsReady = true
-            for link in self.mailtoLinks.take() { self.composeWindows?.newMessage(link: link) }
         }
 
         let backups = SharedBackups(
@@ -267,37 +258,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    /// Whether the link was accepted. One that arrives before the
-    /// archive is open waits in the queue; a refusal says why.
+    /// Whether the link was accepted; a refusal says why.
     @discardableResult
     private func openMailto(_ url: URL) -> Bool {
-        guard !terminating else { return false }
-        let link: MailtoLink
-        do {
-            link = try MailtoLink.parse(url)
-        } catch {
-            presentError("Couldn't open the email link", error)
-            return false
-        }
-        guard !archiveIsClosed else {
-            presentError(
-                "Couldn't open the email link",
-                CoreFailure.unavailable(
-                    reason: "The archive is closed. Quit and reopen Sweetbriar."))
-            return false
-        }
-        guard sessionIsReady else {
-            guard mailtoLinks.keep(link) else {
-                let reason = "Sweetbriar is already waiting to open "
-                    + "\(MailtoLinkQueue.capacity) email links."
-                presentError(
-                    "Couldn't open the email link", CoreFailure.localRefusal(reason: reason))
-                return false
-            }
-            return true
-        }
-        composeWindows?.newMessage(link: link)
-        return true
+        !terminating && mailto.open(url)
     }
 
     /// Window → Activity: bring the shared window forward, else make
@@ -593,6 +557,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func archiveClosed() async {
         archiveIsClosed = true
+        if !terminating {
+            mailto.fail(
+                CoreFailure.unavailable(reason: "The archive is closed. Quit and reopen Sweetbriar."))
+        }
         await newMailNotifier?.stop()
         newMailNotifier = nil
         settingsWindow?.retireEditor()

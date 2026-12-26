@@ -1,6 +1,5 @@
-// Email links that arrive before the archive is open (spec/08 "mailto
-// links"): kept in the order they were opened, a few at most, until the
-// session is ready or the archive turns out to be unavailable.
+// Email links that arrive before a draft can be written (spec/08 "mailto
+// links"): kept in the order they were opened, a few at most.
 
 import Foundation
 

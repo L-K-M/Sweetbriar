@@ -94,16 +94,23 @@ final class ComposeWindows {
                 let created = try await core.createDraft(
                     idempotencyKey: request.uuidString, source: source)
                 if let link, let recipients {
-                    let base = try await core.draft(id: created.draftId).revision?.revisionId
                     // A new draft's content (spec/05): plain, flowed,
                     // unrouted; the window's identity controls route it.
-                    _ = try await core.saveDraft(
-                        idempotencyKey: UUID().uuidString, draftId: created.draftId,
-                        baseRevisionId: base,
-                        content: DraftContent(
-                            identityId: nil, format: .plain, plainFlowed: true,
-                            subject: link.subject ?? "", to: recipients.to, cc: recipients.cc,
-                            bcc: recipients.bcc, bodySource: link.body ?? "", attachments: []))
+                    let content = DraftContent(
+                        identityId: nil, format: .plain, plainFlowed: true,
+                        subject: link.subject ?? "", to: recipients.to, cc: recipients.cc,
+                        bcc: recipients.bcc, bodySource: link.body ?? "", attachments: [])
+                    do {
+                        let base = try await core.draft(id: created.draftId).revision?.revisionId
+                        _ = try await core.saveDraft(
+                            idempotencyKey: UUID().uuidString, draftId: created.draftId,
+                            baseRevisionId: base, content: content)
+                    } catch {
+                        // Leave no empty draft behind the error.
+                        _ = try? await core.discardDraft(
+                            idempotencyKey: UUID().uuidString, draftId: created.draftId)
+                        throw error
+                    }
                 }
                 let controller = install(
                     created.draftId, source: core, cue: cue,
