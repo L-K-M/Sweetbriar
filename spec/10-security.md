@@ -188,8 +188,9 @@ and D24, D29.
     `account_health`), open breaker events with counts, parked and
     quarantined intent counts, coverage counts, and for a Proton
     account its last refusal (`diagnostics_json`, 02), listing state
-    and refresh count. It holds no message content, no log lines, no
-    file paths under the home folder and no display names.
+    and refresh count, and the event log's last 300 lines. It holds no
+    message content, no file paths under the home folder and no display
+    names.
   - Redaction happens when a value is recorded and again when the
     package is assembled: anything shaped like an address becomes
     `<address>`, and refusal messages, which may quote one, pass the
@@ -197,6 +198,21 @@ and D24, D29.
     never read into it.
   - A log-scan test seeds every secret, address and subject the
     fixtures know and finds none of them in the package.
+- **Event log:** the core notes what it did and what went wrong in
+  `diagnostics/core-events.jsonl` under the cache root, readable by the
+  user's account only: a session's opening, its end and whether the one
+  before ended in order; an account's retries, the sync that ends them,
+  and its stop; a sync pass or poll over 10 s; a failed command by its name and error code; the store
+  turning read-only; a panic's source file and line; a main thread that
+  didn't answer for a second or more.
+  - It holds words written in the source code, numbers, times and
+    account ids, never a string made at run time: no address, subject,
+    server answer, error text or path. What it reads back passes the same
+    rule.
+  - At 512 KiB the file replaces `core-events.1.jsonl` and starts over.
+  - Nothing sends it. It leaves the Mac only inside a diagnostics
+    package the user saved and passed on.
+  - A log that can't be written loses events and stops nothing.
 - **Encryption at rest (pilot):** relies on FileVault, stated in
   Settings. App-level encryption is a later decision, made from a threat
   model (D24). The object-store trait and SQLite open path keep a codec

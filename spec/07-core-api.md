@@ -449,6 +449,8 @@ async fn Core::shutdown(self);   // flush writer, release the lease
     either end saying so. A pass under way finishes first. Proton and
     Microsoft 365 workers poll at once. A wait the server asked for
     (`Retry-After`) keeps its time.
+  - `report_hang(milliseconds)` is a signal too: the shell's main thread
+    didn't answer for that long. It adds a line to the event log (10).
 - **Identities (M4.1):** the commands take an idempotency key and
   return a receipt naming the identity.
   - `upsert_identity(params)` inserts or updates the identity its id
