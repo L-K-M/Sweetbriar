@@ -154,8 +154,8 @@ fn accounts_that_sign_in_again_list_their_username() {
         .unwrap();
         tx.execute(
             "INSERT INTO imap_endpoints (account_id, imap_host, imap_port, imap_security,
-             username, credential_ref)
-             VALUES (?1, 'imap.example.org', 993, 'tls', 'imap-owner', ?1)",
+             smtp_host, smtp_port, smtp_security, username, credential_ref, server_saves_sent)
+             VALUES (?1, 'imap.example.org', 993, 'tls', '', 0, 'tls', 'imap-owner', ?1, 0)",
             params![provider],
         )
         .unwrap();
