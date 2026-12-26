@@ -139,9 +139,14 @@ impl Endpoint {
                         _ => Error::Missing,
                     });
                 }
+                StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED if self.host == LOGIN => {
+                    return Err(match refused_body(response.into_body()).await {
+                        Some(refusal) if needs_administrator(&refusal) => Error::Administrator,
+                        _ => Error::Access,
+                    });
+                }
                 StatusCode::UNAUTHORIZED => return Err(Error::Unauthorized),
                 StatusCode::FORBIDDEN => return Err(Error::Access),
-                StatusCode::BAD_REQUEST if self.host == LOGIN => return Err(Error::Access),
                 // Only the code tells an expired delta link from a
                 // request Graph can't read.
                 StatusCode::BAD_REQUEST
@@ -199,10 +204,37 @@ struct RefusalCode {
     code: String,
 }
 
+/// The sign-in service's error object, of which only the numeric codes are
+/// read.
+#[derive(serde::Deserialize)]
+struct SignInRefusal {
+    #[serde(default)]
+    error_codes: Vec<u32>,
+}
+
+/// The sign-in codes (`AADSTS…`) that only an administrator can resolve: the
+/// user isn't assigned to the app (50105), may not grant its permissions
+/// (90093, 90094), has asked for approval (90095), or the app counts as
+/// risky (900941).
+const ADMINISTRATOR_CODES: [u32; 5] = [50105, 90093, 90094, 90095, 900_941];
+
+fn needs_administrator(refusal: &SignInRefusal) -> bool {
+    refusal
+        .error_codes
+        .iter()
+        .any(|code| ADMINISTRATOR_CODES.contains(code))
+}
+
+/// The bounded error object of a refused request, or `None` when the body
+/// holds none.
+async fn refused_body<T: serde::de::DeserializeOwned>(body: hyper::body::Incoming) -> Option<T> {
+    let body = Limited::new(body, ERROR_LIMIT).collect().await.ok()?;
+    serde_json::from_slice(&body.to_bytes()).ok()
+}
+
 /// The code of a refused request, or `None` when the body holds none.
 async fn error_code(body: hyper::body::Incoming) -> Option<String> {
-    let body = Limited::new(body, ERROR_LIMIT).collect().await.ok()?;
-    let refusal: Refusal = serde_json::from_slice(&body.to_bytes()).ok()?;
+    let refusal: Refusal = refused_body(body).await?;
     Some(refusal.error.code)
 }
 
@@ -291,20 +323,34 @@ mod tests {
             .unwrap();
         rt.block_on(async {
             const LOST: &str = r#"{"error":{"code":"SyncStateNotFound","message":"secret"}}"#;
-            for (status, body, expected) in [
-                ("302 Found", "secret", Error::Invalid),
-                ("400 Bad Request", "secret", Error::Invalid),
-                ("400 Bad Request", LOST, Error::Expired),
-                ("403 Forbidden", "secret", Error::Access),
+            const APPROVAL: &str = r#"{"error":"invalid_grant","error_codes":[90094],
+                "error_description":"AADSTS90094: secret"}"#;
+            const REVOKED: &str = r#"{"error":"invalid_grant","error_codes":[50173]}"#;
+            for (host, status, body, expected) in [
+                (GRAPH, "302 Found", "secret", Error::Invalid),
+                (GRAPH, "400 Bad Request", "secret", Error::Invalid),
+                (GRAPH, "400 Bad Request", LOST, Error::Expired),
+                (GRAPH, "401 Unauthorized", APPROVAL, Error::Unauthorized),
+                (GRAPH, "403 Forbidden", "secret", Error::Access),
                 (
+                    GRAPH,
                     "404 Not Found",
                     r#"{"error":{"code":"ErrorItemNotFound"}}"#,
                     Error::Missing,
                 ),
-                ("404 Not Found", LOST, Error::Expired),
-                ("410 Gone", "secret", Error::Expired),
-                ("429 Too Many Requests", "secret", Error::Throttle(78)),
-                ("200 OK", "secret", Error::TooLarge),
+                (GRAPH, "404 Not Found", LOST, Error::Expired),
+                (GRAPH, "410 Gone", "secret", Error::Expired),
+                (
+                    GRAPH,
+                    "429 Too Many Requests",
+                    "secret",
+                    Error::Throttle(78),
+                ),
+                (GRAPH, "200 OK", "secret", Error::TooLarge),
+                (LOGIN, "400 Bad Request", APPROVAL, Error::Administrator),
+                (LOGIN, "401 Unauthorized", APPROVAL, Error::Administrator),
+                (LOGIN, "400 Bad Request", REVOKED, Error::Access),
+                (LOGIN, "400 Bad Request", "secret", Error::Access),
             ] {
                 let (socket, mut server) = tokio::io::duplex(4096);
                 let (sender, driver) = handshake(TokioIo::new(socket)).await.unwrap();
@@ -321,7 +367,7 @@ mod tests {
                 });
                 let mut endpoint = Endpoint {
                     connection: Some(sender),
-                    ..Endpoint::new(GRAPH)
+                    ..Endpoint::new(host)
                 };
                 let request = Request::get("/").body(Full::default()).unwrap();
                 assert_eq!(endpoint.send(request, 5).await.unwrap_err(), expected);

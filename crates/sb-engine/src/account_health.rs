@@ -157,6 +157,9 @@ pub enum AccountCondition {
         until_ms: i64,
     },
     Healthy,
+    /// Only an administrator can allow the app to read this Microsoft 365
+    /// mailbox (spec/04-sync-graph).
+    AdministratorApproval,
 }
 
 /// One open breaker event as the health surface lists it.
@@ -309,6 +312,9 @@ fn condition(
         AccountState::NeedsAttention => match account.state_reason.as_deref() {
             Some(crate::graph::SIGN_IN) if account.kind == AccountKind::Graph => {
                 AccountCondition::SignInAgain
+            }
+            Some(crate::graph::ADMINISTRATOR) if account.kind == AccountKind::Graph => {
+                AccountCondition::AdministratorApproval
             }
             Some(SESSION_REFUSED_REASON | IMAP_PASSWORD_REFUSED) => AccountCondition::SignInAgain,
             Some(HUMAN_VERIFICATION_REASON) => AccountCondition::Verify { challenge_held },

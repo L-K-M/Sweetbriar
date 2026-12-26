@@ -42,6 +42,11 @@ struct ActivityPresentationTests {
             p.condition(.signInAgain, lastSync: nil, now: now)
                 == ActivityLine(title: "Sign in again"))
         #expect(
+            p.condition(.administratorApproval, lastSync: nil, now: now, kind: .graph)
+                == ActivityLine(
+                    title: "Your administrator has to allow this app",
+                    detail: "Sign in again once they have"))
+        #expect(
             p.condition(.verify(challengeHeld: true), lastSync: nil, now: now)
                 == ActivityLine(title: "Proton asks you to verify"))
         #expect(
@@ -123,6 +128,7 @@ struct ActivityPresentationTests {
         #expect(ActivityPresentation.offersSignInAgain(.signInAgain, for: proton))
         #expect(ActivityPresentation.offersSignInAgain(.disconnected, for: proton))
         #expect(proton.signInTitle == "Sign in again")
+        #expect(ActivityPresentation.offersSignInAgain(.administratorApproval, for: account(.graph)))
         // A generic IMAP account changes its password, also when none is
         // stored; Bridge's password comes from Bridge.
         let generic = account(.imap, username: "owner@example.org")

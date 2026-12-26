@@ -330,6 +330,39 @@ pub fn graph_mailbox(
     })
 }
 
+/// A search folder shows messages that live in other folders. One synced
+/// as a folder took its messages over, as each has one place here. It
+/// becomes a view, and the account's listings start over, which puts every
+/// message back. Does nothing for one the archive holds no folder for.
+pub fn leave_search_folder(tx: &Transaction, id: &str, key: &str) -> Result<(), StoreError> {
+    let taken = tx
+        .execute(
+            "UPDATE mailboxes SET kind='virtual',revision=revision+1
+             WHERE account_id=?1 AND provider_key=?2 AND kind='folder'",
+            params![id, key],
+        )
+        .map_err(sql)?;
+    if taken == 0 {
+        return Ok(());
+    }
+
+    // Listing the message's own folder records it again.
+    tx.execute(
+        "DELETE FROM graph_unfetched WHERE mailbox_id IN
+           (SELECT mailbox_id FROM mailboxes WHERE account_id=?1 AND provider_key=?2)",
+        params![id, key],
+    )
+    .map_err(sql)?;
+    tx.execute(
+        "UPDATE mailboxes SET graph_cursor=NULL,
+             sync_state=CASE kind WHEN 'virtual' THEN 'synced' ELSE 'backfilling' END
+         WHERE account_id=?1",
+        [id],
+    )
+    .map_err(sql)?;
+    list_rows::advance_generation(tx).map(drop)
+}
+
 pub fn graph_checkpoint(
     tx: &Transaction,
     mailbox: i64,

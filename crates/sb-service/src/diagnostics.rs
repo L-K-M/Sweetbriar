@@ -390,6 +390,7 @@ fn condition_json(condition: &AccountCondition) -> Value {
         // and neither may enter the diagnostics package (spec/10).
         AccountCondition::Verify { .. } => ("verify", None),
         AccountCondition::Healthy => ("healthy", None),
+        AccountCondition::AdministratorApproval => ("administrator_approval", None),
         AccountCondition::VersionRefused { message } => (
             "version_refused",
             Some(object(vec![("message", message.clone().into())])),

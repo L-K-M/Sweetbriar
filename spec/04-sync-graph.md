@@ -31,6 +31,16 @@ origin of every continuation before attaching a bearer token. Bound
 response sizes and deadlines. A revoked grant or unavailable credential
 pauses the account with recovery guidance.
 
+Tell what only an administrator can resolve from what signing in again
+resolves: the sign-in codes 50105 (the user isn't assigned to the app),
+90093, 90094 and 90095 (its permissions need an administrator) and
+900941 (Microsoft rates the app as risky). Read them from the token
+endpoint's `error_codes` and from the start of the callback's
+`error_description` (`AADSTS…`), and show none of the server's text. The
+account then waits for the administrator's approval and offers sign in
+again. A declined consent (65004) can also mean that the user has just
+asked for approval, so say both.
+
 ## Retrieval and persistence
 
 Use the existing per-account worker lifecycle, including pause, resume,
@@ -51,6 +61,14 @@ Graph reports a lost delta link with 410 or another 4xx status whose
 error code is `syncStateNotFound`, `syncStateInvalid` or
 `resyncRequired`. All of them restart the folder's listing. Read only
 the code from an error body, and bound the read.
+
+A search folder (`@odata.type` `#microsoft.graph.mailSearchFolder`) shows
+messages that live in other folders, and an archived message has one
+place, so it isn't synced. One that was synced as a folder before becomes
+a `virtual` mailbox, and the account's folders are listed from the start
+once, which puts its messages back; the records of what it couldn't
+deliver go, as that listing makes them again. A hidden folder (`isHidden`) isn't
+synced either.
 
 One message or folder must not stop the account. A 403 on /me or the
 Inbox pauses the account. A 403 or a 404 on another folder leaves that
@@ -123,6 +141,8 @@ IMAP disabled. Check initial and subsequent sync, search, offline reading,
 pause, restart and reauthorization. Record results separately.
 
 [Authorization](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow)
+· [Sign-in codes](https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes)
+· [Search folders](https://learn.microsoft.com/en-us/graph/api/resources/mailsearchfolder)
 · [Delta](https://learn.microsoft.com/en-us/graph/delta-query-messages)
 · [IDs](https://learn.microsoft.com/en-us/graph/outlook-immutable-id)
 · [MIME](https://learn.microsoft.com/en-us/graph/api/message-get)

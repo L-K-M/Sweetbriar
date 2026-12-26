@@ -57,6 +57,17 @@ fn refuse_untrusted_links_before_sending_bearer() {
 }
 
 #[test]
+fn search_and_hidden_folders_are_told_from_the_others() {
+    let folder = |text: &str| serde_json::from_str::<Folder>(text).unwrap();
+    let plain = folder(r#"{"id":"a","displayName":"A","isHidden":false}"#);
+    assert!(!plain.is_search() && !plain.is_hidden());
+    assert!(folder(r#"{"id":"b","displayName":"B","isHidden":true}"#).is_hidden());
+    let search =
+        r##"{"@odata.type":"#microsoft.graph.mailSearchFolder","id":"c","displayName":"C"}"##;
+    assert!(folder(search).is_search());
+}
+
+#[test]
 fn delta_page_requires_an_unambiguous_checkpoint() {
     let link = "https://graph.microsoft.com/v1.0/me/messages/delta?$skiptoken=A%2BB==";
     let mut page: Page<Message> = serde_json::from_value(serde_json::json!({

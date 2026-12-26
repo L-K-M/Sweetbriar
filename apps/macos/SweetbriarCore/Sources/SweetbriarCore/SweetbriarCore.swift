@@ -12456,6 +12456,11 @@ public enum AccountCondition: Equatable, Hashable {
     case rateLimited(untilMs: Int64
     )
     case healthy
+    /**
+     * Only an administrator can allow the app to read this Microsoft 365
+     * mailbox.
+     */
+    case administratorApproval
 
 
 
@@ -12502,6 +12507,8 @@ public struct FfiConverterTypeAccountCondition: FfiConverterRustBuffer {
         )
         
         case 10: return .healthy
+        
+        case 11: return .administratorApproval
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -12555,6 +12562,10 @@ public struct FfiConverterTypeAccountCondition: FfiConverterRustBuffer {
         
         case .healthy:
             writeInt(&buf, Int32(10))
+        
+        
+        case .administratorApproval:
+            writeInt(&buf, Int32(11))
         
         }
     }

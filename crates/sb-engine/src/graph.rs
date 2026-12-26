@@ -22,6 +22,8 @@ const POLL: u64 = 300;
 const MAX_RETRIES_PER_SYNC: usize = 50;
 const KEYCHAIN: &str = "Unlock the Keychain and sign in to Microsoft 365 again.";
 pub(crate) const SIGN_IN: &str = "Sign in again using Add Microsoft 365 Account. Your administrator may need to approve mail access.";
+pub(crate) const ADMINISTRATOR: &str =
+    "Ask your administrator to allow this app to use your mail. Then sign in again.";
 
 fn credential(id: &str) -> String {
     format!("account/{id}/graph-refresh")
@@ -32,8 +34,20 @@ fn setup_error(error: Error) -> EngineError {
         Error::Network => "Microsoft 365 is unreachable. Check your connection and try again.",
         Error::Throttle(_) => "Microsoft 365 is busy. Wait a few minutes and sign in again.",
         Error::Missing => "Microsoft could not find an Exchange Online mailbox for this account.",
+        Error::Administrator => ADMINISTRATOR,
         _ => SIGN_IN,
     })
+}
+
+/// Why the account waits for the user, when the failure is theirs to
+/// resolve.
+fn attention(failure: &Failure) -> Option<&'static str> {
+    match failure {
+        Failure::Keychain => Some(KEYCHAIN),
+        Failure::Remote(Error::Administrator) => Some(ADMINISTRATOR),
+        Failure::Remote(Error::Access | Error::Unauthorized) => Some(SIGN_IN),
+        _ => None,
+    }
 }
 
 impl Engine {
@@ -270,12 +284,7 @@ async fn run(
                 api = None;
                 continue;
             }
-            Err(Failure::Remote(Error::Access | Error::Unauthorized) | Failure::Keychain) => {
-                let reason = if matches!(result, Err(Failure::Keychain)) {
-                    KEYCHAIN
-                } else {
-                    SIGN_IN
-                };
+            Err(ref failure) if let Some(reason) = attention(failure) => {
                 let account = id.to_owned();
                 if worker
                     .resources()
@@ -430,9 +439,20 @@ async fn sync(
         let (next, done) = page.checkpoint()?;
         cursor = Some(next.to_owned());
         for entry in page.value {
-            if entry.removed.is_none() && entry.id != inbox_key {
-                folder(worker, account, api, threads, stop, entry, false).await?;
+            if entry.removed.is_some() || entry.id == inbox_key || entry.is_hidden() {
+                continue;
             }
+            if entry.is_search() {
+                let account = id.clone();
+                worker
+                    .resources()
+                    .write(WritePriority::Sync, move |tx| {
+                        graph::leave_search_folder(tx, &account, &entry.id)
+                    })
+                    .await?;
+                continue;
+            }
+            folder(worker, account, api, threads, stop, entry, false).await?;
         }
         if done {
             retry_unfetched(worker, id, api, threads, stop).await?;

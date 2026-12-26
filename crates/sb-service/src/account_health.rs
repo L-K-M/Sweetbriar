@@ -32,6 +32,9 @@ pub enum AccountCondition {
         until_ms: i64,
     },
     Healthy,
+    /// Only an administrator can allow the app to read this Microsoft 365
+    /// mailbox.
+    AdministratorApproval,
 }
 
 /// One open breaker event as the health surface lists it.
@@ -130,6 +133,7 @@ impl AccountCondition {
             }
             sb_engine::AccountCondition::RateLimited { until_ms } => Self::RateLimited { until_ms },
             sb_engine::AccountCondition::Healthy => Self::Healthy,
+            sb_engine::AccountCondition::AdministratorApproval => Self::AdministratorApproval,
         }
     }
 }
