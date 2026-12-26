@@ -139,6 +139,9 @@ struct BodyQueue {
     pending: VecDeque<PendingBody>,
     /// The store had no more than was last read from it.
     exhausted: bool,
+    /// The last hint was answered before any body was fetched, so the next
+    /// one waits for a body: hints can come faster than they are answered.
+    owes_body: bool,
 }
 
 impl BodyQueue {
@@ -887,6 +890,7 @@ impl Attempt<'_> {
         poll.mark_unchanged();
         let mut stop = self.stop.clone();
         let mut active = self.active.clone();
+        let mut owes_body = false;
         loop {
             let began = std::time::Instant::now();
             let outcome = self.poll_once().await;
@@ -937,7 +941,10 @@ impl Attempt<'_> {
                 return halt;
             }
             let start = self.worker.resources().now();
-            let mut bodies = BodyQueue::default();
+            let mut bodies = BodyQueue {
+                owes_body,
+                ..BodyQueue::default()
+            };
             loop {
                 if let Err(halt) = self.drain_bodies(&mut bodies, &poll).await {
                     return halt;
@@ -965,7 +972,10 @@ impl Attempt<'_> {
                 )
                 .await
                 {
-                    Next::Poll => break,
+                    Next::Poll => {
+                        owes_body = bodies.owes_body;
+                        break;
+                    }
                     Next::Bodies => {}
                     Next::Halt(halt) => return halt,
                 }
@@ -994,7 +1004,7 @@ impl Attempt<'_> {
     /// content failure is recorded and the queue moves on; a transport
     /// failure halts the attempt for a retry. A poll hint ends the batch
     /// before its next body: it may be a message the user just opened or
-    /// sent, and a body can take minutes.
+    /// sent, and a body can take minutes. Two hints never pass without one.
     async fn drain_bodies(
         &mut self,
         queue: &mut BodyQueue,
@@ -1019,8 +1029,9 @@ impl Attempt<'_> {
             // Nothing but skipped messages: another read says the same.
             queue.exhausted |= queue.pending.is_empty();
         }
-        for _ in 0..BODY_BATCH {
-            if poll.has_changed().unwrap_or(false) {
+        for fetched in 0..BODY_BATCH {
+            if poll.has_changed().unwrap_or(false) && !queue.owes_body {
+                queue.owes_body = fetched == 0 && !queue.pending.is_empty();
                 break;
             }
             let Some(body) = queue.pending.pop_front() else {
@@ -1036,6 +1047,7 @@ impl Attempt<'_> {
             };
             self.acquire_one(&body, account.key_generation, account.revision, priority)
                 .await?;
+            queue.owes_body = false;
         }
         Ok(())
     }
