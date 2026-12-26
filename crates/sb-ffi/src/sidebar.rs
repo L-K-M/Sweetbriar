@@ -38,8 +38,9 @@ pub struct Account {
     pub state: AccountState,
     pub state_reason: Option<String>,
     pub sort_order: i64,
-    /// A Proton account's sign-in username (spec/08 "Signing in
-    /// again"); `None` for other kinds.
+    /// The username a Proton account signs in with again or a generic
+    /// IMAP account changes its password for (spec/08); `None` for every
+    /// other account, a Bridge one included.
     pub username: Option<String>,
 }
 

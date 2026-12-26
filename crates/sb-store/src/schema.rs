@@ -71,7 +71,8 @@ const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35, 41];
 /// 40 adds `mailboxes.listed_uids`, the UID count of an IMAP mailbox's
 /// last complete inventory (04 "Coverage"). Version 41 adds Microsoft 365
 /// registrations, mail provenance and per-folder delta links; version 42
-/// adds `graph_unfetched`, the messages it listed and did not deliver.
+/// adds `graph_unfetched`, the messages it listed and did not deliver;
+/// version 43 rewords the generic IMAP pauses that spoke of Bridge.
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -240,6 +241,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 42,
         run: migration_42,
+    },
+    Migration {
+        version: 43,
+        run: migration_43,
     },
 ];
 
@@ -1279,6 +1284,19 @@ fn migration_42(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
   PRIMARY KEY (account_id, provider_key),
   FOREIGN KEY (mailbox_id, account_id) REFERENCES mailboxes(mailbox_id, account_id)
 ) STRICT, WITHOUT ROWID;",
+    )
+    .map_err(bug)
+}
+
+/// Version 43 (spec/04-sync-imap "Account states and health"): a stored
+/// reason is matched back to its pause, so the rows move with the text.
+fn migration_43(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "UPDATE accounts SET state_reason = CASE state_reason
+           WHEN 'Bridge isn''t running' THEN 'The server refused the connection'
+           ELSE 'The server refused the username or password' END
+         WHERE provider = 'generic_imap' AND state = 'needs_attention' AND state_reason IN
+           ('Bridge isn''t running', 'Bridge password changed or account signed out in Bridge');",
     )
     .map_err(bug)
 }

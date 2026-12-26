@@ -1360,6 +1360,14 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func updateAccount(token: CancelToken, idempotencyKey: String, accountId: String, displayName: String) async throws  -> Receipt
     
     /**
+     * `update_imap_password(id, password)` (spec/07 "Account
+     * management") under an idempotency key the shell made: a generic
+     * IMAP account's new password as UTF-8 bytes, stored only once the
+     * server accepts it (spec/10). A command.
+     */
+    func updateImapPassword(token: CancelToken, idempotencyKey: String, accountId: String, password: Data) async throws  -> Receipt
+    
+    /**
      * `verify_proton_account(key, id, answer)` (spec/07, 04 "Human
      * verification during sync") under an idempotency key the shell
      * made: the account activates and its worker starts. A command:
@@ -2404,6 +2412,28 @@ open func updateAccount(token: CancelToken, idempotencyKey: String, accountId: S
             rustFutureFunc: {
                 uniffi_sb_ffi_fn_method_core_update_account(
                         self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterString.lower(accountId),FfiConverterString.lower(displayName)
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeReceipt_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `update_imap_password(id, password)` (spec/07 "Account
+     * management") under an idempotency key the shell made: a generic
+     * IMAP account's new password as UTF-8 bytes, stored only once the
+     * server accepts it (spec/10). A command.
+     */
+open func updateImapPassword(token: CancelToken, idempotencyKey: String, accountId: String, password: Data)async throws  -> Receipt  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_update_imap_password(
+                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterString.lower(accountId),FfiConverterData.lower(password)
                 )
             },
             pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
@@ -4859,8 +4889,9 @@ public struct Account: Equatable, Hashable {
     public var stateReason: String?
     public var sortOrder: Int64
     /**
-     * A Proton account's sign-in username (spec/08 "Signing in
-     * again"); `None` for other kinds.
+     * The username a Proton account signs in with again or a generic
+     * IMAP account changes its password for (spec/08); `None` for every
+     * other account, a Bridge one included.
      */
     public var username: String?
 
@@ -4868,8 +4899,9 @@ public struct Account: Equatable, Hashable {
     // declare one manually.
     public init(accountId: String, kind: AccountKind, displayName: String, state: AccountState, stateReason: String?, sortOrder: Int64, 
         /**
-         * A Proton account's sign-in username (spec/08 "Signing in
-         * again"); `None` for other kinds.
+         * The username a Proton account signs in with again or a generic
+         * IMAP account changes its password for (spec/08); `None` for every
+         * other account, a Bridge one included.
          */username: String?) {
         self.accountId = accountId
         self.kind = kind
@@ -19569,6 +19601,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_update_account() != 22644) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_sb_ffi_checksum_method_core_update_imap_password() != 39531) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_verify_proton_account() != 12115) {

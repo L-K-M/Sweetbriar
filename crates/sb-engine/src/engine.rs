@@ -632,6 +632,19 @@ impl Engine {
         Self::open_on(data_root, spawn_open_thread, open).await
     }
 
+    /// Test seam: open on an injected secret store and the pin of a
+    /// loopback server standing for a generic IMAP one.
+    #[cfg(test)]
+    pub(crate) async fn open_with_generic_imap(
+        data_root: &Path,
+        secrets: Arc<dyn sb_resources::SecretStore>,
+        pin: sb_resources::CertificatePin,
+    ) -> Result<Self, EngineError> {
+        let open =
+            Box::new(move |root: &Path| Resources::open_with_generic_imap(root, secrets, pin));
+        Self::open_on(data_root, spawn_open_thread, open).await
+    }
+
     #[cfg(test)]
     pub(crate) async fn open_with_cache_fs(
         data_root: &Path,

@@ -543,6 +543,25 @@ impl Core {
         Ok(())
     }
 
+    /// `update_imap_password(id, password)` (spec/07 "Account
+    /// management") under an idempotency key: a generic IMAP account's
+    /// new password, stored only once the server accepts it. A refusal
+    /// changes nothing; an account that waited for it syncs again.
+    pub async fn update_imap_password(
+        &self,
+        idempotency_key: &str,
+        account_id: &str,
+        password: Vec<u8>,
+    ) -> Result<Receipt, CoreError> {
+        // Into the zeroizing secret first, as at setup.
+        let password = sb_engine::Secret::new(password);
+        let receipt = self
+            .engine()
+            .update_imap_password(idempotency_key, account_id, password)
+            .await?;
+        Ok(Receipt::from_engine(&receipt))
+    }
+
     /// `update_account(id, params)` (spec/07 "Account management")
     /// under an idempotency key: the display name only, trimmed and
     /// validated, with `revision` bumped and `config_generation`

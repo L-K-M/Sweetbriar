@@ -289,8 +289,9 @@ public struct Account: Sendable, Equatable {
     public var state: AccountState
     public var stateReason: String?
     public var sortOrder: Int64
-    /// A Proton account's sign-in username, which "Sign in again"
-    /// fixes (spec/08); `nil` for other kinds.
+    /// The username a Proton account signs in with again or a generic
+    /// IMAP account changes its password for (spec/08); `nil` for every
+    /// other account, a Bridge one included.
     public var username: String?
 
     public init(
@@ -310,6 +311,15 @@ public struct Account: Sendable, Equatable {
         self.sortOrder = sortOrder
         self.username = username
     }
+}
+
+extension Account {
+    /// Whether the account signs in with a password the user can change
+    /// here: a generic IMAP one. Bridge's comes from Bridge.
+    public var changesPassword: Bool { kind == .imap && username != nil }
+
+    /// What the button that brings back its sign-in says (spec/08).
+    public var signInTitle: String { changesPassword ? "Change Password…" : "Sign in again" }
 }
 
 /// A mailbox's special-use role (spec/02 `mailboxes.role`).

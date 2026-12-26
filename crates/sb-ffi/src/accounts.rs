@@ -510,6 +510,26 @@ impl Core {
         .await
     }
 
+    /// `update_imap_password(id, password)` (spec/07 "Account
+    /// management") under an idempotency key the shell made: a generic
+    /// IMAP account's new password as UTF-8 bytes, stored only once the
+    /// server accepts it (spec/10). A command.
+    pub async fn update_imap_password(
+        &self,
+        token: Arc<CancelToken>,
+        idempotency_key: String,
+        account_id: String,
+        password: Vec<u8>,
+    ) -> Result<Receipt, CoreError> {
+        let receipt = self
+            .command(&token, async |core| {
+                core.update_imap_password(&idempotency_key, &account_id, password)
+                    .await
+            })
+            .await?;
+        Ok(Receipt::from_service(&receipt))
+    }
+
     /// `update_account(id, params)` (spec/07 "Account management")
     /// under an idempotency key the shell made: the display name only.
     /// A command.

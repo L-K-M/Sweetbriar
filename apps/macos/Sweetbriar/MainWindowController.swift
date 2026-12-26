@@ -79,6 +79,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var imports: ImportCoordinator?
     private var signIn: ProtonSignInSheet?
     private var imapSetup: ImapAccountSheet?
+    private var imapPassword: ImapPasswordSheet?
     private var reader: ReaderViewController?
     /// Marks a shown unread Proton message read (spec/08 "Reader").
     private var markRead: MarkReadTimer?
@@ -258,6 +259,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         imports = nil
         signIn = nil
         imapSetup = nil
+        imapPassword = nil
         retireChrome()
         showArchiveStatus("Updating the archive…")
         let tasks = contentTasks
@@ -327,6 +329,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         signIn = nil
         imapSetup?.retire()
         imapSetup = nil
+        imapPassword?.retire()
+        imapPassword = nil
         if let sheet = window?.attachedSheet {
             window?.endSheet(sheet)
             sheet.close()
@@ -372,6 +376,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard backups.canWrite else { return }
         configureWriters()
         imapSetup?.begin()
+    }
+
+    /// "Change Password…" for a generic IMAP account (spec/08 "Changing
+    /// the password").
+    func beginImapPasswordChange(for account: Account) {
+        guard backups.canWrite else { return }
+        configureWriters()
+        imapPassword?.begin(for: account)
     }
 
     /// File → Import Accounts… and Settings → Accounts → Add Account →
@@ -638,6 +650,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 onAccountAdded?()
             }
             imapSetup = owner
+        }
+        if imapPassword == nil {
+            let policy = backups
+            let owner = ImapPasswordSheet(window: window, source: bridge, writes: writes,
+                                          canWrite: { policy.canWrite })
+            owner.onChanged = { [weak self] in
+                guard let self, contentSerial == serial else { return }
+                reloadSidebar()
+                onAccountAdded?()
+            }
+            imapPassword = owner
         }
     }
 

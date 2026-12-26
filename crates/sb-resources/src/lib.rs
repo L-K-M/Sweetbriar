@@ -27,7 +27,9 @@ pub use accounts::{
 };
 // The transport items an account's sync worker drives (spec/01 rule 3):
 // the engine applies the observations through the store.
-pub use crate::accounts::{ADD_IMAP_ACCOUNT, ImapAccountParams, receipt_account_id};
+pub use crate::accounts::{
+    ADD_IMAP_ACCOUNT, ImapAccountParams, UPDATE_IMAP_PASSWORD, receipt_account_id,
+};
 pub use sb_imap::CertificatePin;
 pub use sb_imap::{
     BodyUnavailableReason, BodyValue, CertificateProblem, ConnectAttempt, Connection, Connector,
@@ -37,10 +39,11 @@ pub use sb_imap::{
 };
 pub use sb_platform::{Secret, SecretError, SecretStore};
 pub use sb_store::accounts::{
-    AddressMode, ConnectionPause, CredentialPause, EndpointSecurity, IdentitySendable,
-    ImapEndpoint, ImapProvider, activate_after_verification, clear_connection_pause,
-    clear_imap_cursors, imap_endpoint, pause_account, pause_for_connection, pause_for_credential,
-    resume_account, syncable_accounts, update_account,
+    AddressMode, ConnectionPause, CredentialPause, EndpointSecurity, IMAP_PASSWORD_REFUSED,
+    IdentitySendable, ImapEndpoint, ImapProvider, accept_imap_password,
+    activate_after_verification, clear_connection_pause, clear_imap_cursors, imap_endpoint,
+    pause_account, pause_for_connection, pause_for_credential, resume_account, syncable_accounts,
+    update_account,
 };
 pub use sb_store::breaker::resolve_account_breaker_event;
 pub use sb_store::sync::ImapFilingOp;
@@ -295,6 +298,9 @@ pub struct Resources {
     secrets: Arc<dyn SecretStore>,
     graph_secrets: Arc<dyn SecretStore>,
     proton: ProtonTransport,
+    /// The certificate a test's generic IMAP server presents. Always
+    /// `None` in a release, where the platform verifier decides.
+    generic_imap_pin: Option<CertificatePin>,
 }
 
 /// The secret store when the platform has none (spec/10): every call is
@@ -459,7 +465,22 @@ impl Resources {
             graph_secrets: secrets.clone(),
             secrets,
             proton,
+            generic_imap_pin: None,
         })
+    }
+
+    /// Open with a secret store and the pin of a loopback server that
+    /// stands for a generic IMAP one, whose certificate no platform
+    /// verifier would accept.
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn open_with_generic_imap(
+        data_root: &Path,
+        secrets: Arc<dyn SecretStore>,
+        pin: CertificatePin,
+    ) -> Result<Self, StoreError> {
+        let mut resources = Self::open_with_secrets(data_root, secrets)?;
+        resources.generic_imap_pin = Some(pin);
+        Ok(resources)
     }
 
     /// Store `secret` under `credential_ref` in the platform secret store
