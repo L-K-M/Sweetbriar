@@ -271,6 +271,8 @@ pub struct Client {
     /// request, shared with this client's clones and never logged
     /// (spec/04 "Human verification during sync", spec/10).
     verification: Arc<std::sync::Mutex<Option<(SecretString, String)>>>,
+    /// Ends the running network and server-error waits.
+    retry_now: Arc<tokio::sync::Notify>,
     /// Told before each retry sleep.
     backoff_observer: Arc<std::sync::Mutex<Option<BackoffObserver>>>,
 }
@@ -292,6 +294,7 @@ impl Clone for Client {
             rate: self.rate.clone(),
             last_backoff: Arc::clone(&self.last_backoff),
             verification: Arc::clone(&self.verification),
+            retry_now: Arc::clone(&self.retry_now),
             backoff_observer: Arc::clone(&self.backoff_observer),
         }
     }
@@ -315,6 +318,7 @@ impl Client {
             rate: Arc::new(tokio::sync::Mutex::new(RateState::default())),
             last_backoff: Arc::new(std::sync::Mutex::new(None)),
             verification: Arc::new(std::sync::Mutex::new(None)),
+            retry_now: Arc::new(tokio::sync::Notify::new()),
             backoff_observer: Arc::new(std::sync::Mutex::new(None)),
         })
     }
@@ -326,6 +330,22 @@ impl Client {
             .backoff_observer
             .lock()
             .expect("the backoff observer lock poisoned") = observer;
+    }
+
+    /// The network may answer again (spec/07 `retry_connections`): a
+    /// request waiting to be sent again after a network or server error
+    /// is sent now. A wait Proton asked for keeps its time.
+    pub fn retry_now(&self) {
+        self.retry_now.notify_waiters();
+    }
+
+    /// Wait out a network or server-error backoff, unless
+    /// [`Client::retry_now`] ends it.
+    async fn back_off(&self, delay: Duration) {
+        tokio::select! {
+            () = tokio::time::sleep(delay) => {}
+            () = self.retry_now.notified() => {}
+        }
     }
 
     /// What the last send waited for, or `None` when it never waited
@@ -514,7 +534,7 @@ impl Client {
                             network_attempt,
                             MAX_NETWORK_RETRIES
                         );
-                        tokio::time::sleep(delay).await;
+                        self.back_off(delay).await;
                         continue;
                     }
                     return Ok(Answer {
@@ -552,7 +572,7 @@ impl Client {
                     network_attempt += 1;
                     let delay = backoff_delay(network_attempt);
                     self.wait_backoff(BackoffKind::Network, delay);
-                    tokio::time::sleep(delay).await;
+                    self.back_off(delay).await;
                 }
                 Err(_) => {
                     if replies == Replies::NoReplay {
@@ -564,7 +584,7 @@ impl Client {
                     network_attempt += 1;
                     let delay = backoff_delay(network_attempt);
                     self.wait_backoff(BackoffKind::Network, delay);
-                    tokio::time::sleep(delay).await;
+                    self.back_off(delay).await;
                 }
             }
         }
@@ -1250,6 +1270,64 @@ mod tests {
             |(kind, delay)| *kind == BackoffKind::RateLimit && *delay == Duration::from_secs(1)
         ));
         assert_eq!(client.last_backoff(), Some(BackoffKind::RateLimit));
+    }
+
+    /// Send one GET into `fault` while `retry_now` is called over and
+    /// over; answers how long it took and the waits it announced.
+    async fn nudged_get(fault: Fault) -> (Duration, Vec<Duration>) {
+        let server = FakeProtonServer::serve(Vec::new()).await.expect("serve");
+        server.set_fault(Some(fault));
+        let client = test_client(&server);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        client.set_backoff_observer(Some(Arc::new(move |_, delay| {
+            recorded
+                .lock()
+                .expect("the observed waits lock poisoned")
+                .push(delay);
+        })));
+        let started = std::time::Instant::now();
+        let nudges = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                client.retry_now();
+            }
+        };
+        tokio::select! {
+            _ = client.send(
+                Method::GET,
+                "/tests/ping",
+                None,
+                Priority::Interactive,
+                None,
+                &[],
+            ) => {}
+            () = nudges => {}
+        }
+        let waits = seen.lock().expect("the observed waits lock poisoned");
+        (started.elapsed(), waits.clone())
+    }
+
+    // Real time, as above.
+    #[tokio::test]
+    async fn retry_now_ends_a_backoff_and_never_a_retry_after() {
+        let (took, waits) = nudged_get(Fault::Code {
+            status: 500,
+            code: 500,
+        })
+        .await;
+        let announced: Duration = waits.iter().sum();
+        assert!(
+            announced >= Duration::from_secs(3) && took < announced,
+            "{took:?} of {waits:?}"
+        );
+
+        let (took, waits) = nudged_get(Fault::RateLimit {
+            status: 429,
+            retry_after: Some(1),
+        })
+        .await;
+        assert!(took >= waits.iter().sum(), "{took:?} of {waits:?}");
     }
 
     // Real time, as above. A 503 that isn't resent keeps its pause even

@@ -1345,6 +1345,14 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func resumeAccount(token: CancelToken, idempotencyKey: String, accountId: String) async throws  -> Receipt
     
     /**
+     * `retry_connections()` (spec/07 "Account management"): a lifecycle
+     * signal, not a command, for a Mac that woke or whose network
+     * changed. Every worker connects now instead of waiting out its
+     * backoff; a wait the server asked for keeps its time.
+     */
+    func retryConnections() async throws 
+    
+    /**
      * `set_app_active(active)` (spec/07 "Account management"): a
      * lifecycle signal, not a command — no key, no receipt, nothing
      * stored. The Proton event poll waits 30 s while the app is active
@@ -2367,6 +2375,28 @@ open func resumeAccount(token: CancelToken, idempotencyKey: String, accountId: S
             completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeReceipt_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `retry_connections()` (spec/07 "Account management"): a lifecycle
+     * signal, not a command, for a Mac that woke or whose network
+     * changed. Every worker connects now instead of waiting out its
+     * backoff; a wait the server asked for keeps its time.
+     */
+open func retryConnections()async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_retry_connections(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_void,
+            completeFunc: ffi_sb_ffi_rust_future_complete_void,
+            freeFunc: ffi_sb_ffi_rust_future_free_void,
+            liftFunc: { $0 },
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -19551,6 +19581,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_resume_account() != 44820) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_sb_ffi_checksum_method_core_retry_connections() != 49762) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_set_app_active() != 52342) {

@@ -641,6 +641,19 @@ impl Core {
         Ok(Receipt::from_service(&receipt))
     }
 
+    /// `retry_connections()` (spec/07 "Account management"): a lifecycle
+    /// signal, not a command, for a Mac that woke or whose network
+    /// changed. Every worker connects now instead of waiting out its
+    /// backoff; a wait the server asked for keeps its time.
+    pub async fn retry_connections(&self) -> Result<(), CoreError> {
+        let guard = self.service.read().await;
+        let Some(core) = guard.as_ref() else {
+            return Err(CoreError::unavailable_shut_down());
+        };
+        core.retry_connections();
+        Ok(())
+    }
+
     /// `set_app_active(active)` (spec/07 "Account management"): a
     /// lifecycle signal, not a command — no key, no receipt, nothing
     /// stored. The Proton event poll waits 30 s while the app is active
@@ -940,7 +953,8 @@ mod tests {
     /// `resolve_breaker_event` crosses the FFI under a key: Accept and
     /// Keep leave the event `accepted`/`kept`, a repeated key answers
     /// the stored receipt, an unknown event is `NotFound`, and
-    /// `set_app_active` is a signal that stores nothing.
+    /// `set_app_active` and `retry_connections` are signals that store
+    /// nothing.
     #[test]
     fn breaker_events_and_the_activity_signal_cross_the_ffi() {
         let scratch = ScratchDir::new("ffi-breaker-events");
@@ -1026,8 +1040,9 @@ mod tests {
         .expect_err("an unknown event");
         assert!(matches!(error, CoreError::NotFound { .. }), "{error:?}");
 
-        // A lifecycle signal, not a command: no receipt is stored.
+        // Lifecycle signals, not commands: no receipt is stored.
         block_on(core.set_app_active(true)).expect("the signal");
+        block_on(core.retry_connections()).expect("the signal");
         assert_eq!(
             count_rows(&db, "SELECT COUNT(*) FROM command_receipts"),
             2,
