@@ -103,6 +103,10 @@ and D24, D29.
 - **Generic IMAP** (M2.18) uses the platform verifier, with the host's
   name checked. Certificate errors are never accepted silently, and the
   app offers no way to trust a certificate the platform rejects.
+  - A known provider's server settings come from a static table in the
+    app (08 "IMAP account setup"). The sheet contacts nothing to find
+    them, a provider note opens no link, and a password is never
+    printed or logged.
 
 ## Hostile content
 

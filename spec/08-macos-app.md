@@ -207,11 +207,30 @@ welcome's two actions open the same sheets.
 
 - **The sheet says plainly** that Sweetbriar reads and files mail on
   the account and that sending stays with Proton accounts.
-- **Fields:** the server, its port and security (SSL/TLS on 993 or
-  STARTTLS on 143; switching security moves the port between those two
-  unless the user typed another), the username and password, the email
-  address (the username when it is one) with an optional name, and the
-  account's name in the sidebar (the address when left empty).
+- **Fields**, in this order: the email address; the password; the
+  username (the address when left empty); the server, its port and
+  security (SSL/TLS on 993 or STARTTLS on 143; switching security moves
+  the port between those two unless the user typed another); an
+  optional name for the address; and the account's name in the sidebar
+  (the address when left empty).
+- **Known providers:** once the user leaves the email address (or a
+  username that is one), the sheet fills in the server, port and
+  security for the address's domain from a static table in the bridge,
+  but only in fields the user has not typed in. Changing the address to
+  another known domain replaces what the sheet itself filled in. The
+  table lists only providers whose own help pages give these settings
+  and that accept a password over IMAP. Nothing is looked up over the
+  network. For a known provider the address and a password are enough.
+- **Provider notes:** a provider that needs an app password, or IMAP
+  access switched on first, gets a short note under the password field;
+  it is plain text, not a link. Microsoft's consumer domains
+  (outlook.com, hotmail.com, live.com, msn.com) take no password over
+  IMAP: they get a note that says so and no server settings.
+- **Pasted values:** surrounding whitespace and line breaks are dropped
+  from the server, the username, the address and the password. An app
+  password shown in groups loses its inner spaces only for the
+  providers that show them that way and only when exactly 16 ASCII
+  letters or digits remain; any other inner space is kept.
 - **Adding is the connection test:** the core connects with the
   system's certificate checks and logs in before it stores anything,
   so no separate test step can pass while the add fails. While it runs
