@@ -487,8 +487,8 @@ fn every_counter_rejects_malformed_state_and_exhaustion_rolls_back_source_writes
 fn actual_terminal_diagnosis_does_not_schedule_another_corpus_pass() {
     let (_scratch, resources, _) = native(b"", real_fs());
     seed(&resources, 1, 1);
-    let before = resources.catchup_status().unwrap().inputs;
     let attempt = terminal(&resources);
+    let before = resources.catchup_status().unwrap().inputs;
     assert_eq!(
         block_on(resources.persist_repair_terminal(attempt)).unwrap(),
         RepairPersist::Diagnosed

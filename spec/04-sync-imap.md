@@ -74,7 +74,11 @@ docs (checked 2026-10-12). They must be requalified on the owner's Mac
     answer closes the connection and is retried like a drop; `BAD` is a
     protocol fault. Neither asks for another password.
 - **Mailbox state:** `EXAMINE` (read-only) unless a write is planned.
-  Leave with `UNSELECT`, never `CLOSE`.
+  Leave with `UNSELECT`, never `CLOSE`. A server without `UNSELECT`
+  (RFC 3691) is sent `EXAMINE` of the next mailbox twice: the first
+  leaves the old one without an expunge (RFC 3501), and only the answer
+  to the second is read, so an update still on its way from the old
+  mailbox can't count for the new one.
 - **Reads:** body fetches use `BODY.PEEK[]`, so reading never sets
   `\Seen` remotely. Read state changes only through an explicit
   `set_flags` intent.
@@ -84,7 +88,9 @@ docs (checked 2026-10-12). They must be requalified on the owner's Mac
   - reconnects back off exponentially (1 s to 5 min). A session that
     fails before completing a sync pass doesn't end the backoff: the
     wait before the next reconnect keeps growing until a session
-    completes a pass.
+    completes a pass. `retry_connections` (07) ends any wait and starts
+    the backoff over: after a sleep or a network change the reason for
+    it is usually gone.
 - **Fault handling:** a malformed response (e.g. raw UTF-8 in an ENVELOPE,
   Gluon issue #498) closes the connection. Nothing parsed after the fault
   is applied. Header fields are read from `BODY.PEEK[HEADER.FIELDS (…)]`
@@ -101,14 +107,14 @@ There is no CONDSTORE, so sync per mailbox works like this:
 2. **Check the epoch.** `EXAMINE` returns `UIDVALIDITY` and `UIDNEXT`.
    - If UIDVALIDITY differs from the stored value: see
      [Epoch changes](#epoch-changes).
-3. **Fetch new messages.** UIDs from the stored `uidnext` upward, in
-   batches of 250, fetching `(UID FLAGS INTERNALDATE RFC822.SIZE
-   BODY.PEEK[HEADER.FIELDS (DATE FROM REPLY-TO TO CC SUBJECT MESSAGE-ID
-   IN-REPLY-TO REFERENCES LIST-ID DELIVERED-TO X-ORIGINAL-TO
-   X-PM-INTERNAL-ID)])`.
-   - The fetch also backfills UIDs below `uidnext` that the last full
-     UID list reported but that have no occurrence (Bridge can
-     materialize messages late).
+3. **Fetch new messages.** The UIDs of the last full UID list that have no
+   occurrence, newest first, in batches of 250, fetching `(UID FLAGS
+   INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (DATE FROM REPLY-TO TO
+   CC SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES LIST-ID CONTENT-TYPE
+   DELIVERED-TO X-ORIGINAL-TO X-PM-INTERNAL-ID)])`.
+   - The first batch moves `uidnext` past every listed UID. A pass that
+     ends early leaves the older ones out, and the next pass finds them
+     in its UID list, as it does one that Bridge materialized late.
    - For each, the engine finds or creates the logical message by
      `(account, X-Pm-Internal-Id)`, stores the header literal and parsed
      fields in `message_headers` (02), inserts the occurrence and updates
@@ -121,13 +127,20 @@ There is no CONDSTORE, so sync per mailbox works like this:
 4. **Acquire bodies.** A separate queue fetches `BODY.PEEK[]` for logical
    messages without an acquisition.
    - Order: messages the user opened first, then newest first.
+   - A body that couldn't be fetched, or wasn't the message's, waits
+     30 s, then twice as long after each further failure, up to 6 h,
+     while the queue goes on with the others. The first failure that only
+     dropped the connection costs no wait. A refusal ends the session,
+     and the next one starts at once if this one got anything done,
+     otherwise through the reconnect backoff.
    - **Before attaching a body,** the engine checks that the mailbox's
      epoch is unchanged, then applies the policy's identity check:
      - **`proton_bridge`:** the fetched message's `X-Pm-Internal-Id`
        equals the logical message's `provider_key`;
      - **`generic_imap`:** `OBJECTID`/`EMAILID` match where advertised
        and qualified. Otherwise the body's `Message-ID` and `Date` must
-       equal those in `message_headers`. This is weaker: it relies on
+       equal those in `message_headers`, and one missing there must be
+       missing from the body. This is weaker: it relies on
        RFC 3501's rule that a UID isn't reused within an epoch.
    - On a mismatch the body isn't attached: the mailbox gets a header
      resync and any intents on that occurrence are quarantined
@@ -140,6 +153,18 @@ There is no CONDSTORE, so sync per mailbox works like this:
    INBOX every 60 s while active, others every 15 min, plus after IDLE
    notifications. Changed flags update occurrences. Pending local flag
    intents take precedence (below).
+   - **Between two full passes** the worker looks at the other mailboxes
+     every 3 min: `STATUS` gives each one's message and unseen counts,
+     `UIDNEXT` and `UIDVALIDITY`, and only a mailbox where one of them
+     differs from its last pass is synced (steps 2 to 7). So new mail a
+     server rule filed, a message read or moved elsewhere, and a deletion
+     show within minutes; a change of other flags waits for the full pass.
+     The look also runs right after a move or copy the worker made, so the
+     message shows in its new mailbox. A mailbox a message was gone from is
+     read with the next look too, for step 6's second inventory.
+   - A mailbox whose `STATUS` is refused with `NO` waits for the full
+     pass. A server that fails the command otherwise isn't asked again
+     while Sweetbriar runs.
 6. **Check the inventory.** After the flag sweep's full UID list, UIDs
    that are stored as `present` but absent from the server become
    `vanish_pending`.
@@ -160,6 +185,15 @@ There is no CONDSTORE, so sync per mailbox works like this:
 **Pace:** the inbox is polled every 60 s when IDLE is unavailable;
 everything else follows the intervals above. Interactive fetches (opening
 a message) always run before background work.
+
+- A local change (a flag, a filing, a send) or an opened body wakes the
+  account's worker: the intents run, then the body queue, then an INBOX
+  pass. A running pass stops for them between two mailboxes and between
+  two header batches, then goes on where it was, after checking the
+  mailbox's epoch again.
+- The intents and the body queue run in small batches, so that a hint, a
+  wake or a stop is answered between two of them. While more is left, the
+  next batch follows without a rest.
 
 **Coverage** per mailbox records:
 - `headers_complete`: every UID the server reported below `uidnext` (in
@@ -270,7 +304,13 @@ connection.
      then destination verification (the matrix) → `done`;
    - **`copy`** (add label): tagged `OK` with `COPYUID`, then the
      destination occurrence verified → `done`;
-   - a `NO` that will persist → `parked`;
+   - a `NO` changed nothing (RFC 3501 COPY, RFC 6851 MOVE) and the
+     session goes on. A response code that names a lasting refusal
+     (`NOPERM`, `CANNOT`, `NONEXISTENT`, `OVERQUOTA`, `TRYCREATE`,
+     `READ-ONLY`, `TOOBIG`) → `parked`. Any other `NO`, such as
+     `INUSE`, `UNAVAILABLE` or one without a code, counts an attempt and
+     retries on the intents' own schedule (04-sync-proton "Failures"),
+     which parks the fifth;
    - a connection drop → back to `pending`, with a reconcile-before-retry
      flag.
 4. **Reconcile before retry,** per policy. After a drop, the engine
@@ -304,7 +344,21 @@ connection.
 | Any action in Scheduled | — | Not in the pilot | Scheduled sends are read-only |
 | Archive, move or trash from a label view (`Labels/*`) | — | Resolved to the message's folder occurrence (same `X-Pm-Internal-Id`, in INBOX, Archive, Spam, Trash or `Folders/*`), then `UID MOVE` of that occurrence | Proton keeps labels on a folder-to-folder move, so the message stays in the label view. The UI says so. If no folder occurrence is known, the action is refused |
 
+**Generic IMAP roles.** A mailbox's role comes from its LIST
+special-use attributes and from INBOX's name. Many servers mark
+nothing, and then Archive and Move to Trash would have nowhere to file.
+So a role no listed mailbox is marked for goes to the first folder with
+one of its usual names, ignoring case, such as Archive, Trash, Deleted
+Items, Papierkorb, Sent Items, Gesendet, Drafts, Entwürfe, Junk or Spam
+(`policy/generic_imap.rs` holds the list and its order). Only a
+selectable folder at the top level or directly below INBOX counts, and
+a folder marked for one role takes no other.
+
 **Generic IMAP policy** (Dovecot in CI; generic accounts later):
+- A selection that spans mailboxes files what can move. A message
+  already in the destination, one with no folder occurrence and one no
+  longer present are skipped; the command is refused only when nothing
+  is left to file.
 - `UID MOVE` when `MOVE` is advertised. Otherwise copy and delete: `UID
   COPY`, check `COPYUID`, then `UID STORE +FLAGS.SILENT (\Deleted)` and
   `UID EXPUNGE <uid>` (UIDPLUS required).
@@ -313,7 +367,8 @@ connection.
   destination's current UIDVALIDITY, names the new UID and `UID FETCH
   <uid> (UID)` in the destination finds it. A `move` also needs the
   source UID gone:
-  - `UID MOVE` removes it. Without `COPYUID` (no UIDPLUS), the move is
+  - `UID MOVE` removes it. Its `COPYUID` arrives in an untagged `OK`
+    before the tagged one. Without `COPYUID` (no UIDPLUS), the move is
     `done` when the source UID is gone; the destination arrives with the
     next sync.
   - The copy-and-delete fallback records each phase (copied, flagged
@@ -342,8 +397,8 @@ move the worker has not started is cancelled instead.
 
 | Condition | Account state | User sees |
 |---|---|---|
-| Connection refused | `needs_attention` | "Bridge isn't running" (retries continue) |
-| Login rejected | `needs_attention` | "Bridge password changed or account signed out in Bridge" |
+| Connection refused | `needs_attention` | "Bridge isn't running"; for a generic server "The server refused the connection" (retries continue) |
+| Login rejected | `needs_attention` | "Bridge password changed or account signed out in Bridge"; for a generic server "The server refused the username or password", with a way to enter a new one (`update_imap_password`, 07) |
 | Certificate pin mismatch | `needs_attention` | "Bridge's certificate changed", with the re-trust flow (10) |
 | Generic server's certificate rejected by the platform verifier | `needs_attention` | "The server's certificate isn't trusted" (no re-trust flow; resume once the server is fixed, 10) |
 | Epoch change or breaker event | `active` with an open event | "Bridge rebuilt mailboxes; reconciling" or "Review N disappeared messages" |

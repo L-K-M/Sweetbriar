@@ -16,10 +16,11 @@ use crate::EngineError;
 use crate::import::ImportJobs;
 use crate::index::IndexJobs;
 use crate::received::ReceivedJobs;
+use crate::threads::ThreadRebuilds;
 use crate::windows::{StoreGenerations, Windows};
 use sb_resources::{
-    Resources, SEARCH_EXTRACTOR_VERSION, WritePriority, appearance_generation, list_generation,
-    reconcile_search_target, search_generation, target_version,
+    LogDetail, Resources, SEARCH_EXTRACTOR_VERSION, WritePriority, appearance_generation,
+    list_generation, reconcile_search_target, search_generation, target_version,
 };
 
 /// The name of the worker a dropped engine closes its store on.
@@ -299,6 +300,7 @@ pub(crate) struct Worker {
     resources: Arc<Resources>,
     index: Arc<IndexJobs>,
     received: Arc<ReceivedJobs>,
+    threads: Arc<ThreadRebuilds>,
     /// The per-account worker statuses this task updates (plan M2.7b2).
     statuses: Arc<crate::account_health::WorkerStatuses>,
     /// The window table and subscription sources (spec/07); the
@@ -316,6 +318,11 @@ impl Worker {
 
     pub(crate) fn indexer(&self) -> &Arc<IndexJobs> {
         &self.index
+    }
+
+    /// The thread rebuilds every sync worker asks for (spec/02 "Threads").
+    pub(crate) fn threads(&self) -> &Arc<ThreadRebuilds> {
+        &self.threads
     }
 
     /// The per-account worker statuses (plan M2.7b2); the sync workers
@@ -380,6 +387,7 @@ impl Spawn for Engine {
             self.resources(),
             &self.index,
             &self.received,
+            self.imports.threads(),
             &self.worker_statuses,
             self.windows(),
             &self.blocking,
@@ -399,6 +407,7 @@ impl Spawn for Worker {
             &self.resources,
             &self.index,
             &self.received,
+            &self.threads,
             &self.statuses,
             &self.windows,
             &self.blocking,
@@ -413,6 +422,7 @@ fn spawn<F, Fut>(
     resources: &Arc<Resources>,
     index: &Arc<IndexJobs>,
     received: &Arc<ReceivedJobs>,
+    threads: &Arc<ThreadRebuilds>,
     statuses: &Arc<crate::account_health::WorkerStatuses>,
     windows: &Arc<Windows>,
     blocking: &Arc<BlockingWork>,
@@ -427,6 +437,7 @@ where
         resources: Arc::clone(resources),
         index: Arc::clone(index),
         received: Arc::clone(received),
+        threads: Arc::clone(threads),
         statuses: Arc::clone(statuses),
         windows: Arc::clone(windows),
         running: Arc::new(blocking.start()?),
@@ -632,6 +643,19 @@ impl Engine {
         Self::open_on(data_root, spawn_open_thread, open).await
     }
 
+    /// Test seam: open on an injected secret store and the pin of a
+    /// loopback server standing for a generic IMAP one.
+    #[cfg(test)]
+    pub(crate) async fn open_with_generic_imap(
+        data_root: &Path,
+        secrets: Arc<dyn sb_resources::SecretStore>,
+        pin: sb_resources::CertificatePin,
+    ) -> Result<Self, EngineError> {
+        let open =
+            Box::new(move |root: &Path| Resources::open_with_generic_imap(root, secrets, pin));
+        Self::open_on(data_root, spawn_open_thread, open).await
+    }
+
     #[cfg(test)]
     pub(crate) async fn open_with_cache_fs(
         data_root: &Path,
@@ -656,13 +680,16 @@ impl Engine {
                 .map_err(EngineError::from)
                 .and_then(|resources| {
                     let windows = Arc::new(Windows::new());
+                    crate::events::log_panics(resources.log());
+                    let resources = Arc::new(resources);
                     Ok(Self {
-                        resources: Some(Arc::new(resources)),
                         blocking: Arc::default(),
                         runtime,
                         worker_statuses: Arc::new(crate::account_health::WorkerStatuses::new(
                             Arc::clone(&windows),
+                            Arc::clone(resources.log()),
                         )),
+                        resources: Some(resources),
                         windows,
                         imports: Arc::default(),
                         index: Arc::default(),
@@ -793,7 +820,8 @@ impl Engine {
     /// Register the engine's observers on its store and read the
     /// generations they start from: subscriptions hear every committed
     /// list, Search and appearance generation from here on (spec/07),
-    /// committed maintenance inputs wake the received worker, and an
+    /// committed maintenance inputs wake the received worker, committed
+    /// index work wakes the indexer (spec/06), and an
     /// integrity finding turns the engine read-only. Each generation's
     /// observer registers before its initial read, so no commit lands
     /// between them. At open and on the store a restore swapped in,
@@ -827,6 +855,12 @@ impl Engine {
                 worker.wake();
             }
         }));
+        let index = Arc::downgrade(&self.index);
+        resources.observe_index_inputs(Arc::new(move || {
+            if let Some(index) = index.upgrade() {
+                index.wake();
+            }
+        }));
         self.watch_integrity();
         Ok(StoreGenerations {
             list,
@@ -857,7 +891,9 @@ impl Engine {
         let maintenance = Arc::clone(&self.maintenance);
         let threads = Arc::clone(self.imports.threads());
         let windows = Arc::clone(&self.windows);
+        let log = Arc::clone(self.resources().log());
         self.resources().observe_integrity_latch(Arc::new(move || {
+            log.record("store_read_only", &[]);
             blocking.set_read_only(true);
             threads.stop();
             accounts.stop();
@@ -963,10 +999,24 @@ impl Engine {
         Fut: std::future::Future<Output = Result<T, EngineError>> + Send + 'static,
     {
         let (answer, answered) = tokio::sync::oneshot::channel();
+        let log = Arc::clone(self.resources().log());
         self.spawn_worker(move |worker| {
             let run = body(worker);
             async move {
-                let _ = answer.send(run.await);
+                let result = run.await;
+                if let Err(error) = &result {
+                    log.record(
+                        "command_failed",
+                        &[
+                            (
+                                "command",
+                                LogDetail::Word(crate::events::command_name::<F>()),
+                            ),
+                            ("code", LogDetail::Word(error.code())),
+                        ],
+                    );
+                }
+                let _ = answer.send(result);
             }
         })?;
         #[cfg(test)]

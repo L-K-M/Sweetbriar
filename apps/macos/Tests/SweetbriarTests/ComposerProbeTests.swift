@@ -310,6 +310,34 @@ struct ComposerProbeTests {
         #expect(!textView.isAutomaticTextReplacementEnabled)
     }
 
+    @Test("text put into an empty body looks typed and leaves the caret alone")
+    func textInAnEmptyBodyLooksTyped() throws {
+        for insert in [
+            { (editor: ComposerTextView) in editor.replaceSourceUndoably("Alex") },
+            { (editor: ComposerTextView) in editor.insertMarkdownPaste("Alex") },
+        ] {
+            let editor = ComposerTextView()
+            let typed = editor.typingAttributes
+            #expect(insert(editor))
+            let attributes = try #require(editor.textStorage?.attributes(at: 0, effectiveRange: nil))
+            #expect(attributes[.font] as? NSFont == typed[.font] as? NSFont)
+            #expect(attributes[.foregroundColor] as? NSColor == typed[.foregroundColor] as? NSColor)
+            #expect(typed[.foregroundColor] != nil && typed[.font] != nil)
+            #expect(editor.selectedRange().length == 0)
+        }
+    }
+
+    @Test("replacing the source keeps a caret a caret")
+    func replacingTheSourceKeepsTheCaret() {
+        let editor = ComposerTextView()
+        #expect(editor.replaceSourceUndoably("One line"))
+        for location in [0, 3, 8] {
+            editor.setSelectedRange(NSRange(location: location, length: 0))
+            #expect(editor.replaceSourceUndoably("Two lines"))
+            #expect(editor.selectedRange() == NSRange(location: location, length: 0))
+        }
+    }
+
     @Test("a fresh Markdown editor starts literal")
     func freshMarkdownEditorIsLiteral() {
         let editor = ComposerTextView()

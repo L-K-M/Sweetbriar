@@ -729,11 +729,6 @@ async fn paused_policy_matrix_returns_original_cause_without_factory() {
             "unexpected-completion",
         ),
         (
-            ImapError::FreshConnectionRequired,
-            |e| matches!(e, ImapError::FreshConnectionRequired),
-            "fresh-connection",
-        ),
-        (
             ImapError::NotSelected,
             |e| matches!(e, ImapError::NotSelected),
             "not-selected",

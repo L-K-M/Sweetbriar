@@ -443,6 +443,7 @@ final class OutBoxViewController: NSViewController, NSTableViewDataSource, NSTab
     /// The button title and the accessibility identifier's case name.
     private static func label(for action: OutBoxModel.Action) -> (title: String, name: String) {
         switch action {
+        case .sendNow: return ("Send Now", "sendNow")
         case .cancelSend: return ("Cancel Send", "cancelSend")
         case .confirmAndSend: return ("Confirm and Send", "confirmAndSend")
         case .markAsSent: return ("Mark as Sent", "markAsSent")
@@ -450,6 +451,8 @@ final class OutBoxViewController: NSViewController, NSTableViewDataSource, NSTab
         case .keepAsDraft: return ("Keep as Draft…", "keepAsDraft")
         case .retryRejectedRecipients:
             return ("Retry Rejected Recipients", "retryRejectedRecipients")
+        case .remindTomorrow: return ("Remind Me Tomorrow", "remindTomorrow")
+        case .removeReminder: return ("Remove Reminder", "removeReminder")
         }
     }
 
@@ -530,7 +533,10 @@ final class OutBoxRowView: NSTableCellView {
             appearance: appearance, identifier: "outBoxFrom-\(row.id)")
         recipients.stringValue = row.recipients
         recipients.isHidden = row.recipients.isEmpty
-        detail.stringValue = "\(row.status) · \(row.updated.formatted(Self.updated))"
+        // A scheduled row's status holds the time that matters.
+        let scheduled = row.row.state == .held && row.row.sendAtMs != nil
+        detail.stringValue =
+            scheduled ? row.status : "\(row.status) · \(row.updated.formatted(Self.updated))"
         setAccessibilityLabel(
             [row.subject, "From \(row.from)", row.status, row.recipients].filter { !$0.isEmpty }
                 .joined(separator: ", "))

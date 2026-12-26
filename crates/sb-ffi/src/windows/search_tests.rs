@@ -261,6 +261,7 @@ fn exported_search_windows_page_both_sorts_and_observe_index_only_changes() {
         ParseContext {
             tz: "UTC".into(),
             clock: 0,
+            typing: false,
         },
     ))
     .unwrap();

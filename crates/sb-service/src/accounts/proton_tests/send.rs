@@ -1252,3 +1252,170 @@ async fn a_missing_frozen_message_fails_its_attempt_and_the_worker_goes_on() {
     until_state(&h, &sent.attempt_id, AttemptState::Accepted).await;
     assert_eq!(h.server.sends(), 1, "only the readable attempt is sent");
 }
+
+const HOUR_MS: i64 = 60 * 60 * 1000;
+
+/// Schedule a reply to a message from the external address, an hour
+/// ahead, that goes out only if nobody answers first.
+async fn schedule_unanswered_reply(h: &Harness) -> String {
+    h.server.add_message(
+        USER,
+        FakeMessage::new("asked")
+            .with_time(MODERN_MS / 1000 - 60)
+            .with_labels(&["0", "5"])
+            .with_subject("Lunch on Friday")
+            .from_address(EXTERNAL),
+    );
+    let _id = sign_in(h).await;
+    let ident = identity(h).await;
+    let db = h.scratch.path().join("store/state.sqlite");
+    let occurrence_id = count_rows(
+        &db,
+        "SELECT o.occurrence_id FROM occurrences o JOIN mailboxes m USING (mailbox_id)
+         WHERE m.role = 'inbox'",
+    );
+    let created = h
+        .core
+        .create_draft(
+            &h.core.engine().new_idempotency_key(),
+            DraftSource::Reply { occurrence_id },
+        )
+        .await
+        .expect("the reply is created");
+    let first = h.core.draft(&created.draft_id).await.expect("the draft");
+    let mut reply = content(&ident, &[EXTERNAL]);
+    reply.subject = "Re: Lunch on Friday".to_owned();
+    let saved = h
+        .core
+        .save_draft(
+            &h.core.engine().new_idempotency_key(),
+            &created.draft_id,
+            first
+                .revision
+                .as_ref()
+                .map(|revision| revision.revision_id.as_str()),
+            reply,
+        )
+        .await
+        .expect("the revision is saved");
+    h.core
+        .schedule_send(
+            &h.core.engine().new_idempotency_key(),
+            &created.draft_id,
+            &saved.revision_id,
+            Vec::new(),
+            MODERN_MS + 1_000_000 + HOUR_MS,
+            true,
+        )
+        .await
+        .expect("the reply is scheduled")
+        .attempt_id
+}
+
+/// An answer to "Lunch on Friday" from the external address.
+fn answer(time_ms: i64) -> FakeMessage {
+    FakeMessage::new("answer")
+        .with_time(time_ms / 1000)
+        .with_labels(&["0", "5"])
+        .with_subject("RE: Lunch on Friday")
+        .from_address(EXTERNAL)
+}
+
+/// The answer reaches Proton while the worker sleeps, so only the poll
+/// at the chosen time can bring it (spec/05 "Answers").
+#[tokio::test]
+async fn a_scheduled_reply_stays_unsent_when_someone_answers_first() {
+    let h = setup(vec![TestAccount::new(USER, PASSWORD)]).await;
+    let attempt_id = schedule_unanswered_reply(&h).await;
+    h.server
+        .add_message(USER, answer(MODERN_MS + 1_000_000 + 60_000));
+
+    advance(&h, HOUR_MS).await;
+    let row = until_state(&h, &attempt_id, AttemptState::Cancelled).await;
+    assert!(row.answered_at_ms.is_some());
+    assert_eq!(h.server.sends(), 0);
+    let draft = h.core.draft(&row.draft_id).await.expect("the draft");
+    assert_eq!(draft.state, DraftState::Editing, "nothing written is lost");
+}
+
+#[tokio::test]
+async fn a_scheduled_reply_goes_out_when_nobody_answers() {
+    let h = setup(vec![TestAccount::new(USER, PASSWORD)]).await;
+    let attempt_id = schedule_unanswered_reply(&h).await;
+    advance(&h, HOUR_MS).await;
+    let row = until_state(&h, &attempt_id, AttemptState::Accepted).await;
+    assert_eq!(row.answered_at_ms, None);
+    assert_eq!(h.server.sends(), 1);
+}
+
+/// While Proton can't be asked, nobody knows whether an answer came.
+#[tokio::test]
+async fn a_reply_that_depends_on_an_answer_waits_for_a_poll() {
+    let h = setup(vec![TestAccount::new(USER, PASSWORD)]).await;
+    let attempt_id = schedule_unanswered_reply(&h).await;
+    h.core.shutdown().await;
+    h.clock.advance(HOUR_MS);
+    h.server
+        .add_message(USER, answer(MODERN_MS + 1_000_000 + 60_000));
+    // The start that queues every other due attempt comes before the poll.
+    let core = reopen(&h.scratch, &h.secrets, &h.server, &h.clock).await;
+    let h = Harness { core, ..h };
+    until_state(&h, &attempt_id, AttemptState::Cancelled).await;
+    assert_eq!(h.server.sends(), 0);
+}
+
+#[tokio::test]
+async fn a_reminder_asks_until_an_answer_comes() {
+    let h = setup(vec![TestAccount::new(USER, PASSWORD)]).await;
+    let _id = sign_in(&h).await;
+    let ident = identity(&h).await;
+    let mut body = content(&ident, &[EXTERNAL]);
+    body.subject = "Lunch on Friday".to_owned();
+    let attempt_id = queue_content(&h, body, &[]).await.0.attempt_id;
+    let remind = |at: Option<i64>| {
+        let (h, attempt_id) = (&h, &attempt_id);
+        async move {
+            h.core
+                .set_reply_reminder(&h.core.engine().new_idempotency_key(), attempt_id, at)
+                .await
+        }
+    };
+    let now = MODERN_MS + 1_000_000;
+    let past = remind(Some(now)).await.unwrap_err();
+    assert!(
+        matches!(past, crate::CoreError::InvalidInput { .. }),
+        "{past:?}"
+    );
+    remind(Some(now + HOUR_MS)).await.expect("a reminder");
+    advance(&h, UNDO_MS).await;
+    let row = until_state(&h, &attempt_id, AttemptState::Accepted).await;
+    assert_eq!(row.remind_at_ms, Some(now + HOUR_MS));
+    assert!(!row.unanswered);
+
+    // A hint, not `advance`: the worker may still be finishing the round
+    // that sent the message, and would count its next wait from the new time.
+    let pass = |millis| {
+        h.clock.advance(millis);
+        h.core.engine().poll_proton_events();
+    };
+    pass(HOUR_MS);
+    until_row(&h, &attempt_id, TIMEOUT, |row| row.unanswered).await;
+    let live = h.core.out_box().await.expect("the out box").live;
+    assert_eq!(live.len(), 1, "the reminder waits for the user");
+
+    // Later, then: it asks again only at the new time.
+    remind(Some(now + 3 * HOUR_MS)).await.expect("a later one");
+    assert!(!row_now(&h, &attempt_id).await.unanswered);
+    pass(2 * HOUR_MS);
+    until_row(&h, &attempt_id, TIMEOUT, |row| row.unanswered).await;
+
+    h.server.add_message(USER, answer(now + 3 * HOUR_MS));
+    h.core.engine().poll_proton_events();
+    let row = until_row(&h, &attempt_id, TIMEOUT, |row| row.answered_at_ms.is_some()).await;
+    assert!(!row.unanswered);
+    assert!(h.core.out_box().await.expect("the out box").live.is_empty());
+}
+
+async fn row_now(h: &Harness, attempt_id: &str) -> crate::OutBoxRow {
+    row(h, attempt_id).await.expect("the attempt's row")
+}

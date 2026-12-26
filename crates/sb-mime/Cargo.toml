@@ -26,7 +26,7 @@ url = "=2.5.9"
 lol_html = "=3.0.3"
 # spec/10 "Rendering": the final allow-list sanitizer. Since 4.2.4 it
 # includes the RUSTSEC-2026-0373 fix (case-varied CSS `URL()`).
-ammonia = "=4.2.5"
+ammonia = "=4.2.7"
 # The HTML5 named character references and C1 remapping ammonia's parser
 # uses (spec/10 "Rendering"): the sanitizer decodes text references itself
 # so html5ever 0.40's quadratic escaping never sees an `&` (render.rs).

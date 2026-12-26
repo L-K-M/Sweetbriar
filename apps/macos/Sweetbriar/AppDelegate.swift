@@ -25,9 +25,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// is open and stopped with the archive or at termination
     /// (spec/10 "Notifications").
     private var newMailNotifier: NewMailNotifier?
+    /// Announces what became of a scheduled message, and missing replies.
+    private var outBoxNotifier: OutBoxNotifier?
+    private var unsentMail: UnsentMailCheck?
+    /// Ends the workers' backoffs after a sleep or a network change.
+    private var networkWatch: NetworkWatch?
+    private var hangWatch: HangWatch?
     private var terminating = false
     /// Set once the archive closed; no new-mail notifier starts after.
     private var archiveIsClosed = false
+    /// Email links, and those that wait for the archive (spec/08 "mailto
+    /// links").
+    private lazy var mailto = MailtoOpener(
+        admission: { [weak self] in self?.backups?.draftAdmission ?? .later },
+        compose: { [weak self] in self?.composeWindows?.newMessage(link: $0) },
+        refuse: { [weak self] in self?.presentError("Couldn't open the email link", $0) })
     /// The roots this launch opened: the arguments', a test host's
     /// private pair, or nil for the platform's defaults.
     private(set) var archiveRoots: CoreConfig?
@@ -90,6 +102,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         self.session = session
         observeAppActive()
+        observeNetwork()
+        observeHangs()
 
         // The notifier starts once the archive session is open, never
         // at launch: a permission request waits for the first arrival.
@@ -106,6 +120,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 source: bridge, poster: UNUserNotificationCenterPoster())
             self.newMailNotifier = notifier
             notifier.start()
+            let outBoxNotifier = OutBoxNotifier(
+                source: bridge, poster: UNUserNotificationCenterPoster())
+            self.outBoxNotifier = outBoxNotifier
+            outBoxNotifier.start()
+            self.unsentMail = UnsentMailCheck(outBox: { try await bridge.outBox() })
+            // The window may already show an Inbox: start from what
+            // it shows now, not from an empty state.
+            self.reconcileNewMailNotifications(isActive: NSApplication.shared.isActive)
+        }
+
+        Task { @MainActor [weak self] in
+            do {
+                _ = try await session.bridge()
+            } catch {
+                guard let self, !self.terminating else { return }
+                self.mailto.fail(error)
+            }
         }
 
         let backups = SharedBackups(
@@ -145,6 +176,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow.onOpenActivity = { [weak self] in self?.showActivity() }
         mainWindow.onAccountAdded = { [weak self] in self?.settingsWindow?.reloadAccounts() }
         mainWindow.onComposeFromMessage = { [weak self] in self?.composeFromMessage($0) }
+        mainWindow.onInboxStateChanged = { [weak self] in
+            self?.reconcileNewMailNotifications(isActive: NSApplication.shared.isActive)
+        }
+        mainWindow.onOpenMailto = { [weak self] url in self?.openMailto(url) ?? false }
         mainWindow.showWindow(nil)
         mainWindow.start()
 
@@ -197,6 +232,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             },
             onAddProtonAccount: { [weak self] in self?.addProtonAccount() },
             onAddImapAccount: { [weak self] in self?.addImapAccount() },
+            onAddGraphAccount: { [weak self] in self?.addGraphAccount() },
+            onImportAccounts: { [weak self] in self?.importAccounts() },
             onSettings: { [weak self] in self?.showSettings() },
             onShowActivity: { [weak self] in self?.showActivity() },
             onShowShortcuts: { [weak self] in self?.showShortcutHelp() },
@@ -219,7 +256,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 guard let self, let occurrence = mainWindow?.replyOccurrenceId else { return }
                 composeFromMessage(.forward(occurrenceId: occurrence))
             },
-            isReplyEnabled: { [weak self] in self?.mainWindow?.replyOccurrenceId != nil }
+            isReplyEnabled: { [weak self] in self?.mainWindow?.replyOccurrenceId != nil },
+            onShowCommandPalette: { [weak self] in self?.mainWindow?.showCommandPalette() },
+            isCommandPaletteEnabled: { [weak self] in self?.mainWindow?.window?.isVisible == true }
         )
         NSApplication.shared.mainMenu = builder.makeMainMenu()
         menuBuilder = builder
@@ -228,6 +267,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func composeFromMessage(_ source: DraftSource) {
         guard !terminating else { return }
         composeWindows?.compose(source: source)
+    }
+
+    /// A `mailto:` URL opened with Sweetbriar (spec/08 "mailto links"):
+    /// it fills a new compose window and never sends anything. The
+    /// Microsoft sign-in callback is answered by its own session, so no
+    /// other URL is handled here.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.scheme?.lowercased() == "mailto" {
+            openMailto(url)
+        }
+    }
+
+    /// Whether the link was accepted; a refusal says why.
+    @discardableResult
+    private func openMailto(_ url: URL) -> Bool {
+        !terminating && mailto.open(url)
     }
 
     /// Window → Activity: bring the shared window forward, else make
@@ -244,7 +299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 model: activity, bridge: bridge, appearance: appearance.model(source: bridge)
             ) {
                 [weak self] account in
-                self?.mainWindow?.beginProtonSignIn(signingInAgain: account)
+                self?.signInAgain(account)
             }
         }
         activityWindow?.showWindow(nil)
@@ -284,12 +339,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
+    /// spec/07 `retry_connections`: a failure is logged, never shown.
+    private func observeNetwork() {
+        let watch = NetworkWatch { [weak self] in
+            guard let session = self?.session else { return }
+            do {
+                try await session.bridge().retryConnections()
+            } catch {
+                print("retry_connections: \(error.localizedDescription)")
+            }
+        }
+        networkWatch = watch
+        watch.start()
+    }
+
+    /// spec/07 `report_hang`: a failure is logged, never shown.
+    private func observeHangs() {
+        let watch = HangWatch { [weak self] duration in
+            guard let session = self?.session else { return }
+            Task {
+                do {
+                    try await session.bridge().reportHang(duration)
+                } catch {
+                    print("report_hang: \(error.localizedDescription)")
+                }
+            }
+        }
+        hangWatch = watch
+        watch.start()
+    }
+
     @objc private func applicationDidBecomeActive() {
         Task { @MainActor in await self.reportAppActive(true) }
+        reconcileNewMailNotifications(isActive: true)
     }
 
     @objc private func applicationDidResignActive() {
         Task { @MainActor in await self.reportAppActive(false) }
+        reconcileNewMailNotifications(isActive: false)
+    }
+
+    /// Hand the notifier what the app shows of the accounts' Inboxes:
+    /// it withdraws the notifications that no longer have anything to
+    /// point at (spec/10 "Notifications").
+    private func reconcileNewMailNotifications(isActive: Bool) {
+        guard let notifier = newMailNotifier else { return }
+        let state = mainWindow?.inboxState(isActive: isActive)
+            ?? NewMailInboxState(isActive: isActive)
+        Task { @MainActor in await notifier.updateInboxState(state) }
     }
 
     private func reportAppActive(_ active: Bool) async {
@@ -316,16 +413,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow?.beginImapAccountSetup()
     }
 
+    private func signInAgain(_ account: Account) {
+        switch account.kind {
+        case .graph:
+            addGraphAccount()
+        case .imap:
+            mainWindow?.showWindow(nil)
+            mainWindow?.beginImapPasswordChange(for: account)
+        default:
+            mainWindow?.beginProtonSignIn(signingInAgain: account)
+        }
+    }
+
+    private func addGraphAccount() {
+        mainWindow?.showWindow(nil)
+        mainWindow?.beginGraphAccountSetup()
+    }
+
+    /// File → Import Accounts… and Settings → Accounts → Add Account →
+    /// Import Accounts… (spec/08 "Importing account settings"). The
+    /// sheet belongs to the main window, so it comes forward first.
+    private func importAccounts() {
+        mainWindow?.showWindow(nil)
+        mainWindow?.beginImportAccountsSetup()
+    }
+
     private func showSettings(tab: SettingsTab? = nil) {
         guard !terminating, let session, let backups, let composeCues else { return }
         if settingsWindow == nil {
             settingsWindow = AppearanceSettingsWindow(
                 session: session, shared: appearance, cues: composeCues, backups: backups,
                 onSignInAgain: { [weak self] account in
-                    self?.mainWindow?.beginProtonSignIn(signingInAgain: account)
+                    self?.signInAgain(account)
                 },
                 onAddProtonAccount: { [weak self] in self?.addProtonAccount() },
                 onAddImapAccount: { [weak self] in self?.addImapAccount() },
+                onAddGraphAccount: { [weak self] in self?.addGraphAccount() },
+                onImportAccounts: { [weak self] in self?.importAccounts() },
                 onAccountsChanged: { [weak self] in self?.mainWindow?.accountsChanged() })
         }
         if let tab { settingsWindow?.select(tab) }
@@ -500,8 +624,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func archiveClosed() async {
         archiveIsClosed = true
+        if !terminating {
+            mailto.fail(
+                CoreFailure.unavailable(reason: "The archive is closed. Quit and reopen Sweetbriar."))
+        }
         await newMailNotifier?.stop()
         newMailNotifier = nil
+        await outBoxNotifier?.stop()
+        outBoxNotifier = nil
+        unsentMail = nil
         settingsWindow?.retireEditor()
         retireActivityWindow()
         await composeCues?.stopAndWait()
@@ -567,8 +698,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         guard !terminating else { return .terminateLater }
         terminating = true
+        let asksAboutMail = !UnsentMailCheck.isSystemQuit
         Task { @MainActor in
-            guard await composeWindows?.closeForQuit() != false else {
+            let mayQuit = asksAboutMail ? await unsentMail?.mayQuit() : nil
+            guard mayQuit != false, await composeWindows?.closeForQuit() != false else {
                 terminating = false
                 NSApplication.shared.reply(toApplicationShouldTerminate: false)
                 return
@@ -580,7 +713,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             await settingsWindow?.cancelAndWait()
             await composeCues?.stopAndWait()
             await prototypeController?.closeAndAwaitModel()
+            networkWatch?.stop()
+            hangWatch?.stop()
             await newMailNotifier?.stop()
+            await outBoxNotifier?.stop()
             await mainWindow?.retireContent()
             await appearance.reset()
             await session.shutdown()
@@ -603,17 +739,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         completionHandler([.banner, .list, .sound])
     }
 
-    /// A tapped banner opens the account it names. Other actions (none
+    /// A tapped banner opens the account it names and takes its
+    /// notification out of Notification Center. Other actions (none
     /// ship yet) and background deliveries change nothing here.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-              let accountId = NewMailNotificationTarget.accountID(
-                from: response.notification.request.content.userInfo)
-        else {
+        let userInfo = response.notification.request.content.userInfo
+        let tapped = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+        if tapped, userInfo[OutBoxNotifier.outBoxKey] != nil {
+            Task { @MainActor in
+                NSApp.activate(ignoringOtherApps: true)
+                self.mainWindow?.showWindow(nil)
+                self.mainWindow?.showOutBox()
+            }
+            completionHandler()
+            return
+        }
+        guard tapped, let accountId = NewMailNotificationTarget.accountID(from: userInfo) else {
             completionHandler()
             return
         }
@@ -621,6 +766,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             NSApp.activate(ignoringOtherApps: true)
             self.mainWindow?.showWindow(nil)
             self.mainWindow?.revealAccountInbox(accountId: accountId)
+            await self.newMailNotifier?.notificationTapped(accountId: accountId)
         }
         completionHandler()
     }

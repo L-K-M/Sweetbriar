@@ -27,30 +27,37 @@ pub use accounts::{
 };
 // The transport items an account's sync worker drives (spec/01 rule 3):
 // the engine applies the observations through the store.
-pub use crate::accounts::{ADD_IMAP_ACCOUNT, ImapAccountParams};
+pub use crate::accounts::{
+    ADD_IMAP_ACCOUNT, ImapAccountParams, UPDATE_IMAP_PASSWORD, receipt_account_id,
+};
 pub use sb_imap::CertificatePin;
 pub use sb_imap::{
     BodyUnavailableReason, BodyValue, CertificateProblem, ConnectAttempt, Connection, Connector,
     CopyReceipt, FetchedBody, FlagCoverage, FlagSweep, HeaderBytes, HeaderFetchMode, HeaderRequest,
-    HeaderRow, Host as ImapHost, IdleEvent, ImapError, MailboxNotice, Password, ReconnectError,
-    ReconnectWait, Reconnector, SystemFlag, Trust as ImapTrust, UidFlags, UidInventory,
+    HeaderRow, Host as ImapHost, IdleEvent, ImapError, MailboxNotice, MailboxStatus, Password,
+    ReconnectError, ReconnectWait, Reconnector, SystemFlag, Trust as ImapTrust, UidFlags,
+    UidInventory,
 };
 pub use sb_platform::{Secret, SecretError, SecretStore};
 pub use sb_store::accounts::{
-    AddressMode, ConnectionPause, CredentialPause, EndpointSecurity, IdentitySendable,
-    ImapEndpoint, ImapProvider, activate_after_verification, clear_connection_pause,
-    clear_imap_cursors, imap_endpoint, pause_account, pause_for_connection, pause_for_credential,
-    resume_account, syncable_accounts, update_account,
+    AddressMode, ConnectionPause, CredentialPause, EndpointSecurity, IMAP_PASSWORD_REFUSED,
+    IdentitySendable, ImapEndpoint, ImapProvider, accept_imap_password,
+    activate_after_verification, clear_connection_pause, clear_imap_cursors, generic_imap_host,
+    imap_endpoint, pause_account, pause_for_connection, pause_for_credential, resume_account,
+    syncable_accounts, update_account,
 };
 pub use sb_store::breaker::resolve_account_breaker_event;
 pub use sb_store::sync::ImapFilingOp;
 mod bodies;
-pub use bodies::{AttachmentLease, BodyKind, BodyLease, PublishedAttachment, PublishedBody};
+pub use bodies::{
+    AttachmentLease, BodyKind, BodyLease, ForwardSource, PublishedAttachment, PublishedBody,
+};
 pub use sb_mime::{RenderWarning, RenderWarningCode};
 mod acquire;
 mod activation;
 mod catchup;
 mod drafts;
+pub mod graph;
 pub mod imap_bodies;
 pub mod proton_bodies;
 mod proton_send;
@@ -64,6 +71,8 @@ pub use catchup::{
     CatchupBatch, CatchupCommit, CatchupPreparation, CatchupReport, CatchupStatus, CatchupSweep,
 };
 pub use proton_send::{FrozenAttachment, FrozenBody, FrozenSend, frozen_send};
+mod event_log;
+pub use event_log::{EventLog, LogDetail, LoggedEvent, LoggedValue};
 mod export_files;
 mod import;
 mod import_jobs;
@@ -93,10 +102,11 @@ pub use sb_proton::{
     DraftTemplate, EventAction, EventBatch, EventId, FinishedSignIn, FullMessage,
     HumanVerification, Identity, KeyStore, Label, LabelKind, ListingAnchor,
     MAX_PAGE_SIZE as PROTON_MAX_PAGE_SIZE, MessageMetadata, MessageMutation,
-    ModulusSignatureVerifier, MutationError, ProtonDraftAttachment, ProtonError,
-    RECIPIENT_TYPE_EXTERNAL, RECIPIENT_TYPE_INTERNAL, RecipientKeys, RefusalKind, STARRED_LABEL_ID,
-    SecretBuffer, SecretString, SendAttachment, SendBody, SendError, SendPackages, SendRecipient,
-    SendRefusal, SendTransportError, Session, SignIn, SignInStep, Trust,
+    ModulusSignatureVerifier, MutationError, Priority as RequestPriority, ProtonDraftAttachment,
+    ProtonError, RECIPIENT_TYPE_EXTERNAL, RECIPIENT_TYPE_INTERNAL, RecipientKeys, RefusalKind,
+    STARRED_LABEL_ID, SecretBuffer, SecretString, SendAttachment, SendBody, SendError,
+    SendPackages, SendRecipient, SendRefusal, SendTransportError, Session, SignIn, SignInStep,
+    Trust,
 };
 // The send lane's transport items (M4.3g): the lane drives the
 // submission calls and their crypto the way sb-proton's fake-server
@@ -113,6 +123,7 @@ mod repair;
 mod restore;
 mod search;
 mod seen;
+mod sender_check;
 pub use renditions::{RenditionCache, RenditionError, RenditionFiles, RenditionProtection};
 pub use repair::{
     RepairCapture, RepairCommit, RepairDiagnosis, RepairPersist, RepairPreparation, RepairPrepared,
@@ -190,7 +201,8 @@ pub use sb_store::exports::{
 };
 pub use sb_store::identities::{
     IdentityError, IdentityResolutionInputs, IdentityRoute, IdentityWrite, SourceIdentityInputs,
-    SourceMessageHeaders, identity_resolution_inputs, set_default_identity, upsert_identity,
+    SourceMessageHeaders, identity_resolution_inputs, set_default_identity, set_identity_signature,
+    upsert_identity,
 };
 pub use sb_store::imports::{
     ImportJobState, ImportMessage, ImportParseState, ImportSummary, MAX_IMPORT_BATCH,
@@ -231,7 +243,7 @@ pub use sb_store::messages::{
 };
 pub use sb_store::query::{
     AddressOperand, Kept, MAX_QUERY_INPUT_BYTES, ParseCode, ParseContext, Query, QueryCounts,
-    QueryError, SearchAnchor, SearchIndexState, SearchLimitation, SearchPage,
+    QueryError, SearchAnchor, SearchIndexState, SearchInput, SearchLimitation, SearchPage,
     SearchRebuildProgress, SearchScope, StoredSearchCoverage as Coverage, TextFormatError,
     UnknownCount, counts, read_search_date_page, read_search_relevance_page, search_date_ids,
     search_relevance_ids,
@@ -245,14 +257,16 @@ pub use sb_store::recovery::{
     StoredRecovery, recovery,
 };
 pub use sb_store::send::{
-    ClaimedRecipient, ClaimedSend, OutBox, OutBoxRecipient, OutBoxRow, ProtonUpload, RecipientKind,
-    RecipientScheme, RecipientState, SendAttempt, SendFailure, SendFailureRejection, SendParent,
-    SendParentKind, SentCopy, UnknownResolution, UnknownSend, cancel_send, claim_send_attempt,
-    commit_send_requested, confirm_send_route, earliest_hold_until, mark_outcome_unknown,
-    mark_send_accepted, mark_send_failed, out_box, queue_due_held, record_proton_draft,
-    record_proton_upload, record_recipient_schemes, recover_proton_submitting, reply_headers,
-    reply_source_account, requeue_before_request, resolve_unknown_send, retry_rejected_recipients,
-    send_draft, unknown_proton_attempts,
+    ClaimedRecipient, ClaimedSend, OutBox, OutBoxRecipient, OutBoxRow, PossibleAnswer,
+    ProtonUpload, RecipientKind, RecipientScheme, RecipientState, ReplyWatch, ReplyWatchKind,
+    SendAttempt, SendFailure, SendFailureRejection, SendParent, SendParentKind, SendSchedule,
+    SentCopy, UnknownResolution, UnknownSend, cancel_send, claim_send_attempt,
+    commit_send_requested, confirm_send_route, due_reply_watches, earliest_hold_until,
+    mail_from_others_since, mark_outcome_unknown, mark_send_accepted, mark_send_failed, out_box,
+    queue_due_held, record_proton_draft, record_proton_upload, record_recipient_schemes,
+    recover_proton_submitting, reply_headers, reply_source_account, requeue_before_request,
+    resolve_unknown_send, retry_rejected_recipients, schedule_send, send_draft, send_scheduled_now,
+    set_reply_reminder, settle_reply_watch, unknown_proton_attempts,
 };
 pub use sb_store::settings::{StoredSetting, read_all, upsert};
 pub use sb_store::sidebar::{
@@ -292,7 +306,12 @@ pub struct Resources {
     clock: Arc<dyn Clock>,
     random: Arc<dyn Random>,
     secrets: Arc<dyn SecretStore>,
+    graph_secrets: Arc<dyn SecretStore>,
     proton: ProtonTransport,
+    /// The certificate a test's generic IMAP server presents. Always
+    /// `None` in a release, where the platform verifier decides.
+    generic_imap_pin: Option<CertificatePin>,
+    log: Arc<EventLog>,
 }
 
 /// The secret store when the platform has none (spec/10): every call is
@@ -410,6 +429,7 @@ impl Resources {
             Err(RenditionError::Locked) => None,
             Err(e) => return Err(bodies::cache_error(e)),
         };
+        resources.log = Arc::new(EventLog::open(cache_root, Arc::clone(&resources.clock)));
         Ok(resources)
     }
 
@@ -418,13 +438,24 @@ impl Resources {
         fs: Arc<dyn Fs>,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, StoreError> {
-        Self::open_on_with_secrets(
+        let resources = Self::open_on_with_secrets(
             data_root,
             fs,
             clock,
             platform_secrets(),
             ProtonTransport::default(),
-        )
+        )?;
+        #[cfg(target_os = "macos")]
+        {
+            let mut resources = resources;
+            resources.graph_secrets = match PlatformSecrets::graph_pilot() {
+                Ok(store) => Arc::new(store),
+                Err(_) => Arc::new(UnavailableSecrets),
+            };
+            Ok(resources)
+        }
+        #[cfg(not(target_os = "macos"))]
+        Ok(resources)
     }
 
     fn open_on_with_secrets(
@@ -443,9 +474,32 @@ impl Resources {
             fs,
             clock,
             random,
+            graph_secrets: secrets.clone(),
             secrets,
             proton,
+            generic_imap_pin: None,
+            log: Arc::new(EventLog::off()),
         })
+    }
+
+    /// Open with a secret store and the pin of a loopback server that
+    /// stands for a generic IMAP one, whose certificate no platform
+    /// verifier would accept.
+    #[cfg(feature = "test-seams")]
+    pub fn open_with_generic_imap(
+        data_root: &Path,
+        secrets: Arc<dyn SecretStore>,
+        pin: CertificatePin,
+    ) -> Result<Self, StoreError> {
+        let mut resources = Self::open_with_secrets(data_root, secrets)?;
+        resources.generic_imap_pin = Some(pin);
+        Ok(resources)
+    }
+
+    /// The event log (spec/10 "Privacy"); one that keeps nothing without
+    /// a cache root.
+    pub fn log(&self) -> &Arc<EventLog> {
+        &self.log
     }
 
     /// Store `secret` under `credential_ref` in the platform secret store
@@ -558,6 +612,12 @@ impl Resources {
     /// Runs on the writer thread; return immediately and never panic.
     pub fn observe_maintenance_inputs(&self, observer: Arc<dyn Fn() + Send + Sync>) {
         self.store.observe_maintenance_inputs(observer);
+    }
+
+    /// Wake the Search indexer after any commit that queued work for it.
+    /// Runs on the writer thread; return immediately and never panic.
+    pub fn observe_index_inputs(&self, observer: Arc<dyn Fn() + Send + Sync>) {
+        self.store.observe_index_inputs(observer);
     }
 
     /// Run one read through the store's reader pool (spec/03): a short

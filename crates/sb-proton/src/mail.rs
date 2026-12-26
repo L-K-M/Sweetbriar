@@ -653,7 +653,12 @@ impl Client {
     /// (spec/04 "Sync loop" step 3). The id in the response must
     /// equal the requested one; anything else is refused and the
     /// caller re-reads the message's metadata.
-    pub async fn message(&self, session: &Session, id: &str) -> Result<FullMessage, ProtonError> {
+    pub async fn message(
+        &self,
+        session: &Session,
+        id: &str,
+        priority: Priority,
+    ) -> Result<FullMessage, ProtonError> {
         validate_path_id(id)?;
         let path = format!("{MESSAGE_PATH}/{id}");
         // Not `get_json`: a body gets the download deadline, not 30 s.
@@ -662,7 +667,7 @@ impl Client {
                 Method::GET,
                 &path,
                 None,
-                Priority::Background,
+                priority,
                 Some((session.uid(), session.expose_access_token())),
                 &[],
             )
@@ -695,7 +700,12 @@ impl Client {
     /// `GET /mail/v4/attachments/{id}`: the raw data packet, not JSON
     /// (research `mail-sync.md` §4). The body is bounded by
     /// [`MAX_ATTACHMENT_BYTES`]; a larger one is a typed failure.
-    pub async fn attachment(&self, session: &Session, id: &str) -> Result<Vec<u8>, ProtonError> {
+    pub async fn attachment(
+        &self,
+        session: &Session,
+        id: &str,
+        priority: Priority,
+    ) -> Result<Vec<u8>, ProtonError> {
         validate_path_id(id)?;
         let path = format!("{ATTACHMENT_PATH}/{id}");
         let answer = self
@@ -703,7 +713,7 @@ impl Client {
                 Method::GET,
                 &path,
                 None,
-                Priority::Background,
+                priority,
                 Some((session.uid(), session.expose_access_token())),
                 &[],
             )

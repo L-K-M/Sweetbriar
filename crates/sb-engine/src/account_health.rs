@@ -9,10 +9,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use sb_resources::graph::unfetched_count;
 use sb_resources::proton_sync::{ProtonCoverage, open_breaker_events, proton_coverage};
 use sb_resources::{
-    APP_IDENTITY_REFUSED_REASON, AccountKind, AccountState, HUMAN_VERIFICATION_REASON,
-    SESSION_REFUSED_REASON, StoredAccount, accounts, diagnostics_message, proton_account,
+    APP_IDENTITY_REFUSED_REASON, AccountKind, AccountState, EventLog, HUMAN_VERIFICATION_REASON,
+    IMAP_PASSWORD_REFUSED, LogDetail, SESSION_REFUSED_REASON, StoredAccount, accounts,
+    diagnostics_message, proton_account,
 };
 
 use crate::windows::{AccountHealthSubscription, Windows};
@@ -44,32 +46,50 @@ pub(crate) struct LiveStatus {
 pub(crate) struct WorkerStatuses {
     statuses: Mutex<HashMap<String, LiveStatus>>,
     windows: Arc<Windows>,
+    log: Arc<EventLog>,
 }
 
 impl WorkerStatuses {
-    pub(crate) fn new(windows: Arc<Windows>) -> Self {
+    pub(crate) fn new(windows: Arc<Windows>, log: Arc<EventLog>) -> Self {
         Self {
             statuses: Mutex::new(HashMap::new()),
             windows,
+            log,
         }
     }
 
     /// Record the status, waking subscriptions when it changed.
     pub(crate) fn set(&self, account_id: &str, status: LiveStatus) {
-        let changed = {
-            let mut statuses = self
-                .statuses
-                .lock()
-                .expect("the worker status lock poisoned");
-            if statuses.get(account_id) == Some(&status) {
-                false
-            } else {
-                statuses.insert(account_id.to_owned(), status);
-                true
+        let before = self
+            .statuses
+            .lock()
+            .expect("the worker status lock poisoned")
+            .insert(account_id.to_owned(), status);
+        if before == Some(status) {
+            return;
+        }
+        if before.map(|before| before.condition) != Some(status.condition) {
+            self.log_condition(account_id, status.condition);
+        }
+        self.windows.account_health_moved();
+    }
+
+    /// Every retry, and the sync that ends them.
+    fn log_condition(&self, account_id: &str, condition: LiveCondition) {
+        let (event, retry_ms) = match condition {
+            LiveCondition::Synced => ("account_synced", None),
+            LiveCondition::Offline { next_retry_ms } => ("account_offline", Some(next_retry_ms)),
+            LiveCondition::NotAnswering { next_retry_ms } => {
+                ("account_not_answering", Some(next_retry_ms))
             }
+            LiveCondition::RateLimited { until_ms } => ("account_rate_limited", Some(until_ms)),
         };
-        if changed {
-            self.windows.account_health_moved();
+        let account = ("account", LogDetail::Account(account_id));
+        match retry_ms {
+            Some(at) => self
+                .log
+                .record(event, &[account, ("retry_at", LogDetail::Number(at))]),
+            None => self.log.record(event, &[account]),
         }
     }
 
@@ -88,6 +108,10 @@ impl WorkerStatuses {
             statuses.remove(account_id).is_some()
         };
         if cleared {
+            self.log.record(
+                "account_stopped",
+                &[("account", LogDetail::Account(account_id))],
+            );
             self.windows.account_health_moved();
         }
     }
@@ -159,6 +183,9 @@ pub struct AccountHealth {
     /// "Coverage"); none for another kind, or before the account's
     /// Proton row exists.
     pub proton: Option<ProtonCoverage>,
+    /// Messages Microsoft 365 listed and did not deliver
+    /// (spec/04-sync-graph); 0 for another kind.
+    pub unfetched: u64,
     /// The last successful sync from memory; none if never synced.
     pub last_sync_ms: Option<i64>,
 }
@@ -166,14 +193,21 @@ pub struct AccountHealth {
 impl Engine {
     /// `account_health()` (spec/07): every account, by sort order then id.
     pub async fn account_health(&self) -> Result<Vec<AccountHealth>, EngineError> {
-        let (accounts, diagnostics, events, mut proton) = self
+        let (accounts, diagnostics, events, mut proton, unfetched) = self
             .read_through(|resources| {
                 resources.read(|tx| {
                     let accounts = accounts(tx)?;
                     let mut diagnostics = HashMap::new();
                     let mut events = HashMap::new();
                     let mut proton = HashMap::new();
+                    let mut unfetched = HashMap::new();
                     for account in &accounts {
+                        if account.kind == AccountKind::Graph {
+                            unfetched.insert(
+                                account.account_id.clone(),
+                                unfetched_count(tx, &account.account_id)?,
+                            );
+                        }
                         if account.kind != AccountKind::Proton {
                             continue;
                         }
@@ -194,7 +228,7 @@ impl Engine {
                             );
                         }
                     }
-                    Ok((accounts, diagnostics, events, proton))
+                    Ok((accounts, diagnostics, events, proton, unfetched))
                 })
             })
             .await?;
@@ -236,6 +270,7 @@ impl Engine {
                     .unwrap_or_default(),
                 last_sync_ms: live.and_then(|status| status.last_sync_ms),
                 proton: proton.remove(&id),
+                unfetched: unfetched.get(&id).copied().unwrap_or(0),
                 account_id: id,
                 state: account.state,
                 condition,
@@ -261,7 +296,7 @@ fn locked_addresses(keys: &dyn sb_resources::KeyStore) -> Vec<String> {
 }
 
 /// The condition for one account (spec/04's table): the three Proton
-/// reasons match frozen constants; any other stored reason is a pause.
+/// reasons and a refused IMAP password match frozen constants; any other stored reason is a pause.
 fn condition(
     account: &StoredAccount,
     refusal_message: Option<&str>,
@@ -272,7 +307,10 @@ fn condition(
         AccountState::Paused => AccountCondition::Paused,
         AccountState::Disconnected => AccountCondition::Disconnected,
         AccountState::NeedsAttention => match account.state_reason.as_deref() {
-            Some(SESSION_REFUSED_REASON) => AccountCondition::SignInAgain,
+            Some(crate::graph::SIGN_IN) if account.kind == AccountKind::Graph => {
+                AccountCondition::SignInAgain
+            }
+            Some(SESSION_REFUSED_REASON | IMAP_PASSWORD_REFUSED) => AccountCondition::SignInAgain,
             Some(HUMAN_VERIFICATION_REASON) => AccountCondition::Verify { challenge_held },
             Some(APP_IDENTITY_REFUSED_REASON) => AccountCondition::VersionRefused {
                 message: refusal_message.unwrap_or_default().to_owned(),

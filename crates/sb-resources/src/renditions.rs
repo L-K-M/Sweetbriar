@@ -54,7 +54,11 @@ impl From<io::Error> for RenditionError {
 /// Whether this generated file will be offered as an attachment.
 #[derive(Clone, Copy)]
 pub enum RenditionProtection {
+    /// Read by the app alone while the lease lives, and swept at the next
+    /// open: never flushed, since a flush costs the reader several
+    /// milliseconds for a file nothing reads after a power cut (spec/03).
     Internal,
+    /// Handed to other apps, so its quarantine mark is flushed with it.
     Quarantine,
 }
 
@@ -173,7 +177,6 @@ impl RenditionCache {
                 status: Status::Active,
                 bytes,
             };
-            self.0.fs.sync_dir(&self.0.namespace)?;
             return Ok(files);
         }
         Err(io::Error::new(io::ErrorKind::AlreadyExists, "lease token collisions").into())
@@ -308,11 +311,10 @@ impl RenditionFiles {
         file.write_all(bytes)?;
         if matches!(protection, RenditionProtection::Quarantine) {
             fs.quarantine(&temporary)?;
+            file.sync_all()?;
         }
-        file.sync_all()?;
         drop(file);
         fs.rename(&temporary, &final_path)?;
-        fs.sync_dir(&self.directory)?;
         exclude_cache_root(fs.as_ref(), &self.cache.root);
         Ok(final_path)
     }

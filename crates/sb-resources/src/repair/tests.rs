@@ -162,12 +162,12 @@ fn rich_verified_publication_round_trips_every_field_without_rewriting_history()
             && value.references_json.is_some()
             && value.delivered_to_json.is_some()
     );
+    assert_eq!(resources.repaired_summary(1).unwrap(), None);
+    finish(&resources, prepare(&resources));
     assert_eq!(
         resources.repair_status(1).unwrap().target,
         sb_mime::PARSER_VERSION
     );
-    assert_eq!(resources.repaired_summary(1).unwrap(), None);
-    finish(&resources, prepare(&resources));
     assert_eq!(resources.repaired_summary(1).unwrap(), Some(value.clone()));
     assert!(resources.repair_status(1).unwrap().completed_at.is_some());
     let guard: String = resources.read(|tx| Ok(tx.query_row("SELECT sql FROM sqlite_schema WHERE name='d_repair_assemblies_immutable_update'", [], |r| r.get(0)).unwrap())).unwrap();
@@ -204,15 +204,15 @@ fn rich_verified_publication_round_trips_every_field_without_rewriting_history()
     assert_eq!(snapshot(&resources), before);
     edit(
         &resources,
-        "UPDATE store_meta SET value='3' WHERE key='mime_repair_target'",
+        "UPDATE store_meta SET value='4' WHERE key='mime_repair_target'",
     );
     resources.close().unwrap();
     let resources = Resources::open(&scratch.path().join("store")).unwrap();
-    assert_eq!(resources.repair_status(1).unwrap().target, 3);
+    assert_eq!(resources.repair_status(1).unwrap().target, 4);
     assert_eq!(
         number(
             &resources,
-            "SELECT count(*) FROM d_repair_assemblies WHERE parser_target=3"
+            "SELECT count(*) FROM d_repair_assemblies WHERE parser_target=4"
         ),
         0
     );
@@ -304,7 +304,7 @@ fn large_admitted_utf8_output_is_private_until_complete_and_replays_bounded_pref
 #[test]
 fn complete_base_newer_partial_source_and_stale_targets_never_publish_a_downgrade() {
     let (_scratch, resources, _) = native(RICH, real_fs());
-    for (version, state) in [(2, "ok"), (3, "partial"), (3, "failed")] {
+    for (version, state) in [(3, "ok"), (4, "partial"), (4, "failed")] {
         let pending = prepare(&resources);
         write(&resources, move |tx| {
             tx.execute(
@@ -339,7 +339,7 @@ fn complete_base_newer_partial_source_and_stale_targets_never_publish_a_downgrad
         RepairCommit::Recapture
     ));
     let _ = capture(&resources);
-    assert_eq!(resources.repair_status(1).unwrap().target, 2);
+    assert_eq!(resources.repair_status(1).unwrap().target, 3);
     let pending = prepare(&resources);
     edit(&resources, "UPDATE acquisitions SET object_state='missing'");
     assert!(matches!(
@@ -363,7 +363,7 @@ fn complete_base_newer_partial_source_and_stale_targets_never_publish_a_downgrad
         &resources,
         "UPDATE acquisitions SET byte_length=byte_length-1",
     );
-    for value in ["3", "0", "bad", "4294967296"] {
+    for value in ["4", "0", "bad", "4294967296"] {
         let pending = prepare(&resources);
         let captured = capture(&resources);
         write(&resources, move |tx| {
@@ -378,7 +378,7 @@ fn complete_base_newer_partial_source_and_stale_targets_never_publish_a_downgrad
         let gated = resources.prepare_repair(captured, &|| false).unwrap_err();
         let commit = block_on(resources.commit_repair_step(pending)).unwrap_err();
         for error in [begin, gated, commit] {
-            assert!(if value == "3" {
+            assert!(if value == "4" {
                 matches!(error, StoreError::Unavailable { io_kind: None, .. })
             } else {
                 matches!(error, StoreError::Corrupt { .. })
@@ -386,7 +386,7 @@ fn complete_base_newer_partial_source_and_stale_targets_never_publish_a_downgrad
         }
         edit(
             &resources,
-            "UPDATE store_meta SET value='2' WHERE key='mime_repair_target'",
+            "UPDATE store_meta SET value='3' WHERE key='mime_repair_target'",
         );
     }
     assert!(matches!(
@@ -612,15 +612,15 @@ fn persistent_attempts_refence_source_target_and_newer_base_inside_the_writer() 
             RepairPersist::Recapture,
         ),
         (
-            "UPDATE d_message_summary SET parser_version=2,parse_state='ok'",
+            "UPDATE d_message_summary SET parser_version=3,parse_state='ok'",
             RepairPersist::Current,
         ),
         (
-            "UPDATE d_message_summary SET parser_version=3,parse_state='partial'",
+            "UPDATE d_message_summary SET parser_version=4,parse_state='partial'",
             RepairPersist::Current,
         ),
         (
-            "UPDATE d_message_summary SET parser_version=3,parse_state='failed'",
+            "UPDATE d_message_summary SET parser_version=4,parse_state='failed'",
             RepairPersist::Current,
         ),
     ] {
@@ -642,7 +642,7 @@ fn persistent_attempts_refence_source_target_and_newer_base_inside_the_writer() 
     for mutation in [
         "UPDATE acquisitions SET byte_length=byte_length+1",
         "UPDATE acquisitions SET content_sha256=printf('%064d',0)",
-        "UPDATE store_meta SET value='3' WHERE key='mime_repair_target'",
+        "UPDATE store_meta SET value='4' WHERE key='mime_repair_target'",
         "UPDATE store_meta SET value='0' WHERE key='mime_repair_target'",
         "UPDATE store_meta SET value='bad' WHERE key='mime_repair_target'",
         "DELETE FROM store_meta WHERE key='mime_repair_target'",
@@ -651,7 +651,7 @@ fn persistent_attempts_refence_source_target_and_newer_base_inside_the_writer() 
         let attempt = terminal(&resources);
         edit(&resources, mutation);
         let error = block_on(resources.persist_repair_terminal(attempt)).unwrap_err();
-        assert!(if mutation.contains("value='3'") {
+        assert!(if mutation.contains("value='4'") {
             matches!(error, StoreError::Unavailable { io_kind: None, .. })
         } else {
             matches!(error, StoreError::Corrupt { .. })
@@ -697,7 +697,7 @@ fn recorded_diagnoses_do_not_hide_unavailable_sources_or_other_targets() {
     }
     edit(
         &resources,
-        "UPDATE acquisitions SET object_state='published'; UPDATE store_meta SET value='3' WHERE key='mime_repair_target'",
+        "UPDATE acquisitions SET object_state='published'; UPDATE store_meta SET value='4' WHERE key='mime_repair_target'",
     );
     assert_eq!(resources.repair_status(1).unwrap().diagnosis, None);
     assert!(matches!(

@@ -716,6 +716,19 @@ the provider policies (`proton_bridge`, `generic_imap`) live in
   - a Bridge account keeps its pin and its loopback-only policy;
   - the log-scan test shows no credential in formatted output.
 
+### M2.19 Import IMAP account settings (native, macos-ci)
+
+- **Goal:** reuse account settings from MailMaven and Apple Mail.
+- **Spec:** 08 (Importing account settings), 10 (Credentials).
+- **Depends on:** M2.18.
+- **Deliverables:** native settings readers, preview and handoff to
+  the IMAP sheet through File and Settings.
+- **Acceptance:** synthetic tests cover both formats, filtering, errors,
+  duplicate addresses, the password-free handoff and explicit submission.
+  Test menu write admission. Manually check source choice, preview, Back,
+  Cancel and the editable form with a synthetic backup. Live client
+  compatibility and login are separate owner qualification.
+
 ### M2.7 Account health and the Activity window — L, linux + macos-ci
 
 - **Goal:** accounts can be managed and repaired, and their health is

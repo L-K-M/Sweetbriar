@@ -51,6 +51,33 @@ public enum FilingAction: Sendable, Equatable {
         }
     }
 
+    /// Whether this takes its messages out of the list `spec` shows, so
+    /// that they can leave it before the core answers (spec/08 "Keyboard
+    /// filing"). `mailbox` is the shown one, for a mailbox window. When
+    /// in doubt it says no: the row then leaves with the next index.
+    public func takesRows(outOf spec: WindowSpec, mailbox: Mailbox?) -> Bool {
+        switch (self, spec) {
+        case (.addLabel, _):
+            return false
+        case (.removeLabel(let label), .mailbox(let id)):
+            return label.mailboxId == id
+        case (.archive, .unified(.inbox)), (.trash, .unified(.inbox)), (.move, .unified(.inbox)):
+            return true
+        case (.archive, .mailbox), (.trash, .mailbox), (.move, .mailbox):
+            // A label keeps a message that changes its folder, and All
+            // Mail and Starred list it wherever it is.
+            guard let mailbox, mailbox.kind == .folder else { return false }
+            switch mailbox.role {
+            case .all, .flagged: return false
+            case .archive where self == .archive: return false
+            case .trash where self == .trash: return false
+            default: return chosenMailbox?.mailboxId != mailbox.mailboxId
+            }
+        default:
+            return false
+        }
+    }
+
     /// What was done to `count` rows, for the toast.
     func summary(count: Int) -> String {
         let messages = count == 1 ? "1 message" : "\(count.formatted(.number)) messages"

@@ -1,0 +1,33 @@
+From: The Linden Post <news@lindenpost.example.org>
+To: Mira Lindqvist <mira@example.invalid>
+Subject: Linden Post issue 12 — January 2026
+Date: Fri, 09 Jan 2026 08:00:00 +0100
+Message-ID: <issue-12@lindenpost.example.org>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="news-boundary"
+
+--news-boundary
+Content-Type: text/plain; charset=utf-8
+
+Issue 12: street festival on 2026-01-24, new bins from 2026-02-02.
+
+--news-boundary
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<img src="https://lindenpost.example.org/pixel.gif" width="1" height="1" alt="">
+<table>
+  <tr>
+    <td><h3>Street festival</h3><p>On 2026-01-24 the market square closes
+    for the festival. Stalls open at 10:00.</p>
+    <p><a href="https://lindenpost.example.org/festival-2026">Festival programme</a></p></td>
+    <td><h3>New bins</h3><p>From 2026-02-02 the green bin is collected weekly.
+    Old bin stickers expire on 2026-01-31.</p>
+    <p><a href="https://lindenpost.example.org/bins">Collection dates</a></p></td>
+  </tr>
+</table>
+<p><a href="https://lindenpost.example.org/archive/issue-12">Read issue 12 online</a></p>
+<p><a href="mailto:unsubscribe@lindenpost.example.org?subject=unsubscribe">Unsubscribe</a></p>
+</body></html>
+
+--news-boundary--

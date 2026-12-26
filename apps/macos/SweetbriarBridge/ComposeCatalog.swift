@@ -39,6 +39,7 @@ public struct ComposeIdentity: Sendable, Equatable {
             case .local: .local
             case .imap: .imap
             case .proton: .proton
+            case .graph: .graph
             }
         let availability: IdentitySendable =
             switch value.sendable {

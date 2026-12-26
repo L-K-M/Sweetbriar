@@ -79,6 +79,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var imports: ImportCoordinator?
     private var signIn: ProtonSignInSheet?
     private var imapSetup: ImapAccountSheet?
+    private var imapPassword: ImapPasswordSheet?
     private var reader: ReaderViewController?
     /// Marks a shown unread Proton message read (spec/08 "Reader").
     private var markRead: MarkReadTimer?
@@ -108,6 +109,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Messages opened in their own windows (spec/08 "Message window").
     private let messageWindows = MessageWindows()
     private(set) var filing: FilingController?
+    /// View → Go to or Run… (spec/08 "Command palette"), while it is open.
+    private var commandPalette: CommandPaletteController?
     private var closed = false
     /// The split of the installed content, for View → Show Sidebar.
     private var split: NSSplitViewController?
@@ -204,6 +207,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             // Reopening the same selection starts a fresh presentation.
             showReaderSelection(messageList?.list?.selectedIDs ?? [])
         }
+        onInboxStateChanged?()
     }
 
     /// The pending mark's target: the one shown row, when that is what
@@ -213,11 +217,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return targets.first
     }
 
+    func windowDidMiniaturize(_ notification: Notification) { onInboxStateChanged?() }
+
+    func windowDidDeminiaturize(_ notification: Notification) { onInboxStateChanged?() }
+
     func windowWillClose(_ notification: Notification) {
         closed = true
         // Dock reopen reuses this controller, so release without retiring its model.
         reader?.select([])
         markRead?.cancel()
+        // A closed window shows no Inbox.
+        onInboxStateChanged?()
+        commandPalette?.dismiss()
     }
 
     /// Retire all old-context work before the shell opens any new handles.
@@ -237,6 +248,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         outBox?.retire()
         messageList?.onGeneration = nil
         messageList?.onSelectionChange = nil
+        messageList?.onSpecChanged = nil
         cancelAutomaticRead()
         windowFlags = nil
         mailboxFlags = nil
@@ -244,12 +256,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         messageWindows.closeAll()
         filing?.retire()
         filing = nil
+        commandPalette?.dismiss()
+        commandPalette = nil
         retireWritersForRestore()
         let list = messageList
         let reader = self.reader
         reader?.close()
         sidebarModel = nil
         sidebar = nil
+        // A retired content shows no Inbox.
+        onInboxStateChanged?()
         messageList = nil
         self.drafts = nil
         self.outBox = nil
@@ -258,6 +274,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         imports = nil
         signIn = nil
         imapSetup = nil
+        imapPassword = nil
         retireChrome()
         showArchiveStatus("Updating the archive…")
         let tasks = contentTasks
@@ -327,6 +344,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         signIn = nil
         imapSetup?.retire()
         imapSetup = nil
+        imapPassword?.retire()
+        imapPassword = nil
         if let sheet = window?.attachedSheet {
             window?.endSheet(sheet)
             sheet.close()
@@ -341,12 +360,54 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         signIn?.begin(signingInAgain: account)
     }
 
+    func beginGraphAccountSetup() {
+        guard backups.canWrite, let window, window.attachedSheet == nil, let bridge else { return }
+        let serial = contentSerial
+        let sheet = NSWindow()
+        let view = GraphAccountSheet(
+            writes: writes, revision: writes.revision,
+            connect: { [weak self] tenant, client, code, verifier in
+                guard let self, backups.canWrite, serial == contentSerial else { throw CancellationError() }
+                try await bridge.connectGraph(tenant: tenant, client: client, code: code, verifier: verifier)
+                guard serial == contentSerial else { return }
+                reloadSidebar()
+                onAccountAdded?()
+            },
+            dismiss: { [weak sheet] in
+                if let sheet { sheet.sheetParent?.endSheet(sheet) }
+            }
+        )
+        let host = NSHostingController(rootView: view)
+        sheet.contentViewController = host
+        sheet.setContentSize(host.view.fittingSize)
+        sheet.title = "Add Microsoft 365 Account"
+        sheet.styleMask.remove([.closable, .miniaturizable, .resizable])
+        window.beginSheet(sheet)
+    }
+
     /// File → Add IMAP Account…, once the core is up (spec/08 "IMAP
     /// account setup").
     func beginImapAccountSetup() {
         guard backups.canWrite else { return }
         configureWriters()
         imapSetup?.begin()
+    }
+
+    /// "Change Password…" for a generic IMAP account (spec/08 "Changing
+    /// the password").
+    func beginImapPasswordChange(for account: Account) {
+        guard backups.canWrite else { return }
+        configureWriters()
+        imapPassword?.begin(for: account)
+    }
+
+    /// File → Import Accounts… and Settings → Accounts → Add Account →
+    /// Import Accounts…, once the core is up (spec/08 "Importing account
+    /// settings"). It opens the source picker, not a typed form.
+    func beginImportAccountsSetup() {
+        guard backups.canWrite else { return }
+        configureWriters()
+        imapSetup?.begin(.importAccounts)
     }
 
     /// The sidebar's health row asks for the Activity window (spec/08
@@ -356,6 +417,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Accounts re-reads its list.
     var onAccountAdded: (@MainActor () -> Void)?
     var onComposeFromMessage: (@MainActor (DraftSource) -> Void)?
+    /// The shown Inboxes or their unread counts changed, for the
+    /// new-mail notifier (spec/10 "Notifications").
+    var onInboxStateChanged: (@MainActor () -> Void)?
+    /// A `mailto:` link clicked in a reader opens Sweetbriar's composer
+    /// (spec/08 "mailto links"); false when it was refused.
+    var onOpenMailto: (@MainActor (URL) -> Bool)?
 
     /// Tests hold the default Unified Inbox choice here, after the
     /// sidebar's first reload, to order it against an explicit choice.
@@ -388,12 +455,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                      writes: writes, canWrite: { policy.canWrite },
                                                      onAddAccount: { [weak self] in self?.beginProtonSignIn() },
                                                      onImport: { [weak self] in self?.beginImport() },
-                                                     onAddImapAccount: { [weak self] in self?.beginImapAccountSetup() })
+                                                     onAddImapAccount: { [weak self] in self?.beginImapAccountSetup() },
+                                                     onAddGraphAccount: { [weak self] in self?.beginGraphAccountSetup() })
         let reader = ReaderViewController(
             model: ReaderModel(source: bridge, preferred: .sanitizedHtml),
             memory: readingViewMemory.model(source: bridge),
-            appearance: appearanceModel
+            appearance: appearanceModel,
+            mailComposer: { [weak self] url in self?.onOpenMailto?(url) ?? false }
         )
+        reader.neighbour = { [weak messageList] shown, previous in
+            messageList?.model?.neighbour(of: shown, comingFrom: previous)
+        }
         self.reader = reader
         let drafts = DraftsListViewController(
             model: DraftListModel(source: bridge, catalog: bridge), appearance: appearanceModel)
@@ -422,6 +494,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             self.markRead?.cancel()
             drafts?.reload()
             self.updateTitle()
+            self.onInboxStateChanged?()
         }
         sidebar.onChooseOutBox = { [weak self, weak outBox, weak listPane] in
             guard let self, contentSerial == serial else { return }
@@ -431,6 +504,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             self.markRead?.cancel()
             outBox?.reload()
             self.updateTitle()
+            self.onInboxStateChanged?()
         }
         sidebar.onChoiceRenamed = { [weak self] in self?.updateTitle() }
         messageList.onCountChange = { [weak self] count in
@@ -442,6 +516,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self, contentSerial == serial else { return }
             listSaw(generation)
         }
+        messageList.onSpecChanged = { [weak self] in self?.onInboxStateChanged?() }
         messageList.onSelectionChange = { [weak self] ids in
             guard let self, !closed, contentSerial == serial else { return }
             guard self.listPane?.pane == .messages else { return }
@@ -541,6 +616,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self, !Task.isCancelled, contentSerial == serial else { return }
             sidebar.reloadSections()
             updateTitle()
+            onInboxStateChanged?()
             await beforeDefaultChoice?()
             guard !Task.isCancelled, contentSerial == serial else { return }
             // A list chosen while the sidebar loaded stays chosen.
@@ -604,6 +680,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
             imapSetup = owner
         }
+        if imapPassword == nil {
+            let policy = backups
+            let owner = ImapPasswordSheet(window: window, source: bridge, writes: writes,
+                                          canWrite: { policy.canWrite })
+            owner.onChanged = { [weak self] in
+                guard let self, contentSerial == serial else { return }
+                reloadSidebar()
+                onAccountAdded?()
+            }
+            imapPassword = owner
+        }
     }
 
     /// A compose window opened or closed: the drafts list, if shown,
@@ -634,6 +721,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         revealPendingAccountInbox()
     }
 
+    /// Show the Out Box, for a notification about a missed send.
+    func showOutBox() {
+        sidebar?.choose(entryID: SidebarModel.unifiedOutBoxID)
+    }
+
+    /// What the window shows of the accounts' Inboxes, as the new-mail
+    /// notifier's withdrawal rule needs it (spec/10 "Notifications").
+    func inboxState(isActive: Bool) -> NewMailInboxState {
+        let mailboxes = sidebarModel?.mailboxes ?? [:]
+        // A hidden list still holds its spec, so only a list pane that
+        // shows messages counts.
+        let hidden = closed || window?.isMiniaturized == true || listPane?.pane != .messages
+        let spec = hidden ? nil : messageList?.shownSpec
+        return NewMailInboxState(
+            isActive: isActive,
+            shownAccountIds: NewMailInboxState.shownInboxAccountIds(
+                for: spec, mailboxes: mailboxes),
+            unreadByAccount: NewMailInboxState.unreadInboxByAccount(in: mailboxes))
+    }
+
     private func revealPendingAccountInbox() {
         guard !closed, let accountId = pendingAccountReveal,
             let sidebarModel, let sidebar
@@ -646,6 +753,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 guard !Task.isCancelled, contentSerial == serial else { return }
                 sidebar.reloadSections()
                 updateTitle()
+                onInboxStateChanged?()
             }
             guard let entryID = sidebarModel.inboxEntryID(accountId: accountId) else {
                 self.pendingAccountReveal = nil
@@ -677,6 +785,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             self.updateDockBadge()
             sidebar.reloadSections()
             updateTitle()
+            onInboxStateChanged?()
         }
     }
 
@@ -691,6 +800,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             self.updateDockBadge()
             sidebar.reloadSections()
             updateTitle()
+            onInboxStateChanged?()
         }
     }
 }
@@ -752,6 +862,17 @@ extension MainWindowController {
         return (entry.title, parts.joined(separator: " · "))
     }
 
+    /// View → Go to or Run… (⌘K): the palette over this window's
+    /// sidebar entries and the menu bar's commands (spec/08 "Command
+    /// palette").
+    func showCommandPalette() {
+        guard let window, let sidebar, let sidebarModel else { return NSSound.beep() }
+        let controller = commandPalette
+            ?? CommandPaletteController(window: window, sidebar: sidebar, model: sidebarModel)
+        commandPalette = controller
+        controller.show()
+    }
+
     /// Edit → Find → Search Mail (⌥⌘F): into the toolbar's search
     /// field, expanding it if the toolbar collapsed it.
     @objc func focusSearch(_ sender: Any?) {
@@ -802,7 +923,7 @@ extension MainWindowController: MessageFlagCommands {
 
     /// The list's selected rows as the flag commands see them: nil
     /// unless the list shows messages and every selected row is loaded
-    /// and belongs to a Proton account. The local archive's flags are
+    /// and belongs to an account that supports flags. The local archive's flags are
     /// later (spec/07 "Flags"), so a selection with one of its rows
     /// disables the commands.
     var flagTargets: [FlagTarget]? {
@@ -831,7 +952,7 @@ extension MainWindowController: MessageFlagCommands {
         var targets: [FlagTarget] = []
         for id in ids.sorted() {
             guard let index = model.index(of: id), let row = model.row(at: index),
-                isProton(row.accountId)
+                supportsFlags(row.accountId)
             else { return nil }
             targets.append(FlagTarget(row))
         }
@@ -856,9 +977,9 @@ extension MainWindowController: MessageFlagCommands {
         // A mailbox has one account, so its rows need not be cached to
         // admit the command; a mixed window still reads its first row.
         if let accountId = mailboxAccountId() {
-            return isProton(accountId) ? selection : nil
+            return supportsFlags(accountId) ? selection : nil
         }
-        guard let row = model.row(at: 0), isProton(row.accountId) else { return nil }
+        guard let row = model.row(at: 0), supportsFlags(row.accountId) else { return nil }
         return selection
     }
 
@@ -866,11 +987,11 @@ extension MainWindowController: MessageFlagCommands {
     /// occurrence-id call, whose direction the core reads when it runs.
     /// A mailbox has one account, so a shift-click across pages or
     /// Select All with evicted pages is admitted without cached rows;
-    /// the account still has to be Proton (spec/08 "Message list").
+    /// the account must support flags (spec/08 "Message list").
     private func mailboxFlagSelection(for ids: Set<Int64>) -> MessageSelection? {
         guard listPane?.pane == .messages, let model = messageList?.model,
             model.mailboxId != nil, !ids.isEmpty, ids.count <= Self.maxFlagSelection,
-            let accountId = mailboxAccountId(), isProton(accountId)
+            let accountId = mailboxAccountId(), supportsFlags(accountId)
         else { return nil }
         return .occurrenceIds(ids.sorted())
     }
@@ -924,8 +1045,9 @@ extension MainWindowController: MessageFlagCommands {
         }
     }
 
-    private func isProton(_ accountId: String) -> Bool {
-        sidebarModel?.sections.first { $0.id == accountId }?.account?.kind == .proton
+    private func supportsFlags(_ accountId: String) -> Bool {
+        guard let account = sidebarModel?.sections.first(where: { $0.id == accountId })?.account else { return false }
+        return account.kind == .proton || (account.kind == .graph && account.graphCanFile)
     }
 
     /// Message → Mark as Read or Unread (⇧⌘U).
@@ -936,7 +1058,7 @@ extension MainWindowController: MessageFlagCommands {
 
     /// Message → Mark All as Read: every message in the shown list.
     ///
-    /// The command needs a list that holds one Proton account's mail
+    /// The command needs a list that holds one supported account's mail
     /// (spec/07 "Flags"), and the shown list's own token, so rows the
     /// list never loaded count too.
     @objc func markAllRead(_ sender: Any?) {
@@ -959,7 +1081,7 @@ extension MainWindowController: MessageFlagCommands {
         }
     }
 
-    /// The Proton account "Mark All as Read" acts on, or nil when the
+    /// The account "Mark All as Read" acts on, or nil when the
     /// shown list holds more than one account's mail.
     private var markAllReadAccount: String? {
         guard backups.canWrite, listPane?.pane == .messages,
@@ -974,7 +1096,7 @@ extension MainWindowController: MessageFlagCommands {
         default:
             return nil
         }
-        return MarkAllRead.account(shown: shown, isProton: isProton)
+        return MarkAllRead.account(shown: shown, isProton: supportsFlags)
     }
 
     /// The accounts whose Inbox the Unified Inbox gathers.
@@ -1196,7 +1318,8 @@ extension MainWindowController: MessageWindowCommands {
                 occurrenceId: id,
                 reader: ReaderViewController(
                     model: ReaderModel(source: bridge, preferred: .sanitizedHtml), memory: memory,
-                    appearance: appearanceModel),
+                    appearance: appearanceModel,
+                    mailComposer: { [weak self] url in self?.onOpenMailto?(url) ?? false }),
                 markRead: backups.canWrite ? MarkReadTimer(source: bridge) : nil,
                 target: flagTargets(for: [id])?.first,
                 appearance: appearanceModel, cue: cues?.model(source: bridge))

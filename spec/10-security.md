@@ -15,6 +15,9 @@ and D24, D29.
     entitlement-signed app. Until the owner has a signing identity (plan
     O8), ad-hoc builds may fall back to a file-based Keychain item. The
     fallback is flagged in Settings and removed in plan M6.5.
+    The same exception covers an unprovisioned Apple Development
+    build of the Graph pilot (04-sync-graph). Only Graph uses its own
+    login Keychain service. Other credentials stay in their current store.
   - On Linux: the Secret Service.
 - **The database stores only a `credential_ref`** (02). Secrets are never
   written to files, logs, crash reports or exports.
@@ -100,6 +103,10 @@ and D24, D29.
 - **Generic IMAP** (M2.18) uses the platform verifier, with the host's
   name checked. Certificate errors are never accepted silently, and the
   app offers no way to trust a certificate the platform rejects.
+  - A known provider's server settings come from a static table in the
+    app (08 "IMAP account setup"). The sheet contacts nothing to find
+    them, a provider note opens no link, and a password is never
+    printed or logged.
 
 ## Hostile content
 
@@ -151,13 +158,34 @@ and D24, D29.
     domain (`text_domain`), a raw IP (`raw_ip`), user info
     (`user_info`); hosts are compared parsed, not as strings.
   - The `WKWebView` setup in 08 adds a second, independent layer.
+- **mailto URLs** are untrusted input, whoever opens them. Only the
+  path's addresses and the `to`, `cc`, `bcc`, `subject` and `body`
+  headers are read; `attach`, `attachment`, `from`, `in-reply-to` and
+  every other header are ignored, and so is a fragment. CR, LF, NUL
+  and other control characters are removed from addresses and the
+  subject, so nothing can inject a header; in the body CRLF, CR and LF
+  become LF and other control characters except tab are removed.
 - **Attachments:** the user opens them explicitly. Files are written to a
   per-lease cache directory with the quarantine attribute set, so
   Gatekeeper applies.
-- **Trust display:** `Authentication-Results` is not shown for Proton
-  accounts in the pilot, through Bridge or the API. Proton's own
-  verification and the API's signature results need a trust design
-  first.
+- **Trust display:** for a generic IMAP account the reader warns when the
+  account's own mail server reports that a message failed its sender's
+  DMARC policy, and says nothing otherwise: no result means nobody
+  checked, and a pass doesn't make a message trustworthy.
+  - The result is read from the `Authentication-Results` fields (RFC
+    8601) at the top of the original, as long as the server they name
+    belongs to the provider of the account's IMAP server: the same
+    registered domain, or a known pair such as `gmail.com` and
+    `google.com`. The first field that names another server ends the
+    search, because it came with the message and anyone may have
+    written it.
+  - Only `dmarc=fail` warns, and not when the server reports the policy
+    `p=none`: mailing lists fail that check every day.
+  - The warning names the domain in From. It blocks nothing.
+  - It is not shown for Proton accounts in the pilot, through Bridge or
+    the API: Proton's own verification and the API's signature results
+    need a trust design first. Microsoft 365 names no server in its
+    field, so its accounts show nothing either.
 
 ## Privacy
 
@@ -174,8 +202,9 @@ and D24, D29.
     `account_health`), open breaker events with counts, parked and
     quarantined intent counts, coverage counts, and for a Proton
     account its last refusal (`diagnostics_json`, 02), listing state
-    and refresh count. It holds no message content, no log lines, no
-    file paths under the home folder and no display names.
+    and refresh count, and the event log's last 300 lines. It holds no
+    message content, no file paths under the home folder and no display
+    names.
   - Redaction happens when a value is recorded and again when the
     package is assembled: anything shaped like an address becomes
     `<address>`, and refusal messages, which may quote one, pass the
@@ -183,6 +212,21 @@ and D24, D29.
     never read into it.
   - A log-scan test seeds every secret, address and subject the
     fixtures know and finds none of them in the package.
+- **Event log:** the core notes what it did and what went wrong in
+  `diagnostics/core-events.jsonl` under the cache root, readable by the
+  user's account only: a session's opening, its end and whether the one
+  before ended in order; an account's retries, the sync that ends them,
+  and its stop; a sync pass or poll over 10 s; a failed command by its name and error code; the store
+  turning read-only; a panic's source file and line; a main thread that
+  didn't answer for a second or more.
+  - It holds words written in the source code, numbers, times and
+    account ids, never a string made at run time: no address, subject,
+    server answer, error text or path. What it reads back passes the same
+    rule.
+  - At 512 KiB the file replaces `core-events.1.jsonl` and starts over.
+  - Nothing sends it. It leaves the Mac only inside a diagnostics
+    package the user saved and passed on.
+  - A log that can't be written loses events and stops nothing.
 - **Encryption at rest (pilot):** relies on FileVault, stated in
   Settings. App-level encryption is a later decision, made from a threat
   model (D24). The object-store trait and SQLite open path keep a codec
@@ -203,6 +247,27 @@ and D24, D29.
   text. Only messages that arrive in an account's Inbox through the
   event loop notify; a bootstrap, a refresh or a resumed account's
   resync never does (07 `subscribe_new_mail`, M2.7).
+  - Notification Center holds at most one notification per account:
+    its identifier is `new-mail.<account id>` and its thread
+    identifier is the account id, so a newer arrival replaces the
+    older one.
+  - The replacement counts every message that arrived since that
+    account's notification was last withdrawn or tapped, not only the
+    newest batch. With one unseen message the text follows the
+    previews setting; with more than one it says how many new
+    messages arrived.
+  - The account's notification is withdrawn when the app shows that
+    account's Inbox while the app is active, and when the account's
+    Inbox count falls to zero after it has shown the arrival. The All
+    Inboxes view shows every account's Inbox; a closed or minimized
+    window shows none. An arrival in an account whose Inbox the app is
+    showing while active posts nothing.
+  - The counts live in memory for the session. Nothing is written to
+    disk and no notification text is logged.
+  - The Out Box posts one notification per session for each scheduled send
+    that was missed (05 step 2) or that an answer cancelled, and for each
+    reminder that nobody has replied (05 "Answers"). It names a time and
+    never the subject or an address. A tap opens the Out Box.
 
 ## Supply chain
 

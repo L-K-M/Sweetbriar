@@ -1296,6 +1296,11 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func cancelProtonSignIn(token: CancelToken, signInId: String) async throws 
     
     /**
+     * Only the one-time code and verifier enter the core. Tokens stay there.
+     */
+    func connectGraph(token: CancelToken, key: String, tenant: String, client: String, code: Data, verifier: Data) async throws  -> String
+    
+    /**
      * `continue_proton_sign_in(sign_in_id, step)` (spec/07): the next
      * state; a wrong code or mailbox password keeps the conversation
      * answerable. A command.
@@ -1325,6 +1330,12 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func protonVerification(token: CancelToken, accountId: String) async throws  -> ProtonVerificationChallenge?
     
     /**
+     * `report_hang(milliseconds)` (spec/07): the shell's main thread
+     * didn't answer for this long, for the event log (spec/10).
+     */
+    func reportHang(milliseconds: UInt32) async throws 
+    
+    /**
      * `resolve_breaker_event(key, id, resolution)` (spec/07 "Safety")
      * under an idempotency key the shell made: Accept applies the
      * event's withheld deletes, Keep leaves them withheld. A command:
@@ -1340,6 +1351,14 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func resumeAccount(token: CancelToken, idempotencyKey: String, accountId: String) async throws  -> Receipt
     
     /**
+     * `retry_connections()` (spec/07 "Account management"): a lifecycle
+     * signal, not a command, for a Mac that woke or whose network
+     * changed. Every worker connects now instead of waiting out its
+     * backoff; a wait the server asked for keeps its time.
+     */
+    func retryConnections() async throws 
+    
+    /**
      * `set_app_active(active)` (spec/07 "Account management"): a
      * lifecycle signal, not a command — no key, no receipt, nothing
      * stored. The Proton event poll waits 30 s while the app is active
@@ -1353,6 +1372,14 @@ public protocol CoreProtocol: AnyObject, Sendable {
      * A command.
      */
     func updateAccount(token: CancelToken, idempotencyKey: String, accountId: String, displayName: String) async throws  -> Receipt
+    
+    /**
+     * `update_imap_password(id, password)` (spec/07 "Account
+     * management") under an idempotency key the shell made: a generic
+     * IMAP account's new password as UTF-8 bytes, stored only once the
+     * server accepts it (spec/10). A command.
+     */
+    func updateImapPassword(token: CancelToken, idempotencyKey: String, accountId: String, password: Data) async throws  -> Receipt
     
     /**
      * `verify_proton_account(key, id, answer)` (spec/07, 04 "Human
@@ -1476,6 +1503,13 @@ public protocol CoreProtocol: AnyObject, Sendable {
      * Bounded literal history suggestions, with no partial-answer fallback.
      */
     func recipientCompletions(token: CancelToken, prefix: String, limit: UInt32) async throws  -> [DraftRecipient]
+    
+    /**
+     * `set_identity_signature` (spec/07) under an idempotency key the
+     * shell made: `expected_revision` is the catalog's, and blank or
+     * absent text clears the signature. A command.
+     */
+    func setIdentitySignature(token: CancelToken, idempotencyKey: String, identityId: String, expectedRevision: Int64, signature: String?) async throws  -> Receipt
     
     /**
      * `diagnostics_package()` (spec/07 "Queries"): the one UTF-8 JSON
@@ -1914,6 +1948,15 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func retryRejectedRecipients(token: CancelToken, idempotencyKey: String, attemptId: String) async throws  -> Receipt
     
     /**
+     * `schedule_send(draft_id, revision_id, acks, send_at,
+     * unless_answered)` (spec/07 "Commands"): `send_draft` for a time the
+     * user chose. A time that isn't ahead, or is more than a year ahead,
+     * is `InvalidInput`, and so is `unless_answered` for a draft that
+     * isn't a reply.
+     */
+    func scheduleSend(token: CancelToken, idempotencyKey: String, draftId: String, revisionId: String, acks: [String], schedule: SendSchedule) async throws  -> SendQueued
+    
+    /**
      * `send_draft(draft_id, revision_id, acks)` (spec/07 "Commands"):
      * queue the draft's current revision as a `held` attempt under an
      * idempotency key the shell made (`UUID()` in Swift); a repeated
@@ -1924,6 +1967,23 @@ public protocol CoreProtocol: AnyObject, Sendable {
      * until it holds the core; once begun it runs to completion.
      */
     func sendDraft(token: CancelToken, idempotencyKey: String, draftId: String, revisionId: String, acks: [String]) async throws  -> SendQueued
+    
+    /**
+     * `send_scheduled_now(attempt_id)` (spec/07 "Commands"): a scheduled
+     * attempt still `held`, missed or not, becomes `queued`; any other
+     * attempt is `Conflict`, an unknown one `NotFound`. A repeated key
+     * replays its receipt, which answers `{"attempt_id": ...}`.
+     */
+    func sendScheduledNow(token: CancelToken, idempotencyKey: String, attemptId: String) async throws  -> Receipt
+    
+    /**
+     * `set_reply_reminder(attempt_id, remind_at_ms)` (spec/07
+     * "Commands"): remind the user at that time if nobody has answered
+     * the attempt by then; null ends its reminder. An attempt that was
+     * not sent is `Conflict`, an unknown one `NotFound`, a time that
+     * isn't ahead `InvalidInput`.
+     */
+    func setReplyReminder(token: CancelToken, idempotencyKey: String, attemptId: String, remindAtMs: Int64?) async throws  -> Receipt
     
     /**
      * `accounts()` (spec/07): every account, by sort order then id.
@@ -2220,6 +2280,25 @@ open func cancelProtonSignIn(token: CancelToken, signInId: String)async throws  
 }
     
     /**
+     * Only the one-time code and verifier enter the core. Tokens stay there.
+     */
+open func connectGraph(token: CancelToken, key: String, tenant: String, client: String, code: Data, verifier: Data)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_connect_graph(
+                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(key),FfiConverterString.lower(tenant),FfiConverterString.lower(client),FfiConverterData.lower(code),FfiConverterData.lower(verifier)
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
      * `continue_proton_sign_in(sign_in_id, step)` (spec/07): the next
      * state; a wrong code or mailbox password keeps the conversation
      * answerable. A command.
@@ -2305,6 +2384,26 @@ open func protonVerification(token: CancelToken, accountId: String)async throws 
 }
     
     /**
+     * `report_hang(milliseconds)` (spec/07): the shell's main thread
+     * didn't answer for this long, for the event log (spec/10).
+     */
+open func reportHang(milliseconds: UInt32)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_report_hang(
+                        self.uniffiCloneHandle(),FfiConverterUInt32.lower(milliseconds)
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_void,
+            completeFunc: ffi_sb_ffi_rust_future_complete_void,
+            freeFunc: ffi_sb_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
      * `resolve_breaker_event(key, id, resolution)` (spec/07 "Safety")
      * under an idempotency key the shell made: Accept applies the
      * event's withheld deletes, Keep leaves them withheld. A command:
@@ -2348,6 +2447,28 @@ open func resumeAccount(token: CancelToken, idempotencyKey: String, accountId: S
 }
     
     /**
+     * `retry_connections()` (spec/07 "Account management"): a lifecycle
+     * signal, not a command, for a Mac that woke or whose network
+     * changed. Every worker connects now instead of waiting out its
+     * backoff; a wait the server asked for keeps its time.
+     */
+open func retryConnections()async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_retry_connections(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_void,
+            completeFunc: ffi_sb_ffi_rust_future_complete_void,
+            freeFunc: ffi_sb_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
      * `set_app_active(active)` (spec/07 "Account management"): a
      * lifecycle signal, not a command — no key, no receipt, nothing
      * stored. The Proton event poll waits 30 s while the app is active
@@ -2380,6 +2501,28 @@ open func updateAccount(token: CancelToken, idempotencyKey: String, accountId: S
             rustFutureFunc: {
                 uniffi_sb_ffi_fn_method_core_update_account(
                         self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterString.lower(accountId),FfiConverterString.lower(displayName)
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeReceipt_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `update_imap_password(id, password)` (spec/07 "Account
+     * management") under an idempotency key the shell made: a generic
+     * IMAP account's new password as UTF-8 bytes, stored only once the
+     * server accepts it (spec/10). A command.
+     */
+open func updateImapPassword(token: CancelToken, idempotencyKey: String, accountId: String, password: Data)async throws  -> Receipt  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_update_imap_password(
+                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterString.lower(accountId),FfiConverterData.lower(password)
                 )
             },
             pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
@@ -2734,6 +2877,27 @@ open func recipientCompletions(token: CancelToken, prefix: String, limit: UInt32
             completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterSequenceTypeDraftRecipient.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `set_identity_signature` (spec/07) under an idempotency key the
+     * shell made: `expected_revision` is the catalog's, and blank or
+     * absent text clears the signature. A command.
+     */
+open func setIdentitySignature(token: CancelToken, idempotencyKey: String, identityId: String, expectedRevision: Int64, signature: String?)async throws  -> Receipt  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_set_identity_signature(
+                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterString.lower(identityId),FfiConverterInt64.lower(expectedRevision),FfiConverterOptionString.lower(signature)
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeReceipt_lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -3924,6 +4088,29 @@ open func retryRejectedRecipients(token: CancelToken, idempotencyKey: String, at
 }
     
     /**
+     * `schedule_send(draft_id, revision_id, acks, send_at,
+     * unless_answered)` (spec/07 "Commands"): `send_draft` for a time the
+     * user chose. A time that isn't ahead, or is more than a year ahead,
+     * is `InvalidInput`, and so is `unless_answered` for a draft that
+     * isn't a reply.
+     */
+open func scheduleSend(token: CancelToken, idempotencyKey: String, draftId: String, revisionId: String, acks: [String], schedule: SendSchedule)async throws  -> SendQueued  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_schedule_send(
+                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterString.lower(draftId),FfiConverterString.lower(revisionId),FfiConverterSequenceString.lower(acks),FfiConverterTypeSendSchedule_lower(schedule)
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeSendQueued_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
      * `send_draft(draft_id, revision_id, acks)` (spec/07 "Commands"):
      * queue the draft's current revision as a `held` attempt under an
      * idempotency key the shell made (`UUID()` in Swift); a repeated
@@ -3945,6 +4132,51 @@ open func sendDraft(token: CancelToken, idempotencyKey: String, draftId: String,
             completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeSendQueued_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `send_scheduled_now(attempt_id)` (spec/07 "Commands"): a scheduled
+     * attempt still `held`, missed or not, becomes `queued`; any other
+     * attempt is `Conflict`, an unknown one `NotFound`. A repeated key
+     * replays its receipt, which answers `{"attempt_id": ...}`.
+     */
+open func sendScheduledNow(token: CancelToken, idempotencyKey: String, attemptId: String)async throws  -> Receipt  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_send_scheduled_now(
+                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterString.lower(attemptId)
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeReceipt_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `set_reply_reminder(attempt_id, remind_at_ms)` (spec/07
+     * "Commands"): remind the user at that time if nobody has answered
+     * the attempt by then; null ends its reminder. An attempt that was
+     * not sent is `Conflict`, an unknown one `NotFound`, a time that
+     * isn't ahead `InvalidInput`.
+     */
+open func setReplyReminder(token: CancelToken, idempotencyKey: String, attemptId: String, remindAtMs: Int64?)async throws  -> Receipt  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_set_reply_reminder(
+                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterString.lower(attemptId),FfiConverterOptionInt64.lower(remindAtMs)
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeReceipt_lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -4835,18 +5067,21 @@ public struct Account: Equatable, Hashable {
     public var stateReason: String?
     public var sortOrder: Int64
     /**
-     * A Proton account's sign-in username (spec/08 "Signing in
-     * again"); `None` for other kinds.
+     * The username a Proton account signs in with again or a generic
+     * IMAP account changes its password for (spec/08); `None` for every
+     * other account, a Bridge one included.
      */
     public var username: String?
+    public var graphCanFile: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(accountId: String, kind: AccountKind, displayName: String, state: AccountState, stateReason: String?, sortOrder: Int64, 
         /**
-         * A Proton account's sign-in username (spec/08 "Signing in
-         * again"); `None` for other kinds.
-         */username: String?) {
+         * The username a Proton account signs in with again or a generic
+         * IMAP account changes its password for (spec/08); `None` for every
+         * other account, a Bridge one included.
+         */username: String?, graphCanFile: Bool) {
         self.accountId = accountId
         self.kind = kind
         self.displayName = displayName
@@ -4854,6 +5089,7 @@ public struct Account: Equatable, Hashable {
         self.stateReason = stateReason
         self.sortOrder = sortOrder
         self.username = username
+        self.graphCanFile = graphCanFile
     }
 
     
@@ -4878,7 +5114,8 @@ public struct FfiConverterTypeAccount: FfiConverterRustBuffer {
                 state: FfiConverterTypeAccountState.read(from: &buf), 
                 stateReason: FfiConverterOptionString.read(from: &buf), 
                 sortOrder: FfiConverterInt64.read(from: &buf), 
-                username: FfiConverterOptionString.read(from: &buf)
+                username: FfiConverterOptionString.read(from: &buf), 
+                graphCanFile: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -4890,6 +5127,7 @@ public struct FfiConverterTypeAccount: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.stateReason, into: &buf)
         FfiConverterInt64.write(value.sortOrder, into: &buf)
         FfiConverterOptionString.write(value.username, into: &buf)
+        FfiConverterBool.write(value.graphCanFile, into: &buf)
     }
 }
 
@@ -5208,6 +5446,11 @@ public struct AccountHealth: Equatable, Hashable {
      * before the account's Proton row exists.
      */
     public var proton: ProtonCoverage?
+    /**
+     * Messages Microsoft 365 listed and did not deliver; 0 for another
+     * kind.
+     */
+    public var unfetched: UInt64
     public var lastSyncMs: Int64?
 
     // Default memberwise initializers are never public by default, so we
@@ -5216,7 +5459,11 @@ public struct AccountHealth: Equatable, Hashable {
         /**
          * A Proton account's sync coverage; none for another kind, or
          * before the account's Proton row exists.
-         */proton: ProtonCoverage?, lastSyncMs: Int64?) {
+         */proton: ProtonCoverage?, 
+        /**
+         * Messages Microsoft 365 listed and did not deliver; 0 for another
+         * kind.
+         */unfetched: UInt64, lastSyncMs: Int64?) {
         self.accountId = accountId
         self.state = state
         self.stateReason = stateReason
@@ -5225,6 +5472,7 @@ public struct AccountHealth: Equatable, Hashable {
         self.breakerEvents = breakerEvents
         self.coverage = coverage
         self.proton = proton
+        self.unfetched = unfetched
         self.lastSyncMs = lastSyncMs
     }
 
@@ -5252,6 +5500,7 @@ public struct FfiConverterTypeAccountHealth: FfiConverterRustBuffer {
                 breakerEvents: FfiConverterSequenceTypeAccountBreakerEvent.read(from: &buf), 
                 coverage: FfiConverterTypeCoverage.read(from: &buf), 
                 proton: FfiConverterOptionTypeProtonCoverage.read(from: &buf), 
+                unfetched: FfiConverterUInt64.read(from: &buf), 
                 lastSyncMs: FfiConverterOptionInt64.read(from: &buf)
         )
     }
@@ -5265,6 +5514,7 @@ public struct FfiConverterTypeAccountHealth: FfiConverterRustBuffer {
         FfiConverterSequenceTypeAccountBreakerEvent.write(value.breakerEvents, into: &buf)
         FfiConverterTypeCoverage.write(value.coverage, into: &buf)
         FfiConverterOptionTypeProtonCoverage.write(value.proton, into: &buf)
+        FfiConverterUInt64.write(value.unfetched, into: &buf)
         FfiConverterOptionInt64.write(value.lastSyncMs, into: &buf)
     }
 }
@@ -5883,17 +6133,29 @@ public struct BodyLease: Equatable, Hashable {
     public var filePath: String
     public var byteLength: UInt64
     public var remoteContentBlocked: UInt32
+    /**
+     * The domain the message claims to come from, when the account's own
+     * mail server says it failed that domain's check (spec/10 "Trust
+     * display").
+     */
+    public var failedSender: String?
     public var warnings: [RenderWarning]
     public var manifestPath: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(leaseId: String, kind: BodyKind, filePath: String, byteLength: UInt64, remoteContentBlocked: UInt32, warnings: [RenderWarning], manifestPath: String?) {
+    public init(leaseId: String, kind: BodyKind, filePath: String, byteLength: UInt64, remoteContentBlocked: UInt32, 
+        /**
+         * The domain the message claims to come from, when the account's own
+         * mail server says it failed that domain's check (spec/10 "Trust
+         * display").
+         */failedSender: String?, warnings: [RenderWarning], manifestPath: String?) {
         self.leaseId = leaseId
         self.kind = kind
         self.filePath = filePath
         self.byteLength = byteLength
         self.remoteContentBlocked = remoteContentBlocked
+        self.failedSender = failedSender
         self.warnings = warnings
         self.manifestPath = manifestPath
     }
@@ -5919,6 +6181,7 @@ public struct FfiConverterTypeBodyLease: FfiConverterRustBuffer {
                 filePath: FfiConverterString.read(from: &buf), 
                 byteLength: FfiConverterUInt64.read(from: &buf), 
                 remoteContentBlocked: FfiConverterUInt32.read(from: &buf), 
+                failedSender: FfiConverterOptionString.read(from: &buf), 
                 warnings: FfiConverterSequenceTypeRenderWarning.read(from: &buf), 
                 manifestPath: FfiConverterOptionString.read(from: &buf)
         )
@@ -5930,6 +6193,7 @@ public struct FfiConverterTypeBodyLease: FfiConverterRustBuffer {
         FfiConverterString.write(value.filePath, into: &buf)
         FfiConverterUInt64.write(value.byteLength, into: &buf)
         FfiConverterUInt32.write(value.remoteContentBlocked, into: &buf)
+        FfiConverterOptionString.write(value.failedSender, into: &buf)
         FfiConverterSequenceTypeRenderWarning.write(value.warnings, into: &buf)
         FfiConverterOptionString.write(value.manifestPath, into: &buf)
     }
@@ -8865,6 +9129,35 @@ public struct OutBoxRow: Equatable, Hashable {
     public var createdAtMs: Int64
     public var updatedAtMs: Int64
     public var holdUntilMs: Int64?
+    /**
+     * The time the user chose for a scheduled send (spec/05 step 1).
+     */
+    public var sendAtMs: Int64?
+    /**
+     * A scheduled attempt still `held` too long after its time: nothing
+     * sends it until the user says so (spec/05 step 2).
+     */
+    public var missed: Bool
+    /**
+     * A scheduled reply that goes out only if nobody answers first
+     * (spec/05 "Answers").
+     */
+    public var cancelIfAnswered: Bool
+    /**
+     * When the user is to be reminded that nobody answered (spec/05
+     * "Answers").
+     */
+    public var remindAtMs: Int64?
+    /**
+     * The reminder came due and nobody has answered: the row waits for
+     * the user.
+     */
+    public var unanswered: Bool
+    /**
+     * When Sweetbriar found the answer that cancelled the send or ended
+     * the reminder.
+     */
+    public var answeredAtMs: Int64?
     public var resolvedAtMs: Int64?
     public var sendRequestedAtMs: Int64?
     /**
@@ -8907,7 +9200,30 @@ public struct OutBoxRow: Equatable, Hashable {
     public init(attemptId: String, draftId: String, accountId: String, identityId: String, 
         /**
          * The sending address the attempt froze (`envelope_from`, spec/07).
-         */envelopeFrom: String, subject: String, recipients: [OutBoxRecipient], state: AttemptState, createdAtMs: Int64, updatedAtMs: Int64, holdUntilMs: Int64?, resolvedAtMs: Int64?, sendRequestedAtMs: Int64?, 
+         */envelopeFrom: String, subject: String, recipients: [OutBoxRecipient], state: AttemptState, createdAtMs: Int64, updatedAtMs: Int64, holdUntilMs: Int64?, 
+        /**
+         * The time the user chose for a scheduled send (spec/05 step 1).
+         */sendAtMs: Int64?, 
+        /**
+         * A scheduled attempt still `held` too long after its time: nothing
+         * sends it until the user says so (spec/05 step 2).
+         */missed: Bool, 
+        /**
+         * A scheduled reply that goes out only if nobody answers first
+         * (spec/05 "Answers").
+         */cancelIfAnswered: Bool, 
+        /**
+         * When the user is to be reminded that nobody answered (spec/05
+         * "Answers").
+         */remindAtMs: Int64?, 
+        /**
+         * The reminder came due and nobody has answered: the row waits for
+         * the user.
+         */unanswered: Bool, 
+        /**
+         * When Sweetbriar found the answer that cancelled the send or ended
+         * the reminder.
+         */answeredAtMs: Int64?, resolvedAtMs: Int64?, sendRequestedAtMs: Int64?, 
         /**
          * The Proton draft the attempt created, which becomes the sent
          * message (spec/02, 05 "Drafts on the server").
@@ -8945,6 +9261,12 @@ public struct OutBoxRow: Equatable, Hashable {
         self.createdAtMs = createdAtMs
         self.updatedAtMs = updatedAtMs
         self.holdUntilMs = holdUntilMs
+        self.sendAtMs = sendAtMs
+        self.missed = missed
+        self.cancelIfAnswered = cancelIfAnswered
+        self.remindAtMs = remindAtMs
+        self.unanswered = unanswered
+        self.answeredAtMs = answeredAtMs
         self.resolvedAtMs = resolvedAtMs
         self.sendRequestedAtMs = sendRequestedAtMs
         self.protonDraftId = protonDraftId
@@ -8984,6 +9306,12 @@ public struct FfiConverterTypeOutBoxRow: FfiConverterRustBuffer {
                 createdAtMs: FfiConverterInt64.read(from: &buf), 
                 updatedAtMs: FfiConverterInt64.read(from: &buf), 
                 holdUntilMs: FfiConverterOptionInt64.read(from: &buf), 
+                sendAtMs: FfiConverterOptionInt64.read(from: &buf), 
+                missed: FfiConverterBool.read(from: &buf), 
+                cancelIfAnswered: FfiConverterBool.read(from: &buf), 
+                remindAtMs: FfiConverterOptionInt64.read(from: &buf), 
+                unanswered: FfiConverterBool.read(from: &buf), 
+                answeredAtMs: FfiConverterOptionInt64.read(from: &buf), 
                 resolvedAtMs: FfiConverterOptionInt64.read(from: &buf), 
                 sendRequestedAtMs: FfiConverterOptionInt64.read(from: &buf), 
                 protonDraftId: FfiConverterOptionString.read(from: &buf), 
@@ -9009,6 +9337,12 @@ public struct FfiConverterTypeOutBoxRow: FfiConverterRustBuffer {
         FfiConverterInt64.write(value.createdAtMs, into: &buf)
         FfiConverterInt64.write(value.updatedAtMs, into: &buf)
         FfiConverterOptionInt64.write(value.holdUntilMs, into: &buf)
+        FfiConverterOptionInt64.write(value.sendAtMs, into: &buf)
+        FfiConverterBool.write(value.missed, into: &buf)
+        FfiConverterBool.write(value.cancelIfAnswered, into: &buf)
+        FfiConverterOptionInt64.write(value.remindAtMs, into: &buf)
+        FfiConverterBool.write(value.unanswered, into: &buf)
+        FfiConverterOptionInt64.write(value.answeredAtMs, into: &buf)
         FfiConverterOptionInt64.write(value.resolvedAtMs, into: &buf)
         FfiConverterOptionInt64.write(value.sendRequestedAtMs, into: &buf)
         FfiConverterOptionString.write(value.protonDraftId, into: &buf)
@@ -9120,7 +9454,8 @@ public func FfiConverterTypePaletteColor_lower(_ value: PaletteColor) -> RustBuf
 
 
 /**
- * Required defaults, consumed only by date values that omit context.
+ * Required defaults, consumed only by date values that omit context, and
+ * whether the text is still being typed.
  */
 public struct ParseContext: Equatable, Hashable {
     public var tz: String
@@ -9128,15 +9463,25 @@ public struct ParseContext: Equatable, Hashable {
      * UTC milliseconds since the Unix epoch.
      */
     public var clock: Int64
+    /**
+     * The text's last word may still grow: it matches every word it
+     * starts (spec/06 "Text still being typed").
+     */
+    public var typing: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(tz: String, 
         /**
          * UTC milliseconds since the Unix epoch.
-         */clock: Int64) {
+         */clock: Int64, 
+        /**
+         * The text's last word may still grow: it matches every word it
+         * starts (spec/06 "Text still being typed").
+         */typing: Bool) {
         self.tz = tz
         self.clock = clock
+        self.typing = typing
     }
 
     
@@ -9156,13 +9501,15 @@ public struct FfiConverterTypeParseContext: FfiConverterRustBuffer {
         return
             try ParseContext(
                 tz: FfiConverterString.read(from: &buf), 
-                clock: FfiConverterInt64.read(from: &buf)
+                clock: FfiConverterInt64.read(from: &buf), 
+                typing: FfiConverterBool.read(from: &buf)
         )
     }
 
     public static func write(_ value: ParseContext, into buf: inout [UInt8]) {
         FfiConverterString.write(value.tz, into: &buf)
         FfiConverterInt64.write(value.clock, into: &buf)
+        FfiConverterBool.write(value.typing, into: &buf)
     }
 }
 
@@ -11610,6 +11957,77 @@ public func FfiConverterTypeSendQueued_lower(_ value: SendQueued) -> RustBuffer 
 
 
 /**
+ * When a scheduled send goes out (spec/05 step 1).
+ */
+public struct SendSchedule: Equatable, Hashable {
+    /**
+     * UTC milliseconds.
+     */
+    public var sendAtMs: Int64
+    /**
+     * Only if nobody has answered the message it replies to by then
+     * (spec/05 "Answers").
+     */
+    public var unlessAnswered: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * UTC milliseconds.
+         */sendAtMs: Int64, 
+        /**
+         * Only if nobody has answered the message it replies to by then
+         * (spec/05 "Answers").
+         */unlessAnswered: Bool) {
+        self.sendAtMs = sendAtMs
+        self.unlessAnswered = unlessAnswered
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SendSchedule: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSendSchedule: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SendSchedule {
+        return
+            try SendSchedule(
+                sendAtMs: FfiConverterInt64.read(from: &buf), 
+                unlessAnswered: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SendSchedule, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.sendAtMs, into: &buf)
+        FfiConverterBool.write(value.unlessAnswered, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSendSchedule_lift(_ buf: RustBuffer) throws -> SendSchedule {
+    return try FfiConverterTypeSendSchedule.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSendSchedule_lower(_ value: SendSchedule) -> RustBuffer {
+    return FfiConverterTypeSendSchedule.lower(value)
+}
+
+
+/**
  * One setting as `settings()` reports it (spec/02): the effective
  * value and whether it is the registry's default.
  */
@@ -12117,6 +12535,7 @@ public enum AccountKind: Equatable, Hashable {
      * Sweetbriar's own Proton API account (spec/02).
      */
     case proton
+    case graph
 
 
 
@@ -12144,6 +12563,8 @@ public struct FfiConverterTypeAccountKind: FfiConverterRustBuffer {
         
         case 3: return .proton
         
+        case 4: return .graph
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -12162,6 +12583,10 @@ public struct FfiConverterTypeAccountKind: FfiConverterRustBuffer {
         
         case .proton:
             writeInt(&buf, Int32(3))
+        
+        
+        case .graph:
+            writeInt(&buf, Int32(4))
         
         }
     }
@@ -19501,6 +19926,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_sb_ffi_checksum_method_core_cancel_proton_sign_in() != 9704) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_sb_ffi_checksum_method_core_connect_graph() != 16615) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_sb_ffi_checksum_method_core_continue_proton_sign_in() != 25506) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -19513,16 +19941,25 @@ private let initializationResult: InitializationResult = {
     if (uniffi_sb_ffi_checksum_method_core_proton_verification() != 53635) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_sb_ffi_checksum_method_core_report_hang() != 59088) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_sb_ffi_checksum_method_core_resolve_breaker_event() != 55999) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_resume_account() != 44820) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_sb_ffi_checksum_method_core_retry_connections() != 49762) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_sb_ffi_checksum_method_core_set_app_active() != 52342) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_update_account() != 22644) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_sb_ffi_checksum_method_core_update_imap_password() != 39531) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_verify_proton_account() != 12115) {
@@ -19571,6 +20008,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_recipient_completions() != 3862) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_sb_ffi_checksum_method_core_set_identity_signature() != 37526) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_diagnostics_package() != 23541) {
@@ -19735,7 +20175,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_sb_ffi_checksum_method_core_retry_rejected_recipients() != 65200) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_sb_ffi_checksum_method_core_schedule_send() != 15177) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_sb_ffi_checksum_method_core_send_draft() != 30998) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_sb_ffi_checksum_method_core_send_scheduled_now() != 62220) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_sb_ffi_checksum_method_core_set_reply_reminder() != 59530) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_accounts() != 35560) {

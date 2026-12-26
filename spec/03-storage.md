@@ -29,7 +29,12 @@ Rests on research [04-data-safety](../research/04-data-safety.md),
   renditions/<lease token>/       one private directory per body or
                                   attachment lease (07); removed on
                                   release, at shutdown, and at open by
-                                  the core that took the lock
+                                  the core that took the lock. Nothing
+                                  here outlives a power cut: files are
+                                  written under a temporary name and
+                                  renamed, but only an attachment's
+                                  file is flushed first, so that its
+                                  quarantine mark lands with it
 ```
 
 A writable open first creates any missing ancestors of the data root,

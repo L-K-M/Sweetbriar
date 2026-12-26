@@ -12,11 +12,11 @@ use std::sync::Arc;
 use sb_resources::{
     AccountKind, AttemptState, ComposeAddress, ComposeAttachment, ComposeError, ComposeFormat,
     ComposeIdentity, ComposeInput, DraftState, IdentityRoute, MimeComposeFormat, OutBoxRecipient,
-    PublishedObject, Receipt, Resources, SendAttempt, SentCopy, SourceIdentityInputs,
+    PublishedObject, Receipt, Resources, SendAttempt, SendSchedule, SentCopy, SourceIdentityInputs,
     SourceMessageHeaders, StoreError, StoredDraft, StoredRevision, Timestamp, Transaction,
     UnknownResolution, WritePriority, cancel_send, compose, compose_catalog, confirm_send_route,
     draft, out_box as stored_out_box, replay, resolve_unknown_send, retry_rejected_recipients,
-    run_once, send_draft,
+    run_once, schedule_send, send_draft, send_scheduled_now, set_reply_reminder,
 };
 
 use crate::drafts::{encode_receipt_id, receipt_id};
@@ -28,6 +28,9 @@ use crate::{Engine, EngineError};
 
 /// The commands' names in `command_receipts` (spec/07).
 const SEND_DRAFT: &str = "send_draft";
+const SCHEDULE_SEND: &str = "schedule_send";
+const SEND_SCHEDULED_NOW: &str = "send_scheduled_now";
+const SET_REPLY_REMINDER: &str = "set_reply_reminder";
 const CANCEL_SEND: &str = "cancel_send";
 const RESOLVE_UNKNOWN_SEND: &str = "resolve_unknown_send";
 const CONFIRM_SEND_ROUTE: &str = "confirm_send_route";
@@ -109,6 +112,77 @@ impl Engine {
         revision_id: &str,
         acks: &[String],
     ) -> Result<SendQueued, EngineError> {
+        self.queue_draft(idempotency_key, draft_id, revision_id, acks, None)
+            .await
+    }
+
+    /// `schedule_send(draft_id, revision_id, acks, send_at,
+    /// unless_answered)` (spec/05 step 1, 07): [`Engine::send_draft`] for a
+    /// time the user chose.
+    pub async fn schedule_send(
+        &self,
+        idempotency_key: &str,
+        draft_id: &str,
+        revision_id: &str,
+        acks: &[String],
+        schedule: SendSchedule,
+    ) -> Result<SendQueued, EngineError> {
+        self.queue_draft(idempotency_key, draft_id, revision_id, acks, Some(schedule))
+            .await
+    }
+
+    /// `set_reply_reminder(attempt_id, remind_at)` (spec/05 "Answers",
+    /// 07): remind the user at `remind_at` if nobody has answered the
+    /// attempt by then, or end its reminder.
+    pub async fn set_reply_reminder(
+        &self,
+        idempotency_key: &str,
+        attempt_id: &str,
+        remind_at: Option<Timestamp>,
+    ) -> Result<Receipt, EngineError> {
+        let id = attempt_id.to_owned();
+        self.attempt_command(
+            idempotency_key,
+            attempt_id,
+            SET_REPLY_REMINDER,
+            move |tx, now| set_reply_reminder(tx, &id, remind_at, now),
+        )
+        .await
+    }
+
+    /// `send_scheduled_now(attempt_id)` (spec/05 step 2, 07): queue a
+    /// scheduled attempt without waiting for its time, or after it was
+    /// missed.
+    pub async fn send_scheduled_now(
+        &self,
+        idempotency_key: &str,
+        attempt_id: &str,
+    ) -> Result<Receipt, EngineError> {
+        let id = attempt_id.to_owned();
+        let receipt = self
+            .attempt_command(
+                idempotency_key,
+                attempt_id,
+                SEND_SCHEDULED_NOW,
+                move |tx, now| send_scheduled_now(tx, &id, now),
+            )
+            .await?;
+        self.account_jobs().wake();
+        Ok(receipt)
+    }
+
+    async fn queue_draft(
+        &self,
+        idempotency_key: &str,
+        draft_id: &str,
+        revision_id: &str,
+        acks: &[String],
+        schedule: Option<SendSchedule>,
+    ) -> Result<SendQueued, EngineError> {
+        let command = match schedule {
+            Some(_) => SCHEDULE_SEND,
+            None => SEND_DRAFT,
+        };
         validate_idempotency_key(idempotency_key)?;
         if draft_id.is_empty() {
             return Err(EngineError::invalid_input(
@@ -127,7 +201,7 @@ impl Engine {
         // and before composing bytes nothing would reference (07).
         let replay_key = idempotency_key.to_owned();
         let replayed = self
-            .read_through(move |resources| resources.read(|tx| replay(tx, &replay_key, SEND_DRAFT)))
+            .read_through(move |resources| resources.read(|tx| replay(tx, &replay_key, command)))
             .await?;
         if let Some(receipt) = replayed {
             return Ok(SendQueued {
@@ -236,7 +310,7 @@ impl Engine {
                     &compose_identity,
                     in_reply_to,
                     references,
-                    now,
+                    schedule.map_or(now, |schedule| schedule.at),
                 )
             })
             .await?;
@@ -258,9 +332,14 @@ impl Engine {
         let receipt = self
             .resources()
             .write(WritePriority::User, move |tx| {
-                let receipt = run_once(tx, &key, SEND_DRAFT, now, |tx| {
+                let receipt = run_once(tx, &key, command, now, |tx| {
                     refuse_blocked(tx, &fenced)?;
-                    send_draft(tx, &attempt, &object, undo_seconds, now)?;
+                    match schedule {
+                        Some(schedule) => {
+                            schedule_send(tx, &attempt, &object, schedule, undo_seconds, now)?;
+                        }
+                        None => send_draft(tx, &attempt, &object, undo_seconds, now)?,
+                    }
                     Ok(encode_receipt_id("attempt_id", &attempt.attempt_id))
                 })?;
                 Ok(receipt)
@@ -603,6 +682,23 @@ pub struct OutBoxRow {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub hold_until: Option<Timestamp>,
+    /// The time the user chose for a scheduled send (spec/05 step 1).
+    pub send_at: Option<Timestamp>,
+    /// A scheduled attempt still `held` too long after its time: nothing
+    /// sends it until the user says so (spec/05 step 2).
+    pub missed: bool,
+    /// A scheduled reply that goes out only if nobody answers first
+    /// (spec/05 "Answers").
+    pub cancel_if_answered: bool,
+    /// When the user is to be reminded that nobody answered (spec/05
+    /// "Answers").
+    pub remind_at: Option<Timestamp>,
+    /// The reminder came due and nobody has answered: the row waits for
+    /// the user.
+    pub unanswered: bool,
+    /// When Sweetbriar found the answer that cancelled the send or ended
+    /// the reminder.
+    pub answered_at: Option<Timestamp>,
     pub resolved_at: Option<Timestamp>,
     pub send_requested_at: Option<Timestamp>,
     /// The Proton draft the attempt created, which becomes the sent
@@ -644,6 +740,12 @@ impl OutBoxRow {
             created_at: row.created_at,
             updated_at: row.updated_at,
             hold_until: row.hold_until,
+            send_at: row.send_at,
+            missed: row.missed,
+            cancel_if_answered: row.cancel_if_answered,
+            remind_at: row.remind_at,
+            unanswered: row.unanswered,
+            answered_at: row.answered_at,
             resolved_at: row.resolved_at,
             send_requested_at: row.send_requested_at,
             proton_draft_id: row.proton_draft_id,

@@ -12,16 +12,18 @@ import SweetbriarBridge
 /// Presents the setup sheet on `window` and reports an added account.
 @MainActor
 final class ImapAccountSheet {
+    enum Start { case manual, importAccounts }
+
     /// Called after an account was added, so the sidebar can show it.
     var onAdded: @MainActor () -> Void = {}
 
     private weak var window: NSWindow?
-    private let source: any ImapAccountSetupSource
+    private let source: any ImapAccountSetupSource & ComposeCatalogSource
     private var sheet: NSWindow?
     private let writes: ArchiveWriteTasks
     private let canWrite: @MainActor () -> Bool
 
-    init(window: NSWindow, source: any ImapAccountSetupSource, writes: ArchiveWriteTasks? = nil,
+    init(window: NSWindow, source: any ImapAccountSetupSource & ComposeCatalogSource, writes: ArchiveWriteTasks? = nil,
          canWrite: @escaping @MainActor () -> Bool = { true }) {
         self.window = window
         self.source = source
@@ -30,7 +32,7 @@ final class ImapAccountSheet {
     }
 
     /// Show the sheet, or bring an open one forward.
-    func begin() {
+    func begin(_ start: Start = .manual) {
         guard canWrite() else { return }
         if let sheet {
             // A sheet still attached comes forward; one that somehow
@@ -42,14 +44,24 @@ final class ImapAccountSheet {
             self.sheet = nil
         }
         guard let window else { return }
-        let model = ImapAccountSetupModel(source: source)
-        let view = ImapAccountSetupView(
-            model: model,
-            finish: { [weak self] added in self?.end(added: added) },
-            writes: writes, revision: writes.revision, canWrite: canWrite
-        )
-        let sheet = NSWindow(contentViewController: NSHostingController(rootView: view))
-        sheet.title = "Add IMAP Account"
+        let finish: (Bool) -> Void = { [weak self] added in self?.end(added: added) }
+        let sheet: NSWindow
+        switch start {
+        case .manual:
+            let view = ImapAccountSetupView(
+                model: ImapAccountSetupModel(source: source), finish: finish,
+                writes: writes, revision: writes.revision, canWrite: canWrite
+            )
+            sheet = NSWindow(contentViewController: NSHostingController(rootView: view))
+            sheet.title = "Add IMAP Account"
+        case .importAccounts:
+            let view = AccountImportView(
+                source: source, finish: finish, didAdd: { [weak self] in self?.onAdded() },
+                writes: writes, revision: writes.revision, canWrite: canWrite
+            )
+            sheet = NSWindow(contentViewController: NSHostingController(rootView: view))
+            sheet.title = "Import Accounts"
+        }
         // Only Cancel and Done end the sheet, so its bookkeeping and
         // the sidebar refresh always run; no close box or Cmd-W.
         sheet.styleMask.remove([.closable, .miniaturizable])
@@ -61,6 +73,9 @@ final class ImapAccountSheet {
     /// is being replaced (a restore, a closing archive).
     func retire() {
         onAdded = {}
+        if let child = sheet?.attachedSheet {
+            sheet?.endSheet(child, returnCode: .cancel)
+        }
         end(added: false)
     }
 
@@ -80,6 +95,10 @@ struct ImapAccountSetupView: View {
     let writes: ArchiveWriteTasks
     let revision: UInt64
     let canWrite: @MainActor () -> Bool
+    var back: (() -> Void)?
+    var addAnother: (() -> Void)?
+
+    @FocusState private var focus: ImapAccountSetupModel.Field?
 
     /// Room for every form row without scrolling at the default size.
     private static let formMinimumHeight: CGFloat = 400
@@ -103,10 +122,42 @@ struct ImapAccountSetupView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
+            if back != nil {
+                Text("Verify the server before entering your password or app password.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Form {
+                Section("Sign-in") {
+                    TextField("Email address", text: $model.email, prompt: Text("you@example.com"))
+                        .textContentType(.emailAddress)
+                        .autocorrectionDisabled()
+                        .focused($focus, equals: .email)
+                    inline("identities")
+                    // Above the password: macOS covers what is below it
+                    // with its Passwords button while the field is empty.
+                    if let note = model.providerNote {
+                        Text(note)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    SecureField("Password", text: $model.password)
+                        .textContentType(.password)
+                        .focused($focus, equals: .password)
+                    inline("password")
+                    TextField(
+                        "Username", text: $model.username,
+                        prompt: Text(model.email.isEmpty ? "Usually the email address" : model.email)
+                    )
+                    .textContentType(.username)
+                    .autocorrectionDisabled()
+                    .focused($focus, equals: .username)
+                    inline("username")
+                }
                 Section("Server") {
                     TextField("Server", text: $model.host, prompt: Text("imap.example.com"))
                         .autocorrectionDisabled()
+                        .focused($focus, equals: .host)
                     inline("host")
                     LabeledContent("Port") {
                         HStack {
@@ -126,23 +177,8 @@ struct ImapAccountSetupView: View {
                     inline("imap_security")
                     inline("certificate")
                 }
-                Section("Sign-in") {
-                    TextField("Username", text: $model.username)
-                        .textContentType(.username)
-                        .autocorrectionDisabled()
-                    inline("username")
-                    SecureField("Password", text: $model.password)
-                        .textContentType(.password)
-                    inline("password")
-                }
-                Section("Account") {
-                    TextField(
-                        "Email address", text: $model.email,
-                        prompt: Text(model.username.contains("@") ? model.username : "you@example.com")
-                    )
-                    .autocorrectionDisabled()
+                Section("Names") {
                     TextField("Your name", text: $model.senderName, prompt: Text("Optional"))
-                    inline("identities")
                     TextField(
                         "Account name", text: $model.displayName,
                         prompt: Text(model.address.isEmpty ? "Shown in the sidebar" : model.address)
@@ -150,10 +186,16 @@ struct ImapAccountSetupView: View {
                     inline("display_name")
                 }
             }
+            // Tab, Return and a click elsewhere all finish a field.
+            .onChange(of: focus) { finished, _ in
+                if let finished { model.commit(finished) }
+            }
+            .onSubmit { if let focus { model.commit(focus) } }
             .formStyle(.grouped)
+            .disabled(model.phase == .submitting)
             // A grouped Form scrolls, so its ideal height is tiny and a
             // sheet sized to it collapses; give it room for every row.
-            .frame(minHeight: Self.formMinimumHeight)
+            .frame(minHeight: back == nil ? Self.formMinimumHeight : 440)
 
             if let failure = model.generalFailure {
                 Text(failure)
@@ -170,6 +212,9 @@ struct ImapAccountSetupView: View {
             }
 
             HStack {
+                if let back, model.phase == .editing {
+                    Button("Back", action: back)
+                }
                 if model.phase == .submitting {
                     ProgressView().controlSize(.small)
                     Text("Connecting to \(model.host.trimmingCharacters(in: .whitespacesAndNewlines))…")
@@ -217,6 +262,9 @@ struct ImapAccountSetupView: View {
             }
             HStack {
                 Spacer()
+                if let addAnother {
+                    Button("Add Another Account", action: addAnother)
+                }
                 Button("Done") { finish(true) }.keyboardShortcut(.defaultAction)
             }
         }

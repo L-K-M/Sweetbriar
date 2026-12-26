@@ -260,7 +260,7 @@ fn a_real_import_is_indexed_without_a_manual_poke() {
 fn address_source_upgrade_rebuilds_fts_without_rewriting_legacy_or_source() {
     const RAW: &[u8] =
         b"From: \"Foo\"@EXAMPLE.com\r\nSubject: source upgrade\r\n\r\nindexneedle\r\n";
-    assert_eq!(CURRENT_VERSION, 2);
+    assert_eq!(CURRENT_VERSION, 3);
     let scratch = ScratchDir::new("address-source-upgrade");
     let root = scratch.path().join("store");
     let engine = held_message(&root, RAW);
@@ -322,7 +322,7 @@ fn address_source_upgrade_rebuilds_fts_without_rewriting_legacy_or_source() {
             .resources()
             .read(|tx| sb_resources::target_version(tx))
             .unwrap(),
-        2
+        3
     );
     assert_eq!(
         count(&engine, "SELECT extractor_version FROM d_search_docs"),
@@ -351,7 +351,7 @@ fn address_source_upgrade_rebuilds_fts_without_rewriting_legacy_or_source() {
             .map_err(|error| StoreError::internal(error.to_string()))
         })
         .unwrap();
-    assert_eq!((version, from_text.as_str()), (2, "\"Foo\"@EXAMPLE.com"));
+    assert_eq!((version, from_text.as_str()), (3, "\"Foo\"@EXAMPLE.com"));
     assert_eq!(identity(&engine), original_identity);
     assert_eq!(std::fs::read(&source).unwrap(), RAW);
     assert_eq!(

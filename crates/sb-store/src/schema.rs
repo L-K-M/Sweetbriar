@@ -35,13 +35,13 @@ pub(crate) struct Migration {
 /// The migrations that rewrite or drop data and so take the
 /// `VACUUM INTO` snapshot first (spec/02 "Migrations"). Migration 28 is
 /// the first; migration 1 has none.
-const SNAPSHOTTED_MIGRATIONS: &[u32] = &[28, 35];
+const SNAPSHOTTED_MIGRATIONS: &[u32] = &[28, 35, 41];
 
 /// The migrations that rebuild a table and so run their transaction
 /// with `foreign_keys` off, since the pragma cannot change inside one
 /// (spec/02 "Migrations"); the in-transaction `foreign_key_check`
 /// still verifies the result.
-const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35];
+const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35, 41];
 
 /// The production migration list, in order. Version 1 creates schema
 /// v1 (spec/02, spec/06); version 2 adds durable imports; version 3
@@ -69,7 +69,13 @@ const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35];
 /// (02); version 39 adds `imap_disappearances`, the occurrences an
 /// IMAP inventory withholds for the breaker (04 "The breaker"); version
 /// 40 adds `mailboxes.listed_uids`, the UID count of an IMAP mailbox's
-/// last complete inventory (04 "Coverage").
+/// last complete inventory (04 "Coverage"). Version 41 adds Microsoft 365
+/// registrations, mail provenance and per-folder delta links; version 42
+/// adds `graph_unfetched`, the messages it listed and did not deliver;
+/// version 43 rewords the generic IMAP pauses that spoke of Bridge;
+/// version 44 adds `send_attempts.send_at`, a scheduled send's time (05);
+/// version 45 adds the four columns that watch for an answer (05).
+/// Version 46 records a Microsoft 365 filing grant.
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -230,6 +236,30 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 40,
         run: migration_40,
+    },
+    Migration {
+        version: 41,
+        run: migration_41,
+    },
+    Migration {
+        version: 42,
+        run: migration_42,
+    },
+    Migration {
+        version: 43,
+        run: migration_43,
+    },
+    Migration {
+        version: 44,
+        run: migration_44,
+    },
+    Migration {
+        version: 45,
+        run: migration_45,
+    },
+    Migration {
+        version: 46,
+        run: migration_46,
     },
 ];
 
@@ -1246,6 +1276,68 @@ fn migration_40(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
     )
     .map_err(bug)?;
     Ok(())
+}
+
+/// Rebuild the CHECK constraints for Microsoft 365 (04-sync-graph).
+fn migration_41(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(include_str!("schema/v41.sql"))
+        .map_err(bug)
+}
+
+/// Version 42 (04-sync-graph "Retrieval and persistence"): the messages
+/// Microsoft 365 listed and did not deliver. Additive.
+fn migration_42(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "CREATE TABLE graph_unfetched (                 -- listed by Microsoft 365, not in the archive
+  account_id      TEXT NOT NULL,
+  provider_key    TEXT NOT NULL,                      -- the immutable Graph ID
+  mailbox_id      INTEGER NOT NULL,
+  reason          TEXT NOT NULL CHECK (reason IN ('refused','too_large')),
+  attempts        INTEGER NOT NULL CHECK (attempts > 0),
+  first_at        INTEGER NOT NULL,
+  next_attempt_at INTEGER,                            -- NULL: not asked for again
+  PRIMARY KEY (account_id, provider_key),
+  FOREIGN KEY (mailbox_id, account_id) REFERENCES mailboxes(mailbox_id, account_id)
+) STRICT, WITHOUT ROWID;",
+    )
+    .map_err(bug)
+}
+
+/// Version 43 (spec/04-sync-imap "Account states and health"): a stored
+/// reason is matched back to its pause, so the rows move with the text.
+fn migration_43(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "UPDATE accounts SET state_reason = CASE state_reason
+           WHEN 'Bridge isn''t running' THEN 'The server refused the connection'
+           ELSE 'The server refused the username or password' END
+         WHERE provider = 'generic_imap' AND state = 'needs_attention' AND state_reason IN
+           ('Bridge isn''t running', 'Bridge password changed or account signed out in Bridge');",
+    )
+    .map_err(bug)
+}
+
+/// Version 44 (spec/02, spec/05 step 1): the time the user chose for a
+/// scheduled send; null for one that waits out its undo window only.
+fn migration_44(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch("ALTER TABLE send_attempts ADD COLUMN send_at INTEGER;")
+        .map_err(bug)
+}
+
+/// Version 45 (spec/02, spec/05 "Answers"): whether a scheduled send
+/// depends on an answer, and the reminder about one that didn't come.
+fn migration_45(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "ALTER TABLE send_attempts ADD COLUMN cancel_if_answered INTEGER NOT NULL DEFAULT 0
+           CHECK (cancel_if_answered IN (0,1));
+         ALTER TABLE send_attempts ADD COLUMN remind_at INTEGER;
+         ALTER TABLE send_attempts ADD COLUMN unanswered_at INTEGER;
+         ALTER TABLE send_attempts ADD COLUMN answered_at INTEGER;",
+    )
+    .map_err(bug)
+}
+
+fn migration_46(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch("ALTER TABLE graph_accounts ADD COLUMN can_file INTEGER NOT NULL DEFAULT 0 CHECK (can_file IN (0,1));").map_err(bug)
 }
 
 /// One version-4 UUID from the randomness seam. A seam that can't

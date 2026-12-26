@@ -82,24 +82,36 @@ fn clear(store: &Store, account: &str) -> bool {
 #[test]
 fn connection_reasons_are_frozen_and_distinct_from_credential_ones() {
     let pinned = [
-        (ConnectionPause::BridgeNotRunning, "Bridge isn't running"),
+        (
+            ConnectionPause::ConnectionRefused,
+            "Bridge isn't running",
+            "The server refused the connection",
+        ),
         (
             ConnectionPause::LoginRejected,
             "Bridge password changed or account signed out in Bridge",
+            "The server refused the username or password",
         ),
         (
             ConnectionPause::CertificateChanged,
+            "Bridge's certificate changed",
             "Bridge's certificate changed",
         ),
         (
             ConnectionPause::CertificateUntrusted,
             "The server's certificate isn't trusted",
+            "The server's certificate isn't trusted",
         ),
     ];
     assert_eq!(pinned.len(), ConnectionPause::ALL.len());
-    for (pause, text) in pinned {
-        assert_eq!(pause.reason(), text);
-        assert_eq!(ConnectionPause::from_reason(text), Some(pause));
+    for (pause, bridge, generic) in pinned {
+        for (provider, text) in [
+            (ImapProvider::ProtonBridge, bridge),
+            (ImapProvider::GenericImap, generic),
+        ] {
+            assert_eq!(pause.reason(provider), text);
+            assert_eq!(ConnectionPause::from_reason(text), Some(pause));
+        }
     }
     assert_eq!(
         ConnectionPause::from_reason(CredentialPause::NotStored.reason()),
@@ -147,7 +159,7 @@ fn only_active_or_connection_paused_imap_accounts_sync() {
     assert_eq!(writing(&store, syncable_accounts), vec!["a", "b"]);
 
     // A connection pause keeps its worker, which keeps retrying.
-    pause(&store, "a", ConnectionPause::BridgeNotRunning).unwrap();
+    pause(&store, "a", ConnectionPause::ConnectionRefused).unwrap();
     assert_eq!(writing(&store, syncable_accounts), vec!["a", "b"]);
 
     // A credential pause, a user pause and a new account waiting for
@@ -172,7 +184,7 @@ fn a_connection_pause_is_recorded_once_and_lifted_by_a_connect() {
     let (_scratch, store) = scratch();
     let (_, _, before) = state(&store, "a");
 
-    pause(&store, "a", ConnectionPause::BridgeNotRunning).unwrap();
+    pause(&store, "a", ConnectionPause::ConnectionRefused).unwrap();
     let paused = state(&store, "a");
     assert_eq!(
         (paused.0.as_str(), paused.1.as_deref()),
@@ -181,7 +193,7 @@ fn a_connection_pause_is_recorded_once_and_lifted_by_a_connect() {
     assert_eq!(paused.2, before + 1);
 
     // Retries repeat the same pause: nothing is written.
-    pause(&store, "a", ConnectionPause::BridgeNotRunning).unwrap();
+    pause(&store, "a", ConnectionPause::ConnectionRefused).unwrap();
     assert_eq!(state(&store, "a").2, before + 1);
 
     // Bridge answered but refused the login: the reason moves on.
@@ -207,7 +219,7 @@ fn connection_transitions_never_cross_other_states() {
         crate::accounts::pause_for_credential(tx, "a", CredentialPause::StoreRefused)
     });
     assert!(matches!(
-        pause(&store, "a", ConnectionPause::BridgeNotRunning),
+        pause(&store, "a", ConnectionPause::ConnectionRefused),
         Err(StoreError::Conflict { .. })
     ));
     assert!(!clear(&store, "a"));
@@ -235,7 +247,7 @@ fn connection_transitions_never_cross_other_states() {
     }
 
     assert!(matches!(
-        pause(&store, "missing", ConnectionPause::BridgeNotRunning),
+        pause(&store, "missing", ConnectionPause::ConnectionRefused),
         Err(StoreError::NotFound { .. })
     ));
 }
@@ -256,7 +268,7 @@ fn a_non_imap_account_takes_no_connection_transition() {
     assert_eq!(before.0, "active");
 
     assert!(matches!(
-        pause(&store, &local, ConnectionPause::BridgeNotRunning),
+        pause(&store, &local, ConnectionPause::ConnectionRefused),
         Err(StoreError::Conflict { .. })
     ));
     assert_eq!(state(&store, &local), before);
@@ -267,7 +279,10 @@ fn a_non_imap_account_takes_no_connection_transition() {
         tx.execute(
             "UPDATE accounts SET state = 'needs_attention', state_reason = ?2
              WHERE account_id = ?1",
-            params![id, ConnectionPause::BridgeNotRunning.reason()],
+            params![
+                id,
+                ConnectionPause::ConnectionRefused.reason(ImapProvider::ProtonBridge)
+            ],
         )
         .unwrap();
         Ok(())
@@ -301,7 +316,7 @@ fn a_credential_pause_never_replaces_a_user_pause_or_disconnect() {
 
     // A credential failure is the more basic blocker: it replaces a
     // connection pause, and the credential retry later lifts it.
-    pause(&store, "a", ConnectionPause::BridgeNotRunning).unwrap();
+    pause(&store, "a", ConnectionPause::ConnectionRefused).unwrap();
     writing(&store, |tx| {
         crate::accounts::pause_for_credential(tx, "a", CredentialPause::StoreRefused)
     });

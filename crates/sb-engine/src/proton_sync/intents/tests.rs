@@ -23,6 +23,7 @@ pub(super) const USER: &str = "owner@example.test";
 const PASSWORD: &str = "synthetic-proton-password";
 pub(super) const KEY: &str = "m1";
 pub(super) const LABEL_PATH: &str = "/mail/v4/messages/label";
+const EVENTS: &str = "/core/v4/events/";
 const MODERN_MS: i64 = 1_700_000_000_000;
 
 pub(super) const STAR: FlagChange = FlagChange {
@@ -172,6 +173,13 @@ pub(super) fn starred_on_proton(h: &Harness) -> bool {
     message.label_ids.iter().any(|label| label == "10")
 }
 
+/// Hold every request for `path` until the fault is replaced.
+fn hold(h: &Harness, path: &str) {
+    h.server.set_fault(Some(Fault::HoldAt {
+        path: path.to_owned(),
+    }));
+}
+
 /// Plan a star through the engine and return its intent id.
 async fn plan_star(h: &Harness) -> String {
     h.engine
@@ -308,22 +316,33 @@ async fn an_intent_from_an_older_configuration_is_quarantined_unsent() {
 #[tokio::test]
 async fn a_refresh_makes_intents_wait_and_they_run_after_the_listing() {
     let h = signed_in().await;
-    // The next event carries the Refresh bit; a new message records it.
+    // An event poll waits while the star is planned, so the worker can't
+    // run the star before it learns of the refresh.
+    let polls = |h: &Harness| {
+        h.server
+            .requests()
+            .iter()
+            .filter(|request| request.path.starts_with(EVENTS))
+            .count()
+    };
+    let before = polls(&h);
+    hold(&h, EVENTS);
+    until(&h, "a poll the server holds", |h| polls(h) > before).await;
+    // Its answer carries the Refresh bit; a new message records it.
     h.server.set_refresh_mail(USER);
     h.server
         .add_message(USER, FakeMessage::new("m2").with_labels(&["0", "5"]));
-    // The listing's first page waits, so the wait is observable.
-    h.server.set_fault(Some(Fault::OnceAt {
-        path: "/mail/v4/messages".to_owned(),
-        fault: Box::new(Fault::Stall(Duration::from_secs(2))),
-    }));
     let star = plan_star(&h).await;
+
+    // The poll goes on, and the listing's first page waits instead.
+    hold(&h, "/mail/v4/messages");
     until(&h, "the resync wait", |h| {
         intent(h, &star).2.as_deref() == Some("resync")
     })
     .await;
     assert_eq!(intent(&h, &star).0, "pending");
     assert_eq!(h.server.mutation_calls(), 0);
+    h.server.set_fault(None);
     let (_, attempts, wait, _) = until_state(&h, &star, "done").await;
     assert!(attempts == 0 && wait.is_none());
     assert_eq!(h.server.mutation_calls(), 1);

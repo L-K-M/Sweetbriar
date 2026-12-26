@@ -74,8 +74,15 @@ final class MainMenuBuilder: NSObject {
     private let onReplyAll: @MainActor () -> Void
     private let onForward: @MainActor () -> Void
     private let isReplyEnabled: @MainActor () -> Bool
+    /// View → Go to or Run… (spec/08 "Command palette").
+    private let onShowCommandPalette: @MainActor () -> Void
+    /// Whether a main window is open for the palette to open on.
+    private let isCommandPaletteEnabled: @MainActor () -> Bool
     private let onAddProtonAccount: @MainActor () -> Void
     private let onAddImapAccount: @MainActor () -> Void
+    private let onAddGraphAccount: @MainActor () -> Void
+    /// File → Import Accounts… (spec/08 "Importing account settings").
+    private let onImportAccounts: @MainActor () -> Void
     private let onSettings: @MainActor () -> Void
     private let onShowActivity: @MainActor () -> Void
     private let onShowViewer: @MainActor () -> Void
@@ -98,14 +105,19 @@ final class MainMenuBuilder: NSObject {
 
         /// Sweetbriar → Settings….
         static let settings = command("settings")
+        /// Sweetbriar → Services, which macOS fills.
+        static let services = command("services")
         /// Help → Keyboard Shortcuts….
         static let showShortcuts = command("showShortcuts")
         /// File → New Message.
         static let newMessage = command("newMessage")
         /// File → Add Proton Account… (spec/08 "Proton sign-in").
         static let addProtonAccount = command("addProtonAccount")
+        static let addGraphAccount = command("addGraphAccount")
         /// File → Add IMAP Account… (spec/08 "IMAP account setup").
         static let addImapAccount = command("addImapAccount")
+        /// File → Import Accounts… (spec/08 "Importing account settings").
+        static let importAccounts = command("importAccounts")
         /// File → Import… (spec/09).
         static let importMail = command("importMail")
         /// File → Save: the key compose window's draft (spec/08 "Saving").
@@ -114,8 +126,12 @@ final class MainMenuBuilder: NSObject {
         static let attachFiles = command("attachFiles")
         /// Message → Send (spec/08 "Sending").
         static let sendMessage = command("sendMessage")
+        /// Message → Send Later… (spec/08 "Sending").
+        static let sendMessageLater = command("sendMessageLater")
         /// Format → Make Plain Text or Make Markdown.
         static let toggleFormat = command("toggleFormat")
+        /// View → Go to or Run… (spec/08 "Command palette").
+        static let goToOrRun = command("goToOrRun")
         /// View → Message Source (spec/08 "Reader").
         static let messageSource = command("messageSource")
         /// View → Reading View.
@@ -214,11 +230,15 @@ final class MainMenuBuilder: NSObject {
     ///   - onAddProtonAccount: File → Add Proton Account… (plan
     ///     M2.14b; the Bridge sheet is no longer offered, spec/08).
     ///   - onAddImapAccount: File → Add IMAP Account… (plan M2.18).
+    ///   - onImportAccounts: File → Import Accounts… (plan M2.19).
     ///   - onReply: Message → Reply, from the message list's single
     ///     selection (spec/08 "Cross-account check").
     ///   - onReplyAll: Message → Reply All.
     ///   - onForward: Message → Forward.
     ///   - isReplyEnabled: whether exactly one occurrence is selected.
+    ///   - onShowCommandPalette: open View → Go to or Run… on the main
+    ///     window (spec/08 "Command palette").
+    ///   - isCommandPaletteEnabled: whether a main window is open.
     init(
         onFillSynthetic: @escaping @MainActor () -> Void,
         onShowPrototype: @escaping @MainActor () -> Void,
@@ -231,6 +251,8 @@ final class MainMenuBuilder: NSObject {
         onImport: @escaping @MainActor () -> Void,
         onAddProtonAccount: @escaping @MainActor () -> Void = {},
         onAddImapAccount: @escaping @MainActor () -> Void = {},
+        onAddGraphAccount: @escaping @MainActor () -> Void = {},
+        onImportAccounts: @escaping @MainActor () -> Void = {},
         onSettings: @escaping @MainActor () -> Void = {},
         onShowActivity: @escaping @MainActor () -> Void = {},
         onShowShortcuts: @escaping @MainActor () -> Void = {},
@@ -242,6 +264,8 @@ final class MainMenuBuilder: NSObject {
         onReplyAll: @escaping @MainActor () -> Void = {},
         onForward: @escaping @MainActor () -> Void = {},
         isReplyEnabled: @escaping @MainActor () -> Bool = { false },
+        onShowCommandPalette: @escaping @MainActor () -> Void = {},
+        isCommandPaletteEnabled: @escaping @MainActor () -> Bool = { true },
         latency: LatencyRecorder = .shared
     ) {
         self.latency = latency
@@ -262,11 +286,15 @@ final class MainMenuBuilder: NSObject {
         self.isReplyEnabled = isReplyEnabled
         self.onAddProtonAccount = onAddProtonAccount
         self.onAddImapAccount = onAddImapAccount
+        self.onAddGraphAccount = onAddGraphAccount
+        self.onImportAccounts = onImportAccounts
         self.onSettings = onSettings
         self.onShowActivity = onShowActivity
         self.onShowShortcuts = onShowShortcuts
         self.onShowViewer = onShowViewer
         self.isWriteEnabled = isWriteEnabled
+        self.onShowCommandPalette = onShowCommandPalette
+        self.isCommandPaletteEnabled = isCommandPaletteEnabled
         super.init()
     }
 
@@ -302,6 +330,7 @@ final class MainMenuBuilder: NSObject {
         menu.addItem(settings)
         menu.addItem(.separator())
         let services = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
+        services.identifier = ItemID.services
         services.submenu = NSMenu(title: "Services")
         NSApplication.shared.servicesMenu = services.submenu
         menu.addItem(services)
@@ -364,11 +393,25 @@ final class MainMenuBuilder: NSObject {
             id: ItemID.addProtonAccount
         ))
         menu.addItem(Self.item(
+            "Add Microsoft 365 Account…",
+            action: #selector(addGraphAccount(_:)),
+            key: "",
+            target: self,
+            id: ItemID.addGraphAccount
+        ))
+        menu.addItem(Self.item(
             "Add IMAP Account…",
             action: #selector(addImapAccount(_:)),
             key: "",
             target: self,
             id: ItemID.addImapAccount
+        ))
+        menu.addItem(Self.item(
+            "Import Accounts…",
+            action: #selector(importAccounts(_:)),
+            key: "",
+            target: self,
+            id: ItemID.importAccounts
         ))
         menu.addItem(Self.item(
             "Import…",
@@ -428,12 +471,17 @@ final class MainMenuBuilder: NSObject {
         return item
     }
 
-    /// View: the window's sidebar and toolbar, the reader's renditions
-    /// (spec/08 "Reader") and full screen. AppKit's own items retitle
-    /// themselves (Show or Hide Sidebar, Show or Hide Toolbar).
+    /// View: the command palette, the window's sidebar and toolbar, the
+    /// reader's renditions (spec/08 "Reader") and full screen. AppKit's
+    /// own items retitle themselves (Show or Hide Sidebar, Show or Hide
+    /// Toolbar).
     private func makeViewMenu() -> NSMenuItem {
         let item = NSMenuItem()
         let menu = NSMenu(title: "View")
+        menu.addItem(Self.item(
+            "Go to or Run…", action: #selector(showCommandPalette(_:)), key: "k", target: self,
+            id: ItemID.goToOrRun))
+        menu.addItem(.separator())
         menu.addItem(Self.item(
             "Show Sidebar", action: #selector(NSSplitViewController.toggleSidebar(_:)), key: "s",
             modifiers: [.control, .command]))
@@ -505,6 +553,10 @@ final class MainMenuBuilder: NSObject {
     /// Help → Keyboard Shortcuts…: the shared reference window.
     @objc func showShortcuts(_ sender: Any?) { onShowShortcuts() }
 
+    /// View → Go to or Run… (⌘K): the palette over the main window's
+    /// sidebar entries and the menu bar's commands.
+    @objc private func showCommandPalette(_ sender: Any?) { onShowCommandPalette() }
+
     /// Message: Open in New Window, then Reply, Reply All and Forward,
     /// each from the message list's single selection or the key message
     /// window's message (spec/08 "Cross-account check", "Message
@@ -516,6 +568,9 @@ final class MainMenuBuilder: NSObject {
         // button does (spec/08 "Sending").
         menu.addItem(Self.item(
             "Send", action: #selector(ComposeCommands.sendMessage(_:)), key: "D", id: ItemID.sendMessage))
+        menu.addItem(Self.item(
+            "Send Later…", action: #selector(ComposeCommands.sendMessageLater(_:)),
+            id: ItemID.sendMessageLater))
         menu.addItem(.separator())
         // ⌘O, nil-target: the main window opens its list's single
         // selection in its own window (spec/08 "Message window").
@@ -786,6 +841,16 @@ final class MainMenuBuilder: NSObject {
         onAddImapAccount()
     }
 
+    @objc
+    private func addGraphAccount(_ sender: NSMenuItem) {
+        onAddGraphAccount()
+    }
+
+    @objc
+    private func importAccounts(_ sender: NSMenuItem) {
+        onImportAccounts()
+    }
+
     @objc func newMessage(_ sender: Any?) { onNewMessage() }
 
     @objc func reply(_ sender: Any?) { onReply() }
@@ -892,10 +957,11 @@ extension MainMenuBuilder: NSMenuItemValidation {
         }
         if let action = menuItem.action,
            [#selector(importMail(_:)), #selector(addProtonAccount(_:)), #selector(addImapAccount(_:)),
-            #selector(fillSyntheticRows(_:))]
+            #selector(addGraphAccount(_:)), #selector(importAccounts(_:)), #selector(fillSyntheticRows(_:))]
             .contains(action) {
             return isWriteEnabled()
         }
+        if menuItem.identifier == ItemID.goToOrRun { return isCommandPaletteEnabled() }
         if let identifier = menuItem.identifier, ItemID.benchmarks.contains(identifier) {
             return isBenchmarkEnabled()
         }
@@ -928,6 +994,7 @@ extension MainMenuBuilder: NSMenuItemValidation {
     func saveDraft(_ sender: Any?)
     func attachFiles(_ sender: Any?)
     func sendMessage(_ sender: Any?)
+    func sendMessageLater(_ sender: Any?)
     func toggleComposeFormat(_ sender: Any?)
 }
 

@@ -23,6 +23,7 @@ fn context(tz: &str, clock: i64) -> ParseContext {
     ParseContext {
         tz: tz.into(),
         clock,
+        typing: false,
     }
 }
 

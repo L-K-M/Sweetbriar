@@ -73,12 +73,46 @@ final class FilingController: NSObject {
         }
         writes.run(revision: writes.revision) { [weak self] in
             guard let self, let selection = await resolve(captured) else { return }
+            let hidden = hideRows(action, captured)
+            if hidden != nil, let spans { list.endWhenGone(spans.visible, ids: captured.ids) }
             let filed = await perform(action, on: selection)
+            end(hidden, in: captured.model, filed: filed)
             // A retire cancels the rest without a failure: nothing counts.
             guard filed, !retired, !Task.isCancelled, let spans else { return }
             latency.finish(spans.durable)
-            list.endWhenGone(spans.visible, ids: captured.ids)
+            if hidden == nil { list.endWhenGone(spans.visible, ids: captured.ids) }
         }
+    }
+
+    /// Take the rows out of the list as the command starts, when it is
+    /// one that files them out of it (spec/08 "Keyboard filing").
+    private func hideRows(
+        _ action: FilingAction, _ captured: (model: ListWindowModel, ids: Set<Int64>)
+    ) -> ListWindowModel.HiddenRows? {
+        let shown = captured.model.mailboxId.flatMap { id in
+            sidebar.mailboxes.values.joined().first { $0.mailboxId == id }
+        }
+        guard action.takesRows(outOf: captured.model.windowSpec, mailbox: shown) else { return nil }
+        return captured.model.hide(captured.ids)
+    }
+
+    /// `perform`, with the rows out of the list meanwhile.
+    private func fileAway(
+        _ action: FilingAction, _ selection: FilingSelection,
+        _ captured: (model: ListWindowModel, ids: Set<Int64>)
+    ) async {
+        let hidden = hideRows(action, captured)
+        let filed = await perform(action, on: selection)
+        end(hidden, in: captured.model, filed: filed)
+    }
+
+    /// The rows return when any account refused: the core's own list
+    /// then takes out those that were filed.
+    private func end(
+        _ hidden: ListWindowModel.HiddenRows?, in model: ListWindowModel, filed: Bool
+    ) {
+        guard let hidden else { return }
+        if filed { model.settle(hidden) } else { model.restore(hidden) }
     }
 
     /// The spans Archive and Move to Trash record; the other filing
@@ -103,8 +137,7 @@ final class FilingController: NSObject {
         let revision = writes.revision
         writes.run(revision: revision) { [weak self] in
             guard let self, let selection = await resolve(captured) else { return }
-            await present(
-                choice, for: selection, shownMailboxId: captured.model.mailboxId, revision: revision)
+            await present(choice, for: selection, captured: captured, revision: revision)
         }
     }
 
@@ -150,8 +183,8 @@ final class FilingController: NSObject {
     }
 
     private func present(
-        _ choice: FilingChoice, for selection: FilingSelection, shownMailboxId: Int64?,
-        revision: UInt64
+        _ choice: FilingChoice, for selection: FilingSelection,
+        captured: (model: ListWindowModel, ids: Set<Int64>), revision: UInt64
     ) async {
         guard let accountId = selection.onlyAccountId else {
             explain(
@@ -165,7 +198,8 @@ final class FilingController: NSObject {
                 title: Self.refusedTitle, accountsNamed: false)
             return
         }
-        let candidates = choice.candidates(in: mailboxes, shownMailboxId: shownMailboxId)
+        let candidates = choice.candidates(
+            in: mailboxes, shownMailboxId: captured.model.mailboxId)
         let name = accountName(accountId)
         guard !candidates.isEmpty else {
             showExplanation(choice.nothingToChoose(account: name), title: Self.refusedTitle)
@@ -187,7 +221,8 @@ final class FilingController: NSObject {
             guard !retired, let mailbox, canWrite() else { return }
             // A restore admitted meanwhile refuses this revision.
             writes.run(revision: revision) { [weak self] in
-                await self?.perform(choice.action(mailbox), on: selection)
+                guard let self else { return }
+                await fileAway(choice.action(mailbox), selection, captured)
             }
         }
     }
@@ -195,7 +230,6 @@ final class FilingController: NSObject {
     fileprivate static let refusedTitle = "Couldn't file the messages"
 
     /// Whether every part was filed.
-    @discardableResult
     private func perform(_ action: FilingAction, on selection: FilingSelection) async -> Bool {
         let failures = await model.perform(action, on: selection, mailboxes: sidebar.mailboxes)
         let partly = failures.count < selection.parts.count
@@ -280,7 +314,7 @@ extension FilingController: MessageDropTarget {
             do {
                 let action = try FilingDestinations.dropAction(
                     onto: mailbox, shownMailboxId: captured.model.mailboxId)
-                await perform(action, on: selection)
+                await fileAway(action, selection, captured)
             } catch {
                 explain(
                     [FilingFailure(error: error)], title: Self.refusedTitle, accountsNamed: false)

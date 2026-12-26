@@ -68,6 +68,33 @@ The main window is laid out as Mail's on macOS 26:
   takes no height while there is nothing to report, and never sets the
   window's width.
 
+## Settings
+
+### Signatures
+
+Settings → Sending has a Signature section that writes one sending
+identity's signature source (`identities.signature_source`, 02)
+through `set_identity_signature` (07 "Identities"). The composer adds
+that source to the identity's drafts, two line breaks below the text, or
+below an empty first line with the caret in it; this section only stores
+it.
+
+- It lists the identities that can send, as the composer's From
+  control does, and offers an address picker only when there is more
+  than one. The text editor is plain and multi-line, in the system
+  font the composer's source uses.
+- Save is enabled only when the text differs from the stored
+  signature. Blank text clears it (a nil signature). CRLF and CR
+  become LF before the call; the core's refusal of more than 16 KiB
+  or of another control character is shown as it is.
+- A failed save keeps the typed text and says why. A `Conflict`
+  reads the catalog again, keeps the typed text and says the
+  signature changed meanwhile, so a second Save replaces it
+  knowingly.
+- Each identity keeps its edit while the Settings window is open, so
+  switching the address loses nothing. A read-only archive cannot
+  save.
+
 ## Backups settings (M1.8j)
 
 Settings → Backups uses only the Service API through the hand-written
@@ -207,11 +234,30 @@ welcome's two actions open the same sheets.
 
 - **The sheet says plainly** that Sweetbriar reads and files mail on
   the account and that sending stays with Proton accounts.
-- **Fields:** the server, its port and security (SSL/TLS on 993 or
-  STARTTLS on 143; switching security moves the port between those two
-  unless the user typed another), the username and password, the email
-  address (the username when it is one) with an optional name, and the
-  account's name in the sidebar (the address when left empty).
+- **Fields**, in this order: the email address; the password; the
+  username (the address when left empty); the server, its port and
+  security (SSL/TLS on 993 or STARTTLS on 143; switching security moves
+  the port between those two unless the user typed another); an
+  optional name for the address; and the account's name in the sidebar
+  (the address when left empty).
+- **Known providers:** once the user leaves the email address (or a
+  username that is one), the sheet fills in the server, port and
+  security for the address's domain from a static table in the bridge,
+  but only in fields the user has not typed in. Changing the address to
+  another known domain replaces what the sheet itself filled in. The
+  table lists only providers whose own help pages give these settings
+  and that accept a password over IMAP. Nothing is looked up over the
+  network. For a known provider the address and a password are enough.
+- **Provider notes:** a provider that needs an app password, or IMAP
+  access switched on first, gets a short note under the password field;
+  it is plain text, not a link. Microsoft's consumer domains
+  (outlook.com, hotmail.com, live.com, msn.com) take no password over
+  IMAP: they get a note that says so and no server settings.
+- **Pasted values:** surrounding whitespace and line breaks are dropped
+  from the server, the username, the address and the password. An app
+  password shown in groups loses its inner spaces only for the
+  providers that show them that way and only when exactly 16 ASCII
+  letters or digits remain; any other inner space is kept.
 - **Adding is the connection test:** the core connects with the
   system's certificate checks and logs in before it stores anything,
   so no separate test step can pass while the add fails. While it runs
@@ -225,6 +271,45 @@ welcome's two actions open the same sheets.
   trust can't be added.
 - An account added without its password stored says so and shows as
   needing attention, as the Proton sign-in does.
+- **Changing the password:** "Change Password…" in Settings → Accounts,
+  and on the health row of an account whose password was refused or
+  isn't stored, opens a sheet on the main window with one password
+  field. It names the account and its username, which stay as they are.
+  It drives 07's `update_imap_password`, so the server has to accept the
+  password first; a refusal shows under the field and changes nothing.
+  A Bridge account has no such button: its password comes from Bridge.
+
+### Importing account settings (M2.19)
+
+File → Import Accounts… and Settings → Accounts → Add Account →
+Import Accounts… open a source picker. This is an alternative to typing
+IMAP settings, separate from importing messages. No discovery on launch.
+
+- On request, read MailMaven's SettingsBackup/MailAccounts.plist or
+  a backup the user chooses. For Apple Mail, request only account
+  settings from the running app with macOS Automation permission. For
+  Thunderbird, read the default profile that
+  ~/Library/Thunderbird/profiles.ini names. Its prefs.js is parsed as
+  text and never evaluated; logins.json and key4.db, which hold the
+  passwords, are never read. A running Thunderbird does not matter,
+  since reading is read-only.
+  These native adapters in SweetbriarBridge supply form values only.
+  Never request passwords, tokens, messages or keychain items. Never
+  run code from a source or print source data in errors.
+- Preview the accounts, flag addresses already in the archive and
+  report skipped entries. Only IMAP settings are eligible. Exclude
+  loopback endpoints such as Proton Bridge. Allow recovery from unreadable
+  files, missing permissions, and empty or partially usable sources.
+  Thunderbird's POP, news and local folder accounts are skipped, as is
+  an account whose server, username or address is unusable. An account
+  that signs in with OAuth is offered like any other, and the review
+  form asks for its password.
+- Review one account at a time in a fresh, editable IMAP form. Show the
+  destination before asking for a password. Use the first address and
+  optional sender name. Require TLS, using STARTTLS for port 143 or
+  a source without implicit TLS. Only Add Account may contact the server
+  or write anything. Keep the normal connection checks, retry key,
+  restore fence and completion behavior. Cancel leaves the source alone.
 
 ## Sidebar
 
@@ -302,10 +387,16 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
 - **Rows** are `out_box()` (07): the live attempts, then a History
   group, each in the core's order. A row shows the frozen subject or
   "No Subject", the To then Cc addresses (Bcc is not shown; the frozen
-  recipients carry no names), the state ("Sending in N s" while `held`, "Queued",
+  recipients carry no names), the state ("Sending in N s" while `held`,
+  "Sends <time>" for a scheduled one, "Sends <time> unless someone replies
+  first" for one that depends on an answer (05 "Answers") and "Checking for
+  replies before sending" once its time has come, "Not sent: Sweetbriar
+  wasn't open at <time>" for a missed one (05 step 2), "Queued",
   "Account changed; confirm sending with the new settings" (05),
   "Sending", "Outcome unknown", "Failed",
-  "Sent", "Cancelled", and for a resolved unknown "Marked as sent",
+  "Sent", "Sent, reminder <time> if nobody replies", "Sent, no reply yet"
+  or "Sent, and someone replied" with a reminder, "Cancelled", "Not sent:
+  someone replied first", and for a resolved unknown "Marked as sent",
   "Sent again" or "Kept as draft") and the last update time.
 - **From:** each row shows the route the attempt froze, on its own line
   apart from the state: an identity chip (Account chips) labelled with
@@ -323,7 +414,12 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
 - **Actions** act on the selected row and are buttons in the details
   and items in the row's context menu; each is offered only in the
   state that admits it:
-  - `held` or `queued`: **Cancel Send** (`cancel_send`, 05 step 2);
+  - `held` or `queued`: **Cancel Send** (`cancel_send`, 05 step 2), and
+    before it, for a scheduled one still `held`, **Send Now**
+    (`send_scheduled_now`);
+  - a sent message nobody has answered: **Remind Me Tomorrow** and
+    **Remove Reminder** (`set_reply_reminder`); one still waiting for its
+    reminder, in History: **Remove Reminder**;
   - `queued` waiting for confirmation: **Confirm and Send**
     (`confirm_send_route`);
   - unresolved `outcome_unknown`: **Mark as Sent**, **Send Again…** and
@@ -348,6 +444,14 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   the previous rows and shows the error with Retry.
 - **Old archive:** it retires with the main window's content on
   restore, as Drafts (local) does; a retired row offers no action.
+- **Quitting** while mail is on its way (`held` in its undo window,
+  `queued` or `submitting`) asks first: "A message is still being sent",
+  because a closed Sweetbriar sends nothing (05 step 2). **Quit When
+  Sent** keeps the app open until the mail is out, then quits; if that
+  takes over a minute, it asks again. **Quit Anyway** leaves it in the Out
+  Box until the next launch. The question belongs to no window: a compose
+  window closes by itself when its undo window ends. A scheduled message, one that waits for the
+  user, and a logout, restart or shutdown don't ask.
 
 ## Message list
 
@@ -403,6 +507,15 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
     since the cache holds whole pages only. An
     invalidation during a refresh schedules another. One id fetch and
     one pending `next` run beside the two page reads.
+  - **Changes that arrive in a burst,** as a sync's do, share a refresh:
+    the first after a quiet spell runs at once, and each further one
+    waits until 200 ms after the last ended, or four times as long as it
+    took. A page read answered `ResetRequired` meanwhile is one more such
+    change, and page reads wait for the refresh.
+  - **What a refresh redraws:** rows that stay keep their cells, and a
+    re-read page redraws only the rows whose content changed. Rows that
+    come or go above the viewport don't move what it shows; at the
+    list's top, new rows push the others down.
   - **In logical-message windows** a selected id the new index lacks is
     looked up with `Around(old_id)` and limit 1 before it is dropped,
     so the selection follows its message (07); only `NotFound` removes
@@ -568,6 +681,17 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
     layout; remote ones stay blocked in both.
   - Per-category defaults wait for the fidelity corpus (D16).
   - "Sender layout" and "View source" are always one click away.
+- **Preparing the next message:** once the main window's reader shows a
+  message, it opens the body of the one the user is likely to select
+  next, so that selection shows it at once: the row below, or the row
+  above when the shown message was reached from below.
+  - One body is prepared at a time, and only when its message is
+    already on this Mac: preparing never asks a server for anything,
+    marks nothing read and leaves a failure to the selection itself.
+  - The lease is an ordinary one (07). The selection takes it with the
+    message's current metadata; one that isn't used is released when
+    another is prepared, any message is selected or the pane closes. After five minutes,
+    or once the message's headers changed, the body is opened again.
 - **Marking read (M3.2):** when the reader shows one unread message of
   a Proton account, it marks that occurrence read through `set_flags`
   as `reader.mark_read` (02) says: at once, after that many seconds
@@ -597,6 +721,9 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
     spec/02's name bound. The note is saved on end-editing through
     `set_note`; empty text clears it. A failed write shows its error and
     leaves the previous tags and note.
+- **Sender warning:** "This message may not be from <domain>. Your mail
+  server says it failed that domain's sender check." with a warning sign,
+  under the header, for a message 10 "Trust display" names.
 - **Links** show their real destination on hover. A warning appears
   when:
   - the link text's domain differs from the target's;
@@ -808,6 +935,20 @@ A message window is the reader for one message on its own, with its own
     crash are deleted at the next launch, unread.
 - **Sending** shows the Out Box entry. During the undo window (default
   7 s, set in settings) **Undo Send** cancels it.
+- **Send Later** is the arrow at Send's edge, with Send's admission. It
+  shows no words, so Send keeps room for the account's name; its help tag
+  and its accessibility label name it. Its menu offers this morning (8:00)
+  or this evening (18:00) while they are at least an hour away, tomorrow
+  morning and Monday morning, and "Choose a Time…", which asks in a sheet; Message → Send Later… opens
+  the same sheet. The menu and the sheet say that Sweetbriar must be open
+  then (05 step 2). The window then closes without a countdown: the Out
+  Box shows the message and cancels it.
+- **Replies** (05 "Answers") are two choices in the same menu: "Don't Send
+  If Someone Replies First", offered on a reply and used by the times above
+  it, and "Remind Me If Nobody Replies" with never, 1 day, 3 days or 1 week
+  after sending, which Send uses too. The send bar repeats what is chosen.
+  A reminder that can't be set never holds the message back; the bar says
+  so.
 - **Composer probes (M0):** CJK marked text, right-to-left text, and undo
   across formatting. Pasted HTML, inline images and the external editor
   came in M4.4e.
@@ -1031,6 +1172,33 @@ Implements [15-account-colors](../research/15-account-colors.md):
   - `…ShouldIncreaseContrast` and `…ShouldReduceTransparency`;
   - Dark Mode.
 
+### mailto links
+
+- Sweetbriar registers the `mailto` scheme as an Editor, so macOS can
+  make it the default mail app. Settings → Sending says whether it is
+  the default and offers "Use Sweetbriar for Email Links", which asks
+  macOS to set it. Nothing is set without that click, and a refusal
+  shows its reason.
+- A `mailto:` URL opened with Sweetbriar, or clicked in Sweetbriar's
+  own reader, opens a new compose window with its fields filled in and
+  never sends anything. The reader's link rules and warnings still
+  decide whether a clicked link opens at all; other links are
+  unchanged.
+- A URL that arrives before a draft can be written waits until then, at
+  most five at a time: the archive may still be opening or unchecked, or
+  a restore may run. An archive that can't open, is damaged or has closed
+  drops them with one message and refuses later ones with its reason.
+- The URL is read as RFC 6068 says: recipients in the path and in
+  `to=`, `cc=` and `bcc=`, then `subject=` and `body=`. Header names
+  ignore case, repeated address headers combine, and the first subject
+  and body win. Values are percent-decoded as UTF-8, and a `+` stays a
+  plus sign. Control characters never reach a field (10).
+- Limits: 100 recipients, 998 characters of subject, 64 KiB of body
+  and 128 KiB for the whole URL. A link over a limit, or with an
+  address the composer's own parser refuses, is refused with its
+  reason, never cut.
+- Bcc recipients show in the composer's Bcc field.
+
 ## Account chips
 
 An account chip names the account a surface acts for (research 15's P1
@@ -1090,12 +1258,51 @@ and the undo toast offers **Undo** for 10 s.
   token the action got. It is offered for 10 s or until the next
   filing action replaces it. Adding or removing a label offers no
   Undo.
+- **The rows leave the list** as the command starts, in the windows it
+  takes them out of: the Unified Inbox, and a folder other than the
+  destination. A refusal puts them back, selected if nothing else is.
+  Afterwards the window's next index decides. In every other window
+  (All Mail, Starred, a label, a search) the rows wait for it.
 - **Refusals** the core gives, and the shell's own above, are shown as
   an explanation in a sheet. An action is never reported done when it
   was refused.
 - **Afterwards,** when every selected row left the list, nothing is
   selected, so nothing is marked read. The next arrow key continues
   from the first one's rank.
+
+## Command palette ("go to or run")
+
+`⌘K` (View → Go to or Run…) opens one searchable list of what the
+reader can do and where they can go: the sidebar's places and the menu
+bar's commands. The item is enabled whenever a main window is open, and
+opens the palette on it. It does not open while that window has
+another sheet.
+
+- **Places** are every mailbox and saved view the sidebar can choose,
+  in sidebar order, with the account's name as the row's secondary
+  text; the unified mailboxes and saved views show the Unified heading.
+- **Commands** are the main menu's leaf items that have an action,
+  collected from `NSApp.mainMenu` when the palette opens and validated
+  as the menu validates them, so a command the menu would show disabled
+  is not listed. A row shows the item's menu path as its secondary text
+  ("Edit > Find") and its shortcut at the trailing edge. Services, Open
+  Recent, the Window menu's window list, Undo, Redo, the text-editing
+  commands (Cut, Copy, Paste and the like), Quit and the palette's own
+  item are left out.
+- **Typing** keeps the entries whose title or secondary text contains
+  every typed word, ignoring case and diacritics. The entries whose
+  every typed word starts a word come first; then places before
+  commands, each in sidebar and menu order. An empty field shows every
+  entry in that order.
+- **Up and Down** move the choice without leaving the field, Return
+  runs it and Escape closes the palette. Both give the window back the
+  focus it had. A place is chosen in the sidebar as a click chooses it.
+  A command is sent through the item's own target and action once the
+  palette has closed and the main window is key again, so it meets the
+  responder chain the menu would have used.
+- **No matches:** the list says "No matches".
+- **VoiceOver** reads each row's title, secondary text and shortcut,
+  and the field has a label of its own.
 
 ## Menus and commands
 
@@ -1111,7 +1318,8 @@ and the undo toast offers **Undo** for 10 s.
 - **The menu bar** follows Mail's layout, so its commands and shortcuts
   are where a Mac user looks for them:
   - **File:** New Message (⌘N), Close (⌘W), Save (⌘S), Attach Files…
-    (⇧⌘A), Add Proton Account…, Add IMAP Account… and Import…
+    (⇧⌘A), Add Proton Account…, Add Microsoft 365 Account…, Add IMAP
+    Account…, Import Accounts… and Import…
     (⇧⌘I);
   - **Edit:** the standard editing items, Paste as Markdown… (⌥⌘V),
     Insert Image…, Edit in External Editor (⇧⌘E), and Find: Search Mail
@@ -1121,12 +1329,13 @@ and the undo toast offers **Undo** for 10 s.
     Next and Previous through the HTML body's own find bar (a search
     field, Previous and Next, "Not found", Done; Escape closes it), which
     stays open across messages;
-  - **View:** Show or Hide Sidebar (⌃⌘S), Message Source (⌥⌘U), Reading
-    View (⌥⌘R), the toolbar items and Enter Full Screen;
+  - **View:** Show or Hide Sidebar (⌃⌘S), Go to or Run… (⌘K), Message
+    Source (⌥⌘U), Reading View (⌥⌘R), the toolbar items and Enter Full
+    Screen;
   - **Mailbox:** Inbox, Flagged, Drafts (local) and Out Box (⌘1–⌘4),
     chosen as a sidebar click chooses them;
-  - **Message:** Send (⇧⌘D), Open in New Window (⌘O), Reply (⌘R), Reply
-    All (⇧⌘R), Forward (⇧⌘F), then the flag and filing commands;
+  - **Message:** Send (⇧⌘D), Send Later…, Open in New Window (⌘O),
+    Reply (⌘R), Reply All (⇧⌘R), Forward (⇧⌘F), then the flag and filing commands;
   - **Format:** Make Plain Text or Make Markdown (⇧⌘T), Bold, Italic;
   - **Window:** Minimize, Zoom, Message Viewer (⌘0, the main window
     again once it was closed, as Mail's), Activity (⌥⌘0), Bring All to
@@ -1165,8 +1374,9 @@ run on the CI artifact.
     span reached; a 500k scroll or 10k selection result needs a mailbox
     that large. Refresh rate and display come from each run's window;
     a run whose window changes display is discarded.
-  - The report keeps functional checks apart from budget verdicts. CI
-    numbers are diagnostic; the owner's Mac decides (plan O9).
+  - The report keeps functional checks apart from budget verdicts. The
+    owner's Mac decides whether a budget is met (plan O9); CI only stops
+    a number that is past its speed limit (11 "Speed limits").
 - **Composer Probe** (plan M0.11) opens a compose window: the composer's
   editor in plain or Markdown mode, without the core.
 

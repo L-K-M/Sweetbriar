@@ -99,6 +99,9 @@ final class AppKitPrototypeList: NSView {
     /// table's `selectedRowIndexes` is mapped through.
     private var selectedOccurrenceIDs: Set<Int64> = []
 
+    /// The index the table's rows stand for.
+    private var shownIDs: [Int64] = []
+
     /// The first selected row's rank, while rows are selected.
     private var selectionRank: Int?
     /// That rank once every selected row left the list: where the next
@@ -318,12 +321,9 @@ final class AppKitPrototypeList: NSView {
         guard preparedLower < preparedUpper else { return }
         var indexes = IndexSet()
         for page in pages {
-            let start = page * ListWindowModel.pageSize
-            let end = min(start + ListWindowModel.pageSize, model.count)
-            let overlapLower = max(start, preparedLower)
-            let overlapUpper = min(end, preparedUpper)
-            guard overlapLower < overlapUpper else { continue }
-            indexes.insert(integersIn: overlapLower..<overlapUpper)
+            let rows = model.rows(inPage: page).clamped(to: preparedLower..<preparedUpper)
+            // A read that only confirms a row leaves its cell alone.
+            indexes.formUnion(IndexSet(rows.filter { !shows(model.row(at: $0), at: $0) }))
         }
         guard !indexes.isEmpty else { return }
         tableView.reloadData(
@@ -332,18 +332,67 @@ final class AppKitPrototypeList: NSView {
         )
     }
 
-    /// The id index was replaced (open, a fill's rebuild, a
-    /// `resetRequired` rebuild): every row changed, so reload fully
-    /// and map the selection back onto the new ranks.
+    /// Whether the cell at `row`, if it has one, already shows `content`.
+    private func shows(_ content: ListRow?, at row: Int) -> Bool {
+        let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false)
+        guard let cell = cell as? MessageRowCellView else { return false }
+        return content != nil && cell.shownRow == content
+    }
+
+    /// The id index was replaced: put its rows in place, keeping the cells
+    /// of those that stay, and map the selection back onto the new ranks.
+    /// The rows being read stay where they are on screen when others come
+    /// or go above them; a list at its top stays there.
     private func indexDidChange() {
         restoringSelection = true
         defer { restoringSelection = false }
         // Range selection waits for the exact index (spec/08): the
         // provisional prefix isn't the whole window.
         tableView.allowsMultipleSelection = model.hasExactIndex
-        tableView.reloadData()
+        let before = shownIDs
+        shownIDs = model.ids
+        guard before != shownIDs || tableView.numberOfRows != shownIDs.count else {
+            pushVisibleRange()
+            return
+        }
+
+        let anchor = scrollAnchor(in: before)
+        if tableView.numberOfRows == before.count, let edits = RowEdits(from: before, to: shownIDs) {
+            tableView.beginUpdates()
+            tableView.removeRows(at: edits.removed)
+            tableView.insertRows(at: edits.inserted)
+            tableView.endUpdates()
+        } else {
+            tableView.reloadData()
+        }
         restoreSelection()
+        if let anchor { scroll(to: anchor) }
         pushVisibleRange()
+    }
+
+    /// The first visible row that is still listed, with the distance from
+    /// its top edge to the viewport's; nil at the list's top.
+    private func scrollAnchor(in ids: [Int64]) -> (id: Int64, offset: CGFloat)? {
+        let top = scrollView.contentView.bounds.minY
+        guard top > 0 else { return nil }
+        let visible = MessageRowMetrics.visibleRanks(
+            top: top, height: scrollView.contentView.bounds.height, count: ids.count)
+        let listed = model.ranks(of: Set(ids[visible]))
+        guard let rank = visible.first(where: { listed[ids[$0]] != nil }) else { return nil }
+        return (ids[rank], top - CGFloat(rank) * MessageRowMetrics.pitch)
+    }
+
+    private func scroll(to anchor: (id: Int64, offset: CGFloat)) {
+        guard let rank = model.index(of: anchor.id) else { return }
+        let clip = scrollView.contentView
+        let wanted = NSRect(
+            origin: NSPoint(
+                x: clip.bounds.minX, y: CGFloat(rank) * MessageRowMetrics.pitch + anchor.offset),
+            size: clip.bounds.size)
+        let origin = clip.constrainBoundsRect(wanted).origin
+        guard origin != clip.bounds.origin else { return }
+        clip.scroll(to: origin)
+        scrollView.reflectScrolledClipView(clip)
     }
 
     /// Reapply the id-held selection as row indexes — ids that left
@@ -478,6 +527,7 @@ extension AppKitPrototypeList: NSTableViewDataSource, NSTableViewDelegate {
         cell.configure(content: row.map { formatter.present($0) }, account: account,
                        accountLabel: row.map { accountLabels[$0.accountId] ?? $0.accountId },
                        usesAppearance: appearanceModel != nil)
+        cell.shownRow = row
         return cell
     }
 
@@ -682,6 +732,9 @@ extension AppKitPrototypeList: PrototypeList {
 /// in `layoutSubviews()` — no Auto Layout in cells (plan M0.10).
 /// `isFlipped` keeps the layout math top-down like the SwiftUI row's.
 final class MessageRowCellView: NSTableCellView {
+    /// The row this cell was last configured with; nil for a placeholder.
+    var shownRow: ListRow?
+
     var contrastOptions: () -> (increaseContrast: Bool, differentiate: Bool) = {
         (NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
          NSWorkspace.shared.accessibilityDisplayShouldDifferentiateWithoutColor)

@@ -968,7 +968,7 @@ struct ComposeIdentityNativeTests {
             c, source in
             let ready = await identityEventually { c.model.content?.identityId == "a" }
             try #require(ready)
-            #expect(c.textView.string == "**Signature a**")
+            #expect(c.textView.string == "\n\n**Signature a**")
             #expect(c.model.content?.format == .plain)
             #expect(c.textView.mode == .plain)
             #expect(c.identityControls.popup.selectedItem?.title.contains("a@EXAMPLE.test") == true)
@@ -976,7 +976,7 @@ struct ComposeIdentityNativeTests {
             try chooseNative("b", on: c)
             let changed = await identityEventually { c.model.content?.identityId == "b" }
             try #require(changed)
-            #expect(c.textView.string == "**Signature b**")
+            #expect(c.textView.string == "\n\n**Signature b**")
             #expect(c.window?.title.contains("b@EXAMPLE.test") == true)
             #expect(c.identityControls.popup.selectedItem?.title.contains("provisional") == true)
             #expect(await c.saveAndWait())
@@ -985,13 +985,13 @@ struct ComposeIdentityNativeTests {
             #expect(undo.canUndo)
             undo.undo()
             #expect(c.model.content?.identityId == "a")
-            #expect(c.textView.string == "**Signature a**")
+            #expect(c.textView.string == "\n\n**Signature a**")
             #expect(await c.saveAndWait())
             #expect(try await source.draft(id: c.model.draftId).revision?.revisionId != before)
             #expect(undo.canRedo)
             undo.redo()
             #expect(c.model.content?.identityId == "b")
-            #expect(c.textView.string == "**Signature b**")
+            #expect(c.textView.string == "\n\n**Signature b**")
             #expect(c.textView.isOnTextKit2)
         }
     }
@@ -1476,6 +1476,18 @@ extension ComposeIdentityNativeTests {
         }
     }
 
+    @Test func theSendLaterNoteCanNotBeChosen() async throws {
+        let (appearance, cue) = try await washFixtures(.wash)
+        try await withNativeIdentity(appearance: appearance, cue: cue) { c, _ in
+            let menu = try #require(c.sendLaterButton.menu)
+            c.menuNeedsUpdate(menu)
+            menu.update()
+            #expect(menu.items.last?.title == "Sweetbriar must be open then")
+            #expect(menu.items.last?.isEnabled == false)
+            #expect(menu.items.dropFirst().first?.isEnabled == true)
+        }
+    }
+
     @Test func sendNamesTheAccountOnlyInColorWashAndStrong() async throws {
         let (appearance, cue) = try await washFixtures(.wash)
         try await withNativeIdentity(appearance: appearance, cue: cue) { c, _ in
@@ -1494,6 +1506,9 @@ extension ComposeIdentityNativeTests {
             let ink = send.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
             #expect(washNear(ink, "#ffffff"))
             #expect(send.cell?.lineBreakMode == .byTruncatingMiddle)
+            // The controls beside Send leave the account's name whole.
+            content.layoutSubtreeIfNeeded()
+            #expect(send.frame.width >= send.intrinsicContentSize.width)
             #expect(await cue.setMode(.strong))
             try #require(await identityEventually { c.washView.isHidden })
             #expect(send.title == "Send as Account a")

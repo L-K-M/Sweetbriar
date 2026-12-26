@@ -9,8 +9,9 @@ use sb_types::time::Timestamp;
 
 mod connection;
 pub use connection::{
-    ConnectionPause, ImapEndpoint, ImapProvider, clear_connection_pause, imap_endpoint,
-    pause_for_connection, syncable_accounts,
+    ConnectionPause, IMAP_PASSWORD_REFUSED, ImapEndpoint, ImapProvider, accept_imap_password,
+    clear_connection_pause, generic_imap_endpoint, imap_endpoint, pause_for_connection,
+    syncable_accounts,
 };
 
 use crate::StoreError;
@@ -417,6 +418,7 @@ pub fn resume_account(tx: &Transaction, account_id: &str) -> Result<bool, StoreE
             if restore_pending != 0 {
                 clear_imap_cursors(tx, account_id)?;
                 reset_proton_for_restore(tx, account_id)?;
+                crate::graph::clear_restored_cursors(tx, account_id)?;
             }
             tx.execute(
                 "UPDATE accounts
@@ -600,6 +602,21 @@ pub fn credential_pause(
         return Ok(None);
     }
     Ok(reason.as_deref().and_then(CredentialPause::from_reason))
+}
+
+/// The IMAP server of the generic IMAP account holding `message_id`; any
+/// other account's message has none.
+pub fn generic_imap_host(tx: &Transaction, message_id: i64) -> Result<Option<String>, StoreError> {
+    tx.query_row(
+        "SELECT e.imap_host FROM logical_messages lm
+         JOIN accounts a ON a.account_id = lm.account_id AND a.provider = 'generic_imap'
+         JOIN imap_endpoints e ON e.account_id = a.account_id
+         WHERE lm.message_id = ?1",
+        params![message_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|e| classify(e, "read a message's mail server"))
 }
 
 /// The account's stored `credential_ref` (spec/02): the retry path

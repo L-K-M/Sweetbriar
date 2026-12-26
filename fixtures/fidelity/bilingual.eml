@@ -1,0 +1,32 @@
+From: Anna Keller <anna@keller.example.invalid>
+To: Mira Lindqvist <mira@example.invalid>
+Subject: Termin am 2026-01-30 / Appointment on 2026-01-30
+Date: Tue, 13 Jan 2026 19:03:00 +0100
+Message-ID: <termin-2026-01-30@keller.example.invalid>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="bilingual-boundary"
+
+--bilingual-boundary
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Hallo Mira, k=C3=B6nnen wir uns am 2026-01-30 um 14:00 Uhr treffen?
+Gr=C3=BC=C3=9Fe, Anna
+
+--bilingual-boundary
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<html><body>
+<p>Hallo Mira,</p>
+<p>k=C3=B6nnen wir uns am <strong>2026-01-30</strong> um <strong>14:00 Uhr</strong> 
+in der K=C3=BCche treffen? Ich bringe Kuchen mit.</p>
+<p>Gr=C3=BC=C3=9Fe, Anna</p>
+<p>---</p>
+<p>Hi Mira, can we meet on <strong>2026-01-30</strong> at <strong>2:00 pm</strong>
+in the kitchen? I will bring cake.</p>
+<p>Cheers, Anna</p>
+<p><a href="mailto:anna@keller.example.invalid">anna@keller.example.invalid</a></p>
+</body></html>
+
+--bilingual-boundary--

@@ -11,7 +11,7 @@ use io_imap::types::command::CommandBody;
 use io_imap::types::extensions::uidplus::UidElement;
 use io_imap::types::fetch::{MessageDataItem, MessageDataItemName};
 use io_imap::types::flag::{Flag, StoreResponse, StoreType};
-use io_imap::types::response::{Code, Data, Response, Status};
+use io_imap::types::response::{Code, Data, Response, Status, StatusKind};
 use io_imap::types::sequence::{SeqOrUid, Sequence};
 
 use super::{Connection, ReadKind, ReadObservation};
@@ -80,8 +80,9 @@ impl Connection {
     /// `UID STORE <uid> +FLAGS.SILENT (\Seen)` or `-FLAGS.SILENT (…)`:
     /// one flag delta for one explicit UID. The server answers with a
     /// tagged completion and no flag data, so the caller confirms with
-    /// [`Connection::fetch_uid_flags`]. A tagged NO or BAD is
-    /// [`ImapError::Command`], as for any refused command.
+    /// [`Connection::fetch_uid_flags`]. A tagged NO is
+    /// [`ImapError::Refused`] and keeps the session, as for every
+    /// mutation here; a BAD is [`ImapError::Command`].
     pub async fn store_flag(
         &mut self,
         uid: NonZeroU32,
@@ -237,14 +238,18 @@ impl Connection {
         let mut receipt = None;
         let notices = self
             .read_metadata(body, kind, |response| {
-                let Response::Status(Status::Tagged(reply)) = response else {
-                    return Ok(());
+                // A COPY's receipt is in its tagged OK (RFC 4315), a
+                // MOVE's in an untagged OK before the EXPUNGE (RFC 6851).
+                let body = match response {
+                    Response::Status(Status::Tagged(reply)) => &reply.body,
+                    Response::Status(Status::Untagged(body)) if body.kind == StatusKind::Ok => body,
+                    _ => return Ok(()),
                 };
                 if let Some(Code::CopyUid {
                     uid_validity,
                     destination,
                     ..
-                }) = &reply.body.code
+                }) = &body.code
                     && let Some(first) = destination.clone().0.into_inner().first()
                 {
                     // One explicit UID was copied, so the destination

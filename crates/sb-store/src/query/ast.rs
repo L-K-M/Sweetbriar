@@ -267,9 +267,15 @@ impl Query {
 impl Node {
     fn to_json(&self) -> Value {
         match self {
+            Self::Text(value) if value.is_prefix() => json!({"prefix": value.value()}),
             Self::Text(value) => json!({"text": value.value()}),
             Self::Field(FieldPredicate::Contains { field, value }) => {
-                json!({"field": field.as_str(), "op": "contains", "value": value.value()})
+                let op = if value.is_prefix() {
+                    "prefix"
+                } else {
+                    "contains"
+                };
+                json!({"field": field.as_str(), "op": op, "value": value.value()})
             }
             Self::Field(FieldPredicate::Is { field, address }) => {
                 json!({"field": field.as_str(), "op": "is", "value": address.value()})

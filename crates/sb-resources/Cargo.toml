@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 sb-store = { version = "0.0.1", path = "../sb-store" }
 sb-mime = { version = "0.0.1", path = "../sb-mime" }
+sb-graph = { version = "0.0.1", path = "../sb-graph" }
 sb-imap = { version = "0.0.1", path = "../sb-imap" }
 sb-smtp = { version = "0.0.1", path = "../sb-smtp" }
 sb-platform = { version = "0.0.1", path = "../sb-platform" }
@@ -24,7 +25,7 @@ sha2 = { version = "=0.11.1", default-features = false }
 [features]
 # Crash-cut suites open the store on an injected filesystem seam
 # (spec/11); only dev-dependencies enable it, never a production build.
-test-seams = ["sb-store/test-seams"]
+test-seams = ["sb-store/test-seams", "sb-graph/test-seams"]
 
 [dev-dependencies]
 sb-store = { version = "0.0.1", path = "../sb-store", features = ["test-seams"] }

@@ -16,9 +16,10 @@ use crate::schema::classify;
 /// refused connection; the other two wait for the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnectionPause {
-    /// The connection was refused: Bridge is not running.
-    BridgeNotRunning,
-    /// Bridge refused the login.
+    /// The connection was refused: Bridge is not running, or nothing
+    /// answers at a generic server's address.
+    ConnectionRefused,
+    /// The login was refused.
     LoginRejected,
     /// The certificate Bridge presents is not the pinned one; the
     /// re-trust flow (spec/10) resolves it.
@@ -31,34 +32,60 @@ pub enum ConnectionPause {
 
 impl ConnectionPause {
     const ALL: [Self; 4] = [
-        Self::BridgeNotRunning,
+        Self::ConnectionRefused,
         Self::LoginRejected,
         Self::CertificateChanged,
         Self::CertificateUntrusted,
     ];
 
-    /// spec/04's "User sees" text. It is persisted and matched back, so
-    /// rewording one needs a migration of the stored rows; the tests
-    /// pin the exact strings.
-    pub fn reason(self) -> &'static str {
-        match self {
-            Self::BridgeNotRunning => "Bridge isn't running",
-            Self::LoginRejected => "Bridge password changed or account signed out in Bridge",
-            Self::CertificateChanged => "Bridge's certificate changed",
-            Self::CertificateUntrusted => "The server's certificate isn't trusted",
+    /// spec/04's "User sees" text for an account of `provider`. It is
+    /// persisted and matched back, so rewording one needs a migration of
+    /// the stored rows; the tests pin the exact strings.
+    pub fn reason(self, provider: ImapProvider) -> &'static str {
+        match (self, provider) {
+            (Self::ConnectionRefused, ImapProvider::ProtonBridge) => "Bridge isn't running",
+            (Self::ConnectionRefused, ImapProvider::GenericImap) => {
+                "The server refused the connection"
+            }
+            (Self::LoginRejected, ImapProvider::ProtonBridge) => {
+                "Bridge password changed or account signed out in Bridge"
+            }
+            (Self::LoginRejected, ImapProvider::GenericImap) => IMAP_PASSWORD_REFUSED,
+            (Self::CertificateChanged, _) => "Bridge's certificate changed",
+            (Self::CertificateUntrusted, _) => "The server's certificate isn't trusted",
         }
     }
 
     fn from_reason(reason: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|pause| pause.reason() == reason)
+        Self::ALL.into_iter().find(|pause| {
+            [ImapProvider::ProtonBridge, ImapProvider::GenericImap]
+                .into_iter()
+                .any(|provider| pause.reason(provider) == reason)
+        })
     }
 }
+
+/// The reason a generic account waits for a new password.
+pub const IMAP_PASSWORD_REFUSED: &str = "The server refused the username or password";
 
 /// An IMAP account's provider, which selects its policy (spec/04).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImapProvider {
     ProtonBridge,
     GenericImap,
+}
+
+impl ImapProvider {
+    /// An IMAP account's stored `accounts.provider`.
+    fn parse(provider: &str) -> Result<Self, StoreError> {
+        match provider {
+            "proton_bridge" => Ok(Self::ProtonBridge),
+            "generic_imap" => Ok(Self::GenericImap),
+            _ => Err(StoreError::corrupt(
+                "an IMAP endpoint of a non-IMAP provider",
+            )),
+        }
+    }
 }
 
 /// What a sync worker connects with (spec/02 `imap_endpoints`). The
@@ -110,15 +137,7 @@ pub fn imap_endpoint(tx: &Transaction, account_id: &str) -> Result<ImapEndpoint,
             "the IMAP endpoint of account {account_id}"
         )));
     };
-    let provider = match provider.as_str() {
-        "proton_bridge" => ImapProvider::ProtonBridge,
-        "generic_imap" => ImapProvider::GenericImap,
-        _ => {
-            return Err(StoreError::corrupt(
-                "an IMAP endpoint of a non-IMAP provider",
-            ));
-        }
-    };
+    let provider = ImapProvider::parse(&provider)?;
     let port = u16::try_from(port)
         .ok()
         .filter(|port| *port != 0)
@@ -137,6 +156,27 @@ pub fn imap_endpoint(tx: &Transaction, account_id: &str) -> Result<ImapEndpoint,
         credential_ref,
         trusted_cert_sha256: pin,
     })
+}
+
+/// The endpoint of a generic IMAP account; `None` for an account that
+/// connects any other way, or not at all.
+pub fn generic_imap_endpoint(
+    tx: &Transaction,
+    account_id: &str,
+) -> Result<Option<ImapEndpoint>, StoreError> {
+    let generic: Option<bool> = tx
+        .query_row(
+            "SELECT provider = 'generic_imap' FROM accounts WHERE account_id = ?1",
+            params![account_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| classify(e, "read an account's provider"))?;
+    match generic {
+        Some(true) => imap_endpoint(tx, account_id).map(Some),
+        Some(false) => Ok(None),
+        None => Err(StoreError::not_found(format!("account {account_id}"))),
+    }
 }
 
 /// The IMAP accounts a sync worker runs for, in sidebar order: active
@@ -188,21 +228,21 @@ pub fn pause_for_connection(
     account_id: &str,
     pause: ConnectionPause,
 ) -> Result<(), StoreError> {
-    match current(tx, account_id)? {
-        Current::Active => {}
-        Current::Connection(current) if current == pause => return Ok(()),
-        Current::Connection(_) => {}
+    let provider = match current(tx, account_id)? {
+        Current::Active(provider) => provider,
+        Current::Connection(_, current) if current == pause => return Ok(()),
+        Current::Connection(provider, _) => provider,
         Current::Other => {
             return Err(StoreError::conflict(
                 "only an active or connection-paused IMAP account takes a connection pause",
             ));
         }
-    }
+    };
     tx.execute(
         "UPDATE accounts SET state = 'needs_attention', state_reason = ?2,
              revision = revision + 1
          WHERE account_id = ?1",
-        params![account_id, pause.reason()],
+        params![account_id, pause.reason(provider)],
     )
     .map_err(|e| classify(e, "pause the account's connection"))?;
     Ok(())
@@ -214,9 +254,30 @@ pub fn pause_for_connection(
 /// disconnect) too: only its own recovery lifts it. `NotFound` for an
 /// unknown account.
 pub fn clear_connection_pause(tx: &Transaction, account_id: &str) -> Result<bool, StoreError> {
-    let Current::Connection(_) = current(tx, account_id)? else {
+    let Current::Connection(..) = current(tx, account_id)? else {
         return Ok(false);
     };
+    activate(tx, account_id)?;
+    Ok(true)
+}
+
+/// The account's new password logged in and is stored (spec/07
+/// `update_imap_password`): lift what a password can fix, a connection
+/// or credential pause. Answers whether the account syncs now; a user's
+/// own pause stays.
+pub fn accept_imap_password(tx: &Transaction, account_id: &str) -> Result<bool, StoreError> {
+    match current(tx, account_id)? {
+        Current::Active(_) => Ok(true),
+        Current::Connection(..) => activate(tx, account_id).map(|()| true),
+        Current::Other if super::credential_pause(tx, account_id)?.is_some() => {
+            activate(tx, account_id).map(|()| true)
+        }
+        Current::Other => Ok(false),
+    }
+}
+
+/// Make a paused account active.
+fn activate(tx: &Transaction, account_id: &str) -> Result<(), StoreError> {
     // A restored account reconciles in whatever transaction makes it
     // active (07): its IMAP cursors are discarded first.
     let restore_pending = tx
@@ -238,14 +299,14 @@ pub fn clear_connection_pause(tx: &Transaction, account_id: &str) -> Result<bool
          WHERE account_id = ?1",
         params![account_id],
     )
-    .map_err(|e| classify(e, "lift the account's connection pause"))?;
-    Ok(true)
+    .map_err(|e| classify(e, "lift the account's pause"))?;
+    Ok(())
 }
 
 /// The account's state as the connection transitions see it.
 enum Current {
-    Active,
-    Connection(ConnectionPause),
+    Active(ImapProvider),
+    Connection(ImapProvider, ConnectionPause),
     /// A credential pause, a user pause, a disconnect, an unknown
     /// `needs_attention` reason, or an account that is not IMAP (the
     /// local archive), which has no connection to pause.
@@ -253,11 +314,11 @@ enum Current {
 }
 
 fn current(tx: &Transaction, account_id: &str) -> Result<Current, StoreError> {
-    let (kind, state, reason): (String, String, Option<String>) = tx
+    let (kind, provider, state, reason): (String, String, String, Option<String>) = tx
         .query_row(
-            "SELECT kind, state, state_reason FROM accounts WHERE account_id = ?1",
+            "SELECT kind, provider, state, state_reason FROM accounts WHERE account_id = ?1",
             params![account_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
         .map_err(|e| classify(e, "read the account state"))?
@@ -265,8 +326,9 @@ fn current(tx: &Transaction, account_id: &str) -> Result<Current, StoreError> {
     if kind != "imap" {
         return Ok(Current::Other);
     }
+    let provider = ImapProvider::parse(&provider)?;
     if state == "active" {
-        return Ok(Current::Active);
+        return Ok(Current::Active(provider));
     }
     if state != "needs_attention" {
         return Ok(Current::Other);
@@ -275,7 +337,7 @@ fn current(tx: &Transaction, account_id: &str) -> Result<Current, StoreError> {
     Ok(reason
         .as_deref()
         .and_then(ConnectionPause::from_reason)
-        .map_or(Current::Other, Current::Connection))
+        .map_or(Current::Other, |pause| Current::Connection(provider, pause)))
 }
 
 #[cfg(test)]

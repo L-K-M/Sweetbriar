@@ -422,3 +422,52 @@ struct FilingModelTests {
         #expect(!recorded.contains(100))
     }
 }
+
+/// Which lists a command empties of its rows before the core answers
+/// (spec/08 "Keyboard filing").
+@Suite("rows a filing action takes")
+struct FilingTakesRowsTests {
+    private let inbox = mailbox(1, "Inbox", role: .inbox)
+    private let archive = mailbox(10, "Archive", role: .archive)
+    private let trash = mailbox(2, "Trash", role: .trash)
+    private let allMail = mailbox(3, "All Mail", role: .all)
+    private let starred = mailbox(4, "Starred", role: .flagged)
+
+    private func takes(_ action: FilingAction, from shown: Mailbox) -> Bool {
+        action.takesRows(outOf: .mailbox(shown.mailboxId), mailbox: shown)
+    }
+
+    @Test func aFolderLosesWhatIsFiledElsewhere() {
+        for action in [FilingAction.archive, .trash, .move(to: work)] {
+            #expect(takes(action, from: inbox))
+            #expect(action.takesRows(outOf: .unified(.inbox), mailbox: nil))
+        }
+        #expect(takes(.trash, from: archive))
+        #expect(takes(.archive, from: trash))
+    }
+
+    @Test func theDestinationKeepsItsRows() {
+        #expect(!takes(.archive, from: archive))
+        #expect(!takes(.trash, from: trash))
+        #expect(!takes(.move(to: work), from: work))
+    }
+
+    @Test func aListThatIsNoFolderWaitsForTheCore() {
+        for action in [FilingAction.archive, .trash, .move(to: work)] {
+            #expect(!takes(action, from: allMail))
+            #expect(!takes(action, from: starred))
+            #expect(!takes(action, from: receipts))
+            #expect(!action.takesRows(outOf: .flagged, mailbox: nil))
+            #expect(!action.takesRows(outOf: .thread(1), mailbox: nil))
+            // A mailbox the sidebar hasn't read yet.
+            #expect(!action.takesRows(outOf: .mailbox(99), mailbox: nil))
+        }
+    }
+
+    @Test func labelsTakeRowsOnlyFromTheirOwnList() {
+        #expect(takes(.removeLabel(receipts), from: receipts))
+        #expect(!takes(.removeLabel(receipts), from: inbox))
+        #expect(!takes(.addLabel(receipts), from: inbox))
+        #expect(!FilingAction.addLabel(receipts).takesRows(outOf: .unified(.inbox), mailbox: nil))
+    }
+}

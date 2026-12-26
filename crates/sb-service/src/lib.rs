@@ -32,8 +32,9 @@ mod compose;
 pub use compose::{ComposeCatalog, ComposeIdentity, MarkdownPaste, PasteLoss};
 mod diagnostics;
 pub use diagnostics::{
-    DiagnosticsAccount, DiagnosticsCoverage, DiagnosticsIntegrity, DiagnosticsPackage,
-    DiagnosticsProton, DiagnosticsRefusal, ProtonListingState,
+    DiagnosticsAccount, DiagnosticsCoverage, DiagnosticsEvent, DiagnosticsEventValue,
+    DiagnosticsIntegrity, DiagnosticsPackage, DiagnosticsProton, DiagnosticsRefusal,
+    ProtonListingState,
 };
 mod drafts;
 mod error;

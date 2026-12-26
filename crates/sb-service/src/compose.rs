@@ -82,6 +82,7 @@ impl Core {
                         sb_engine::AccountKind::Local => AccountKind::Local,
                         sb_engine::AccountKind::Imap => AccountKind::Imap,
                         sb_engine::AccountKind::Proton => AccountKind::Proton,
+                        sb_engine::AccountKind::Graph => AccountKind::Graph,
                     },
                     email: i.email().to_owned(),
                     display_name: i.display_name().to_owned(),

@@ -6,6 +6,7 @@ use io_imap::types::core::Atom;
 use io_imap::types::flag::FlagPerm;
 use io_imap::types::mailbox::Mailbox;
 use io_imap::types::response::{Code, Data, Response, Status, StatusKind};
+use io_imap::types::status::StatusDataItem;
 
 use crate::{ImapError, mailbox_codec};
 
@@ -40,6 +41,53 @@ pub struct MailboxSelection {
     pub permanent_flags: Option<Vec<String>>,
     /// First unseen sequence number, unknown when omitted.
     pub unseen: Option<NonZeroU32>,
+}
+
+/// What `STATUS` says of a mailbox without selecting it: enough to tell
+/// whether it changed since an earlier observation, never evidence that a
+/// message disappeared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MailboxStatus {
+    pub uid_validity: NonZeroU32,
+    /// Unknown if the server left it out.
+    pub uid_next: Option<NonZeroU32>,
+    pub messages: u32,
+    pub unseen: u32,
+}
+
+/// The STATUS response for `encoded`, a mailbox name as it was sent. One
+/// for another mailbox is none; one without a required count is an error.
+pub(crate) fn status_row(
+    data: &Data<'_>,
+    encoded: &str,
+) -> Result<Option<MailboxStatus>, ImapError> {
+    let Data::Status { items, mailbox } = data else {
+        return Ok(None);
+    };
+    let named = match mailbox {
+        Mailbox::Inbox => encoded.eq_ignore_ascii_case("INBOX"),
+        Mailbox::Other(name) => name.as_ref() == encoded.as_bytes(),
+    };
+    if !named {
+        return Ok(None);
+    }
+    let (mut uid_validity, mut uid_next, mut messages, mut unseen) = (None, None, None, None);
+    for item in items.iter() {
+        match item {
+            StatusDataItem::UidValidity(value) => uid_validity = Some(*value),
+            StatusDataItem::UidNext(value) => uid_next = Some(*value),
+            StatusDataItem::Messages(count) => messages = Some(*count),
+            StatusDataItem::Unseen(count) => unseen = Some(*count),
+            _ => {}
+        }
+    }
+    let missing = || ImapError::command("STATUS", "missing status item");
+    Ok(Some(MailboxStatus {
+        uid_validity: uid_validity.ok_or_else(missing)?,
+        uid_next,
+        messages: messages.ok_or_else(missing)?,
+        unseen: unseen.ok_or_else(missing)?,
+    }))
 }
 
 pub(crate) fn list_row(data: &Data<'_>) -> Result<Option<MailboxSummary>, ImapError> {

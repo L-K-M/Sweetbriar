@@ -276,6 +276,20 @@ public final class CoreBridge: Sendable {
         return Receipt(receipt)
     }
 
+    /// `set_identity_signature` (spec/07 "Identities") under a fresh
+    /// idempotency key, against the revision the caller displayed. The
+    /// request's nil signature clears it.
+    public func setIdentitySignature(request: IdentitySignatureRequest) async throws -> Receipt {
+        let token = SweetbriarCore.CancelToken()
+        let receipt = try await Self.withCancellation(token: token) {
+            try await self.core.setIdentitySignature(
+                token: token, idempotencyKey: UUID().uuidString, identityId: request.identityId,
+                expectedRevision: request.expectedRevision, signature: request.signature
+            )
+        }
+        return Receipt(receipt)
+    }
+
     /// Write one setting under a fresh `UUID` idempotency key.
     ///
     /// Once the core has begun the command it runs to completion
@@ -729,6 +743,20 @@ public final class CoreBridge: Sendable {
         return Receipt(receipt)
     }
 
+    /// `retry_connections` (spec/07 "Account management"): a lifecycle
+    /// signal for a Mac that woke or whose network changed.
+    public func retryConnections() async throws {
+        // The core call takes no cancel token: it only raises a signal.
+        try await core.retryConnections()
+    }
+
+    /// `report_hang` (spec/07 "Account management"): the main thread
+    /// didn't answer for this long. Adds a line to the core's event log.
+    public func reportHang(_ duration: Duration) async throws {
+        let milliseconds = duration / .milliseconds(1)
+        try await core.reportHang(milliseconds: UInt32(clamping: Int64(milliseconds)))
+    }
+
     /// `set_app_active` (spec/07 "Account management"): a lifecycle
     /// signal, not a command — no key, no receipt, nothing stored.
     public func setAppActive(_ active: Bool) async throws {
@@ -1099,7 +1127,7 @@ extension WindowSubscription: WindowEventSource {}
 
 extension ParseContext {
     fileprivate var generated: SweetbriarCore.ParseContext {
-        SweetbriarCore.ParseContext(tz: tz, clock: clock)
+        SweetbriarCore.ParseContext(tz: tz, clock: clock, typing: typing)
     }
 }
 
@@ -1145,6 +1173,18 @@ extension CoreBridge: AccountSetupSource {
     }
 }
 
+extension CoreBridge {
+    public func connectGraph(tenant: String, client: String, code: Data, verifier: Data) async throws {
+        let token = SweetbriarCore.CancelToken()
+        _ = try await Self.withCancellation(token: token) {
+            try await self.core.connectGraph(
+                token: token, key: UUID().uuidString.lowercased(), tenant: tenant,
+                client: client, code: code, verifier: verifier
+            )
+        }
+    }
+}
+
 /// Generic IMAP account setup (spec/07); the types and their mapping
 /// live in `ImapAccountSetup.swift`.
 extension CoreBridge: ImapAccountSetupSource {
@@ -1158,6 +1198,20 @@ extension CoreBridge: ImapAccountSetupSource {
             )
         }
         return BridgeAccountAdded(value)
+    }
+}
+
+extension CoreBridge: ImapPasswordSource {
+    public func updateImapPassword(
+        idempotencyKey: String, accountId: String, password: Data
+    ) async throws {
+        let token = SweetbriarCore.CancelToken()
+        _ = try await Self.withCancellation(token: token) {
+            try await self.core.updateImapPassword(
+                token: token, idempotencyKey: idempotencyKey, accountId: accountId,
+                password: password
+            )
+        }
     }
 }
 
@@ -1316,6 +1370,48 @@ extension CoreBridge: SendSource {
             )
         }
         return SendQueued(queued)
+    }
+
+    /// `schedule_send(draft_id, revision_id, acks, send_at,
+    /// unless_answered)` under a shell-made key, like `sendDraft`.
+    public func scheduleSend(
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String],
+        sendAtMs: Int64, unlessAnswered: Bool
+    ) async throws -> SendQueued {
+        let token = SweetbriarCore.CancelToken()
+        let queued = try await Self.withCancellation(token: token) {
+            try await self.core.scheduleSend(
+                token: token, idempotencyKey: idempotencyKey, draftId: draftId,
+                revisionId: revisionId, acks: acks,
+                schedule: SweetbriarCore.SendSchedule(sendAtMs: sendAtMs, unlessAnswered: unlessAnswered)
+            )
+        }
+        return SendQueued(queued)
+    }
+
+    /// `send_scheduled_now(attempt_id)` under a shell-made key.
+    public func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        let token = SweetbriarCore.CancelToken()
+        let receipt = try await Self.withCancellation(token: token) {
+            try await self.core.sendScheduledNow(
+                token: token, idempotencyKey: idempotencyKey, attemptId: attemptId
+            )
+        }
+        return Receipt(receipt)
+    }
+
+    /// `set_reply_reminder(attempt_id, remind_at)` under a shell-made key.
+    public func setReplyReminder(
+        idempotencyKey: String, attemptId: String, remindAtMs: Int64?
+    ) async throws -> Receipt {
+        let token = SweetbriarCore.CancelToken()
+        let receipt = try await Self.withCancellation(token: token) {
+            try await self.core.setReplyReminder(
+                token: token, idempotencyKey: idempotencyKey, attemptId: attemptId,
+                remindAtMs: remindAtMs
+            )
+        }
+        return Receipt(receipt)
     }
 
     /// `cancel_send(attempt_id)` under a shell-made key.
@@ -1549,6 +1645,8 @@ extension Account {
             kind = .imap
         case .proton:
             kind = .proton
+        case .graph:
+            kind = .graph
         }
         let state: AccountState
         switch generated.state {
@@ -1568,7 +1666,8 @@ extension Account {
             state: state,
             stateReason: generated.stateReason,
             sortOrder: generated.sortOrder,
-            username: generated.username
+            username: generated.username,
+            graphCanFile: generated.graphCanFile
         )
     }
 }
@@ -1854,6 +1953,7 @@ extension BodyLease {
             leaseId: generated.leaseId, kind: BodyKind(generated.kind),
             filePath: generated.filePath, byteLength: generated.byteLength,
             remoteContentBlocked: generated.remoteContentBlocked,
+            failedSender: generated.failedSender,
             warnings: generated.warnings.map {
                 RenderWarning(code: RenderWarningCode($0.code), partId: $0.partId)
             },

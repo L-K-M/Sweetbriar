@@ -34,6 +34,45 @@ The build script puts rustup's tools (`${CARGO_HOME:-~/.cargo}/bin`)
 first on PATH so the repository's `rust-toolchain.toml` applies even
 when Homebrew Rust is installed.
 
+## Microsoft 365 mail
+
+Choose **File → Add Microsoft 365 Account…** for a work or school
+mailbox in the Microsoft public cloud. Sweetbriar reads Exchange Online
+directly through Microsoft Graph, including when IMAP is disabled.
+
+1. Ask your administrator for the directory (tenant) ID and application
+   (client) ID of an approved Microsoft Entra public client. To register
+   one, choose [Mobile and desktop applications](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-redirect-uri)
+   and set the custom redirect URI to `ch.lkmc.sweetbriar://auth`.
+2. Allow delegated Microsoft Graph permissions `User.Read`, `Mail.ReadWrite`
+   and `offline_access`. Sweetbriar needs no client secret.
+3. Enter the two IDs and sign in with Microsoft. This pilot saves the
+   refresh token in the Mac’s login keychain under a separate Microsoft
+   365 service. Access tokens stay in memory.
+
+Sweetbriar downloads mail for offline reading and search. It checks for
+changes every five minutes while running. It picks up moves, read status and
+stars from Microsoft. The archive retains downloaded originals after
+remote removal. To enable filing on an existing account, add the same
+mailbox again and grant the new permission. Archive, Move to Trash, Move
+to Folder, read status, stars and Undo sync back to Microsoft 365.
+Pause or resume in **Settings → Accounts**. To renew access, add the same
+mailbox again. Its local mail and account stay in place.
+
+## Import account settings
+
+Choose **File → Import Accounts…** to bring over IMAP settings from
+MailMaven or Apple Mail. Sweetbriar can look for MailMaven’s backup on
+this Mac, or you can choose `SettingsBackup/MailAccounts.plist` from
+another copy of your MailMaven library. For Apple Mail, open Mail first
+and allow access when macOS asks.
+
+Review the server, username and primary address for each account.
+Enter a password or app password and choose **Add Account** to connect.
+Sweetbriar skips unsupported accounts and marks addresses already set up.
+It doesn’t copy passwords, sign-in tokens or messages from the other app.
+Use **File → Import…** for message archives.
+
 ## Licence
 
 Sweetbriar's own code is available under the [Unlicense](LICENSE)

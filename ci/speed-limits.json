@@ -1,0 +1,19 @@
+{
+  "list": [
+    { "name": "first rows, ms", "path": ["firstRowsMilliseconds"], "limit": 240 },
+    { "name": "memory growth, bytes", "path": ["footprintRiseBytes"], "limit": 48000000 },
+    { "name": "scroll CPU per update, median, ms", "path": ["phases", "wheel", "cpuMilliseconds", "p50"], "limit": 22 },
+    { "name": "scroll CPU per update, p95, ms", "path": ["phases", "wheel", "cpuMilliseconds", "p95"], "limit": 42 },
+    { "name": "scroll to frame, median, ms", "path": ["phases", "wheel", "latencyMilliseconds", "p50"], "limit": 18 },
+    { "name": "scroll to frame, p95, ms", "path": ["phases", "wheel", "latencyMilliseconds", "p95"], "limit": 55 },
+    { "name": "jump CPU per update, p95, ms", "path": ["phases", "jumps", "cpuMilliseconds", "p95"], "limit": 95 },
+    { "name": "jump to frame, median, ms", "path": ["phases", "jumps", "latencyMilliseconds", "p50"], "limit": 150 },
+    { "name": "jump to frame, p95, ms", "path": ["phases", "jumps", "latencyMilliseconds", "p95"], "limit": 240 },
+    { "name": "selection to frame, median, ms", "path": ["phases", "selection", "latencyMilliseconds", "p50"], "limit": 50 },
+    { "name": "page landing CPU, p95, ms", "path": ["phases", "pageDeliveries", "cpuMilliseconds", "p95"], "limit": 82 }
+  ],
+  "search": [
+    { "name": "last keystroke to rows, median, ms", "path": ["search", "lastKeystroke", "p50"], "limit": 160 },
+    { "name": "last keystroke to rows, p95, ms", "path": ["search", "lastKeystroke", "p95"], "limit": 410 }
+  ]
+}

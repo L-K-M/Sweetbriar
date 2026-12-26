@@ -92,6 +92,10 @@ pub(crate) struct AccountJobs {
     /// Raised to make every waiting worker sync now rather than at its
     /// next poll (spec/04-sync-proton "Sync loop" step 2).
     poll: watch::Sender<()>,
+    /// Raised when the network may answer again, to end the backoffs
+    /// and replace the sessions a sleep left dead (spec/07
+    /// `retry_connections`).
+    network: watch::Sender<()>,
     /// Whether the app is active, for the Proton event poll's cadence
     /// (spec/04 "Sync loop" step 2, spec/07 `set_app_active`). It
     /// starts inactive, the slower cadence.
@@ -109,6 +113,8 @@ pub(crate) struct AccountJobs {
     /// pause can't read a state a concurrent resume is about to
     /// change, and stop no worker that resume then starts.
     lifecycle: tokio::sync::Mutex<()>,
+    // Serialize one-use code exchanges without blocking unrelated pauses.
+    pub(crate) graph_sign_in: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -161,6 +167,18 @@ impl AccountJobs {
     /// What a worker waits on between polls, besides its timer.
     pub(crate) fn poll_signal(&self) -> watch::Receiver<()> {
         self.poll.subscribe()
+    }
+
+    /// `retry_connections()` (spec/07): every worker drops what it
+    /// waits for or holds from before and connects now.
+    pub(crate) fn retry_connections(&self) {
+        self.network.send_replace(());
+        self.wake();
+    }
+
+    /// The signal a worker's backoff and sessions listen to.
+    pub(crate) fn network_signal(&self) -> watch::Receiver<()> {
+        self.network.subscribe()
     }
 
     /// `set_app_active(active)` (spec/07): a lifecycle signal, not a
@@ -295,6 +313,14 @@ impl Engine {
             let Ok(Ok(accounts)) = accounts else {
                 return;
             };
+            if let Ok(Ok(graph)) = worker
+                .blocking(|r| r.read(sb_resources::graph::graph_accounts))
+                .await
+            {
+                for account in graph {
+                    crate::graph::start(&worker, &jobs, &threads, account.account_id);
+                }
+            }
             for account_id in accounts {
                 start_account(&worker, &jobs, &threads, &opened, account_id);
             }
@@ -327,9 +353,11 @@ pub(crate) fn start_account(
     let owner = Arc::clone(jobs);
     let threads = Arc::clone(threads);
     let opened = Arc::clone(opened);
+    let poll = jobs.poll_signal();
     let id = account_id.clone();
+    let network = jobs.network_signal();
     let spawned = spawner.spawn_worker(move |worker| async move {
-        run_account(&worker, &id, stop, &threads, opened).await;
+        run_account(&worker, &id, stop, network, poll, &threads, opened).await;
         // A stopped or refused account has no live status (plan M2.7b2).
         worker.statuses().clear(&id);
         owner.release(&id);
@@ -354,14 +382,20 @@ enum Served {
     Ended,
     /// The session failed; recovery reconnects. `completed_a_pass` says
     /// whether it proved healthy first (see [`SessionBackoff`]).
+    /// `refused` is an answer to one intent or body, which a new session
+    /// leaves aside ([`bodies::FailedBodies`]).
     Failed {
         error: ImapError,
         completed_a_pass: bool,
+        refused: bool,
     },
     /// The server refused one mailbox's command and the session is
     /// gone; the worker reconnects at once, leaving that mailbox out.
     /// `completed_a_pass` as for `Failed`.
     Refused { completed_a_pass: bool },
+    /// The network came back or changed: the session may be dead
+    /// without either end saying so, and the worker replaces it.
+    Stale,
 }
 
 /// How a recovery ended.
@@ -369,6 +403,9 @@ enum Recovery {
     /// Boxed: a live session is large and moves once.
     Connected(Box<Connection>),
     Stopped,
+    /// The network may answer again: connect now, with the backoff at
+    /// its first step.
+    Retry,
     Restart,
 }
 
@@ -403,6 +440,8 @@ async fn run_account(
     worker: &Worker,
     account_id: &str,
     stop: watch::Receiver<bool>,
+    mut network: watch::Receiver<()>,
+    poll: watch::Receiver<()>,
     threads: &Arc<ThreadRebuilds>,
     opened: Arc<ImapOpened>,
 ) {
@@ -443,7 +482,7 @@ async fn run_account(
                 return;
             }
         },
-        ImapProvider::GenericImap => None,
+        ImapProvider::GenericImap => worker.resources().generic_imap_pin(),
     };
     let mut connector = AccountConnector {
         worker: worker.clone(),
@@ -454,11 +493,28 @@ async fn run_account(
     let mut reconnector = Reconnector::new();
     let mut sessions = SessionBackoff::new();
     let (watched_endpoint, watcher_stop) = (connector.endpoint.clone(), stop.clone());
-    let start_idle = move || start_watcher(worker, &watched_endpoint, pin, &watcher_stop);
+    let watcher_network = network.clone();
+    let start_idle = move || {
+        start_watcher(
+            worker,
+            &watched_endpoint,
+            pin,
+            &watcher_stop,
+            &watcher_network,
+        )
+    };
     let mut carried = Carried {
         refusals: pass::Refusals::default(),
         identity: pass::IdentityChecks::default(),
-        opened,
+        looks: pass::Looks::default(),
+        queues: Queues {
+            opened,
+            failed: bodies::FailedBodies::default(),
+            bodies: bodies::BodyQueue::default(),
+            wake: poll,
+            woken: false,
+            filed: false,
+        },
         idle: None,
         start_idle: &start_idle,
         threads,
@@ -466,7 +522,17 @@ async fn run_account(
     let mut failure: Option<ImapError> = None;
     loop {
         let recovery = match failure.take() {
-            None => establish(worker, account_id, &mut reconnector, &mut connector, &stop).await,
+            None => {
+                establish(
+                    worker,
+                    account_id,
+                    &mut reconnector,
+                    &mut connector,
+                    &stop,
+                    &mut network,
+                )
+                .await
+            }
             Some(failure) => {
                 recover(
                     worker,
@@ -475,6 +541,7 @@ async fn run_account(
                     &mut connector,
                     failure,
                     &stop,
+                    &mut network,
                 )
                 .await
             }
@@ -482,11 +549,21 @@ async fn run_account(
         let mut connection = match recovery {
             Recovery::Connected(connection) => *connection,
             Recovery::Stopped => return,
+            Recovery::Retry => {
+                reconnector = Reconnector::new();
+                sessions = SessionBackoff::new();
+                continue;
+            }
             Recovery::Restart => {
                 tokio::select! {
-                    () = tokio::time::sleep(RESTART_DELAY) => continue,
+                    () = tokio::time::sleep(RESTART_DELAY) => {}
+                    () = nudged(&mut network) => {
+                        reconnector = Reconnector::new();
+                        sessions = SessionBackoff::new();
+                    }
                     () = stopped(stop.clone()) => return,
                 }
+                continue;
             }
         };
         record(worker, account_id, Transition::Connected).await;
@@ -496,6 +573,7 @@ async fn run_account(
             policy,
             &mut connection,
             &stop,
+            &mut network,
             &mut carried,
         )
         .await;
@@ -513,17 +591,26 @@ async fn run_account(
             Served::Failed {
                 error,
                 completed_a_pass,
+                refused,
             } => {
                 let wait = sessions.after_failure(completed_a_pass);
                 if !wait.is_zero() {
                     record_reconnect(worker, account_id, &error, wait);
                     tokio::select! {
                         () = tokio::time::sleep(wait) => {}
+                        () = nudged(&mut network) => {
+                            sessions = SessionBackoff::new();
+                            continue;
+                        }
                         () = stopped(stop.clone()) => return,
                     }
                 }
-                failure = Some(error);
+                // The transport's backoff retries no refusal: it would
+                // end in the restart delay, for one body's sake.
+                failure = (!refused).then_some(error);
             }
+            // Dropped without LOGOUT, which a dead socket would hold up.
+            Served::Stale => sessions.proven(),
             // A refused mailbox ends a session that may have proved
             // the account; the next session starts at once.
             Served::Refused { completed_a_pass } => {
@@ -544,10 +631,12 @@ fn start_watcher(
     endpoint: &ImapEndpoint,
     pin: Option<CertificatePin>,
     stop: &watch::Receiver<bool>,
+    network: &watch::Receiver<()>,
 ) -> watch::Receiver<IdleState> {
     let (state, idle) = watch::channel(IdleState::default());
     let endpoint = endpoint.clone();
     let stop = stop.clone();
+    let network = network.clone();
     let _ = worker.spawn_worker(move |worker| {
         let connector = AccountConnector {
             worker,
@@ -555,33 +644,56 @@ fn start_watcher(
             pin,
             setup_failure: None,
         };
-        idle::watch_inbox(connector, stop, state)
+        idle::watch_inbox(connector, stop, network, state)
     });
     idle
 }
 
-/// The first attempt of a connection, raced against the stop signal,
-/// then the backoff's retries.
+/// The first attempt of a connection, raced against the stop signal and
+/// started over when the network changes under it, then the backoff's
+/// retries.
 async fn establish(
     worker: &Worker,
     account_id: &str,
     reconnector: &mut Reconnector,
     connector: &mut AccountConnector,
     stop: &watch::Receiver<bool>,
+    network: &mut watch::Receiver<()>,
 ) -> Recovery {
     let first = tokio::select! {
         result = connector.connect() => result,
+        () = nudged(network) => return Recovery::Retry,
         () = stopped(stop.clone()) => return Recovery::Stopped,
     };
     match first {
         Ok(connection) => Recovery::Connected(Box::new(connection)),
-        Err(failure) => recover(worker, account_id, reconnector, connector, failure, stop).await,
+        Err(failure) => {
+            recover(
+                worker,
+                account_id,
+                reconnector,
+                connector,
+                failure,
+                stop,
+                network,
+            )
+            .await
+        }
+    }
+}
+
+/// Resolves when the network may answer again (spec/07
+/// `retry_connections`), once per signal.
+pub(crate) async fn nudged(network: &mut watch::Receiver<()>) {
+    if network.changed().await.is_err() {
+        // The engine is going away; the stop signal ends the worker.
+        std::future::pending::<()>().await;
     }
 }
 
 /// Run sync passes on a live session while the account syncs: a
 /// full pass first and on `Schedule`'s cadence, an INBOX pass on each
-/// IDLE hint or poll. Each pass races the stop signal, so shutdown
+/// IDLE hint, poll or engine wake. Each pass races the stop signal, so shutdown
 /// never waits for a long backfill. The IDLE watcher starts after the
 /// first pass, so its session never competes with the initial sync.
 async fn serve(
@@ -590,6 +702,7 @@ async fn serve(
     policy: Policy,
     connection: &mut Connection,
     stop: &watch::Receiver<bool>,
+    network: &mut watch::Receiver<()>,
     carried: &mut Carried<'_>,
 ) -> Served {
     let mut schedule = Schedule::new(Instant::now());
@@ -599,7 +712,11 @@ async fn serve(
     // The watcher may be gone (no IDLE, or it could not start); then
     // its last state says nothing and the worker polls.
     let mut watching = true;
+    // Whether the engine can still wake the worker; it always can while
+    // the engine runs.
+    let mut wakeable = true;
     let mut completed_a_pass = false;
+    let acquired = carried.queues.failed.acquired;
     loop {
         if !still_syncable(worker, account_id).await {
             return Served::Ended;
@@ -608,7 +725,8 @@ async fn serve(
             .idle
             .as_mut()
             .map_or_else(IdleState::default, |idle| *idle.borrow_and_update());
-        let scope = schedule.scope(Instant::now(), seen);
+        let began = Instant::now();
+        let scope = schedule.scope(began, seen);
         let passed = tokio::select! {
             result = pass::run(
                 worker,
@@ -616,40 +734,24 @@ async fn serve(
                 policy,
                 connection,
                 scope,
-                &mut carried.refusals,
-                &mut carried.identity,
+                carried,
             ) => result,
             () = stopped(stop.clone()) => return Served::Stopped,
         };
-        // Intents next (spec/04 "Intents and the mutation matrix"):
-        // a planned flag change reaches the server as soon as the
-        // pass that stored its occurrence has run.
+        // The queues next: a planned flag change reaches the server as
+        // soon as the pass that stored its occurrence has run. A session
+        // that ended on a failure runs none, and the next session's pass
+        // brings them back.
+        let mut more = false;
         if passed.is_ok() {
+            carried.queues.bodies = bodies::BodyQueue::default();
             let ran = tokio::select! {
-                result = intents::drain(worker, account_id, policy, connection) => result,
+                result = run_queues(worker, account_id, policy, connection, &mut carried.queues) => result,
                 () = stopped(stop.clone()) => return Served::Stopped,
             };
-            if let Err(error) = ran {
-                return Served::Failed {
-                    error,
-                    completed_a_pass,
-                };
-            }
-        }
-        // Bodies next (spec/04 step 4): a session that ended on a
-        // transport failure fetches none, and the next session's pass
-        // brings the queue back.
-        if passed.is_ok() {
-            let opened = carried.opened.ids(account_id);
-            let bodies = tokio::select! {
-                result = bodies::drain(worker, account_id, policy, connection, &opened) => result,
-                () = stopped(stop.clone()) => return Served::Stopped,
-            };
-            if let Err(error) = bodies {
-                return Served::Failed {
-                    error,
-                    completed_a_pass,
-                };
+            match ran {
+                Ok(left) => more = left,
+                Err(error) => return carried.queues.ended(error, completed_a_pass, acquired),
             }
         }
         // The pass has ended, however it ended: messages it stored get
@@ -657,6 +759,7 @@ async fn serve(
         // The rebuild does nothing when no batch stored a new message,
         // and a refusal means shutdown began.
         schedule_threads(worker, carried.threads);
+        crate::events::log_slow(worker, "slow_imap_pass", account_id, began.elapsed());
         match passed {
             Ok(()) => {
                 completed_a_pass = true;
@@ -674,19 +777,35 @@ async fn serve(
                 return Served::Failed {
                     error,
                     completed_a_pass,
+                    refused: false,
                 };
             }
             Err(pass::PassError::Refused { mailbox_id }) => {
                 carried.refusals.refuse(mailbox_id, Instant::now());
                 return Served::Refused { completed_a_pass };
             }
+            Err(pass::PassError::Queue(error)) => {
+                return carried.queues.ended(error, completed_a_pass, acquired);
+            }
+            Err(pass::PassError::Look) => return Served::Refused { completed_a_pass },
         }
         let idle = carried.idle.get_or_insert_with(carried.start_idle);
+        let rested_from = Instant::now();
         loop {
+            // A message the worker filed shows in its new mailbox once
+            // that is read (spec/04 step 5).
+            if std::mem::take(&mut carried.queues.filed) {
+                schedule.look_now(Instant::now());
+            }
             let live = watching && idle.borrow().live;
-            let rest = schedule.rest(Instant::now(), live);
+            let due = rested_from + schedule.rest(rested_from, live);
             tokio::select! {
-                () = tokio::time::sleep(rest) => break,
+                // A returned network raises the wake too: the session it
+                // may have killed is replaced first.
+                biased;
+                () = stopped(stop.clone()) => return Served::Stopped,
+                () = nudged(network) => return Served::Stale,
+                () = tokio::time::sleep_until(due.into()) => break,
                 changed = idle.changed(), if watching => {
                     if changed.is_err() {
                         watching = false;
@@ -694,10 +813,100 @@ async fn serve(
                         break;
                     }
                 }
-                () = stopped(stop.clone()) => return Served::Stopped,
+                // A local change or an opened body woke the account
+                // workers (spec/04 "Pace"): the queues run now, then an
+                // INBOX pass as after an IDLE hint, rather than at the
+                // next full pass, up to 15 minutes away while IDLE runs.
+                changed = carried.queues.wake.changed(), if wakeable => {
+                    if changed.is_err() {
+                        wakeable = false;
+                    } else {
+                        carried.queues.woken = true;
+                        break;
+                    }
+                }
+                // A queue longer than its batch goes on without a rest,
+                // after anything above that came in meanwhile.
+                () = std::future::ready(()), if more => {
+                    let ran = tokio::select! {
+                        result = run_queues(worker, account_id, policy, connection, &mut carried.queues) => result,
+                        () = stopped(stop.clone()) => return Served::Stopped,
+                    };
+                    match ran {
+                        Ok(left) => more = left,
+                        Err(error) => return carried.queues.ended(error, completed_a_pass, acquired),
+                    }
+                }
             }
         }
     }
+}
+
+/// The work a session does between passes, and inside one when the
+/// engine wakes the worker: the planned intents and the body queue.
+struct Queues {
+    /// The opened message ids the body queue fetches first (spec/04
+    /// step 4), most recent first.
+    opened: Arc<ImapOpened>,
+    failed: bodies::FailedBodies,
+    bodies: bodies::BodyQueue,
+    /// The engine's wake after a local change or an opened body
+    /// ([`AccountJobs::wake`]).
+    wake: watch::Receiver<()>,
+    /// A wake that ended a rest, for the pass that follows it.
+    woken: bool,
+    /// Whether a move or copy ran since the last look at the mailboxes.
+    filed: bool,
+}
+
+impl Queues {
+    /// Whether the engine woke the worker since this was last asked.
+    fn take_wake(&mut self) -> bool {
+        let changed = self.wake.has_changed().unwrap_or(false);
+        self.wake.borrow_and_update();
+        std::mem::take(&mut self.woken) || changed
+    }
+
+    /// How a queue's failure ends the session. `acquired` is
+    /// [`bodies::FailedBodies::acquired`] when the session began.
+    fn ended(&self, error: ImapError, completed_a_pass: bool, acquired: u64) -> Served {
+        Served::Failed {
+            refused: is_refusal(&error),
+            error,
+            // Without any progress the backoff grows, so a server that
+            // refuses every body isn't logged in to in a loop.
+            completed_a_pass: completed_a_pass || self.failed.acquired > acquired,
+        }
+    }
+}
+
+/// Run a batch of each queue: the planned intents (spec/04 "Intents and
+/// the mutation matrix"), then bodies (step 4). Answers whether either
+/// has more.
+async fn run_queues(
+    worker: &Worker,
+    account_id: &str,
+    policy: Policy,
+    connection: &mut Connection,
+    queues: &mut Queues,
+) -> Result<bool, ImapError> {
+    let intents = intents::drain(worker, account_id, policy, connection, &mut queues.filed).await?;
+    let bodies = bodies::drain(worker, account_id, policy, connection, queues).await?;
+    Ok(intents || bodies)
+}
+
+/// Whether the server, or a limit on what is read from it, refused one
+/// request: the session is gone, but a new one is worth starting for
+/// everything else.
+fn is_refusal(error: &ImapError) -> bool {
+    matches!(
+        error,
+        ImapError::Command { .. }
+            | ImapError::Malformed
+            | ImapError::FrameBudgetExceeded
+            | ImapError::BodyBudgetExceeded { .. }
+            | ImapError::ResponseBudgetExceeded { .. }
+    )
 }
 
 /// The message ids the user opened, per IMAP account, most recent
@@ -736,9 +945,8 @@ struct Carried<'a> {
     refusals: pass::Refusals,
     /// When each mailbox's identity re-check last ran (spec/04 step 7).
     identity: pass::IdentityChecks,
-    /// The opened message ids the body queue fetches first (spec/04
-    /// step 4), most recent first.
-    opened: Arc<ImapOpened>,
+    looks: pass::Looks,
+    queues: Queues,
     idle: Option<watch::Receiver<IdleState>>,
     start_idle: &'a (dyn Fn() -> watch::Receiver<IdleState> + Sync),
     /// The engine's thread rebuilds, asked for after each pass.
@@ -769,13 +977,19 @@ async fn recover(
     connector: &mut AccountConnector,
     failure: ImapError,
     stop: &watch::Receiver<bool>,
+    network: &mut watch::Receiver<()>,
 ) -> Recovery {
     let (pause, mut paused) = watch::channel(None::<ConnectionPause>);
     let result = {
         let mut retry = Box::pin(reconnector.retry(
             failure,
             connector,
-            stopped(stop.clone()),
+            async {
+                tokio::select! {
+                    () = stopped(stop.clone()) => {}
+                    () = nudged(network) => {}
+                }
+            },
             |wait: ReconnectWait<'_>| {
                 record_reconnect(worker, account_id, wait.cause, wait.delay);
                 if let Some(next) = retrying_pause(wait.cause) {
@@ -804,7 +1018,8 @@ async fn recover(
     };
     match result {
         Ok(connection) => Recovery::Connected(Box::new(connection)),
-        Err(ReconnectError::Cancelled) => Recovery::Stopped,
+        Err(ReconnectError::Cancelled) if *stop.borrow() => Recovery::Stopped,
+        Err(ReconnectError::Cancelled) => Recovery::Retry,
         Err(ReconnectError::Paused { cause }) => {
             // A stop that raced the attempt must not record a pause: a
             // secret read cut short by the engine stopping would read
@@ -828,7 +1043,7 @@ fn retrying_pause(cause: &ImapError) -> Option<ConnectionPause> {
         ImapError::Io {
             kind: ErrorKind::ConnectionRefused,
             ..
-        } => Some(ConnectionPause::BridgeNotRunning),
+        } => Some(ConnectionPause::ConnectionRefused),
         _ => None,
     }
 }

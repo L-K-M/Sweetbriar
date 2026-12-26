@@ -653,9 +653,10 @@ impl Compiler {
 
     fn fts(&mut self, columns: &[&str], value: &TextOperand) -> String {
         let literal = format!(
-            "{{{}}} : \"{}\"",
+            "{{{}}} : \"{}\"{}",
             columns.join(" "),
-            value.tokens().join(" ").replace('"', "\"\"")
+            value.tokens().join(" ").replace('"', "\"\""),
+            if value.is_prefix() { " *" } else { "" }
         );
         self.unknown(drive::Class::Fts);
         let phrase = self.bind(literal.clone());

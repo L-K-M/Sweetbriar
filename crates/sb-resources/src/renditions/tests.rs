@@ -119,7 +119,7 @@ impl Fs for RecordingFs {
 /// Half a lease: the size the budget tests reserve in.
 const FILE_BYTES: u64 = LEASE_BYTES / 2;
 #[test]
-fn publication_is_durable_generated_and_exclusive() {
+fn publication_is_generated_and_exclusive() {
     let fs = sim();
     let cache = cache(fs.clone());
     let mut files = cache.reserve(&[7, 0]).unwrap();
@@ -148,7 +148,6 @@ fn publication_is_durable_generated_and_exclusive() {
     let empty = files
         .publish(1, b"", RenditionProtection::Internal)
         .unwrap();
-    fs.power_cut();
     assert_eq!(contents(fs.as_ref(), &path), b"../evil");
     assert_eq!(contents(fs.as_ref(), &empty), b"");
     assert_eq!(fs.read_dir(&files.directory).unwrap().len(), 2);
@@ -156,6 +155,26 @@ fn publication_is_durable_generated_and_exclusive() {
     files.remove().unwrap();
     fs.power_cut();
     assert!(fs.metadata(&files.directory).unwrap().is_none());
+}
+
+/// Opening a message waits for no flush (spec/03): a reader's file is
+/// disposable. An attachment is flushed once, after its quarantine.
+#[test]
+fn only_a_quarantined_file_is_flushed() {
+    let fault = Arc::new(FaultFs::new(sim(), FsOp::Write, u64::MAX, FaultKind::Eio));
+    let cache = cache(fault.clone());
+    let opened = fault.calls(FsOp::SyncDir);
+    let mut files = cache.reserve(&[4, 4]).unwrap();
+
+    files
+        .publish(0, b"body", RenditionProtection::Internal)
+        .unwrap();
+    assert_eq!(fault.calls(FsOp::SyncFile), 0);
+    files
+        .publish(1, b"file", RenditionProtection::Quarantine)
+        .unwrap();
+    assert_eq!(fault.calls(FsOp::SyncFile), 1);
+    assert_eq!(fault.calls(FsOp::SyncDir), opened);
 }
 
 #[test]
@@ -288,7 +307,6 @@ fn every_publication_io_fault_refuses_a_path_and_drop_reclaims_it() {
         (FsOp::Write, 1),
         (FsOp::SyncFile, 1),
         (FsOp::Rename, 1),
-        (FsOp::SyncDir, 4),
         (FsOp::Quarantine, 1),
     ] {
         for kind in [FaultKind::NoSpace, FaultKind::Eio, FaultKind::ShortWrite] {
@@ -322,7 +340,7 @@ fn every_publication_io_fault_refuses_a_path_and_drop_reclaims_it() {
 
 #[test]
 fn cleanup_failure_keeps_the_budget_until_retry_and_missing_is_success() {
-    for (op, nth) in [(FsOp::RemoveDirAll, 1), (FsOp::SyncDir, 4)] {
+    for (op, nth) in [(FsOp::RemoveDirAll, 1), (FsOp::SyncDir, 3)] {
         let fs = sim();
         let fault = Arc::new(FaultFs::new(fs.clone(), op, nth, FaultKind::Eio));
         let cache = cache(fault);
@@ -395,14 +413,13 @@ fn startup_and_reservation_failures_are_errors_without_live_reservations() {
             "{op:?}"
         );
     }
-    for (op, nth) in [(FsOp::CreatePrivateDir, 2), (FsOp::SyncDir, 3)] {
-        let fs = sim();
-        let fault = Arc::new(FaultFs::new(fs.clone(), op, nth, FaultKind::NoSpace));
-        let cache = cache(fault);
-        assert!(cache.reserve(&[FILE_BYTES]).is_err());
-        assert_eq!(cache.0.reservations.lock().unwrap().bytes, 0);
-        assert!(fs.read_dir(&cache.0.namespace).unwrap().is_empty());
-    }
+    let fs = sim();
+    let op = FsOp::CreatePrivateDir;
+    let fault = Arc::new(FaultFs::new(fs.clone(), op, 2, FaultKind::NoSpace));
+    let cache = cache(fault);
+    assert!(cache.reserve(&[FILE_BYTES]).is_err());
+    assert_eq!(cache.0.reservations.lock().unwrap().bytes, 0);
+    assert!(fs.read_dir(&cache.0.namespace).unwrap().is_empty());
 }
 
 #[test]
@@ -620,7 +637,7 @@ const STRAY_FILE: &str = ".DS_Store";
 
 /// Every operation of the child's lifecycle, in order: open and sweep,
 /// reserve, publish both files, remove.
-const LIFECYCLE_OPERATIONS: [&str; 28] = [
+const LIFECYCLE_OPERATIONS: [&str; 24] = [
     "metadata",
     "canonicalize",
     "lock_exclusive",
@@ -633,20 +650,16 @@ const LIFECYCLE_OPERATIONS: [&str; 28] = [
     "remove",
     "sync_dir",
     "create_private_dir",
-    "sync_dir",
     "metadata",
     "create",
     "write",
-    "sync_all",
     "rename",
-    "sync_dir",
     "metadata",
     "create",
     "write",
     "quarantine",
     "sync_all",
     "rename",
-    "sync_dir",
     "remove_dir_all",
     "sync_dir",
 ];

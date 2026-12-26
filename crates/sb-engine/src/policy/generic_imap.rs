@@ -1,9 +1,10 @@
 //! The generic IMAP dialect (spec/04; Dovecot in CI) for servers the
-//! engine knows nothing about: roles come only from LIST special-use
-//! attributes and the INBOX name, and the pilot fetches no
-//! OBJECTID/EMAILID, so no evidence groups occurrences.
+//! engine knows nothing about: roles come from LIST special-use
+//! attributes and the INBOX name, then from the names mail apps give
+//! those folders, and the pilot fetches no OBJECTID/EMAILID, so no
+//! evidence groups occurrences.
 
-use super::{INBOX_NAME, ListedMailbox, attribute_role};
+use super::{INBOX_NAME, ListedMailbox, MailboxMapping, attribute_role};
 use crate::{MailboxKind, MailboxRole};
 
 /// A generic server has no provider identity header (spec/04).
@@ -28,9 +29,88 @@ pub(super) fn kind(listed: &ListedMailbox<'_>) -> MailboxKind {
     }
 }
 
-/// Roles come only from the LIST attributes plus INBOX's name,
-/// matched case-insensitively as IMAP requires; no other name carries
-/// a role on an unprofiled server.
+/// The folder names mail apps and providers use for a role, the most
+/// specific first: many servers advertise no SPECIAL-USE (RFC 6154), and
+/// without a role Archive and Move to Trash have nowhere to file.
+const ROLE_NAMES: &[(MailboxRole, &[&str])] = &[
+    (MailboxRole::Archive, &["Archive", "Archives", "Archiv"]),
+    (
+        MailboxRole::Trash,
+        &[
+            "Trash",
+            "Deleted Items",
+            "Deleted Messages",
+            "Papierkorb",
+            "Gelöschte Elemente",
+            "Gelöschte Objekte",
+            "Gelöscht",
+            "Corbeille",
+            "Cestino",
+            "Papelera",
+        ],
+    ),
+    (
+        MailboxRole::Sent,
+        &[
+            "Sent",
+            "Sent Items",
+            "Sent Messages",
+            "Sent Mail",
+            "Gesendet",
+            "Gesendete Elemente",
+            "Gesendete Objekte",
+        ],
+    ),
+    (MailboxRole::Drafts, &["Drafts", "Entwürfe"]),
+    (
+        MailboxRole::Junk,
+        &["Junk", "Spam", "Junk E-mail", "Junk-E-Mail", "Spamverdacht"],
+    ),
+];
+
+/// Give each role no mailbox is marked for to the first folder, in
+/// `ROLE_NAMES` order, that carries one of its names. Only a folder at
+/// the top level or directly below INBOX counts: a "Trash" inside a
+/// project folder is the user's own.
+pub(super) fn roles_from_names(listing: &[ListedMailbox<'_>], mappings: &mut [MailboxMapping]) {
+    for (role, names) in ROLE_NAMES {
+        if mappings.iter().any(|mapping| mapping.role == Some(*role)) {
+            continue;
+        }
+        let found = names.iter().find_map(|name| {
+            listing
+                .iter()
+                .zip(mappings.iter())
+                .position(|(row, mapping)| {
+                    mapping.role.is_none()
+                        && mapping.selectable
+                        && mapping.kind == MailboxKind::Folder
+                        && system_name(row)
+                            .is_some_and(|leaf| leaf.to_lowercase() == name.to_lowercase())
+                })
+        });
+        if let Some(index) = found {
+            mappings[index].role = Some(*role);
+        }
+    }
+}
+
+/// The name of a folder at the top level or directly below INBOX, where
+/// servers that nest everything under INBOX keep theirs.
+fn system_name<'a>(row: &ListedMailbox<'a>) -> Option<&'a str> {
+    let Some(delimiter) = row.delimiter else {
+        return Some(row.name);
+    };
+    match row.name.split_once(delimiter) {
+        None => Some(row.name),
+        Some((parent, leaf)) => {
+            (parent.eq_ignore_ascii_case(INBOX_NAME) && !leaf.contains(delimiter)).then_some(leaf)
+        }
+    }
+}
+
+/// The role one row states by itself: its LIST attributes, or INBOX's
+/// name, matched case-insensitively as IMAP requires.
 pub(super) fn role(listed: &ListedMailbox<'_>) -> Option<MailboxRole> {
     if let Some(role) = attribute_role(listed.attributes) {
         return Some(role);
@@ -120,14 +200,92 @@ mod tests {
         }
     }
 
+    /// The roles `Policy::map_listing` finds, by mailbox name.
+    fn roles(rows: &[(&str, &[&str])]) -> Vec<(String, MailboxRole)> {
+        let attributes: Vec<Vec<String>> = rows
+            .iter()
+            .map(|(_, spellings)| attribute_list(spellings))
+            .collect();
+        let listing: Vec<ListedMailbox<'_>> = rows
+            .iter()
+            .zip(&attributes)
+            .map(|((name, _), attributes)| listed(name, attributes))
+            .collect();
+        let mappings = Policy::GenericImap.map_listing(&listing);
+        rows.iter()
+            .zip(mappings)
+            .filter_map(|((name, _), mapping)| Some(((*name).to_owned(), mapping.role?)))
+            .collect()
+    }
+
+    fn named(expected: &[(&str, MailboxRole)]) -> Vec<(String, MailboxRole)> {
+        expected
+            .iter()
+            .map(|(name, role)| ((*name).to_owned(), *role))
+            .collect()
+    }
+
     #[test]
-    fn inbox_is_the_only_name_derived_role() {
-        // A generic "Sent" folder without `\Sent` carries no role;
-        // "inbox" still matches case-insensitively.
-        for (name, role) in [("Sent", None), ("inbox", Some(MailboxRole::Inbox))] {
-            let mapping = Policy::GenericImap.map_mailbox(&listed(name, &[]));
-            assert_eq!(mapping.role, role, "mailbox {name}");
-        }
+    fn a_server_without_special_use_names_its_folders() {
+        assert_eq!(
+            roles(&[
+                ("inbox", &[]),
+                ("ARCHIVE", &[]),
+                ("Entwürfe", &[]),
+                ("Gesendete Objekte", &[]),
+                ("Papierkorb", &[]),
+                ("Spam", &[]),
+                ("Projects", &[]),
+            ]),
+            named(&[
+                ("inbox", MailboxRole::Inbox),
+                ("ARCHIVE", MailboxRole::Archive),
+                ("Entwürfe", MailboxRole::Drafts),
+                ("Gesendete Objekte", MailboxRole::Sent),
+                ("Papierkorb", MailboxRole::Trash),
+                ("Spam", MailboxRole::Junk),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_marked_folder_wins_over_a_name() {
+        assert_eq!(
+            roles(&[
+                ("INBOX", &[]),
+                ("Trash", &[]),
+                ("Bin", &["\\Trash"]),
+                ("Archive", &["\\Sent"]),
+                ("Archives", &[]),
+            ]),
+            named(&[
+                ("INBOX", MailboxRole::Inbox),
+                ("Bin", MailboxRole::Trash),
+                // A folder marked for one role takes no other by name.
+                ("Archive", MailboxRole::Sent),
+                ("Archives", MailboxRole::Archive),
+            ])
+        );
+    }
+
+    #[test]
+    fn one_folder_takes_a_role_and_only_near_the_top() {
+        // The table's order decides, not the listing's; a nested or an
+        // unselectable folder never counts.
+        assert_eq!(
+            roles(&[
+                ("INBOX", &[]),
+                ("Deleted Items", &[]),
+                ("INBOX/Trash", &[]),
+                ("Archive", &["\\Noselect"]),
+                ("Work/Archive", &[]),
+                ("INBOX/Work/Archive", &[]),
+            ]),
+            named(&[
+                ("INBOX", MailboxRole::Inbox),
+                ("INBOX/Trash", MailboxRole::Trash),
+            ])
+        );
     }
 
     #[test]

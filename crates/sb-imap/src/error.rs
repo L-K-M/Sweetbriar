@@ -59,9 +59,6 @@ pub enum ImapError {
     /// A tagged completion did not belong to the command being run,
     /// or was buffered outside an exchange. The session is closed.
     UnexpectedCompletion,
-    /// Selecting again needs a fresh connection because the server did not
-    /// advertise UNSELECT. No CLOSE or EXPUNGE fallback is permitted.
-    FreshConnectionRequired,
     /// A UID read requires an established read-only selection. This local
     /// precondition failure does not close an authenticated connection.
     NotSelected,
@@ -84,6 +81,15 @@ pub enum ImapError {
         kind: io::ErrorKind,
         /// The failing operation's message.
         message: String,
+    },
+    /// The server answered a mutation or STATUS with a tagged NO: it
+    /// changed nothing, and the session stays usable.
+    Refused {
+        /// The command that was refused.
+        operation: &'static str,
+        /// Whether its response code says that asking again won't help
+        /// (spec/04 "Intents and the mutation matrix").
+        lasting: bool,
     },
     /// A command exchange failed; `message` is the typed cause's text.
     Command {
@@ -208,15 +214,13 @@ impl fmt::Display for ImapError {
             Self::UnexpectedCompletion => {
                 f.write_str("an unexpected command completion closed the connection")
             }
-            Self::FreshConnectionRequired => {
-                f.write_str("open a fresh connection before selecting again")
-            }
             Self::IdleUnavailable => f.write_str("the server does not advertise IDLE"),
             Self::NotSelected => f.write_str("establish a read-only selection before reading UIDs"),
             Self::SelectionInvalidated => f.write_str("the established mailbox selection changed"),
             Self::Closed => f.write_str("the IMAP connection is closed"),
             Self::TimedOut { operation } => write!(f, "IMAP {operation} timed out"),
             Self::Io { kind, message } => write!(f, "IMAP I/O error ({kind:?}): {message}"),
+            Self::Refused { operation, .. } => write!(f, "the server refused {operation}"),
             Self::Command { operation, message } => {
                 write!(f, "IMAP {operation} failed: {message}")
             }

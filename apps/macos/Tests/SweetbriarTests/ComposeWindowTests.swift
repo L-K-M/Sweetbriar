@@ -161,6 +161,20 @@ private actor HoldingSendSource: SendSource {
             receipt: Receipt(command: "send_draft", resultJson: "{}", createdAtMs: 0),
             attemptId: "attempt-1")
     }
+    func scheduleSend(
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String],
+        sendAtMs: Int64, unlessAnswered: Bool
+    ) async throws -> SendQueued {
+        fatalError("not part of this test")
+    }
+    func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        fatalError("not part of this test")
+    }
+    func setReplyReminder(
+        idempotencyKey: String, attemptId: String, remindAtMs: Int64?
+    ) async throws -> Receipt {
+        fatalError("not part of this test")
+    }
     func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt {
         Receipt(command: "cancel_send", resultJson: "{}", createdAtMs: 0)
     }
@@ -1033,8 +1047,9 @@ struct ComposeWindowTests {
             let sending = Task { await controller.sendModel?.send() }
             try #require(await composeEventually { controller.sendModel?.isBusy == true })
             // The send freezes the editor, recipients and subject; the
-            // From popup and Attach… belong to the same fence.
-            #expect(!controller.identityControls.popup.isEnabled)
+            // From popup and Attach… belong to the same fence. The window
+            // follows the send in a task of its own.
+            #expect(await composeEventually { !controller.identityControls.popup.isEnabled })
             #expect(!controller.attachmentControls.attachButton.isEnabled)
 
             await gate.open()

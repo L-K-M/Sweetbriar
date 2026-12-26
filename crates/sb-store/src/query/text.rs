@@ -56,6 +56,7 @@ impl From<StoreError> for TextError {
 pub struct TextOperand {
     value: String,
     tokens: Vec<String>,
+    prefix: bool,
 }
 
 impl TextOperand {
@@ -70,6 +71,19 @@ impl TextOperand {
 
     pub fn tokens(&self) -> &[String] {
         &self.tokens
+    }
+
+    /// Whether the last token matches every term that starts with it.
+    pub fn is_prefix(&self) -> bool {
+        self.prefix
+    }
+
+    /// The same text with its last token as a prefix.
+    pub(super) fn into_prefix(self) -> Self {
+        Self {
+            prefix: true,
+            ..self
+        }
     }
 }
 
@@ -141,6 +155,7 @@ impl TextValidator {
         Ok(TextOperand {
             value: value.to_owned(),
             tokens,
+            prefix: false,
         })
     }
 }

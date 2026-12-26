@@ -36,6 +36,12 @@ public final class ComposeSendModel {
     public typealias CrossAccountAcknowledged = @MainActor (String) -> Bool
 
     public private(set) var state: State = .idle
+    /// When to say that nobody answered this message (spec/05 "Answers").
+    public var reminder: ReplyReminder = .never
+    /// Whether a scheduled reply goes out only if nobody answers first.
+    public var unlessAnswered = false
+    /// Why the queued message has no reminder, though one was asked for.
+    public private(set) var reminderError: String?
     /// Why the last Undo failed while the attempt stayed held; cleared
     /// when the hold starts again or ends.
     public private(set) var undoError: String?
@@ -47,12 +53,15 @@ public final class ComposeSendModel {
     private let closeAfterHold: CloseAfterHold
     private let confirmCrossAccount: ConfirmCrossAccount
     private let isCrossAccountAcknowledged: CrossAccountAcknowledged
+    private let now: @MainActor () -> Date
     private let sleep: @Sendable (Duration) async throws -> Void
 
-    /// The action's key and revision: a retry of the same action replays
-    /// the key, a new saved revision starts a new action (spec/07).
+    /// The action's key, revision and time: a retry of the same action
+    /// replays the key, a new saved revision or another time starts a new
+    /// action (spec/07).
     private var sendKey: String?
     private var sendRevision: String?
+    private var sendTime: Date?
     private var cancelKey: String?
     private var cancelAttemptId: String?
     private var holdTask: Task<Void, Never>?
@@ -65,6 +74,7 @@ public final class ComposeSendModel {
         closeAfterHold: @escaping CloseAfterHold = {},
         confirmCrossAccount: @escaping ConfirmCrossAccount = { _ in false },
         isCrossAccountAcknowledged: @escaping CrossAccountAcknowledged = { _ in false },
+        now: @escaping @MainActor () -> Date = { Date() },
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.source = source
@@ -74,6 +84,7 @@ public final class ComposeSendModel {
         self.closeAfterHold = closeAfterHold
         self.confirmCrossAccount = confirmCrossAccount
         self.isCrossAccountAcknowledged = isCrossAccountAcknowledged
+        self.now = now
         self.sleep = sleep
     }
 
@@ -89,7 +100,14 @@ public final class ComposeSendModel {
     /// Settle, queue and hold the current saved revision. A failure
     /// keeps the draft editable and carries its message.
     @discardableResult
-    public func send() async -> Bool {
+    public func send() async -> Bool { await send(at: nil) }
+
+    /// Settle the current saved revision and queue it for `time`. The
+    /// window then closes: the Out Box holds the message and cancels it.
+    @discardableResult
+    public func schedule(at time: Date) async -> Bool { await send(at: time) }
+
+    private func send(at time: Date?) async -> Bool {
         guard !isBusy else { return false }
         state = .sending
         let revision: String
@@ -102,8 +120,9 @@ public final class ComposeSendModel {
             fail(with: error)
             return false
         }
-        if sendRevision != revision {
+        if sendRevision != revision || sendTime != time {
             sendRevision = revision
+            sendTime = time
             sendKey = UUID().uuidString
         }
         guard let key = sendKey else {
@@ -114,14 +133,49 @@ public final class ComposeSendModel {
             guard let acks = try await crossAccountAcks(for: revision) else {
                 return false
             }
+            if let time {
+                let queued = try await source.scheduleSend(
+                    idempotencyKey: key, draftId: draftId, revisionId: revision, acks: acks,
+                    sendAtMs: Self.milliseconds(time), unlessAnswered: unlessAnswered)
+                await setReminder(for: queued.attemptId, sentAt: time)
+                clearAction()
+                if let reminderError {
+                    // Scheduled all the same: say what is missing first.
+                    state = .failed(message: "The message is scheduled. \(reminderError)")
+                    return true
+                }
+                state = .idle
+                closeAfterHold()
+                return true
+            }
             let queued = try await source.sendDraft(
                 idempotencyKey: key, draftId: draftId, revisionId: revision, acks: acks)
+            await setReminder(for: queued.attemptId, sentAt: now())
             await beginHold(queued.attemptId)
             return true
         } catch {
             fail(with: error)
             return false
         }
+    }
+
+    /// Ask for the chosen reminder. The message is queued whatever becomes
+    /// of it, so a failure is shown and never undoes the send.
+    private func setReminder(for attemptId: String, sentAt: Date) async {
+        reminderError = nil
+        guard let time = reminder.time(after: sentAt) else { return }
+        do {
+            _ = try await source.setReplyReminder(
+                idempotencyKey: UUID().uuidString, attemptId: attemptId,
+                remindAtMs: Self.milliseconds(time))
+        } catch {
+            let reason = (error as? CoreFailure)?.errorDescription ?? error.localizedDescription
+            reminderError = "The reminder couldn't be set: \(reason)"
+        }
+    }
+
+    private static func milliseconds(_ time: Date) -> Int64 {
+        Int64((time.timeIntervalSince1970 * 1000).rounded())
     }
 
     /// The acknowledgements for the revision being sent (spec/05, 08):
@@ -225,6 +279,7 @@ public final class ComposeSendModel {
         undoError = nil
         sendKey = nil
         sendRevision = nil
+        sendTime = nil
         cancelKey = nil
         cancelAttemptId = nil
     }

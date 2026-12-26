@@ -24,6 +24,8 @@ final class AppearanceSettingsWindow: NSWindowController {
         onSignInAgain: @escaping @MainActor (Account) -> Void,
         onAddProtonAccount: @escaping @MainActor () -> Void = {},
         onAddImapAccount: @escaping @MainActor () -> Void = {},
+        onAddGraphAccount: @escaping @MainActor () -> Void = {},
+        onImportAccounts: @escaping @MainActor () -> Void = {},
         onAccountsChanged: @escaping @MainActor () -> Void = {}
     ) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 680),
@@ -35,6 +37,8 @@ final class AppearanceSettingsWindow: NSWindowController {
             session: session, shared: shared, cues: cues, backups: backups,
             selection: selection, editor: editor, onSignInAgain: onSignInAgain,
             onAddProtonAccount: onAddProtonAccount, onAddImapAccount: onAddImapAccount,
+            onAddGraphAccount: onAddGraphAccount,
+            onImportAccounts: onImportAccounts,
             accountsRefresh: accountsRefresh, onAccountsChanged: onAccountsChanged
         ))
         super.init(window: window)
@@ -67,6 +71,8 @@ private struct AppearanceSettingsLoader: View {
     let onSignInAgain: @MainActor (Account) -> Void
     let onAddProtonAccount: @MainActor () -> Void
     let onAddImapAccount: @MainActor () -> Void
+    let onAddGraphAccount: @MainActor () -> Void
+    let onImportAccounts: @MainActor () -> Void
     let accountsRefresh: AccountsRefresh
     let onAccountsChanged: @MainActor () -> Void
     @State private var bridge: CoreBridge?
@@ -74,7 +80,9 @@ private struct AppearanceSettingsLoader: View {
     @State private var accountsModel: AccountsSettingsModel?
     @State private var diagnosticsModel: DiagnosticsModel?
     @State private var sendingModel: SendSafetySettingsModel?
+    @State private var defaultMailAppModel: DefaultMailAppModel?
     @State private var allowancesModel: RecipientAllowancesModel?
+    @State private var signatureModel: SignatureSettingsModel?
     @State private var readingModel: ReadingSettingsModel?
     @State private var failure: String?
 
@@ -114,6 +122,8 @@ private struct AppearanceSettingsLoader: View {
                                 onSignInAgain: onSignInAgain,
                                 onAddProtonAccount: onAddProtonAccount,
                                 onAddImapAccount: onAddImapAccount,
+                                onAddGraphAccount: onAddGraphAccount,
+                                onImportAccounts: onImportAccounts,
                                 refresh: accountsRefresh
                             )
                             .id(editor.revision)
@@ -144,8 +154,13 @@ private struct AppearanceSettingsLoader: View {
                         } else if backups.isRestoring {
                             ProgressView("Waiting for the restore outcome…")
                         } else if let sendingModel {
-                            SendingSettingsView(model: sendingModel, allowances: allowancesModel)
-                                .id(editor.revision)
+                            SendingSettingsView(
+                                model: sendingModel, allowances: allowancesModel,
+                                defaultMailApp: defaultMailAppModel,
+                                signatures: signatureModel, editor: editor,
+                                editorRevision: editor.revision, canWrite: backups.canWrite
+                            )
+                            .id(editor.revision)
                         } else {
                             ProgressView("Opening sending settings…")
                         }
@@ -178,6 +193,11 @@ private struct AppearanceSettingsLoader: View {
                 accountsModel = accounts
                 diagnosticsModel = DiagnosticsModel(source: bridge)
                 sendingModel = SendSafetySettingsModel(source: bridge)
+                defaultMailAppModel = DefaultMailAppModel(
+                    source: WorkspaceDefaultMailApp(),
+                    bundleIdentifier: Bundle.main.bundleIdentifier ?? "",
+                    applicationURL: Bundle.main.bundleURL)
+                signatureModel = SignatureSettingsModel(source: bridge)
                 allowancesModel = RecipientAllowancesModel(
                     source: bridge,
                     accountNames: {

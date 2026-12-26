@@ -1,0 +1,28 @@
+From: Rail Booking <booking@rail.example.invalid>
+To: Mira Lindqvist <mira@example.invalid>
+Subject: Your trip on 2026-02-14, booking BAHN-7734
+Date: Wed, 07 Jan 2026 07:05:00 +0100
+Message-ID: <itinerary-bahn-7734@rail.example.invalid>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="rail-boundary"
+
+--rail-boundary
+Content-Type: text/plain; charset=utf-8
+
+Booking BAHN-7734 on 2026-02-14: Leipzig Hbf 08:12 to Dresden Hbf 09:34.
+
+--rail-boundary
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<h2>Your journey on 2026-02-14</h2>
+<p>Booking reference <strong>BAHN-7734</strong>, 2nd class, carriage 24.</p>
+<table>
+  <tr><th>Leg</th><th>From</th><th>Departure</th><th>To</th><th>Arrival</th></tr>
+  <tr><td>RE 7</td><td>Leipzig Hbf</td><td>08:12</td><td>Dresden Hbf</td><td>09:34</td></tr>
+</table>
+<p>Show this mail or <a href="https://rail.example.invalid/booking/BAHN-7734">open the booking</a>
+at the gate. Seat 45A is reserved.</p>
+</body></html>
+
+--rail-boundary--

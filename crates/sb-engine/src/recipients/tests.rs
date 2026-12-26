@@ -207,6 +207,7 @@ fn replies_and_forwards_are_checked_like_new_messages() {
         "them@example.test",
     );
 
+    engine.give_body(21);
     let (draft_id, revision_id) = draft_with(
         &engine,
         DraftSource::Forward { occurrence_id: 22 },

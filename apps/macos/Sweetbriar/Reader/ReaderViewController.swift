@@ -44,6 +44,11 @@ final class ReaderViewController: NSViewController {
     /// and an inline-image re-decode.
     // A reader selection can present its body many times as the rendition changes.
     private var onFirstBodyPresented: (() -> Void)?
+    /// The message to prepare once one is shown, given it and the one
+    /// shown before it (spec/08 "Preparing the next message").
+    var neighbour: ((_ shown: Int64, _ previous: Int64?) -> Int64?)?
+    /// The message whose body was shown last.
+    private var lastPresentedID: Int64?
     private var shownMessageID: Int64?
     private var shownRenditionToken: String?
     /// Loading and error notes, above the body.
@@ -51,6 +56,20 @@ final class ReaderViewController: NSViewController {
     /// The pane without a message, centered as Mail's: none or several
     /// selected.
     let placeholder = NSTextField(wrappingLabelWithString: "No message selected")
+    /// The account's own server says the message isn't from its sender.
+    let senderWarning = NSTextField(wrappingLabelWithString: "")
+    private lazy var senderWarningRow: NSStackView = {
+        let icon = NSImageView(
+            image: NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Warning")
+                ?? NSImage())
+        icon.contentTintColor = .systemOrange
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        let row = NSStackView(views: [icon, senderWarning])
+        row.alignment = .firstBaseline
+        row.spacing = 6
+        row.isHidden = true
+        return row
+    }()
     let remoteContent = NSTextField(labelWithString: "")
     let sourceButton = NSButton(title: "View Source", target: nil, action: nil)
     let readingViewToggle = NSButton(checkboxWithTitle: "Reading View", target: nil, action: nil)
@@ -73,6 +92,9 @@ final class ReaderViewController: NSViewController {
     /// Tests answer a warned link themselves; nil asks the user with a
     /// sheet on this reader's window (`LinkWarningAlert`).
     private let confirmer: (@MainActor (URL, [String]) async -> Bool)?
+    /// Where a `mailto:` destination goes: Sweetbriar's own composer,
+    /// never the system's default mail app (spec/08 "mailto links").
+    private let mailComposer: (@MainActor (URL) -> Bool)?
     /// spec/08's `open_message` span, from a single selection to its body.
     private let latency: LatencyRecorder
     private(set) var html: HTMLReaderView!
@@ -87,11 +109,13 @@ final class ReaderViewController: NSViewController {
             source: UnavailableReadingViewMemorySource()
         ),
         appearance: AppearanceModel? = nil,
-        latency: LatencyRecorder = .shared
+        latency: LatencyRecorder = .shared,
+        mailComposer: (@MainActor (URL) -> Bool)? = nil
     ) {
         self.model = model
         self.appearance = appearance
         self.latency = latency
+        self.mailComposer = mailComposer
         self.opener = opener
         self.confirmer = confirmer
         self.memory = memory
@@ -184,6 +208,8 @@ final class ReaderViewController: NSViewController {
         recipientsButton.action = #selector(toggleRecipients(_:))
         recipientsButton.setAccessibilityIdentifier("readerRecipients")
         details.addArrangedSubview(recipientsButton)
+        senderWarning.setAccessibilityIdentifier("readerSenderWarning")
+        details.addArrangedSubview(senderWarningRow)
         details.addArrangedSubview(accountChip)
         details.addArrangedSubview(tagPicker)
         details.addArrangedSubview(noteEditor)
@@ -284,6 +310,7 @@ final class ReaderViewController: NSViewController {
         headerTint = tint
         backdrop.tint = tint
         header.textColor = tint?.foreground ?? .labelColor
+        senderWarning.textColor = tint?.foreground ?? .labelColor
         if let message = model.currentMessage { renderHeader(message) }
         for label in [remoteContent, readingNote] {
             label.textColor = tint?.foreground ?? .secondaryLabelColor
@@ -356,10 +383,17 @@ final class ReaderViewController: NSViewController {
         let action = onFirstBodyPresented
         onFirstBodyPresented = nil
         action?()
+        // Not for another rendition of the message already shown.
+        guard let shown = model.occurrenceID, shown != lastPresentedID else { return }
+        model.prepare(occurrenceID: neighbour?(shown, lastPresentedID))
+        lastPresentedID = shown
     }
 
     private func loadSelection(_ selection: Set<Int64>) async {
-        guard selection.count == 1, let id = selection.first else { return }
+        guard selection.count == 1, let id = selection.first else {
+            model.prepare(occurrenceID: nil)
+            return
+        }
         guard await model.show(occurrenceID: id) else { return }
         updateReadingToggle()
         clearReadingNote()
@@ -400,6 +434,21 @@ final class ReaderViewController: NSViewController {
         default:
             nil
         }
+    }
+
+    /// The notes about the open body: whether it is from its sender, and
+    /// what was kept from loading.
+    private func renderNotes() {
+        let failed = model.currentLease?.failedSender
+        senderWarning.stringValue = failed.map(Self.senderWarningText) ?? ""
+        senderWarningRow.isHidden = failed == nil
+        let blocked = model.currentLease?.remoteContentBlocked ?? 0
+        remoteContent.stringValue = Self.remoteContentText(blocked)
+        remoteContent.isHidden = blocked == 0
+    }
+
+    private static func senderWarningText(_ domain: String) -> String {
+        "This message may not be from \(domain). Your mail server says it failed that domain's sender check."
     }
 
     /// "1 remote content item blocked", "3 remote content items blocked".
@@ -621,9 +670,7 @@ final class ReaderViewController: NSViewController {
                 renderHeader(message)
                 renderAccountChip(message)
                 sourceButton.title = model.isShowingSource ? "Sender Layout" : "View Source"
-                let blocked = model.currentLease?.remoteContentBlocked ?? 0
-                remoteContent.stringValue = Self.remoteContentText(blocked)
-                remoteContent.isHidden = blocked == 0
+                renderNotes()
                 renderMetadata(message)
                 rebuildAttachments()
             }
@@ -643,9 +690,7 @@ final class ReaderViewController: NSViewController {
             renderHeader(message)
             renderAccountChip(message)
             sourceButton.title = model.isShowingSource ? "Sender Layout" : "View Source"
-            let blocked = model.currentLease?.remoteContentBlocked ?? 0
-            remoteContent.stringValue = Self.remoteContentText(blocked)
-            remoteContent.isHidden = blocked == 0
+            renderNotes()
             renderMetadata(message)
             rebuildAttachments()
         }
@@ -697,9 +742,7 @@ final class ReaderViewController: NSViewController {
         renderHeader(message)
         renderAccountChip(message)
         sourceButton.title = model.isShowingSource ? "Sender Layout" : "View Source"
-        let blocked = model.currentLease?.remoteContentBlocked ?? 0
-        remoteContent.stringValue = Self.remoteContentText(blocked)
-        remoteContent.isHidden = blocked == 0
+        renderNotes()
         renderMetadata(message)
         rebuildAttachments()
     }
@@ -960,7 +1003,7 @@ final class ReaderViewController: NSViewController {
         switch ReaderLinkDecision.decide(url, manifest: manifest) {
         case .refuse: return
         case .open(let destination):
-            if !opener(destination) { showError(URLError(.badURL)) }
+            openDestination(destination, ticket: ticket)
         case .confirm(let destination, let reasons):
             let confirmed = if let confirmer {
                 await confirmer(destination, reasons)
@@ -968,8 +1011,25 @@ final class ReaderViewController: NSViewController {
                 await LinkWarningAlert.confirm(destination, reasons: reasons, in: view.window)
             }
             guard confirmed, ticket == model.navigationTicket else { return }
-            if !opener(destination) { showError(URLError(.badURL)) }
+            openDestination(destination, ticket: ticket)
         }
+    }
+
+    /// An admitted destination's last step. A `mailto:` one opens
+    /// Sweetbriar's composer, which reports its own refusal; any other
+    /// goes to the system's default app.
+    private func openDestination(_ destination: URL, ticket: UInt64) {
+        guard ticket == model.navigationTicket else { return }
+        guard destination.scheme?.lowercased() == "mailto" else {
+            if !opener(destination) { showError(URLError(.badURL)) }
+            return
+        }
+        guard let mailComposer else {
+            showError(
+                CoreFailure.unavailable(reason: "Email links can't open from this window."))
+            return
+        }
+        _ = mailComposer(destination)
     }
 
     private func showError(_ error: any Error) {

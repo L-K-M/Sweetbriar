@@ -24,6 +24,14 @@ struct ActivityPresentationTests {
     }
 
     @Test
+    func graphReportsItsOwnService() {
+        for condition in [AccountCondition.notAnswering(nextRetry: now), .rateLimited(until: now)] {
+            let line = presentation.condition(condition, lastSync: nil, now: now, kind: .graph)
+            #expect(line.title.contains("Microsoft 365"))
+        }
+    }
+
+    @Test
     func everyConditionMatchesTheSpecTable() {
         let p = presentation
         #expect(p.condition(.paused, lastSync: nil, now: now) == ActivityLine(title: "Paused"))
@@ -45,6 +53,15 @@ struct ActivityPresentationTests {
             p.condition(.secretStore(reason: "keychain locked"), lastSync: nil, now: now)
                 == ActivityLine(
                     title: "Can't reach the secret store", detail: "keychain locked"))
+        #expect(
+            p.condition(
+                .secretStore(reason: "The server refused the connection"), lastSync: nil, now: now,
+                kind: .imap)
+                == ActivityLine(
+                    title: "Needs attention", detail: "The server refused the connection"))
+        #expect(
+            p.condition(.signInAgain, lastSync: nil, now: now, kind: .imap)
+                == ActivityLine(title: "The server refused the username or password"))
         #expect(
             p.condition(.offline(nextRetry: now.addingTimeInterval(30)), lastSync: nil, now: now)
                 == ActivityLine(title: "Offline", detail: "Next retry in 30 seconds"))
@@ -97,15 +114,31 @@ struct ActivityPresentationTests {
 
     @Test
     func signInAgainIsOfferedWhereTheSpecSays() {
-        #expect(ActivityPresentation.offersSignInAgain(.signInAgain))
-        #expect(ActivityPresentation.offersSignInAgain(.disconnected))
+        func account(_ kind: AccountKind, username: String? = nil) -> Account {
+            Account(
+                accountId: "a", kind: kind, displayName: "Owner", state: .needsAttention,
+                stateReason: nil, sortOrder: 1, username: username)
+        }
+        let proton = account(.proton, username: "owner")
+        #expect(ActivityPresentation.offersSignInAgain(.signInAgain, for: proton))
+        #expect(ActivityPresentation.offersSignInAgain(.disconnected, for: proton))
+        #expect(proton.signInTitle == "Sign in again")
+        // A generic IMAP account changes its password, also when none is
+        // stored; Bridge's password comes from Bridge.
+        let generic = account(.imap, username: "owner@example.org")
+        #expect(ActivityPresentation.offersSignInAgain(.signInAgain, for: generic))
+        #expect(ActivityPresentation.offersSignInAgain(.secretStore(reason: "locked"), for: generic))
+        #expect(!ActivityPresentation.offersSignInAgain(.healthy, for: generic))
+        #expect(generic.signInTitle == "Change Password…")
+        #expect(!ActivityPresentation.offersSignInAgain(
+            .secretStore(reason: "locked"), for: account(.imap)))
         let others: [AccountCondition] = [
             .paused, .verify(challengeHeld: true), .versionRefused(message: "2064"),
             .secretStore(reason: "locked"), .offline(nextRetry: now),
             .notAnswering(nextRetry: now), .rateLimited(until: now), .healthy,
         ]
         for condition in others {
-            #expect(!ActivityPresentation.offersSignInAgain(condition))
+            #expect(!ActivityPresentation.offersSignInAgain(condition, for: proton))
         }
     }
 

@@ -17,6 +17,7 @@ pub enum AccountKind {
     Imap,
     /// Sweetbriar's own Proton API account (spec/02).
     Proton,
+    Graph,
 }
 
 /// Whether an account syncs.
@@ -37,9 +38,11 @@ pub struct Account {
     pub state: AccountState,
     pub state_reason: Option<String>,
     pub sort_order: i64,
-    /// A Proton account's sign-in username (spec/08 "Signing in
-    /// again"); `None` for other kinds.
+    /// The username a Proton account signs in with again or a generic
+    /// IMAP account changes its password for (spec/08); `None` for every
+    /// other account, a Bridge one included.
     pub username: Option<String>,
+    pub graph_can_file: bool,
 }
 
 impl Account {
@@ -51,6 +54,7 @@ impl Account {
                 sb_service::AccountKind::Local => AccountKind::Local,
                 sb_service::AccountKind::Imap => AccountKind::Imap,
                 sb_service::AccountKind::Proton => AccountKind::Proton,
+                sb_service::AccountKind::Graph => AccountKind::Graph,
             },
             display_name: account.display_name,
             state: match account.state {
@@ -62,6 +66,7 @@ impl Account {
             state_reason: account.state_reason,
             sort_order: account.sort_order,
             username: account.username,
+            graph_can_file: account.graph_can_file,
         }
     }
 }
@@ -233,6 +238,7 @@ mod tests {
                     state_reason: None,
                     sort_order: 0,
                     username: None,
+                    graph_can_file: false,
                 },
                 Account {
                     account_id: WORK.to_owned(),
@@ -242,6 +248,7 @@ mod tests {
                     state_reason: Some("Bridge is not running".to_owned()),
                     sort_order: 5,
                     username: None,
+                    graph_can_file: false,
                 },
             ]
         );

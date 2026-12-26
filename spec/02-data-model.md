@@ -74,8 +74,8 @@ CREATE TABLE store_meta (
 ```sql
 CREATE TABLE accounts (
   account_id        TEXT PRIMARY KEY,                 -- UUID, never changes
-  kind              TEXT NOT NULL CHECK (kind IN ('local','imap','proton')),
-  provider          TEXT NOT NULL CHECK (provider IN ('local_archive','proton_bridge','generic_imap','proton_api')),
+  kind              TEXT NOT NULL CHECK (kind IN ('local','imap','proton','graph')),
+  provider          TEXT NOT NULL CHECK (provider IN ('local_archive','proton_bridge','generic_imap','proton_api','microsoft_graph')),
   display_name      TEXT NOT NULL,
   state             TEXT NOT NULL CHECK (state IN ('active','paused','needs_attention','disconnected')),
   state_reason      TEXT,                             -- shown on the health surface
@@ -88,6 +88,15 @@ CREATE TABLE accounts (
 ) STRICT;
 CREATE UNIQUE INDEX accounts_one_local_archive ON accounts(provider)
   WHERE provider = 'local_archive';
+
+CREATE TABLE graph_accounts (
+  account_id TEXT PRIMARY KEY REFERENCES accounts(account_id),
+  tenant TEXT NOT NULL,
+  client TEXT NOT NULL,
+  object_id TEXT NOT NULL,
+  can_file INTEGER NOT NULL DEFAULT 0 CHECK (can_file IN (0,1)),
+  UNIQUE(tenant, object_id)
+) STRICT;
 
 CREATE TABLE imap_endpoints (                         -- one per IMAP account
   account_id        TEXT PRIMARY KEY REFERENCES accounts(account_id),
@@ -375,7 +384,7 @@ CREATE TABLE acquisition_sources (                    -- provenance, one row per
   source_id        INTEGER PRIMARY KEY AUTOINCREMENT,
   acquisition_id   INTEGER NOT NULL REFERENCES acquisitions(acquisition_id),
   account_id       TEXT NOT NULL REFERENCES accounts(account_id),
-  source_kind      TEXT NOT NULL CHECK (source_kind IN ('imap_fetch','import_mbox','import_eml','send_attempt','proton_fetch')), -- 'send_attempt' reserved: in the pilot, sent mail arrives through Sent sync
+  source_kind      TEXT NOT NULL CHECK (source_kind IN ('imap_fetch','import_mbox','import_eml','send_attempt','proton_fetch','graph_fetch')), -- 'send_attempt' reserved: in the pilot, sent mail arrives through Sent sync
   source_ref       TEXT NOT NULL,                     -- e.g. occurrence id; import source path + sha256 + mailbox + offset (09); attempt id
   completeness     TEXT NOT NULL CHECK (completeness IN ('complete','truncated')),
   acquired_at      INTEGER NOT NULL
@@ -386,6 +395,8 @@ CREATE UNIQUE INDEX acquisition_import_identity
 CREATE UNIQUE INDEX acquisition_proton_fetch_identity -- migration 32: one source row per reconstruction
   ON acquisition_sources(account_id, source_ref)
   WHERE source_kind = 'proton_fetch';
+CREATE UNIQUE INDEX acquisition_graph_fetch_identity
+  ON acquisition_sources(account_id, source_ref) WHERE source_kind = 'graph_fetch';
 ```
 
 - An acquisition row is inserted **only after** its object is published
@@ -504,9 +515,10 @@ CREATE TABLE mailboxes (
   highest_modseq INTEGER,
   sync_state     TEXT NOT NULL CHECK (sync_state IN ('new','backfilling','synced','epoch_changed','gone')),
   revision       INTEGER NOT NULL DEFAULT 1,
-  provider_key TEXT,                                -- Proton label id, NULL elsewhere
+  provider_key TEXT,                                -- Proton label or Graph folder ID
   remote_total INTEGER CHECK (remote_total >= 0),   -- Proton's total at the last finished listing (migration 29)
   listed_uids INTEGER CHECK (listed_uids IS NULL OR listed_uids >= 0), -- IMAP UIDs below uidnext at the last complete inventory (migration 40)
+  graph_cursor TEXT,
   UNIQUE (account_id, remote_name),
   UNIQUE (mailbox_id, account_id)
 ) STRICT;
@@ -1425,6 +1437,11 @@ CREATE TABLE send_attempts (
   proton_draft_id   TEXT,                          -- the draft Proton created, which becomes the sent message (migration 34, 05)
   proton_uploads_json TEXT,                        -- the attachments uploaded so far, in the frozen MIME's order (migration 34, 05)
   send_requested_at INTEGER CHECK (send_requested_at IS NULL OR proton_draft_id IS NOT NULL), -- Proton only, committed just before the send request (migration 34, 05)
+  send_at           INTEGER,                       -- the time the user chose for a scheduled send (migration 44, 05)
+  cancel_if_answered INTEGER NOT NULL DEFAULT 0 CHECK (cancel_if_answered IN (0,1)), -- a scheduled reply nobody may answer first (migration 45, 05)
+  remind_at         INTEGER,                       -- when to say that nobody answered (migration 45, 05)
+  unanswered_at     INTEGER,                       -- when the due reminder found no answer (migration 45, 05)
+  answered_at       INTEGER,                       -- when the answer that cancelled the send or ended the reminder was found (migration 45, 05)
   CHECK (resolution IS NULL OR state = 'outcome_unknown'),
   CHECK ((resolution IS NULL) = (resolved_at IS NULL)),
   FOREIGN KEY (revision_id, draft_id, account_id, identity_id)
@@ -1809,6 +1826,15 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
   `{"address", "name"}` objects, with `null` for a missing part;
   `references_json` and `delivered_to_json` hold strings. An empty list
   is NULL. `date_header` is UTC milliseconds.
+- **Header text that senders encode wrongly** still reads whole. RFC 2047
+  forbids splitting a letter across two encoded words, and some senders
+  do it: neighbouring words of one charset whose bytes only decode
+  together are joined. Unencoded bytes that aren't UTF-8 are read in the
+  charset the message declares, its own or its first text part's, else
+  as windows-1252. Only a field that would otherwise hold U+FFFD is read
+  this way. IMAP sync fetches `Content-Type` with the headers for that
+  charset. Parser version 3 and extractor version 3 add this, and stored
+  mail is read again in the background.
 - **The representative occurrence** stands for its logical message in
   per-message windows (`Flagged`, `Search`, `View`, `Thread`; 07). It
   is the message's present occurrence in a `folder` mailbox, else in a
@@ -1938,6 +1964,39 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
   occurrences and logical messages"), the UID count of an IMAP
   mailbox's last complete inventory, which coverage compares with the
   occurrences stored; it only adds a column, so it takes no snapshot.
+- **Migration 41 (G1)** adds Microsoft Graph accounts and per-folder
+  checkpoints. It snapshots first and rebuilds accounts and acquisition
+  sources to allow the new kind, provider and provenance. A case-sensitive
+  immutable Graph ID identifies the original within one account.
+- **Migration 42** adds `graph_unfetched` (04-sync-graph "Retrieval and
+  persistence"), the messages Microsoft 365 listed and did not deliver:
+
+  ```sql
+  CREATE TABLE graph_unfetched (                 -- listed by Microsoft 365, not in the archive
+    account_id      TEXT NOT NULL,
+    provider_key    TEXT NOT NULL,                      -- the immutable Graph ID
+    mailbox_id      INTEGER NOT NULL,
+    reason          TEXT NOT NULL CHECK (reason IN ('refused','too_large')),
+    attempts        INTEGER NOT NULL CHECK (attempts > 0),
+    first_at        INTEGER NOT NULL,
+    next_attempt_at INTEGER,                            -- NULL: not asked for again
+    PRIMARY KEY (account_id, provider_key),
+    FOREIGN KEY (mailbox_id, account_id) REFERENCES mailboxes(mailbox_id, account_id)
+  ) STRICT, WITHOUT ROWID;
+  ```
+
+  It only adds a table, so it takes no snapshot.
+- **Migration 43** moves the stored pause reasons of generic IMAP
+  accounts from Bridge's wording to their own (04-sync-imap "Account
+  states and health"). It changes one text column, so it takes no
+  snapshot.
+- **Migration 44** adds `send_attempts.send_at`, null for every attempt
+  so far (05 step 1).
+- **Migration 45** adds `send_attempts.cancel_if_answered` (0 for every
+  attempt so far), `remind_at`, `unanswered_at` and `answered_at` (null),
+  05 "Answers".
+- **Migration 46** adds `graph_accounts.can_file`. Existing connections
+  keep their read access until the owner signs in and grants write access.
 - **Before any migration that rewrites or drops data,** the engine takes a
   `VACUUM INTO` snapshot, keeping the last two. Migration 28 is the first;
   migration 1 has none. A new store migrating from version 0 holds

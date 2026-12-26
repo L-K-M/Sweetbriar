@@ -147,15 +147,25 @@ final class ComposerTextView: NSTextView {
         guard shouldChangeText(in: range, replacementString: source) else { return false }
         let selection = selectedRange()
         contentStorage.performEditingTransaction {
-            textStorage.replaceCharacters(in: range, with: source)
+            put(source, in: range, of: textStorage)
         }
         didChangeText()
         let value = source as NSString
         let location = min(selection.location, value.length)
         let length = min(selection.length, value.length - location)
-        setSelectedRange(
-            value.rangeOfComposedCharacterSequences(for: NSRange(location: location, length: length)))
+        // A caret has no characters to complete: AppKit would answer with
+        // the one after it, and the next key would replace that.
+        let whole = value.rangeOfComposedCharacterSequences(for: NSRange(location: location, length: length))
+        setSelectedRange(length == 0 ? NSRange(location: whole.location, length: 0) : whole)
         return true
+    }
+
+    /// Text put into an empty body has no neighbour to take its font and
+    /// color from, so it takes those of typed text.
+    private func put(_ source: String, in range: NSRange, of storage: NSTextStorage) {
+        guard storage.length == 0 else { return storage.replaceCharacters(in: range, with: source) }
+        storage.replaceCharacters(
+            in: range, with: NSAttributedString(string: source, attributes: typingAttributes))
     }
 
     /// Paste as Markdown's insertion (spec/08 "Paste"): the source
@@ -179,7 +189,7 @@ final class ComposerTextView: NSTextView {
         breakUndoCoalescing()
         guard shouldChangeText(in: range, replacementString: source) else { return false }
         contentStorage.performEditingTransaction {
-            textStorage.replaceCharacters(in: range, with: source)
+            put(source, in: range, of: textStorage)
         }
         didChangeText()
         if let actionName { undoManager?.setActionName(actionName) }
@@ -263,9 +273,7 @@ final class ComposerTextView: NSTextView {
         contentStorage.performEditingTransaction {
             textStorage.beginEditing()
             for replacement in edit.replacements.reversed() {
-                textStorage.replaceCharacters(
-                    in: replacement.range, with: replacement.string
-                )
+                put(replacement.string, in: replacement.range, of: textStorage)
             }
             textStorage.endEditing()
         }

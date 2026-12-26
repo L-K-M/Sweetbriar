@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use sb_imap::{
     CertificatePin, ConnectOptions, Connection, FlagCoverage, HostPolicy, ImapError, MailboxNotice,
-    Password,
+    Password, SystemFlag,
 };
 use sb_imap::{Host, Trust};
 use sb_test_support::{
@@ -607,4 +607,84 @@ async fn dovecot_uid_observations() {
     );
     assert_eq!(read.observation.coverage, FlagCoverage::Complete);
     client.logout().await.unwrap();
+}
+
+/// iCloud and others leave the `* SEARCH` line out when nothing matches.
+/// Only `EXISTS 0` makes that an empty inventory.
+#[tokio::test]
+async fn an_empty_mailbox_may_omit_the_search_line() {
+    let mut empty = examine();
+    empty[1] = Reply::untagged("0 EXISTS");
+    let silent = || Step::on(Expect::command("UID SEARCH"), vec![Reply::ok("searched")]);
+    let (_server, mut client) = selected_with(empty.clone(), vec![silent(), silent()]).await;
+    for _ in 0..2 {
+        let read = client.uid_inventory().await.unwrap();
+        assert!(read.observation.uids.is_empty());
+    }
+
+    // A message that arrives meanwhile ends the evidence.
+    let arrival = Step::on(
+        Expect::command("UID SEARCH"),
+        vec![Reply::untagged("1 EXISTS"), Reply::ok("searched")],
+    );
+    let (_server, mut client) = selected_with(empty, vec![arrival]).await;
+    let read = client.uid_inventory().await;
+    assert!(matches!(read, Err(ImapError::Command { .. })), "{read:?}");
+}
+
+/// A tagged NO answers one mutation. The session goes on, and the
+/// response code says whether asking again is worth it (RFC 5530).
+#[tokio::test]
+async fn a_refused_mutation_keeps_the_session() {
+    let refusal = |command: &str, text: &str| {
+        Step::on(
+            Expect::command(command),
+            vec![Reply::TaggedNo(text.to_owned())],
+        )
+    };
+    let (_server, mut client) = selected(vec![
+        refusal("UID STORE", "[INUSE] try again"),
+        refusal("UID MOVE", "busy"),
+        refusal("UID COPY", "[TRYCREATE] no such mailbox"),
+        refusal("UID EXPUNGE", "[NOPERM] not yours"),
+        flags(&["1 FETCH (UID 7 FLAGS (\\Seen))"]),
+    ])
+    .await;
+    let uid = std::num::NonZeroU32::new(7).unwrap();
+    let lasting = |result: Result<(), ImapError>| match result {
+        Err(ImapError::Refused { lasting, .. }) => lasting,
+        other => panic!("{other:?}"),
+    };
+    let stored = client.store_flag(uid, SystemFlag::Seen, true).await;
+    assert!(!lasting(stored.map(|_| ())));
+    let moved = client.move_uid(uid, "Archive").await;
+    assert!(!lasting(moved.map(|_| ())), "no code says nothing lasting");
+    let copied = client.copy_uid(uid, "Archive").await;
+    assert!(lasting(copied.map(|_| ())));
+    let expunged = client.expunge_uid(uid).await;
+    assert!(lasting(expunged.map(|_| ())));
+    let read = client.fetch_uid_flags(uid).await.unwrap();
+    assert_eq!(read.observation, Some(vec!["\\Seen".to_owned()]));
+}
+
+/// RFC 6851 puts a MOVE's `COPYUID` in an untagged OK, before the
+/// EXPUNGE; RFC 4315 puts a COPY's in its tagged OK.
+#[tokio::test]
+async fn a_move_reads_its_untagged_receipt() {
+    let (_server, mut client) = selected(vec![Step::on(
+        Expect::command("UID MOVE"),
+        vec![
+            Reply::untagged("OK [COPYUID 4100 7 12] Moved UIDs."),
+            Reply::untagged("1 EXPUNGE"),
+            Reply::ok("Move completed"),
+        ],
+    )])
+    .await;
+    let moved = client
+        .move_uid(std::num::NonZeroU32::new(7).unwrap(), "Archive")
+        .await
+        .unwrap();
+    let receipt = moved.observation.expect("the receipt");
+    assert_eq!(receipt.uid_validity.get(), 4100);
+    assert_eq!(receipt.destination_uid, 12);
 }

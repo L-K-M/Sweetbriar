@@ -61,13 +61,13 @@ async fn Core::shutdown(self);   // flush writer, release the lease
 
 | Area | Commands |
 |---|---|
-| Accounts | `begin_proton_sign_in(params)`, `continue_proton_sign_in(sign_in_id, step)`, `cancel_proton_sign_in(sign_in_id)` (M2.13), `add_bridge_account(params)` (merged; the app no longer offers it), `add_imap_account(params)` (M2.18), `update_account(id, params)`, `pause_account(id)`, `resume_account(id)`, `verify_proton_account(id, answer)`, `disconnect_account(id)`, `set_account_appearance(id, expected_revision, appearance)`, `set_account_logo(id, expected_revision, png)` (`png` none clears; 02 "Account logos", M6.6b) |
-| Identities | `upsert_identity(params)`, `set_default_identity(id)`, `set_identity_appearance(id, expected_revision, appearance)` |
+| Accounts | `begin_proton_sign_in(params)`, `continue_proton_sign_in(sign_in_id, step)`, `cancel_proton_sign_in(sign_in_id)` (M2.13), `add_bridge_account(params)` (merged; the app no longer offers it), `add_imap_account(params)` (M2.18), `update_imap_password(id, password)`, `update_account(id, params)`, `pause_account(id)`, `resume_account(id)`, `verify_proton_account(id, answer)`, `disconnect_account(id)`, `set_account_appearance(id, expected_revision, appearance)`, `set_account_logo(id, expected_revision, png)` (`png` none clears; 02 "Account logos", M6.6b) |
+| Identities | `upsert_identity(params)`, `set_identity_signature(id, expected_revision, signature)`, `set_default_identity(id)`, `set_identity_appearance(id, expected_revision, appearance)` |
 | Import/export | `start_import(paths, target)` → job id, `confirm_import(job_id, variants)` (09), `cancel_job(id)`, `start_export(scope, format, destination)` |
 | Search index | `start_search_rebuild()` → job id, `resume_search_rebuild(job_id)`, `retry_search_index()`; `cancel_job(id)` also routes to rebuild jobs |
 | Messages | `set_flags(selection, add, remove)`, `move_messages(selection, to_mailbox)`, `delete_to_trash(selection)`, `add_label(selection, label_mailbox)` and `remove_label(selection, label_mailbox)` (server label, 04), `add_tag(selection, tag)` and `remove_tag(selection, tag)` (local only), `set_note(message_id, text)` (one note per message; empty text removes it), `undo(token)` |
 | Drafts | `create_draft(context)` → draft id (`context` is new, reply, reply-all or forward, with source occurrence; a reply or forward also writes its first revision, 05, whose id `draft(draft_id)` reads as the first `save_draft`'s base), `save_draft(draft_id, base_revision_id, content)` → revision id, `discard_draft(id)` (refused while an attempt is live, 05) |
-| Sending | `send_draft(draft_id, revision_id, acks)` → attempt id (the current revision only; `acks` lists warnings the user confirmed for that revision, e.g. `cross_account`; a missing one gets `Conflict` naming it, 05), `cancel_send(attempt_id)` (in `held` or `queued`), `resolve_unknown_send(attempt_id, resolution)`, `retry_rejected_recipients(attempt_id)` (05), `confirm_send_route(attempt_id)` (after an account reconfiguration, 05), `allow_recipient(account_id, address)` and `remove_recipient_allowance(account_id, address)` (05 "Recipient check", M6.7a) |
+| Sending | `send_draft(draft_id, revision_id, acks)` → attempt id (the current revision only; `acks` lists warnings the user confirmed for that revision, e.g. `cross_account`; a missing one gets `Conflict` naming it, 05), `schedule_send(draft_id, revision_id, acks, send_at, unless_answered)` → attempt id and `send_scheduled_now(attempt_id)` (a send at a chosen time, 05), `set_reply_reminder(attempt_id, remind_at)` (05 "Answers"; no time ends it), `cancel_send(attempt_id)` (in `held` or `queued`), `resolve_unknown_send(attempt_id, resolution)`, `retry_rejected_recipients(attempt_id)` (05), `confirm_send_route(attempt_id)` (after an account reconfiguration, 05), `allow_recipient(account_id, address)` and `remove_recipient_allowance(account_id, address)` (05 "Recipient check", M6.7a) |
 | Intents | `release_intents(ids)`, `retarget_intent(id, occurrence_id)` (after an epoch change; the new target must be the same logical message), `cancel_intents(ids)` |
 | Safety | `resolve_breaker_event(id, resolution)` |
 | Views | `upsert_saved_view(params)`, `delete_saved_view(id)` |
@@ -330,6 +330,16 @@ async fn Core::shutdown(self);   // flush writer, release the lease
   anything. The rows, the receipt and the secret then follow
   `add_bridge_account`'s order and its credential pause. There is no
   SMTP endpoint: sending stays with Proton accounts (00).
+- **A generic account's new password:** `update_imap_password(id,
+  password)` takes the password as bytes. The probe logs in to the
+  stored server first, with `add_imap_account`'s refusals; a refusal
+  changes nothing, so the old password stays. Then the secret replaces
+  the stored one under the same `credential_ref`, the running session
+  ends, and a connection or credential pause lifts in the receipt's
+  transaction. An account the user paused stays paused. The server and
+  the username are the same, so `config_generation` and the waiting
+  intents stay. Any other kind of account is `InvalidInput` on
+  `account`. A repeated key answers its receipt and sends nothing.
 - **Bridge certificate discovery (M2.3c2a):** two queries feed
   `certificate_sha256`, one per spec/10 pin path, and neither stores
   anything. `certificate_fingerprint_from_pem(bytes)` answers the DER
@@ -430,7 +440,18 @@ async fn Core::shutdown(self);   // flush writer, release the lease
     key, no receipt, nothing stored. The shell calls it when the app
     becomes or stops being active; workers poll at 04-sync-proton's
     active or idle cadence. It starts inactive.
-- **Identities (M4.1):** both commands take an idempotency key and
+  - `retry_connections()` is a lifecycle signal of the same kind: the
+    network may answer again. The shell calls it when the Mac wakes and
+    when a network path appears or its interface changes. Every account
+    worker connects at once instead of waiting out a backoff, with the
+    backoff at its first step, and an IMAP worker and its IDLE watcher
+    replace a session from before, whose socket may be dead without
+    either end saying so. A pass under way finishes first. Proton and
+    Microsoft 365 workers poll at once. A wait the server asked for
+    (`Retry-After`) keeps its time.
+  - `report_hang(milliseconds)` is a signal too: the shell's main thread
+    didn't answer for that long. It adds a line to the event log (10).
+- **Identities (M4.1):** the commands take an idempotency key and
   return a receipt naming the identity.
   - `upsert_identity(params)` inserts or updates the identity its id
     names, with its address, display name, reply-to, signature source
@@ -442,6 +463,13 @@ async fn Core::shutdown(self);   // flush writer, release the lease
     the same address: only a send the server accepts validates (05).
     A change of address, name, reply-to or sendable state bumps the
     account's `config_generation` (02); a signature edit doesn't.
+  - `set_identity_signature(id, expected_revision, signature)` sets
+    only the text the composer adds to this identity's drafts (08), on
+    a Proton account too: Sweetbriar neither reads nor writes Proton's
+    own signature, so no sign-in overwrites it. Blank text clears it.
+    More than 16 KiB, or a control character other than a line feed or a
+    tab, is `InvalidInput` on `signature`; another revision is
+    `Conflict`.
   - `set_default_identity(id)` makes the identity its account's only
     default, in one transaction; one that can't send (05) is
     `InvalidInput` on `identity_id`.
@@ -696,8 +724,8 @@ a receipt or file-export command; Service/FFI exposure remains M1.7e/f.
     body availability;
   - `accounts()` → every account's id, kind (`Local`, `Imap` or
     `Proton`), display name, state and reason, sort order and, for a
-    Proton account, its sign-in username (08 "Signing in again"),
-    ordered by sort order then id;
+    Proton or generic IMAP account, its sign-in username (08 "Signing in
+    again", "Changing the password"), ordered by sort order then id;
   - `identities(account_id)`;
   - `compose_catalog(preferred_account_id?)` (M1.9c2b1) → every retained
     identity in account-sort/account-id/identity-id order, with account
@@ -776,8 +804,9 @@ a receipt or file-export command; Service/FFI exposure remains M1.7e/f.
     healthy); its warnings (addresses whose keys didn't unlock); open
     breaker events (id, mailbox, count, detected time); coverage
     (`coverage(scope)` for the account); for a Proton account, its
-    Proton coverage (04-sync-proton "Coverage"); and the last sync
-    time. The verify condition says whether the engine holds Proton's
+    Proton coverage (04-sync-proton "Coverage"); for a Microsoft 365
+    account, how many listed messages it did not deliver
+    (04-sync-graph); and the last sync time. The verify condition says whether the engine holds Proton's
     challenge (04-sync-proton "Human verification during sync"). A
     `disconnected` account's condition is disconnected, offering "Sign
     in again". Retry
@@ -804,9 +833,12 @@ a receipt or file-export command; Service/FFI exposure remains M1.7e/f.
     app's and the OS's versions, which the core does not know; the
     core adds its own. The core writes no file.
   - `out_box()` (M4.3) → the Out Box: every live attempt (`held` with
-    its `hold_until`, `queued` with whether it waits for
-    `confirm_send_route`, `submitting`, unresolved `outcome_unknown`)
-    and every `failed` one whose draft has no newer attempt, then the
+    its `hold_until` and, for a scheduled one, its `send_at`, whether
+    it was missed (05 step 2) and whether an answer cancels it,
+    `queued` with whether it waits for `confirm_send_route`,
+    `submitting`, unresolved `outcome_unknown`), every `failed` one
+    whose draft has no newer attempt and every sent one whose reminder
+    came due without an answer (05 "Answers"), then the
     last 30 days' history (`accepted`, `cancelled`, resolved
     `outcome_unknown`, and `failed` ones a newer attempt replaced),
     newest first within each part. Each holds the attempt and draft ids,
@@ -879,7 +911,7 @@ async fn coverage(scope: SearchScope) -> Result<Coverage, CoreError>;
 async fn parse_search(text: String, context: ParseContext) -> Result<String, CoreError>;
 async fn format_search(query_json: String) -> Result<String, CoreError>;
 // Parse returns canonical v1 JSON; format returns canonical text (06).
-// ParseContext { tz: String, clock: i64 }; SearchParseCode is the enum in 06.
+// ParseContext { tz: String, clock: i64, typing: bool }; SearchParseCode is the enum in 06.
 ```
 
 #### Service Search boundary (M1.6k)
@@ -1308,7 +1340,9 @@ struct NewMail { account_id: String, count: u32, message_ids: Vec<i64> }
 async fn open_body(message_id: i64, preferred: BodyKind) -> Result<BodyLease, CoreError>;
 // BodyKind: SanitizedHtml | PlainText | Source
 struct BodyLease { lease_id: LeaseId, kind: BodyKind, file_path: String, byte_length: u64,
-                   remote_content_blocked: u32, warnings: Vec<RenderWarning>,
+                   remote_content_blocked: u32,
+                   failed_sender: Option<String>,    // 10 "Trust display"
+                   warnings: Vec<RenderWarning>,
                    manifest_path: Option<String> }
 async fn open_attachment(message_id: i64, part_id: String) -> Result<AttachmentLease, CoreError>;
 fn release_lease(lease_id: LeaseId);
@@ -1431,8 +1465,9 @@ callback crosses for it.
 
 ### Parser FFI boundary (M1.6l1)
 
-The FFI owns a `ParseContext { tz: String, clock: i64 }` record with required
-fields; clock is UTC milliseconds. Its `Core::parse_search(token, text, context)`
+The FFI owns a `ParseContext { tz: String, clock: i64, typing: bool }` record
+with required fields; clock is UTC milliseconds and `typing` says that the
+text's last word may still grow (06 "Text still being typed"). Its `Core::parse_search(token, text, context)`
 and `format_search(token, query_json)` are cancellable queries through the
 existing lifecycle read-lock/work boundary. The Swift Bridge owns its separate
 Sendable context and returns canonical JSON/text through `parseSearch` and
@@ -1698,6 +1733,10 @@ callback retains no Resources/Engine owner cycle and adds no durable data or
 failure gate. Diagnostic, staging, population-ACK and unchanged work do not alter
 these keys, so they cannot create a self-wake loop. Import's counted producer
 still owns its existing post-commit wake, including request-drop delivery.
+
+A second observer of the same kind watches `index_inputs`, which every queued
+index row advances, and wakes the indexer (06). Publishing takes rows off the
+queue without advancing it, so the indexer cannot wake itself.
 
 Native proof covers changed/unchanged/malformed/missing values, replacement,
 independent observers, statement/deferred-FK COMMIT rollback and unpolled accepted

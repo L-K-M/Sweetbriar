@@ -94,6 +94,16 @@ Its remaining findings are below; entries only helper reviews vouch for
 say so. It ran no VoiceOver, Light Mode, real-account or Release-timing
 checks.
 
+A comparison with another open-source mail client (2026-12-26), by its
+behaviour only, led to faster and steadier IMAP and Proton sync, a local
+event log, a sender warning, Send Later with reply reminders, signatures,
+a command palette, `mailto:` links, whole forwards, provider hints during
+setup and a password change for IMAP accounts. PRs #749 to #754 and the
+`stack-20261226` ones carry them, so the entries they settle have left
+this file. Its remaining findings are the hidden preview text, automatic
+replies, signatures in replies, the choice of an Archive folder and the
+macOS 27 UI tests below.
+
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
 
@@ -117,40 +127,6 @@ qualification.
 Pull requests #711, #712 carry the findings addressed in code.
 
 ## Important
-
-### One failing IMAP body stops every later body fetch
-
-Bugs — important
-
-`bodies::drain`
-([bodies](crates/sb-engine/src/account_sync/bodies.rs), lines 39-101)
-does `acquire(...).await?` for each pending body with no skip or
-cooldown. A body the server refuses, or a literal over the size budget,
-ends the session; the reconnect picks the same body first again, so no
-later body on that account is fetched. The pass has a per-mailbox
-cooldown (`account_sync/pass.rs:148`); bodies have none. Checked by
-reading the drain.
-
-Fix: Count failures per body, cool a failing body down, and park it
-after a few attempts with a reason the reader can show, while the drain
-moves on. Test with a fake server that refuses one `UID FETCH`.
-
-### A server without UNSELECT syncs only its first mailbox
-
-Bugs — important
-
-Selecting a second mailbox on a server without UNSELECT (RFC 3691)
-returns `FreshConnectionRequired` and drops the connection
-([reads](crates/sb-imap/src/connection/reads.rs), around line 240), and
-the pass treats that as a session failure (`account_sync/pass.rs`,
-lines 221-263); the inline comment there admits the missing fallback.
-Each pass then syncs only its first mailbox. Checked by reading both.
-
-Fix: Use a fresh connection per mailbox on such servers, as the comment
-plans, or `EXAMINE` the next mailbox directly: RFC 3501 deselects the
-current one without an expunge, though late untagged responses then
-need care (QRESYNC's `[CLOSED]` marks the switch where available). Test
-with a fake server that lacks UNSELECT.
 
 ### A listed page or event chunk over the write budget stalls Proton sync for good
 
@@ -401,19 +377,6 @@ A hit in an attachment's name looks just as random: a search for
 agreement.pdf"). Measure the per-hit passage against spec/08's search
 budget before shipping it.
 
-### No signatures
-
-Missing features — important
-
-Nothing in the composer or Settings writes a signature per identity; for
-a daily driver this is a blocker. Reusable draft templates are a
-separate decision once identity, recipients, attachments and private
-source text retention are specified.
-
-Fix: Spec a per-identity signature (plain and Markdown), inserted on new
-messages and replies above the quote, editable in Settings → Sending,
-never re-inserted when the identity changes after editing.
-
 ### A saved draft cannot be discarded from the UI
 
 Missing features — important
@@ -549,6 +512,51 @@ after recovery.
 ---
 
 ## Nice-to-have
+
+### Text the sender hid shows in the sender's layout
+
+Bugs — nice-to-have
+
+`cargo xtask reader-fidelity` reports it for `order-receipt.eml`: the
+sanitizer keeps no `display` property, so text with `display: none`, such
+as a receipt's preview line, stands at the top of the message.
+
+Fix: Keep `display: none` (that value only) through `render_css`, or drop
+such elements before sanitizing, and update
+`fixtures/fidelity/baseline.txt`.
+
+### An automatic reply counts as an answer
+
+Bugs — nice-to-have
+
+"Don't Send If Someone Replies First" and reminders (05 "Answers") take
+an out-of-office reply for an answer, because the store keeps no
+`Auto-Submitted` header.
+
+Fix: Store the field with the header columns (02) and leave such messages
+out of `replies.rs`.
+
+### Replies and forwards start without a signature
+
+Missing features — nice-to-have
+
+The composer adds a signature by itself only to an empty message; a
+draft with a quote gets none, and choosing From again offers to append it
+below the quote.
+
+Fix: Spec where a signature stands in a reply, then add it above the
+quote when the draft is made.
+
+### A generic account's Archive folder can't be chosen
+
+Missing features — nice-to-have
+
+Archive and Move to Trash use the folder the server marks, or one with a
+usual name (04). A folder named anything else can't be
+chosen, and filing answers that there is none.
+
+Fix: A folder choice per role in Settings → Accounts, stored with the
+mailbox.
 
 ### Snippets stored before block-aware HTML text still join blocks
 
@@ -938,41 +946,6 @@ rather than a plain bug. Checked by reading the planner.
 Fix: Decide in spec/04 whether generic IMAP may file into Sent and
 Drafts, then make the planner and the doc comment agree, with a test.
 
-### The fake IMAP server counts a command before checking it
-
-General issues — nice-to-have
-
-`FakeImapServer` (`crates/sb-test-support/src/imap.rs`) pushes each
-command onto its trace before matching it against the script and
-counting it in `unexpected`. A worker test that waits for a command to
-show in the trace and then asserts `unexpected_count() == 0` can read
-the count before the server has checked that command. Broad steps such
-as `Profile::fetch_flags_step` (`Expect::command("UID FETCH")`) also
-take any `UID FETCH`, so a pass that sent another fetch would still
-satisfy them. Review of #725 found both in its Get New Mail test, which
-waits this way.
-
-Fix: Push to the trace after the match, and narrow the flag sweep step
-to the sweep's fetch items, so a wait on the trace sees only checked
-commands and the script tells a flag sweep from a header fetch.
-
-### No worker test runs a generic IMAP account
-
-General issues — nice-to-have
-
-Every IMAP worker test in `crates/sb-engine/src/account_sync/tests.rs`
-adds a Bridge account, so the `generic_imap` policy's own paths (the
-live target check by `UID FETCH (UID)` rather than the identity header,
-its mailbox mapping, filing without a provider key) never run end to
-end; the Dovecot suites in `crates/sb-imap/tests` cover the transport.
-`add_imap_account` verifies the server's certificate with the platform
-verifier, which refuses the fake server's test certificate, so the one
-generic setup test stops there.
-
-Fix: Let tests add a generic account over the fake server, for example
-a store-level fixture that pins the test certificate, then run the
-intent, wake and Get New Mail tests under both policies.
-
 ### `xcodebuild test` fails on a Mac signed into a development team
 
 General issues — nice-to-have
@@ -1063,15 +1036,6 @@ main alike while another agent's Sweetbriar was frontmost. So did
 (its draft's `to` not empty after undo), alone and in the full bundle,
 on two unrelated branches; `main`'s macOS CI passes it.
 
-Linux CI failed `sb-service`'s
-`a_refused_refresh_offers_signing_in_again` on main (run 47904791201,
-`3a86406f`, 2026-12-07) and once on #725, both times at
-`account_health.rs:279`: `last_sync_ms` was `Some(1000000)` where the
-test expects `None`. It passed 20 times in a row locally on #725's
-commit. `last_sync_ms` is the live worker status, so the refused
-refresh seems to race a pass that still completes; the test waits for
-the condition and the worker's end, not for a pass that didn't happen.
-
 Fix: Make the waits condition-based and the selection-colour test
 independent of the window's key state, or mark the focus-dependent tests
 as needing a foreground session.
@@ -1081,6 +1045,17 @@ as needing a foreground session.
   under a concurrent full run on December 8. It passed in the first
   full test run and in isolation. Reproduce under contention and
   identify the missing readiness signal before changing the timeout.
+
+### Five UI tests can't scroll on the newest macOS 27 image
+
+General issues — nice-to-have
+
+Since the runner image macos27 20261216.0451.1, the advisory `xcode-27`
+job fails five `SweetbriarUITests` with "Unable to find hit point for
+ScrollView". The same tests pass on macOS 26 and in the required job.
+
+Fix: Find out whether the scroll views' accessibility frame or the test's
+gesture changed, and press the rows instead of the scroll view.
 
 ### CI hygiene leads, not confirmed
 
@@ -1114,22 +1089,6 @@ Fix: When the indexer is idle, say what is true ("30 messages partly
 searchable", "N couldn't be indexed") and keep "not yet" for pending and
 queued work. Explain that a rebuild changes partial results only when
 the extractor changed. The bridge tests for this are Linux tests.
-
-### Opening an unfetched Proton message pays background pacing
-
-Performance — nice-to-have
-
-spec/04 says interactive requests (opening a message) go first. The body
-queue does put opened messages first
-(`crates/sb-store/src/proton/bodies.rs:366`), but the fetch itself is
-always `Priority::Background` (`crates/sb-proton/src/mail.rs:656`, `:698`,
-reached from `proton_sync.rs:967`): it waits for a 250 ms pacing slot and
-a FIFO in-flight permit behind whatever the worker is downloading, which
-can be a large attachment up to its download deadline.
-
-Fix: Pass the priority through `acquire_one` so an opened key fetches as
-`Interactive`, and measure open-to-body latency during a bootstrap
-before and after with the M6.4 log.
 
 ### A fresh in-memory FTS5 database is opened per search keystroke
 
@@ -1656,15 +1615,16 @@ banner and toasts.
 Fix: A unified sidebar total and a subtle toolbar or sidebar progress
 treatment; check secondary-text contrast in Color Wash first.
 
-### Send Later and Snooze
+### Snooze
 
 Missing features — nice-to-have
 
-Both fit the durable-intent architecture: a scheduled send is an Out Box
-attempt with a `not_before` time, and snooze is a durable flag plus
-re-insertion. The Undo Send hold shows the outbox can carry a delay.
+Send Later exists (05 step 2, schema 44). Snooze would be a durable flag
+plus re-insertion of the row at its time, which fits the same worker
+wakeups.
 
-Fix: Write the spec first, then offer a date and time beside Undo Send.
+Fix: Write the spec first: what a snoozed message is on the server, on a
+second device and in Search.
 
 ### No recent searches
 
@@ -1808,18 +1768,6 @@ Fix: Reply with Selection for the native renditions, capturing message
 and selection together and quoting only that passage through the
 existing reply target and identity checks.
 
-### No jump to a mailbox by typing
-
-Missing features — nice-to-have
-
-There is no keyboard palette for mailboxes and saved views
-([filing palette](apps/macos/Sweetbriar/Filing/FilingPalette.swift)).
-
-Fix: A Mailbox menu command and palette over the sidebar entries ranking
-exact, prefix, then recent matches, showing account and path for
-duplicates; it could later offer every enabled command by its stable
-identifier.
-
 ### No pinned favourites
 
 Missing features — nice-to-have
@@ -1870,16 +1818,15 @@ menus and context menu.
 
 Fix: A small action row under the header.
 
-### `Info.plist` declares almost nothing
+### Mail files can't be dropped on the Dock icon
 
 Missing features — nice-to-have
 
-No `CFBundleDocumentTypes` (dropping an `.mbox` or `.eml` on the Dock
-icon does nothing), no `CFBundleURLTypes` for `mailto:`, so the app
-cannot be the default mail client.
+`Info.plist` has no `CFBundleDocumentTypes`, so dropping an `.mbox` or
+`.eml` on the Dock icon does nothing.
 
-Fix: Declare document types for import and a `mailto:` handler that
-opens a compose window, once spec'd.
+Fix: Declare the document types and hand them to the import, once
+spec'd.
 
 ### No unsubscribe for mailing lists
 
@@ -2869,10 +2816,11 @@ existing `MessageTableView` command plumbing
 
 Ideas — nice-to-have
 
-A local-only view of messages you sent with a question that got no reply
-in N days, and of messages to you that ask something you haven't
-answered, computed from threads and the Sent mailbox. Nothing leaves the
-Mac.
+A sent message can ask for a reminder when nobody has answered (05
+"Answers"). What is still missing is a view: messages you sent with a
+question that got no reply in N days without having asked for a
+reminder, and messages to you that ask something you haven't answered.
+Nothing leaves the Mac.
 
 ### Experiments worth a spike
 

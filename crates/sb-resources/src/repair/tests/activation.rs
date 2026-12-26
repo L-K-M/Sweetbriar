@@ -688,17 +688,17 @@ fn eligible_without_observation_is_corrupt_and_unready_or_current_inputs_are_qui
     assert_eq!(state(&resources), before);
     edit(
         &resources,
-        "UPDATE d_message_summary SET parser_version=2,parse_state='ok'",
+        "UPDATE d_message_summary SET parser_version=3,parse_state='ok'",
     );
     assert!(block_on(resources.begin_activation(1)).unwrap().is_none());
     edit(
         &resources,
-        "UPDATE d_message_summary SET parser_version=3,parse_state='failed'; UPDATE acquisitions SET object_state='missing'",
+        "UPDATE d_message_summary SET parser_version=4,parse_state='failed'; UPDATE acquisitions SET object_state='missing'",
     );
     assert!(block_on(resources.begin_activation(1)).unwrap().is_none());
     edit(
         &resources,
-        "UPDATE store_meta SET value='3' WHERE key='mime_repair_target'",
+        "UPDATE store_meta SET value='4' WHERE key='mime_repair_target'",
     );
     assert!(matches!(
         block_on(resources.begin_activation(1)),

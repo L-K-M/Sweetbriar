@@ -16,11 +16,9 @@ libc = "=0.2.191"
 keyring-core = "=1.0.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Data-protection Keychain only (`protected`); the file-based `keychain`
-# fallback stays disabled — spec/10's pilot fallback is a separate,
-# explicitly flagged flow, not a silent runtime choice.
+# Graph's disclosed pilot flow alone uses the login Keychain (spec/10).
 apple-native-keyring-store = { version = "=1.0.2", default-features = false, features = [
-    "protected",
+    "protected", "keychain",
 ] }
 
 # Linux's Secret Service backend is intentionally not depended on yet:

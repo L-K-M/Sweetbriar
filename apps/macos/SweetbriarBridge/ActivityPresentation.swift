@@ -52,19 +52,24 @@ public struct ActivityPresentation: Sendable {
     public func condition(
         _ condition: AccountCondition, lastSync: Date?, now: Date, kind: AccountKind? = nil
     ) -> ActivityLine {
+        let service = kind == .graph ? "Microsoft 365" : "Proton"
         switch condition {
         case .paused:
             return ActivityLine(title: "Paused")
         case .disconnected:
             return ActivityLine(title: "Disconnected")
         case .signInAgain:
-            return ActivityLine(title: "Sign in again")
+            return ActivityLine(
+                title: kind == .imap ? "The server refused the username or password" : "Sign in again")
         case .verify:
             return ActivityLine(title: "Proton asks you to verify")
         case .versionRefused(let message):
             return ActivityLine(
                 title: "Proton refused this version of Sweetbriar", detail: message
             )
+        case .secretStore(let reason) where kind == .imap:
+            // An IMAP account's connection pauses arrive here too.
+            return ActivityLine(title: "Needs attention", detail: reason)
         case .secretStore(let reason):
             return ActivityLine(title: "Can't reach the secret store", detail: reason)
         case .offline(let nextRetry):
@@ -73,12 +78,12 @@ public struct ActivityPresentation: Sendable {
             )
         case .notAnswering(let nextRetry):
             return ActivityLine(
-                title: "Proton isn't answering",
+                title: "\(service) isn't answering",
                 detail: "Next retry \(relative(nextRetry, now: now))"
             )
         case .rateLimited(let until):
             return ActivityLine(
-                title: "Proton asked Sweetbriar to slow down",
+                title: "\(service) asked Sweetbriar to slow down",
                 detail: "Until \(time(until))"
             )
         case .healthy:
@@ -150,12 +155,26 @@ public struct ActivityPresentation: Sendable {
         return ActivityLine(title: mailbox.name, detail: "\(local) of \(count(total))")
     }
 
+    /// The messages Microsoft 365 listed and didn't deliver
+    /// (spec/04-sync-graph), or nothing when it delivered them all.
+    public func unfetched(_ messages: UInt64) -> ActivityLine? {
+        guard messages > 0 else { return nil }
+        return ActivityLine(
+            title: "\(count(messages)) "
+                + (messages == 1 ? "message" : "messages") + " not downloaded",
+            detail: "Microsoft 365 refused access, or the message is over 200 MB. "
+                + "Sweetbriar asks for refused messages again within a day.")
+    }
+
     /// Whether the row offers "Sign in again": a disconnected account
-    /// and a refused refresh both sign in again (spec/07).
-    public static func offersSignInAgain(_ condition: AccountCondition) -> Bool {
+    /// and a refused refresh both sign in again (spec/07). A generic
+    /// IMAP account changes its password, also when none is stored.
+    public static func offersSignInAgain(_ condition: AccountCondition, for account: Account) -> Bool {
         switch condition {
         case .signInAgain, .disconnected:
-            return true
+            return account.kind != .imap || account.changesPassword
+        case .secretStore:
+            return account.changesPassword
         default:
             return false
         }

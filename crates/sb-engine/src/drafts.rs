@@ -14,11 +14,12 @@ use std::sync::{Arc, Mutex};
 
 use sb_resources::{
     AttachmentRef, ComposeFormat, DraftAttachment, DraftRecipient, DraftSource, DraftSummary,
-    IdentityResolutionInputs, PublishedObject, ReaderAddress, Receipt, ReplySource, RevisionInput,
-    StoreError, StoredDraft, WritePriority, create_draft, discard_draft, draft, drafts,
-    identity_resolution_inputs, replay, reply_source, run_once, save_draft,
+    ForwardSource, IdentityResolutionInputs, PublishedObject, ReaderAddress, Receipt, ReplySource,
+    RevisionInput, StoreError, StoredDraft, WritePriority, create_draft, discard_draft, draft,
+    drafts, identity_resolution_inputs, replay, reply_source, run_once, save_draft,
 };
 
+use crate::bodies::NOT_ACQUIRED;
 use crate::engine::validate_idempotency_key;
 use crate::identity::{
     ComposeContext, ResolvedIdentity, address_key, reply_all_recipients, reply_recipients,
@@ -28,6 +29,10 @@ use crate::{Engine, EngineError};
 
 /// The spec/05 inline Content-ID length limit in bytes.
 const MAX_CONTENT_ID_BYTES: usize = 250;
+
+/// Why a forward of a message without its body is refused.
+const FORWARD_NOT_ACQUIRED: &str =
+    "the message isn't downloaded yet; Sweetbriar asked for it, so try again in a moment";
 
 /// The commands' names in `command_receipts` (spec/07).
 const CREATE_DRAFT: &str = "create_draft";
@@ -157,126 +162,176 @@ impl Engine {
                 (ComposeContext::Forward, Some(occurrence_id))
             }
         };
+        // Set by a forward whose original isn't here yet.
+        let missing = Arc::new(Mutex::new(None));
+        let missing_body = Arc::clone(&missing);
         #[cfg(test)]
         let hook = self.drafts_write_hook();
-        self.command(move |worker| async move {
-            #[cfg(test)]
-            draft_write_point(&hook, DraftWritePoint::BeforeWrite);
-            #[cfg(test)]
-            let write_hook = hook.clone();
-            // A replayed key answers its first draft before any source
-            // read, which a changed context would now refuse (spec/07).
-            let replay_key = key.clone();
-            let replayed = worker
-                .blocking(move |resources| {
-                    resources.read(|tx| replay(tx, &replay_key, CREATE_DRAFT))
-                })
-                .await??;
-            if let Some(receipt) = replayed {
-                return Ok(DraftCreated {
+        let created = self
+            .command(move |worker| async move {
+                #[cfg(test)]
+                draft_write_point(&hook, DraftWritePoint::BeforeWrite);
+                #[cfg(test)]
+                let write_hook = hook.clone();
+                // A replayed key answers its first draft before any source
+                // read, which a changed context would now refuse (spec/07).
+                let replay_key = key.clone();
+                let replayed = worker
+                    .blocking(move |resources| {
+                        resources.read(|tx| replay(tx, &replay_key, CREATE_DRAFT))
+                    })
+                    .await??;
+                if let Some(receipt) = replayed {
+                    return Ok(DraftCreated {
+                        draft_id: receipt_id(&receipt, "draft_id")?,
+                        receipt,
+                    });
+                }
+                // A reply or forward gathers its source's stored headers
+                // and its acquired plain text before the write: the
+                // rendition is rendered in memory, never published as a
+                // lease, and a missing occurrence stays `NotFound`
+                // (spec/05).
+                let prepared = match occurrence_id {
+                    Some(occurrence_id) => {
+                        let source = worker
+                            .blocking(move |resources| {
+                                resources.read(|tx| reply_source(tx, occurrence_id))
+                            })
+                            .await??;
+                        let message_id = source.message_id;
+                        // A reply without the original is its attribution
+                        // alone. A forward without it would send nothing the
+                        // recipient could use, so it is refused (spec/05).
+                        let original = if matches!(compose_context, ComposeContext::Forward) {
+                            let forward = worker
+                                .blocking(move |resources| resources.forward_source(message_id))
+                                .await?;
+                            if let Err(StoreError::Unavailable { reason, .. }) = &forward
+                                && reason == NOT_ACQUIRED
+                            {
+                                *missing_body.lock().expect("a forward's lock was poisoned") =
+                                    Some(message_id);
+                            }
+                            Some(forward?)
+                        } else {
+                            match worker
+                                .blocking(move |resources| {
+                                    resources.acquired_plain_text(message_id)
+                                })
+                                .await?
+                            {
+                                Ok(text) => Some(ForwardSource {
+                                    text,
+                                    attachments: Vec::new(),
+                                    unreadable: Vec::new(),
+                                }),
+                                Err(StoreError::Unavailable { .. }) => None,
+                                Err(error) => return Err(error.into()),
+                            }
+                        };
+                        Some((occurrence_id, source, original))
+                    }
+                    None => None,
+                };
+                let id = draft_id.clone();
+                let receipt = worker
+                    .resources()
+                    .write(WritePriority::User, move |tx| {
+                        let receipt = run_once(tx, &key, CREATE_DRAFT, now, |tx| {
+                            #[cfg(test)]
+                            draft_write_point(&write_hook, DraftWritePoint::InsideBeforeEffect);
+                            create_draft(tx, &id, &context, now)?;
+                            if let Some((occurrence_id, source, original)) = prepared {
+                                let inputs = identity_resolution_inputs(
+                                    tx,
+                                    Some(occurrence_id),
+                                    None,
+                                    None,
+                                )?;
+                                let identity_id = match resolve_identity(compose_context, &inputs) {
+                                    ResolvedIdentity::Chosen(identity) => Some(identity),
+                                    ResolvedIdentity::ChooseSendingIdentity => None,
+                                };
+                                let email = identity_id.as_ref().and_then(|identity| {
+                                    inputs
+                                        .identities
+                                        .iter()
+                                        .find(|route| &route.identity_id == identity)
+                                        .map(|route| route.email.clone())
+                                });
+                                let (to, cc) =
+                                    draft_recipients(compose_context, &inputs, email.as_deref());
+                                let text = original.as_ref().map(|original| original.text.as_str());
+                                let (subject, body_source) = match compose_context {
+                                    ComposeContext::Forward => (
+                                        forward_subject(source.subject.as_deref()),
+                                        forward_body(
+                                            &source,
+                                            text,
+                                            original
+                                                .as_ref()
+                                                .map_or(&[], |original| &original.unreadable),
+                                        ),
+                                    ),
+                                    _ => (
+                                        reply_subject(source.subject.as_deref()),
+                                        reply_body(&source, text),
+                                    ),
+                                };
+                                save_draft(
+                                    tx,
+                                    &id,
+                                    None,
+                                    RevisionInput {
+                                        revision_id: revision_id.clone(),
+                                        identity_id,
+                                        format: ComposeFormat::Plain,
+                                        plain_flowed: true,
+                                        subject,
+                                        to,
+                                        cc,
+                                        bcc: Vec::new(),
+                                        body_source,
+                                        attachments: original
+                                            .map(|original| original.attachments)
+                                            .unwrap_or_default(),
+                                    },
+                                    now,
+                                )?;
+                            }
+                            #[cfg(test)]
+                            draft_write_point(&write_hook, DraftWritePoint::InsideBeforeReceipt);
+                            Ok(encode_receipt_id("draft_id", &id))
+                        })?;
+                        #[cfg(test)]
+                        draft_write_point(&write_hook, DraftWritePoint::InsideBeforeCommit);
+                        Ok(receipt)
+                    })
+                    .await?;
+                #[cfg(test)]
+                draft_write_point(&hook, DraftWritePoint::AfterWrite);
+                Ok(DraftCreated {
                     draft_id: receipt_id(&receipt, "draft_id")?,
                     receipt,
-                });
-            }
-            // A reply or forward gathers its source's stored headers
-            // and its acquired plain text before the write: the
-            // rendition is rendered in memory, never published as a
-            // lease, and a missing occurrence stays `NotFound`
-            // (spec/05).
-            let prepared = match occurrence_id {
-                Some(occurrence_id) => {
-                    let source = worker
-                        .blocking(move |resources| {
-                            resources.read(|tx| reply_source(tx, occurrence_id))
-                        })
-                        .await??;
-                    let message_id = source.message_id;
-                    // Not acquired is the attribution alone (spec/05);
-                    // any other failure is the command's.
-                    let text = match worker
-                        .blocking(move |resources| resources.acquired_plain_text(message_id))
-                        .await?
-                    {
-                        Ok(text) => Some(text),
-                        Err(StoreError::Unavailable { .. }) => None,
-                        Err(error) => return Err(error.into()),
-                    };
-                    Some((occurrence_id, source, text))
-                }
-                None => None,
-            };
-            let id = draft_id.clone();
-            let receipt = worker
-                .resources()
-                .write(WritePriority::User, move |tx| {
-                    let receipt = run_once(tx, &key, CREATE_DRAFT, now, |tx| {
-                        #[cfg(test)]
-                        draft_write_point(&write_hook, DraftWritePoint::InsideBeforeEffect);
-                        create_draft(tx, &id, &context, now)?;
-                        if let Some((occurrence_id, source, text)) = prepared.as_ref() {
-                            let inputs =
-                                identity_resolution_inputs(tx, Some(*occurrence_id), None, None)?;
-                            let identity_id = match resolve_identity(compose_context, &inputs) {
-                                ResolvedIdentity::Chosen(identity) => Some(identity),
-                                ResolvedIdentity::ChooseSendingIdentity => None,
-                            };
-                            let email = identity_id.as_ref().and_then(|identity| {
-                                inputs
-                                    .identities
-                                    .iter()
-                                    .find(|route| &route.identity_id == identity)
-                                    .map(|route| route.email.clone())
-                            });
-                            let (to, cc) =
-                                draft_recipients(compose_context, &inputs, email.as_deref());
-                            let (subject, body_source) = match compose_context {
-                                ComposeContext::Forward => (
-                                    forward_subject(source.subject.as_deref()),
-                                    forward_body(source, text.as_deref()),
-                                ),
-                                _ => (
-                                    reply_subject(source.subject.as_deref()),
-                                    reply_body(source, text.as_deref()),
-                                ),
-                            };
-                            save_draft(
-                                tx,
-                                &id,
-                                None,
-                                RevisionInput {
-                                    revision_id: revision_id.clone(),
-                                    identity_id,
-                                    format: ComposeFormat::Plain,
-                                    plain_flowed: true,
-                                    subject,
-                                    to,
-                                    cc,
-                                    bcc: Vec::new(),
-                                    body_source,
-                                    // Forwarded attachments are a later
-                                    // step (spec/05).
-                                    attachments: Vec::new(),
-                                },
-                                now,
-                            )?;
-                        }
-                        #[cfg(test)]
-                        draft_write_point(&write_hook, DraftWritePoint::InsideBeforeReceipt);
-                        Ok(encode_receipt_id("draft_id", &id))
-                    })?;
-                    #[cfg(test)]
-                    draft_write_point(&write_hook, DraftWritePoint::InsideBeforeCommit);
-                    Ok(receipt)
                 })
-                .await?;
-            #[cfg(test)]
-            draft_write_point(&hook, DraftWritePoint::AfterWrite);
-            Ok(DraftCreated {
-                draft_id: receipt_id(&receipt, "draft_id")?,
-                receipt,
             })
-        })
-        .await
+            .await;
+        let missing = missing
+            .lock()
+            .expect("a forward's lock was poisoned")
+            .take();
+        let Some(message_id) = missing else {
+            return created;
+        };
+        // The message joins its account's queue, as opening it would.
+        match self.request_body(message_id).await {
+            Err(EngineError::Unavailable { reason }) if reason != NOT_ACQUIRED => {
+                Err(EngineError::unavailable(reason))
+            }
+            Err(EngineError::BodyUndecryptable) => Err(EngineError::BodyUndecryptable),
+            _ => Err(EngineError::unavailable(FORWARD_NOT_ACQUIRED)),
+        }
     }
 
     /// `save_draft(draft_id, base_revision_id, content)` (spec/07):
@@ -613,9 +668,10 @@ fn reply_body(source: &ReplySource, text: Option<&str>) -> String {
 
 /// A forward's body: two empty lines, the forwarded-message block with
 /// the original's non-empty From, Date, Subject, To and Cc lines, then
-/// the rendition unquoted; without one the block stands alone
-/// (spec/05).
-fn forward_body(source: &ReplySource, text: Option<&str>) -> String {
+/// the rendition unquoted; without one the block stands alone. An
+/// attachment that couldn't be read is named last, for the sender and
+/// the recipient alike (spec/05).
+fn forward_body(source: &ReplySource, text: Option<&str>, unreadable: &[String]) -> String {
     let mut lines = vec!["---------- Forwarded message ----------".to_owned()];
     address_line(&mut lines, "From:", &source.from);
     if let Some(date) = source.date_text.as_deref().filter(|date| !date.is_empty()) {
@@ -636,6 +692,11 @@ fn forward_body(source: &ReplySource, text: Option<&str>) -> String {
     if let Some(text) = text.filter(|text| !text.is_empty()) {
         body.push_str("\n\n");
         body.push_str(text);
+    }
+    for name in unreadable {
+        body.push_str(&format!(
+            "\n\n[Attachment not included, it is damaged: {name}]"
+        ));
     }
     body
 }

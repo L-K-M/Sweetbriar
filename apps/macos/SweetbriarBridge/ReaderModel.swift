@@ -71,6 +71,7 @@ public final class ReaderModel {
     /// message.
     public private(set) var showsReadingView = false
     private var leaseOwner: ReaderLeaseOwner?
+    private let preparation: ReaderPreparation
 
     private let source: any ReaderSource
     private let preferred: BodyKind
@@ -84,6 +85,7 @@ public final class ReaderModel {
     public init(source: any ReaderSource, preferred: BodyKind = .plainText) {
         self.source = source
         self.preferred = preferred
+        preparation = ReaderPreparation(source: source)
     }
 
     /// Even selecting the same occurrence takes a new ticket. Callers may
@@ -100,6 +102,17 @@ public final class ReaderModel {
         self.occurrenceID = occurrenceID
         isShowingSource = false
         return await load(occurrenceID: occurrenceID)
+    }
+
+    /// Open the body of the message the user is likely to select next, so
+    /// its selection shows it at once (spec/08 "Preparing the next
+    /// message"). Nil drops what was prepared.
+    public func prepare(occurrenceID: Int64?) {
+        guard !closed, let occurrenceID, occurrenceID != self.occurrenceID else {
+            preparation.drop()
+            return
+        }
+        preparation.prepare(occurrenceID, kind: renditionKind)
     }
 
     /// One action switches between the rendition and raw acquisition.
@@ -140,6 +153,7 @@ public final class ReaderModel {
     /// Deinitialization also releases a displayed lease.
     public func close() {
         closed = true
+        preparation.drop()
         clear()
     }
 
@@ -225,33 +239,57 @@ public final class ReaderModel {
         }
     }
 
-    private func readManifest(_ lease: BodyLease) async throws -> RenditionManifest {
-        try await Task.detached {
-            guard let path = lease.manifestPath else { throw RenditionManifest.Invalid.unsafeResource }
-            let htmlFile = URL(fileURLWithPath: lease.filePath)
-            let manifestFile = URL(fileURLWithPath: path)
-            guard manifestFile.deletingLastPathComponent() == htmlFile.deletingLastPathComponent() else {
-                throw RenditionManifest.Invalid.unsafeResource
-            }
-            return try RenditionManifest.read(from: manifestFile)
-        }.value
-    }
-
     private func invalidate() {
         navigationTicket += 1
         leaseOwner = nil
     }
 
+    /// The rendition a selection asks for.
+    private var renditionKind: BodyKind { htmlAvailable ? preferred : .plainText }
+
+    /// Take the document read with the message's rendition.
+    private func setDocument(_ document: ReadingDocument?, for message: ReaderMessage) {
+        readingDocument = document
+        documentMessageID = message.messageId
+        showsReadingView =
+            readingViewOverride
+            ?? (document != nil && prefersReadingView(Self.senderAddress(message)))
+    }
+
+    /// Show a body opened ahead, under the message's current metadata.
+    private func present(_ body: PreparedBody, message: ReaderMessage) {
+        setDocument(body.document, for: message)
+        leaseOwner = body.lease
+        manifest = body.manifest
+        if let text = body.text {
+            state = .plainText(message: message, text: text)
+            return
+        }
+        let lease = body.lease.lease
+        state = .html(
+            message: message,
+            rendition: HTMLRendition(
+                token: lease.leaseId, htmlFile: URL(fileURLWithPath: lease.filePath), manifest: body.manifest))
+    }
+
     private func load(occurrenceID: Int64) async -> Bool {
         invalidate()
         let ticket = navigationTicket
-        let kind: BodyKind = isShowingSource ? .source : (htmlAvailable ? preferred : .plainText)
+        let kind: BodyKind = isShowingSource ? .source : renditionKind
         state = .loading
         do {
+            let prepared = await preparation.take(occurrenceID, kind: kind)
+            guard ticket == navigationTicket else { return false }
             let id = try await source.messageForOccurrence(occurrenceId: occurrenceID)
             guard ticket == navigationTicket else { return false }
             let message = try await source.getMessage(messageId: id)
             guard ticket == navigationTicket else { return false }
+            // An occurrence can come to name another message, and new
+            // headers mean new content.
+            if let prepared, prepared.message.messageId == id, prepared.message.headers == message.headers {
+                present(prepared, message: message)
+                return true
+            }
             // Both renditions come back under this selection's ticket; a
             // completion for an older selection is dropped below. Source
             // never shows the semantic document, so it waits for none and
@@ -273,11 +311,7 @@ public final class ReaderModel {
                     source.releaseLease(lease.leaseId)
                     return false
                 }
-                readingDocument = document
-                documentMessageID = id
-                showsReadingView =
-                    readingViewOverride
-                    ?? (document != nil && prefersReadingView(Self.senderAddress(message)))
+                setDocument(document, for: message)
             } else if documentMessageID != id {
                 // The occurrence now names another message, whose
                 // document isn't held.
@@ -290,7 +324,7 @@ public final class ReaderModel {
                 guard htmlAvailable, lease.manifestPath != nil else {
                     throw RenditionManifest.Invalid.unsafeResource
                 }
-                let parsed = try await readManifest(lease)
+                let parsed = try await RenditionManifest.read(besideBodyOf: lease)
                 guard ticket == navigationTicket else { return false }
                 manifest = parsed
                 let rendition = HTMLRendition(
@@ -300,16 +334,11 @@ public final class ReaderModel {
                 return true
             }
             if lease.kind == .plainText, lease.manifestPath != nil {
-                let parsed = try await readManifest(lease)
+                let parsed = try await RenditionManifest.read(besideBodyOf: lease)
                 guard ticket == navigationTicket else { return false }
                 manifest = parsed
             }
-            // Source is arbitrary acquisition bytes, not necessarily UTF-8.
-            // Replacement characters keep it inspectable without interpreting it.
-            let text = try await Task.detached {
-                let data = try Data(contentsOf: URL(fileURLWithPath: lease.filePath))
-                return String(decoding: data, as: UTF8.self)
-            }.value
+            let text = try await lease.decodedText()
             guard ticket == navigationTicket else { return false }
             switch lease.kind {
             case .plainText: state = .plainText(message: message, text: text)
@@ -327,18 +356,4 @@ public final class ReaderModel {
         }
         return true
     }
-}
-
-/// Immutable ownership can be destroyed off the main actor under Swift 6.
-/// Dropping the sole owner releases synchronously, including model teardown.
-private final class ReaderLeaseOwner: Sendable {
-    let lease: BodyLease
-    private let source: any ReaderSource
-
-    init(lease: BodyLease, source: any ReaderSource) {
-        self.lease = lease
-        self.source = source
-    }
-
-    deinit { source.releaseLease(lease.leaseId) }
 }

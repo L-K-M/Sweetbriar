@@ -230,12 +230,12 @@ fn plan(
                 "message {message_id} belongs to another account"
             )));
         }
-        if kind == AccountKind::Proton && provider_key.is_none() {
+        if kind != AccountKind::Local && provider_key.is_none() {
             return Err(invalid(&format!(
                 "message {message_id} has no provider key"
             )));
         }
-        if in_scheduled(tx, message_id)? {
+        if kind != AccountKind::Graph && in_scheduled(tx, message_id)? {
             return Err(invalid("messages in Scheduled can't be filed"));
         }
         messages.push((message_id, provider_key));
@@ -260,7 +260,7 @@ fn plan(
                     .collect();
                 let arrived = folders.iter().any(|&(_, mailbox)| mailbox == target);
                 let previous_destination = match provider_key.as_deref() {
-                    Some(key) if kind == AccountKind::Proton => {
+                    Some(key) if kind != AccountKind::Local => {
                         live_move_destination(tx, account_id, key)?
                     }
                     _ => None,
@@ -268,11 +268,15 @@ fn plan(
                 if previous_destination.map_or(left.is_empty() && arrived, |id| id == target) {
                     continue;
                 }
-                for &(occurrence_id, _) in &left {
-                    touched.insert(vanish(tx, occurrence_id)?);
-                }
-                if !arrived {
-                    touched.insert(place(tx, target, template, now)?);
+                if kind == AccountKind::Graph {
+                    touched.insert(relocate(tx, template, target)?);
+                } else {
+                    for &(occurrence_id, _) in &left {
+                        touched.insert(vanish(tx, occurrence_id)?);
+                    }
+                    if !arrived {
+                        touched.insert(place(tx, target, template, now)?);
+                    }
                 }
                 moved_any = true;
                 Change::Moved {
@@ -302,7 +306,16 @@ fn plan(
                 to_mailbox_id: target,
             }),
             (AccountKind::Local, _) => {}
-            (AccountKind::Proton, change) => {
+            (AccountKind::Proton | AccountKind::Graph, change) => {
+                // Bind even a Trash move to the resolved destination at
+                // planning time. Undo must target that same folder.
+                let filing = if kind == AccountKind::Graph {
+                    Filing::Move {
+                        to_mailbox_id: target,
+                    }
+                } else {
+                    filing
+                };
                 let provider_key = provider_key.expect("checked above");
                 let intent_id = new_id();
                 insert_intent(
@@ -329,7 +342,7 @@ fn plan(
     }
     refresh(tx, &touched)?;
     Ok(match kind {
-        AccountKind::Proton => Filed::Intents(intents),
+        AccountKind::Proton | AccountKind::Graph => Filed::Intents(intents),
         AccountKind::Local => Filed::Local(local),
     })
 }
@@ -422,6 +435,12 @@ pub(super) fn revert_filing(
                 return Ok(touched);
             };
             if let Some(from) = from
+                && account_kind(tx, account_id)? == AccountKind::Graph
+            {
+                touched.insert(relocate(tx, arrived, from)?);
+                return Ok(touched);
+            }
+            if let Some(from) = from
                 && occurrence_in(tx, message_id, from)?.is_none()
             {
                 touched.insert(place(tx, from, arrived, now)?);
@@ -459,7 +478,7 @@ fn live_move_destination(
 
 /// A stored move's destination and source; `delete_to_trash` resolves
 /// the account's Trash.
-fn stored_move(
+pub(super) fn stored_move(
     tx: &Transaction,
     account_id: &str,
     op: &str,
@@ -577,6 +596,7 @@ enum Policy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AccountKind {
     Proton,
+    Graph,
     Local,
 }
 
@@ -598,6 +618,9 @@ fn account_kind(tx: &Transaction, account_id: &str) -> Result<AccountKind, Store
         .map_err(|e| classify(e, "read an account's provider"))?;
     match provider.as_deref() {
         Some("proton_api") => Ok(AccountKind::Proton),
+        Some("microsoft_graph") if crate::graph::filing_account(tx, account_id)? => {
+            Ok(AccountKind::Graph)
+        }
         Some("local_archive") => Ok(AccountKind::Local),
         Some(_) => Err(invalid(
             "filing needs a Proton account or the local archive",
@@ -619,11 +642,16 @@ fn target_mailbox(
         Filing::Move { to_mailbox_id } => (to_mailbox_id, false),
         Filing::DeleteToTrash => {
             return match kind {
-                AccountKind::Proton => trash(tx, account_id),
+                AccountKind::Proton | AccountKind::Graph => trash(tx, account_id),
                 AccountKind::Local => local_trash(tx, account_id),
             };
         }
         Filing::AddLabel { label_mailbox_id } | Filing::RemoveLabel { label_mailbox_id } => {
+            if kind == AccountKind::Graph {
+                return Err(invalid(
+                    "Microsoft 365 uses folders. Choose Move to Folder.",
+                ));
+            }
             if kind == AccountKind::Local {
                 return Err(invalid("the local archive has no labels"));
             }
@@ -757,6 +785,16 @@ fn occurrence_in(
     )
     .optional()
     .map_err(|e| classify(e, "read a message's occurrence"))
+}
+
+/// A Graph message has one stable occurrence even across folder moves.
+fn relocate(tx: &Transaction, occurrence: i64, mailbox: i64) -> Result<i64, StoreError> {
+    tx.execute(
+        "UPDATE occurrences SET mailbox_id=?2 WHERE occurrence_id=?1",
+        params![occurrence, mailbox],
+    )
+    .map_err(|e| classify(e, "move Microsoft 365 occurrence"))?;
+    Ok(occurrence)
 }
 
 fn vanish(tx: &Transaction, occurrence_id: i64) -> Result<i64, StoreError> {

@@ -458,3 +458,69 @@ fn raw_and_conversion_byte_edges_are_checked_without_inventing_format_spans() {
         MAX_QUERY_INPUT_BYTES
     );
 }
+
+/// spec/06 "Prefixes": a `*` right after a text value, and nowhere else.
+#[test]
+fn a_star_after_a_text_value_makes_its_last_token_a_prefix() {
+    same("invo*", r#"{"prefix":"invo"}"#);
+    same("\"tax invo\"*", r#"{"prefix":"tax invo"}"#);
+    same(
+        "subject:invo*",
+        r#"{"field":"subject","op":"prefix","value":"invo"}"#,
+    );
+    same(
+        "from:\"ann ex\"* paid",
+        r#"{"and":[{"field":"from","op":"prefix","value":"ann ex"},{"text":"paid"}]}"#,
+    );
+    same("-invo*", r#"{"not":{"prefix":"invo"}}"#);
+    same("a*b", r#"{"text":"a*b"}"#);
+    same("*a", r#"{"text":"*a"}"#);
+    same("OR*", r#"{"prefix":"OR"}"#);
+    assert_eq!(
+        parse("invo*").canonical_text().unwrap(),
+        "\"invo\"*",
+        "canonical text quotes the value"
+    );
+
+    bad("*", "*", P::InvalidValue);
+    bad("**", "**", P::InvalidValue);
+    bad("is:read*", "read*", P::InvalidValue);
+    bad(
+        "from.is:\"a@example.org\"*",
+        "\"a@example.org\"*",
+        P::InvalidValue,
+    );
+    bad("size.lt:10*", "10*", P::InvalidValue);
+    bad("from*:ann", "from*", P::UnexpectedToken);
+}
+
+fn typed(input: &str) -> String {
+    let context = ctx().with_input(SearchInput::Typing);
+    Query::parse_text(input, &context)
+        .unwrap()
+        .canonical_text()
+        .unwrap()
+}
+
+/// spec/06 "Text still being typed": only the word the cursor may still
+/// be in grows, and never one that hides mail.
+#[test]
+fn an_unfinished_last_word_is_a_prefix() {
+    assert_eq!(typed("invo"), "\"invo\"*");
+    assert_eq!(typed("tax invo"), "(\"tax\" AND \"invo\"*)");
+    assert_eq!(typed("subject:invo"), "subject:\"invo\"*");
+    assert_eq!(typed("from:ann@exa"), "from:\"ann@exa\"*");
+    assert_eq!(typed("a OR müll"), "(\"a\" OR \"müll\"*)");
+
+    for whole in ["in", "from:an", "ann@ex"] {
+        assert!(!typed(whole).contains('*'), "{whole}: too short");
+    }
+    assert_eq!(typed("invo "), "\"invo\"", "the word is finished");
+    assert_eq!(typed("\"invo\""), "\"invo\"", "quoted text is exact");
+    assert_eq!(typed("(invo)"), "\"invo\"");
+    assert_eq!(typed("paid -invo"), "(\"paid\" AND NOT \"invo\")");
+    assert_eq!(typed("paid NOT invo"), "(\"paid\" AND NOT \"invo\")");
+    assert_eq!(typed("is:read"), "is:\"read\"");
+
+    assert_eq!(parse("invo").canonical_text().unwrap(), "\"invo\"");
+}

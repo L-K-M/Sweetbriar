@@ -34,6 +34,7 @@ fn main() -> ExitCode {
         "ffi" => ffi(),
         "check-ffi" => check_ffi(),
         "reading-corpus" => reading_corpus(),
+        "reader-fidelity" => reader_fidelity(),
         _ => {
             usage();
             ExitCode::FAILURE
@@ -122,6 +123,54 @@ fn reading_corpus() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `cargo xtask reader-fidelity <directory> [--out <file> | --baseline
+/// <file>]`: what each view of the reader loses of the `.eml` messages in
+/// a directory. The report quotes them, so it is for synthetic or public
+/// mail. With a baseline, any difference from it fails.
+fn reader_fidelity() -> ExitCode {
+    let args: Vec<String> = env::args().skip(2).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (directory, out, baseline) = match args[..] {
+        [directory] => (directory, None, None),
+        [directory, "--out", file] => (directory, Some(file), None),
+        [directory, "--baseline", file] => (directory, None, Some(file)),
+        _ => {
+            usage();
+            return ExitCode::FAILURE;
+        }
+    };
+    match run_reader_fidelity(Path::new(directory), out, baseline) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("reader-fidelity: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_reader_fidelity(
+    directory: &Path,
+    out: Option<&str>,
+    baseline: Option<&str>,
+) -> Result<(), String> {
+    let report = xtask::reader_fidelity::report(directory)?;
+    if let Some(file) = out {
+        return fs::write(file, report).map_err(|error| format!("cannot write {file}: {error}"));
+    }
+    let Some(file) = baseline else {
+        print!("{report}");
+        return Ok(());
+    };
+    let baseline =
+        fs::read_to_string(file).map_err(|error| format!("cannot read {file}: {error}"))?;
+    let changes = xtask::reader_fidelity::changes(&baseline, &report);
+    if changes.is_empty() {
+        println!("reader-fidelity: as in {file}");
+        return Ok(());
+    }
+    Err(format!("changed from {file}:\n{}", changes.join("\n")))
 }
 
 /// `cargo xtask check-ffi`: bindings drift + async-callback lint.
@@ -743,6 +792,6 @@ fn workspace_root() -> PathBuf {
 
 fn usage() {
     eprintln!(
-        "usage: cargo xtask <ci [--docker]|dovecot|notices|check-layers|ffi [--bindings-only]|check-ffi|reading-corpus <mbox-or-directory> [--out <file>]>"
+        "usage: cargo xtask <ci [--docker]|dovecot|notices|check-layers|ffi [--bindings-only]|check-ffi|reading-corpus <mbox-or-directory> [--out <file>]|reader-fidelity <directory> [--out <file>|--baseline <file>]>"
     );
 }

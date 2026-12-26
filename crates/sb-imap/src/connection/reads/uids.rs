@@ -17,7 +17,9 @@ impl Connection {
     }
 
     /// Read the selected mailbox's complete UID SEARCH ALL result. The
-    /// required SEARCH frame distinguishes an empty set from absent data.
+    /// required SEARCH frame distinguishes an empty set from absent data;
+    /// only a mailbox selected with `EXISTS 0` may leave it out, as some
+    /// servers do when nothing matches.
     /// Notices require reconciliation; this is never deletion authority.
     pub async fn uid_inventory(&mut self) -> Result<ReadObservation<UidInventory>, ImapError> {
         let context = self.uid_context()?;
@@ -26,7 +28,7 @@ impl Connection {
         let notices = self
             .read_metadata(body, ReadKind::UidSearch, |response| builder.push(response))
             .await?;
-        let observation = match builder.finish(context) {
+        let observation = match builder.finish(context, self.known_empty) {
             Ok(observation) => observation,
             Err(error) => {
                 self.wire = None;

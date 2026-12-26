@@ -1010,6 +1010,37 @@ fn later_live_same_flag(
     Ok(false)
 }
 
+/// Keep the optimistic result of queued changes over an older delta.
+pub(crate) fn hold_graph_changes(
+    tx: &Transaction,
+    m: &mut crate::graph::GraphMessage,
+) -> Result<(), StoreError> {
+    let err = |e| classify(e, "read pending Microsoft 365 changes");
+    let mut statement = tx
+        .prepare_cached(
+            "SELECT op,args_json FROM intents
+         WHERE account_id=?1 AND state IN ('pending','in_flight')
+           AND json_extract(target_json,'$.provider_key')=?2
+         ORDER BY rowid",
+        )
+        .map_err(err)?;
+    let mut rows = statement.query(params![m.account, m.key]).map_err(err)?;
+    while let Some(row) = rows.next().map_err(err)? {
+        let op: String = row.get(0).map_err(err)?;
+        let args: String = row.get(1).map_err(err)?;
+        if op == "set_flags" {
+            let change = parse_flag_change(&args)?;
+            match change.flag {
+                IntentFlag::Seen => m.read = Some(change.set),
+                IntentFlag::Flagged => m.starred = Some(change.set),
+            }
+        } else if op == "move" {
+            m.mailbox = filing::stored_move(tx, &m.account, &op, &args)?.0;
+        }
+    }
+    Ok(())
+}
+
 /// The values a Proton message's live flag intents hold: per flag, what
 /// its latest `pending` or `in_flight` `set_flags` intent asks for. A
 /// stored event or listing keeps these on every occurrence, so it can't

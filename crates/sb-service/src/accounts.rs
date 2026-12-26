@@ -257,6 +257,21 @@ pub struct BridgeAccountAdded {
 }
 
 impl Core {
+    /// Finish a system-browser Microsoft 365 sign-in and start retrieval.
+    pub async fn connect_graph(
+        &self,
+        key: &str,
+        tenant: String,
+        client: String,
+        code: Vec<u8>,
+        verifier: Vec<u8>,
+    ) -> Result<String, CoreError> {
+        Ok(self
+            .engine()
+            .connect_graph(key, tenant, client, code, verifier)
+            .await?)
+    }
+
     /// `add_bridge_account(params)` (spec/07 "Commands") under an
     /// idempotency key. A repeated key answers the stored receipt and
     /// does nothing else — once the request decodes: a malformed
@@ -528,6 +543,25 @@ impl Core {
         Ok(())
     }
 
+    /// `update_imap_password(id, password)` (spec/07 "Account
+    /// management") under an idempotency key: a generic IMAP account's
+    /// new password, stored only once the server accepts it. A refusal
+    /// changes nothing; an account that waited for it syncs again.
+    pub async fn update_imap_password(
+        &self,
+        idempotency_key: &str,
+        account_id: &str,
+        password: Vec<u8>,
+    ) -> Result<Receipt, CoreError> {
+        // Into the zeroizing secret first, as at setup.
+        let password = sb_engine::Secret::new(password);
+        let receipt = self
+            .engine()
+            .update_imap_password(idempotency_key, account_id, password)
+            .await?;
+        Ok(Receipt::from_engine(&receipt))
+    }
+
     /// `update_account(id, params)` (spec/07 "Account management")
     /// under an idempotency key: the display name only, trimmed and
     /// validated, with `revision` bumped and `config_generation`
@@ -655,6 +689,20 @@ impl Core {
             .resolve_breaker_event(idempotency_key, event_id, resolution)
             .await?;
         Ok(Receipt::from_engine(&receipt))
+    }
+
+    /// `retry_connections()` (spec/07 "Account management"): a lifecycle
+    /// signal, not a command, for a Mac that woke or whose network
+    /// changed. Every worker connects now instead of waiting out its
+    /// backoff; a wait the server asked for keeps its time.
+    pub fn retry_connections(&self) {
+        self.engine().retry_connections();
+    }
+
+    /// `report_hang(milliseconds)` (spec/07): the shell's main thread
+    /// didn't answer for this long, for the event log.
+    pub fn report_hang(&self, milliseconds: u32) {
+        self.engine().report_hang(milliseconds);
     }
 
     /// `set_app_active(active)` (spec/07 "Account management"): a

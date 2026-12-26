@@ -1158,7 +1158,7 @@ mod tests {
             .expect("the update");
         assert_eq!(updated.id, draft.id);
         let full = client
-            .message(&session, &draft.id)
+            .message(&session, &draft.id, Priority::Background)
             .await
             .expect("the draft");
         assert_eq!(full.metadata.subject, "updated subject");

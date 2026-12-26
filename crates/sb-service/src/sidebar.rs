@@ -11,6 +11,7 @@ pub enum AccountKind {
     Imap,
     /// Sweetbriar's own Proton API account (spec/02).
     Proton,
+    Graph,
 }
 
 /// Whether an account syncs.
@@ -31,9 +32,11 @@ pub struct Account {
     pub state: AccountState,
     pub state_reason: Option<String>,
     pub sort_order: i64,
-    /// A Proton account's sign-in username (spec/08 "Signing in
-    /// again"); `None` for other kinds.
+    /// The username a Proton account signs in with again or a generic
+    /// IMAP account changes its password for (spec/08); `None` for every
+    /// other account, a Bridge one included.
     pub username: Option<String>,
+    pub graph_can_file: bool,
 }
 
 /// What a mailbox is.
@@ -77,6 +80,7 @@ impl Core {
                     sb_engine::AccountKind::Local => AccountKind::Local,
                     sb_engine::AccountKind::Imap => AccountKind::Imap,
                     sb_engine::AccountKind::Proton => AccountKind::Proton,
+                    sb_engine::AccountKind::Graph => AccountKind::Graph,
                 },
                 display_name: account.display_name,
                 state: match account.state {
@@ -88,6 +92,7 @@ impl Core {
                 state_reason: account.state_reason,
                 sort_order: account.sort_order,
                 username: account.username,
+                graph_can_file: account.graph_can_file,
             })
             .collect())
     }

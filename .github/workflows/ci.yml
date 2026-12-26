@@ -145,9 +145,10 @@ jobs:
         run: cargo xtask dovecot
 
   # The shell scripts CI can reach (the local build script, the app's
-  # notice-bundling build phase and the nightly test wrapper): shellcheck,
-  # and `--install` against a fake macOS toolchain (the macOS job reruns
-  # it under the system bash 3.2).
+  # notice-bundling build phase, the nightly test wrapper and the speed
+  # check): shellcheck, `--install` against a fake macOS toolchain (the
+  # macOS job reruns it under the system bash 3.2), and the speed check
+  # against made-up reports.
   scripts:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -158,9 +159,11 @@ jobs:
           echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
           shellcheck --version
       - name: shellcheck
-        run: shellcheck scripts/build.sh scripts/bundle-notices.sh scripts/test-build-install.sh ci/cargo-test-nonempty.sh
+        run: shellcheck scripts/build.sh scripts/bundle-notices.sh scripts/test-build-install.sh ci/cargo-test-nonempty.sh ci/check-speed.sh ci/test-check-speed.sh
       - name: build.sh --install
         run: bash scripts/test-build-install.sh
+      - name: check-speed.sh
+        run: bash ci/test-check-speed.sh
 
   # Aggregate merge gate: always runs so the check exists even when a
   # needed job fails; succeeds only when every other job succeeded.

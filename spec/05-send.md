@@ -66,9 +66,18 @@ and [raw/plan-proton-bridge/codex.md](../research/raw/plan-proton-bridge/codex.m
 
     `<Date>` is the stored Date as an RFC 5322 date in UTC (02 keeps
     it as UTC milliseconds) and `<From>` the stored From, shown as
-    `Name <address>` or the bare address. An original whose body
-    isn't acquired gets the attribution or block alone, and no
-    acquisition is requested. Forwarded attachments are a later step.
+    `Name <address>` or the bare address. A reply to an original whose
+    body isn't acquired gets the attribution alone, and no acquisition
+    is requested. A forward of one is `Unavailable` and leaves no draft,
+    since its recipient would get nothing: the message joins its
+    account's body queue as if it had been opened, and the refusal says
+    to try again;
+  - **attachments:** a forward carries every attachment the reader lists
+    for the original, published before the revision that references them
+    (02). One that can't be decoded is left out and named in the body:
+    `[Attachment not included, it is damaged: <name>]`. The 25 MB and
+    100 file limits apply when sending, so the user can remove some
+    first. A reply carries none.
 - **Cross-account check:** a reply whose identity's account differs from
   the receiving occurrence's account shows a banner (08). Replies to
   local-archive messages are exempt: that account can't send. If it wasn't
@@ -195,6 +204,12 @@ Otherwise the draft keeps its state.
      - set the draft to `queued`.
      - If this transaction fails, the published object is an orphan, and
        GC handles it.
+   - **`schedule_send(draft_id, revision_id, acks, send_at,
+     unless_answered)`** is the same command for a later time: `send_at` is stored on the attempt (02), and
+     `hold_until` is `send_at`, or the end of the undo window if that is
+     later. `send_at` must lie ahead, by a year at most; anything else is
+     `InvalidInput`. The frozen MIME's `Date` is `send_at`.
+     `unless_answered` needs a reply ("Answers" below).
    - The frozen bytes, identity, envelope and recipients never change
      afterwards. Editing the draft again creates a new revision and,
      if sent, a new attempt.
@@ -208,6 +223,15 @@ Otherwise the draft keeps its state.
      that committed first wins. At startup a `held` attempt whose window
      passed while the app was closed is queued the same way; one whose
      window is still open stays `held` until it ends.
+   - **A scheduled attempt** is sent by this Mac, so only while Sweetbriar
+     is open; neither Proton nor another server knows of it before. Up to
+     4 hours after `send_at` it is queued as above, as soon as the worker
+     runs. **Later than that it is missed:** it stays `held`, nothing sends
+     it, and the Out Box asks. The user sends it now or cancels it.
+   - `send_scheduled_now(attempt_id)` queues a scheduled `held` attempt at
+     once, due, missed or not. Any other attempt is `Conflict`. A
+     reminder ("Answers") moves by the same time, so it still counts from
+     the sending.
 3. **`queued` → `submitting`** commits before any network I/O.
    - **Before claiming,** the engine checks that the attempt's
      `config_generation` equals the account's current one. If the account
@@ -382,6 +406,39 @@ Otherwise the draft keeps its state.
    `outcome_unknown`). The
    user cancels or resolves the attempt first, so discarded mail is
    never sent.
+
+## Answers
+
+Two things can depend on whether somebody answers. Both are decided by
+the account's worker from the stored mail, after a poll that brought it up
+to date and only for what was due when that poll began. Until such a poll
+succeeds nothing is decided: a message isn't sent, and no reminder shows.
+An answer that lies in another account counts once that account has synced
+it: a paused account's mail can't hold back another's.
+
+- **"Don't send if someone replies first":** a scheduled reply with
+  `cancel_if_answered` (02) is not queued with the others (step 2).
+  - If somebody answered the message it replies to since it was scheduled,
+    the attempt is cancelled as `cancel_send` does, with `answered_at`.
+    Its draft is back in Drafts.
+  - Otherwise it is queued, unless it was missed. A missed one still waits
+    for the user, and an answer still cancels it.
+  - `send_scheduled_now` sends it without asking.
+- **"Remind me if nobody replies":** `set_reply_reminder(attempt_id,
+  remind_at)` stores a time on an attempt that was sent or still may be, by
+  two years ahead at most; without a time it ends the reminder. Once the
+  message is sent and the time has come, the worker stores `answered_at` if
+  somebody answered since the send request. Otherwise it stores
+  `unanswered_at`, and the Out Box shows the message among the live ones
+  until the user sets a new time, removes the reminder, or an answer comes.
+  Send Again (step 6) carries a reminder still ahead over to its new attempt.
+- **An answer** is a message dated from then on, in any mailbox, from an
+  address that is no identity of the user's, that
+  - names the message in its References or In-Reply-To, or
+  - comes from one of the attempt's recipients under the same base subject
+    (02 "Threads"). A Proton event brings no threading headers, so this is
+    what recognizes most answers before their bodies are fetched.
+  An automatic reply is an answer too: nothing stored tells it apart.
 
 ## The Sent copy
 

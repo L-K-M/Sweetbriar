@@ -2,9 +2,9 @@
 //! mutation matrix": execution, Flag conflicts). One claimed intent at
 //! a time, on the account's worker connection: preconditions, the live
 //! target check, the policy's command, and a confirming read before
-//! `done`. A refusal parks, a dropped connection returns the intent to
-//! `pending` for reconciliation, and evidence that no longer matches
-//! quarantines it.
+//! `done`. A refusal parks or waits for a later attempt, a dropped
+//! connection returns the intent to `pending` for reconciliation, and
+//! evidence that no longer matches quarantines it.
 
 use std::num::NonZeroU32;
 
@@ -16,24 +16,27 @@ use sb_resources::sync::{
 use sb_resources::{
     Connection, CopyReceipt, HeaderBytes, HeaderFetchMode, HeaderRequest, ImapError, IntentFlag,
     QuarantineReason, SystemFlag, WritePriority, finish_intent_done, park_intent,
-    quarantine_intent_because, return_intent_to_pending,
+    quarantine_intent_because, record_intent_failure, return_intent_to_pending,
 };
 
 use super::Worker;
 use crate::policy::Policy;
 
-/// How many intents one drain runs before the pass runs again.
+/// How many intents one drain runs before the worker looks for other
+/// work.
 const MAX_INTENTS_PER_DRAIN: usize = 8;
 
-/// Run the account's claimable intents. A transport failure ends the
-/// session, as a pass's does; the intent it interrupted is left
-/// `in_flight` and returns to `pending` at the next startup recovery.
+/// Run a batch of the account's claimable intents and answer whether more
+/// may be left; `filed` becomes true once one put a message into another
+/// mailbox. A transport failure ends the session, as a pass's does; the
+/// intent it interrupted is left `in_flight` and returns to `pending` at the next startup recovery.
 pub(super) async fn drain(
     worker: &Worker,
     account_id: &str,
     policy: Policy,
     connection: &mut Connection,
-) -> Result<(), ImapError> {
+    filed: &mut bool,
+) -> Result<bool, ImapError> {
     for _ in 0..MAX_INTENTS_PER_DRAIN {
         let id = account_id.to_owned();
         let now = worker.resources().now().as_millis();
@@ -45,11 +48,15 @@ pub(super) async fn drain(
             })
             .await;
         let Ok(Some(claimed)) = claimed else {
-            return Ok(());
+            return Ok(false);
         };
         run_one(worker, account_id, policy, connection, &claimed).await?;
+        *filed |= matches!(
+            claimed.action,
+            ImapIntentAction::Move { .. } | ImapIntentAction::Copy { .. }
+        );
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Run one claimed intent.
@@ -109,7 +116,7 @@ async fn run_one(
         return Ok(());
     }
 
-    match claimed.action {
+    let acted = match claimed.action {
         ImapIntentAction::Move { destination, .. } => {
             file(
                 worker,
@@ -122,7 +129,7 @@ async fn run_one(
                 true,
                 claimed.evidence.as_deref(),
             )
-            .await?
+            .await
         }
         ImapIntentAction::Copy { destination, .. } => {
             file(
@@ -136,38 +143,51 @@ async fn run_one(
                 false,
                 claimed.evidence.as_deref(),
             )
-            .await?
+            .await
         }
         ImapIntentAction::Flags(change) => {
             let flag = match change.flag {
                 IntentFlag::Seen => SystemFlag::Seen,
                 IntentFlag::Flagged => SystemFlag::Flagged,
             };
-            // Step 2 and 3: `UID STORE … FLAGS.SILENT`, then a
-            // confirming `UID FETCH <uid> (FLAGS)`.
-            let stored = connection.store_flag(uid, flag, change.set).await;
-            if let Err(ImapError::Command { .. }) = stored {
-                // A NO that will persist (spec/04 "Act").
-                park(worker, &intent_id, "the server refused the flag change").await;
-                return Ok(());
-            }
-            stored?;
-            let observed = connection.fetch_uid_flags(uid).await?.observation;
-            let holds = observed.is_some_and(|flags| {
-                flags
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(flag.as_str()))
-                    == change.set
-            });
-            if holds {
-                finish(worker, &intent_id).await;
-            } else {
-                // Reconcile before retry (spec/04 step 4): the next
-                // attempt re-reads the flags and re-issues only what is
-                // provably absent.
-                reconcile(worker, &intent_id).await;
-            }
+            set_flag(worker, connection, &intent_id, uid, flag, change.set).await
         }
+    };
+    match acted {
+        // Step 3: a tagged NO changed nothing and the session goes on.
+        Err(ImapError::Refused { lasting, .. }) => {
+            refused(worker, &intent_id, lasting).await;
+            Ok(())
+        }
+        acted => acted,
+    }
+}
+
+/// Steps 2 and 3 for one flag delta: `UID STORE … FLAGS.SILENT`, then a
+/// confirming `UID FETCH <uid> (FLAGS)`.
+async fn set_flag(
+    worker: &Worker,
+    connection: &mut Connection,
+    intent_id: &str,
+    uid: NonZeroU32,
+    flag: SystemFlag,
+    set: bool,
+) -> Result<(), ImapError> {
+    connection.store_flag(uid, flag, set).await?;
+    let observed = connection.fetch_uid_flags(uid).await?.observation;
+    let holds = observed.is_some_and(|flags| {
+        flags
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(flag.as_str()))
+            == set
+    });
+    if holds {
+        finish(worker, intent_id).await;
+    } else {
+        // Reconcile before retry (spec/04 step 4): the next attempt
+        // re-reads the flags and re-issues only what is provably
+        // absent.
+        reconcile(worker, intent_id).await;
     }
     Ok(())
 }
@@ -218,15 +238,23 @@ async fn file(
         if !phases.sent {
             record(worker, intent_id, Phase::Sent).await;
         }
-        let receipt = if removes_source && moves {
-            connection.move_uid(uid, &dest_name).await?.observation
+        let sent = if removes_source && moves {
+            connection.move_uid(uid, &dest_name).await
         } else {
-            connection.copy_uid(uid, &dest_name).await?.observation
+            connection.copy_uid(uid, &dest_name).await
         };
-        let Some(receipt) = receipt else {
-            // Without COPYUID nothing proves the destination, and the
+        if let Err(ImapError::Refused { .. }) = sent {
+            record(worker, intent_id, Phase::Refused).await;
+        }
+        let Some(receipt) = sent?.observation else {
+            // Without COPYUID a completed `UID MOVE` is proven by the
+            // source UID being gone. Nothing proves a copy, and the
             // engine never goes on to a delete (spec/04 step 4).
-            reconcile(worker, intent_id).await;
+            if removes_source && moves && !connection.uid_exists(uid).await?.observation {
+                finish(worker, intent_id).await;
+            } else {
+                reconcile(worker, intent_id).await;
+            }
             return Ok(());
         };
         record(worker, intent_id, Phase::Copied(receipt)).await;
@@ -282,7 +310,8 @@ async fn file(
 /// The phases a filing intent has proven on the server.
 #[derive(Debug, Default, Clone, Copy)]
 struct Phases {
-    /// The copy or move command was sent; the server may have run it.
+    /// The copy or move command was sent and not refused; the server
+    /// may have run it.
     sent: bool,
     copied: Option<CopyReceipt>,
     flagged: bool,
@@ -293,6 +322,9 @@ struct Phases {
 #[derive(Debug, Clone, Copy)]
 enum Phase {
     Sent,
+    /// The sent command was answered with a NO, which leaves both
+    /// mailboxes as they were (RFC 3501 COPY, RFC 6851 MOVE).
+    Refused,
     Copied(CopyReceipt),
     Flagged,
     Expunged,
@@ -330,6 +362,7 @@ async fn record(worker: &Worker, intent_id: &str, phase: Phase) {
             let mut evidence = phases(stored.as_deref());
             match phase {
                 Phase::Sent => evidence.sent = true,
+                Phase::Refused => evidence.sent = false,
                 Phase::Copied(receipt) => evidence.copied = Some(receipt),
                 Phase::Flagged => evidence.flagged = true,
                 Phase::Expunged => evidence.expunged = true,
@@ -419,14 +452,22 @@ async fn reconcile(worker: &Worker, intent_id: &str) {
         .await;
 }
 
-/// Park the intent with the refusal the user sees.
-async fn park(worker: &Worker, intent_id: &str, error: &'static str) {
+/// The server answered the intent's command with a NO (spec/04 step 3).
+/// A lasting refusal parks it; any other counts an attempt and retries
+/// later, as a busy server's does, and the last attempt parks it.
+async fn refused(worker: &Worker, intent_id: &str, lasting: bool) {
+    /// What the user reads on the parked intent.
+    const REFUSED: &str = "the server refused the change";
     let intent = intent_id.to_owned();
     let now = worker.resources().now().as_millis();
     let _ = worker
         .resources()
         .write(WritePriority::Sync, move |tx| {
-            park_intent(tx, &intent, error, now)
+            if lasting {
+                park_intent(tx, &intent, REFUSED, now)
+            } else {
+                record_intent_failure(tx, &intent, REFUSED, now).map(|_| ())
+            }
         })
         .await;
 }

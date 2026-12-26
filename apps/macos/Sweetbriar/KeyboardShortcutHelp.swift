@@ -63,6 +63,7 @@ enum ShortcutCatalog {
             ShortcutCatalogRow(action: "Check Document Now", keys: "⌘;"),
         ]),
         ShortcutCatalogSection(title: "View", rows: [
+            ShortcutCatalogRow(action: "Go to or Run…", keys: "⌘K"),
             ShortcutCatalogRow(action: "Show or Hide Sidebar", keys: "⌃⌘S"),
             ShortcutCatalogRow(action: "Message Source", keys: "⌥⌘U"),
             ShortcutCatalogRow(action: "Reading View", keys: "⌥⌘R"),
@@ -80,6 +81,7 @@ enum ShortcutCatalog {
         ]),
         ShortcutCatalogSection(title: "Message", rows: [
             ShortcutCatalogRow(action: "Send", keys: "⇧⌘D"),
+            ShortcutCatalogRow(action: "Send Later…", keys: ""),
             ShortcutCatalogRow(action: "Open in New Window", keys: "⌘O"),
             ShortcutCatalogRow(action: "Reply", keys: "⌘R"),
             ShortcutCatalogRow(action: "Reply All", keys: "⇧⌘R"),
