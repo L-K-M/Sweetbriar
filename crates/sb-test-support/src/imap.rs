@@ -412,6 +412,14 @@ fn run_connection(
         if command.tag.is_some() {
             conn.last_tag.clone_from(&command.tag);
         }
+        let position = steps
+            .iter()
+            .position(|step| step.expect.matches(&command.tokens));
+        if position.is_none() {
+            shared.unexpected.fetch_add(1, Ordering::Relaxed);
+        }
+        // The trace comes after the check: a test that waits for a
+        // command to show in it can then read `unexpected_count`.
         shared
             .received
             .lock()
@@ -420,16 +428,9 @@ fn run_connection(
                 conn: index,
                 line: command.line,
             });
-
-        let position = steps
-            .iter()
-            .position(|step| step.expect.matches(&command.tokens));
         let sends = match position {
             Some(at) => steps.remove(at).send,
-            None => {
-                shared.unexpected.fetch_add(1, Ordering::Relaxed);
-                script.fallback.clone()
-            }
+            None => script.fallback.clone(),
         };
 
         // Consecutive response bytes go out in one write: a real
