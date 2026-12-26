@@ -30,7 +30,8 @@ struct SearchQuery {
     }
 
     static func isChip(_ node: Node) -> Bool {
-        node["text"] == nil && node["and"] == nil && node["or"] == nil && node["not"] == nil
+        node["text"] == nil && node["prefix"] == nil && node["and"] == nil
+            && node["or"] == nil && node["not"] == nil
     }
 
     static func reference(_ node: Node) -> SearchClauseReference? {

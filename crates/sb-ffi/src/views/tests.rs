@@ -139,6 +139,7 @@ fn a_saved_view_round_trips_and_replays_over_the_exported_path() {
         ParseContext {
             tz: "UTC".into(),
             clock: 0,
+            typing: false,
         },
     ))
     .unwrap();
