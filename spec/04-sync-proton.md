@@ -212,7 +212,8 @@ its label id appended, as in "Travel (l1)" for the label with id
    then newest first.
    - The queue runs in batches of 20. While it holds more, the next
      batch follows at once, at the background pace below, and stops for
-     an event poll that is due, a send, or anything that wakes the worker.
+     an event poll that is due, a send, or anything that wakes the worker;
+     two of these stops never follow each other without a body between them.
    - A message the user opened, or one an intent is about to move, is
      fetched as an interactive request. While the bootstrap listing runs,
      only opened messages are fetched, between two of its pages.
