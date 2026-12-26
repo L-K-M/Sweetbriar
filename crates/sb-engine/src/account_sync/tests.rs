@@ -654,6 +654,27 @@ fn logins(server: &FakeImapServer) -> usize {
         .count()
 }
 
+/// The state of each occurrence INBOX ever had.
+fn inbox_states(engine: &Engine, account: &str) -> Vec<String> {
+    let account = account.to_owned();
+    engine
+        .resources()
+        .read(move |tx| {
+            Ok(tx
+                .prepare(
+                    "SELECT o.state FROM occurrences o
+                     JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                     WHERE o.account_id = ?1 AND m.remote_name = 'INBOX'",
+                )
+                .unwrap()
+                .query_map([account], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect())
+        })
+        .unwrap()
+}
+
 /// How many logical messages have a thread.
 fn threaded(engine: &Engine) -> i64 {
     engine
@@ -1045,29 +1066,20 @@ fn a_message_that_left_inbox_is_withheld_then_gone(kind: Kind) {
     assert!(breaker_events(&engine, &account).is_empty());
     shutdown_promptly(engine);
 
-    // The second one decides it: the message is still present in the
-    // other mailboxes, so it left INBOX rather than disappeared
-    // (spec/04's single-folder move), and no event opens.
+    // The second one decides it. Bridge says that the message is still
+    // present in the other mailboxes, so it left INBOX rather than
+    // disappeared (spec/04's single-folder move), and no event opens. A
+    // generic account can't tell, and INBOX went from one message to none:
+    // the user decides, and until then nothing is applied.
     let engine = kind.open(&scratch, &secrets);
-    eventually("INBOX's occurrence is gone for good", || {
-        !engine
-            .resources()
-            .read(|tx| {
-                Ok(tx
-                    .query_row(
-                        "SELECT COUNT(*) FROM occurrences o
-                         JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
-                         WHERE o.account_id = ?1 AND m.remote_name = 'INBOX'
-                           AND o.state <> 'vanished'",
-                        [account.as_str()],
-                        |row| row.get::<_, i64>(0),
-                    )
-                    .unwrap_or(1))
-            })
-            .unwrap()
-            .eq(&0)
+    let (decided, events) = match kind {
+        Kind::Bridge => ("vanished", 0),
+        Kind::Generic => ("vanish_pending", 1),
+    };
+    eventually("the second inventory decides", || {
+        inbox_states(&engine, &account) == [decided]
+            && breaker_events(&engine, &account).len() == events
     });
-    assert!(breaker_events(&engine, &account).is_empty());
     assert_eq!(occurrences(&engine, &account).len(), MEMBERS.len() - 1);
     let stored = kind.stored(MEMBERS.len());
     assert_eq!(messages(&engine, &account), (stored, stored));
@@ -1512,9 +1524,10 @@ fn a_refused_flag_change_waits_unless_the_refusal_lasts() {
 }
 
 /// A session that runs a pass and then files the shared message into
-/// Archive with `UID MOVE` (spec/04 "Generic IMAP policy").
+/// Archive with `UID MOVE` (spec/04 "Generic IMAP policy"). The look that
+/// follows finds no other mailbox changed.
 fn move_intent_script(kind: Kind) -> Script {
-    woken_script(
+    let mut script = woken_script(
         kind,
         vec![
             Step::on(
@@ -1531,44 +1544,34 @@ fn move_intent_script(kind: Kind) -> Script {
             ),
         ],
         emptied_inbox(),
-    )
-}
-
-/// What follows [`move_intent_script`]'s move: a look at the other
-/// mailboxes, where only Archive changed, and Archive's pass, which finds
-/// the message at UID 12. Spam's STATUS is refused.
-fn look_after_move_script(kind: Kind) -> Script {
+    );
     let profile = Profile::bridge();
-    let mut script = move_intent_script(kind);
-    let mut steps: Vec<Step> = SYNC_ORDER[1..]
-        .iter()
-        .map(|mailbox| profile.status_step(mailbox))
-        .collect();
-    let answer = |mailbox: &str| {
-        SYNC_ORDER[1..]
-            .iter()
-            .position(|name| *name == mailbox)
-            .unwrap()
-    };
-    steps[answer("Archive")].send[0] =
-        Reply::untagged("STATUS Archive (MESSAGES 1 UIDNEXT 13 UIDVALIDITY 4100 UNSEEN 0)");
-    steps[answer("Spam")].send = vec![Reply::TaggedNo("not now".to_owned())];
-    script.steps.extend(steps);
-    // The look's own INBOX pass, then Archive's.
     script.steps.push(Step::on(
         Expect::command("UNSELECT"),
         vec![Reply::ok("UNSELECT completed")],
     ));
     script.steps.extend(emptied_inbox());
-    let archived = format!(
-        "1 FETCH (UID 12 FLAGS (\\Seen) INTERNALDATE \"02-Nov-2026 09:15:02 +0000\" \
-         RFC822.SIZE 2048 BODY[HEADER.FIELDS ({HEADER_FIELDS})]"
+    script.steps.extend(
+        SYNC_ORDER[1..]
+            .iter()
+            .map(|mailbox| profile.status_step(mailbox)),
     );
-    script.steps.extend([
-        Step::on(
-            Expect::command("UNSELECT"),
-            vec![Reply::ok("UNSELECT completed")],
-        ),
+    script
+}
+
+/// [`move_intent_script`], but the look finds Archive changed, and
+/// Archive's pass the message at UID 12. Spam's STATUS is refused.
+fn look_after_move_script(kind: Kind) -> Script {
+    let mut script = move_intent_script(kind);
+    let statuses = script.steps.len() - (SYNC_ORDER.len() - 1);
+    let status = |mailbox: &str| {
+        let place = SYNC_ORDER[1..].iter().position(|name| *name == mailbox);
+        statuses + place.unwrap()
+    };
+    script.steps[status("Archive")].send[0] =
+        Reply::untagged("STATUS Archive (MESSAGES 1 UIDNEXT 13 UIDVALIDITY 4100 UNSEEN 0)");
+    script.steps[status("Spam")].send = vec![Reply::TaggedNo("not now".to_owned())];
+    let examine_archive = || {
         Step::on(
             Expect::command("EXAMINE Archive"),
             vec![
@@ -1579,7 +1582,18 @@ fn look_after_move_script(kind: Kind) -> Script {
                 Reply::untagged("OK [UIDNEXT 13] Predicted next UID"),
                 Reply::ok("[READ-ONLY] EXAMINE completed"),
             ],
+        )
+    };
+    let archived = format!(
+        "1 FETCH (UID 12 FLAGS (\\Seen) INTERNALDATE \"02-Nov-2026 09:15:02 +0000\" \
+         RFC822.SIZE 2048 BODY[HEADER.FIELDS ({HEADER_FIELDS})]"
+    );
+    script.steps.extend([
+        Step::on(
+            Expect::command("UNSELECT"),
+            vec![Reply::ok("UNSELECT completed")],
         ),
+        examine_archive(),
         Step::on(
             Expect::command("UID SEARCH ALL"),
             vec![
@@ -1610,6 +1624,29 @@ fn look_after_move_script(kind: Kind) -> Script {
             ],
         ),
     ]);
+    if kind == Kind::Generic {
+        // A generic account can't tell that it has the message, so it
+        // fetches the body. Unanswered, that ends the session, and the next
+        // one plays this script from its start, where Archive is empty.
+        script.steps.extend([
+            Step::on(
+                Expect::command("UNSELECT"),
+                vec![Reply::ok("UNSELECT completed")],
+            ),
+            examine_archive(),
+            Step::on(
+                Expect::command("UID FETCH 12 (UID BODY.PEEK[])"),
+                vec![
+                    Reply::UntaggedLiteral {
+                        head: "1 FETCH (UID 12 BODY[]".to_owned(),
+                        bytes: b"Subject: Re: boarding pass\r\n\r\nSee you there.\r\n".to_vec(),
+                        tail: ")".to_owned(),
+                    },
+                    Reply::ok("UID FETCH completed"),
+                ],
+            ),
+        ]);
+    }
     script
 }
 
@@ -1680,7 +1717,7 @@ fn a_filed_message_shows_in_its_new_mailbox_at_once(kind: Kind) {
     }
     // INBOX after the move and with the look, and the one that changed.
     // What follows the look isn't its own: a generic account then fetches
-    // the body, since it can't tell that it has the message.
+    // the body.
     let received = server.received();
     let since: Vec<&str> = received[before..]
         .iter()
@@ -1692,6 +1729,12 @@ fn a_filed_message_shows_in_its_new_mailbox_at_once(kind: Kind) {
         .filter_map(|line| line.strip_prefix("EXAMINE "))
         .collect();
     assert_eq!(read, ["INBOX", "INBOX", "Archive"]);
+    if kind == Kind::Generic {
+        eventually("the body is fetched", || {
+            commands(&server, "UID FETCH 12 (UID BODY.PEEK[])") == 1
+        });
+    }
+    assert_eq!(server.unexpected_count(), 0);
     shutdown_promptly(engine);
 }
 
