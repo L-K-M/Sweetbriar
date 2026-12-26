@@ -578,6 +578,16 @@ public final class ListWindowModel {
         return reverseIndex!.filter { requested.contains($0.key) }
     }
 
+    /// The row the user is likely to go to from `occurrenceId`: the one
+    /// below it, or above it when they came from below. Nil past either
+    /// end, and for a row the window doesn't list.
+    public func neighbour(of occurrenceId: Int64, comingFrom previous: Int64?) -> Int64? {
+        let found = ranks(of: Set([occurrenceId, previous].compactMap { $0 }))
+        guard let rank = found[occurrenceId] else { return nil }
+        let movesUp = previous.flatMap { found[$0] }.map { $0 > rank } ?? false
+        return occurrenceID(at: movesUp ? rank - 1 : rank + 1)
+    }
+
     /// Rebuild the model on its existing window (spec/08): cancel
     /// every read, refetch the id index on the same handle, clear the
     /// cache and re-request the wanted pages. `resetRequired` triggers

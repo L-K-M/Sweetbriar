@@ -44,6 +44,11 @@ final class ReaderViewController: NSViewController {
     /// and an inline-image re-decode.
     // A reader selection can present its body many times as the rendition changes.
     private var onFirstBodyPresented: (() -> Void)?
+    /// The message to prepare once one is shown, given it and the one
+    /// shown before it (spec/08 "Preparing the next message").
+    var neighbour: ((_ shown: Int64, _ previous: Int64?) -> Int64?)?
+    /// The message whose body was shown last.
+    private var lastPresentedID: Int64?
     private var shownMessageID: Int64?
     private var shownRenditionToken: String?
     /// Loading and error notes, above the body.
@@ -361,6 +366,10 @@ final class ReaderViewController: NSViewController {
         let action = onFirstBodyPresented
         onFirstBodyPresented = nil
         action?()
+        // Not for another rendition of the message already shown.
+        guard let shown = model.occurrenceID, shown != lastPresentedID else { return }
+        model.prepare(occurrenceID: neighbour?(shown, lastPresentedID))
+        lastPresentedID = shown
     }
 
     private func loadSelection(_ selection: Set<Int64>) async {

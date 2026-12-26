@@ -640,6 +640,17 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
     layout; remote ones stay blocked in both.
   - Per-category defaults wait for the fidelity corpus (D16).
   - "Sender layout" and "View source" are always one click away.
+- **Preparing the next message:** once the main window's reader shows a
+  message, it opens the body of the one the user is likely to select
+  next, so that selection shows it at once: the row below, or the row
+  above when the shown message was reached from below.
+  - One body is prepared at a time, and only when its message is
+    already on this Mac: preparing never asks a server for anything,
+    marks nothing read and leaves a failure to the selection itself.
+  - The lease is an ordinary one (07). The selection takes it with the
+    message's current metadata; one that isn't used is released when
+    another is prepared, any message is selected or the pane closes. After five minutes,
+    or once the message's headers changed, the body is opened again.
 - **Marking read (M3.2):** when the reader shows one unread message of
   a Proton account, it marks that occurrence read through `set_flags`
   as `reader.mark_read` (02) says: at once, after that many seconds
