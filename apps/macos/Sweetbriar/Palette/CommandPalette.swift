@@ -127,7 +127,7 @@ final class CommandPaletteController: NSObject {
         window.makeKeyAndOrderFront(nil)
         let commands = CommandPaletteCommands.commands(in: menu ?? NSMenu()).map { entry in
             CommandPaletteEntry(
-                kind: entry.kind, title: entry.title, secondaryText: entry.secondaryText,
+                kind: .command, title: entry.title, secondaryText: entry.secondaryText,
                 shortcut: entry.shortcut, payload: CommandPaletteTarget.command(entry.payload))
         }
         let entries = places() + commands

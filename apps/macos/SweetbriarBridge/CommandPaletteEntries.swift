@@ -70,6 +70,8 @@ public struct CommandPaletteEntry<Payload> {
     }
 }
 
+extension CommandPaletteEntry: Sendable where Payload: Sendable {}
+
 public enum CommandPaletteEntries {
     /// The entries whose title or secondary text contains every typed
     /// word, ignoring case and diacritics. The entries whose every

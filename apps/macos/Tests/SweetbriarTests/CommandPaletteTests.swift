@@ -372,6 +372,7 @@ struct CommandPaletteControllerTests {
         let note = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 24))
         content.addSubview(note)
         window.contentView = content
+        window.makeKeyAndOrderFront(nil)
         #expect(window.makeFirstResponder(note))
         let focus = try #require(window.firstResponder)
 
