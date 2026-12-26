@@ -275,8 +275,9 @@ public final class ComposeIdentityModel {
         return .refused
     }
     /// IMAP and Proton identities that can send (spec/05, M4.4b); a
-    /// local account never does.
-    private static func isSelectable(_ identity: ComposeIdentity) -> Bool {
+    /// local account never does. Settings → Sending's signature editor
+    /// lists the same identities.
+    public static func isSelectable(_ identity: ComposeIdentity) -> Bool {
         (identity.accountKind == .imap || identity.accountKind == .proton)
             && identity.sendable != .unavailable
     }

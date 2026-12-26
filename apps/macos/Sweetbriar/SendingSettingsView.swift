@@ -8,6 +8,14 @@ struct SendingSettingsView: View {
     let model: SendSafetySettingsModel
     /// The recipient check's allowances (spec/08); nil hides the list.
     var allowances: RecipientAllowancesModel? = nil
+    /// The signature editor (spec/08 "Signatures"); nil hides the section.
+    var signatures: SignatureSettingsModel? = nil
+    /// Write admission, as the other Settings editors have: a read-only
+    /// archive or a retired editor saves nothing.
+    var editor: ArchiveWriteTasks
+    var editorRevision: UInt64
+    var canWrite: Bool = true
+    @State private var admissionError: String?
 
     var body: some View {
         ScrollView {
@@ -46,6 +54,7 @@ struct SendingSettingsView: View {
                     }
                 }
                 if let allowances { allowanceList(allowances) }
+                if let signatures { signatureSection(signatures) }
                 Spacer(minLength: 0)
             }
             .padding(24)
@@ -54,6 +63,7 @@ struct SendingSettingsView: View {
         .task {
             await model.load()
             await allowances?.load()
+            await signatures?.load()
         }
         .accessibilityIdentifier("sendingSettings")
     }
@@ -85,6 +95,83 @@ struct SendingSettingsView: View {
         }
         if let error = allowances.error {
             Text(error).foregroundStyle(.red).accessibilityIdentifier("allowancesError")
+        }
+    }
+
+    /// One sending identity's signature source (spec/08 "Signatures"):
+    /// the address picker when there is more than one, the plain source
+    /// editor, Save and the short status.
+    @ViewBuilder
+    private func signatureSection(_ signatures: SignatureSettingsModel) -> some View {
+        Divider()
+        Text("Signature").font(.headline)
+        if let loadError = signatures.loadError {
+            Text(loadError).foregroundStyle(.red)
+                .accessibilityIdentifier("signatureLoadError")
+        }
+        if signatures.isLoading && signatures.identities.isEmpty {
+            ProgressView("Loading sending addresses…")
+        } else if signatures.showsEmptyState {
+            Text("No sending addresses.").foregroundStyle(.secondary)
+        } else if let identity = signatures.selected {
+            if signatures.identities.count > 1 {
+                Picker(
+                    "Address",
+                    selection: Binding(
+                        get: { signatures.selectedIdentityId },
+                        set: { signatures.select($0) }
+                    )
+                ) {
+                    ForEach(signatures.identities, id: \.identityId) { choice in
+                        Text(choice.email).tag(Optional(choice.identityId))
+                    }
+                }
+                .accessibilityIdentifier("signatureAddress")
+            }
+            TextEditor(
+                text: Binding(
+                    get: { signatures.text(for: identity.identityId) },
+                    set: { signatures.setText($0, for: identity.identityId) }
+                )
+            )
+            .font(.system(.body))
+            .frame(minHeight: 120)
+            .accessibilityLabel("Signature for \(identity.email)")
+            .accessibilityIdentifier("signatureText")
+            HStack(spacing: 8) {
+                Button("Save") { run { await signatures.save(identityId: identity.identityId) } }
+                    .disabled(
+                        !canWrite || signatures.isSaving
+                            || !signatures.isDirty(identity.identityId)
+                    )
+                    .accessibilityIdentifier("signatureSave")
+                if signatures.isSaving { ProgressView() }
+            }
+            if let status = signatures.status {
+                Text(status).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("signatureStatus")
+            }
+            if let saveError = signatures.saveError {
+                Text(saveError).foregroundStyle(.red)
+                    .accessibilityIdentifier("signatureError")
+            }
+            if let admissionError {
+                Text(admissionError).foregroundStyle(.red)
+                    .accessibilityIdentifier("signatureAdmissionError")
+            }
+        }
+    }
+
+    /// One write through the window's editor, so a restore or a
+    /// read-only archive cannot be written against.
+    private func run(_ work: @escaping @MainActor () async -> Void) {
+        guard canWrite else {
+            admissionError = "The archive is not writable. Check Backups for its status."
+            return
+        }
+        admissionError = nil
+        if !editor.run(revision: editorRevision, work) {
+            admissionError = "The archive changed. Reopen Settings before making changes."
         }
     }
 

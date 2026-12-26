@@ -81,6 +81,7 @@ private struct AppearanceSettingsLoader: View {
     @State private var diagnosticsModel: DiagnosticsModel?
     @State private var sendingModel: SendSafetySettingsModel?
     @State private var allowancesModel: RecipientAllowancesModel?
+    @State private var signatureModel: SignatureSettingsModel?
     @State private var readingModel: ReadingSettingsModel?
     @State private var failure: String?
 
@@ -152,8 +153,12 @@ private struct AppearanceSettingsLoader: View {
                         } else if backups.isRestoring {
                             ProgressView("Waiting for the restore outcome…")
                         } else if let sendingModel {
-                            SendingSettingsView(model: sendingModel, allowances: allowancesModel)
-                                .id(editor.revision)
+                            SendingSettingsView(
+                                model: sendingModel, allowances: allowancesModel,
+                                signatures: signatureModel, editor: editor,
+                                editorRevision: editor.revision, canWrite: backups.canWrite
+                            )
+                            .id(editor.revision)
                         } else {
                             ProgressView("Opening sending settings…")
                         }
@@ -186,6 +191,7 @@ private struct AppearanceSettingsLoader: View {
                 accountsModel = accounts
                 diagnosticsModel = DiagnosticsModel(source: bridge)
                 sendingModel = SendSafetySettingsModel(source: bridge)
+                signatureModel = SignatureSettingsModel(source: bridge)
                 allowancesModel = RecipientAllowancesModel(
                     source: bridge,
                     accountNames: {
