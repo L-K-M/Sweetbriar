@@ -1063,6 +1063,7 @@ fn cross_account_notice_is_none_without_a_warning() {
     );
 
     seed_other_account(&engine);
+    engine.give_body(21);
     let forward = block_on(engine.create_draft(
         &engine.new_idempotency_key(),
         DraftSource::Forward { occurrence_id: 22 },

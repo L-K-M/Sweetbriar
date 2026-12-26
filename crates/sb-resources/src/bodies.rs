@@ -9,8 +9,8 @@ use sb_mime::{
 use sb_platform::RealFs;
 
 use crate::{
-    Fs, RenderWarningCode, RenditionCache, RenditionError, RenditionFiles, RenditionProtection,
-    Resources, StoreError,
+    DraftAttachment, Fs, RenderWarningCode, RenditionCache, RenditionError, RenditionFiles,
+    RenditionProtection, Resources, StoreError,
 };
 
 /// spec/07: a reader refuses a manifest over this, so none is written.
@@ -32,6 +32,14 @@ pub struct BodyLease {
     pub remote_content_blocked: u32,
     pub warnings: Vec<crate::RenderWarning>,
     pub manifest_path: Option<String>,
+}
+
+/// The parts of a message a forward takes along.
+pub struct ForwardSource {
+    pub text: String,
+    pub attachments: Vec<DraftAttachment>,
+    /// The display names of attachments that couldn't be decoded.
+    pub unreadable: Vec<String>,
 }
 
 /// Keep `files` alive until the engine revokes the public lease.
@@ -314,6 +322,37 @@ impl Resources {
         // published and no lease exists.
         let rendition = render(&input, &"0".repeat(64), RenderKind::PlainText);
         Ok(rendition.content().to_owned())
+    }
+
+    /// What a forward carries of an acquired message (spec/05 "Reply and
+    /// forward drafts"): its plain-text rendition and every attachment the
+    /// reader lists, each published for the draft's first revision. An
+    /// attachment that can't be decoded is named, not dropped silently.
+    /// Errors are [`Self::acquired_plain_text`]'s.
+    pub fn forward_source(&self, message: i64) -> Result<ForwardSource, StoreError> {
+        let bytes = self.acquired_body(message)?;
+        let limits = Limits::default();
+        let input = render_input(&bytes, &limits)
+            .map_err(|e| unavailable(format!("cannot render body: {e:?}")))?;
+        let rendition = render(&input, &"0".repeat(64), RenderKind::PlainText);
+        let mut source = ForwardSource {
+            text: rendition.content().to_owned(),
+            attachments: Vec::new(),
+            unreadable: Vec::new(),
+        };
+        for descriptor in input.attachments() {
+            let filename = descriptor.display_name().to_owned();
+            match extract_attachment(&bytes, descriptor.part_id().as_str(), &limits) {
+                Ok(decoded) => source.attachments.push(DraftAttachment::New {
+                    object: Arc::new(self.publish_draft_attachment(decoded.as_slice())?),
+                    filename,
+                    media_type: descriptor.media_type().to_owned(),
+                    content_id: None,
+                }),
+                Err(_) => source.unreadable.push(filename),
+            }
+        }
+        Ok(source)
     }
 
     /// The semantic reading document for one message (spec/08 Reader:

@@ -10,7 +10,7 @@ use sb_resources::proton_bodies::proton_open_state;
 
 /// The reason `publish_body` gives a message with no acquisition
 /// (spec/04 "Sync loop" step 3).
-const NOT_ACQUIRED: &str = "body is not acquired";
+pub(crate) const NOT_ACQUIRED: &str = "body is not acquired";
 
 pub use sb_resources::{AttachmentLease, BodyKind, BodyLease, RenderWarning, RenderWarningCode};
 
@@ -123,19 +123,24 @@ impl Engine {
             // queue and wakes the worker; one whose body couldn't be
             // decrypted is distinguished from one not fetched yet.
             Err(EngineError::Unavailable { reason }) if reason == NOT_ACQUIRED => {
-                return match self.proton_open(message_id).await {
-                    // Not a Proton message: an IMAP one joins its
-                    // account's queue instead.
-                    Err(EngineError::Unavailable { reason }) if reason == NOT_ACQUIRED => {
-                        self.imap_open(message_id).await
-                    }
-                    other => other,
-                };
+                return self.request_body(message_id).await;
             }
             Err(error) => return Err(error),
         };
         // No await between transferring authority and returning to the caller.
         Ok(pending.lease.take().expect("pending body owns its lease"))
+    }
+
+    /// Ask for a body the user needs now and answer why it isn't there.
+    pub(crate) async fn request_body(&self, message_id: i64) -> Result<BodyLease, EngineError> {
+        match self.proton_open(message_id).await {
+            // Not a Proton message: an IMAP one joins its account's queue
+            // instead.
+            Err(EngineError::Unavailable { reason }) if reason == NOT_ACQUIRED => {
+                self.imap_open(message_id).await
+            }
+            other => other,
+        }
     }
 
     /// Note an opened Proton message and answer its open (spec/04
@@ -230,6 +235,34 @@ impl Engine {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+impl Engine {
+    /// Store a small original for a message a test planted: a forward
+    /// needs one (spec/05).
+    pub(crate) fn give_body(&self, message_id: i64) {
+        let original = self
+            .resources()
+            .publish_object(b"Subject: hello\n\noriginal\n".to_vec())
+            .unwrap();
+        let statement = format!(
+            "INSERT INTO acquisitions (acquisition_id, content_sha256, byte_length, object_state,
+                first_acquired_at)
+             VALUES (1, '{}', {}, 'published', 0);
+             UPDATE logical_messages SET acquisition_id = 1 WHERE message_id = {message_id};",
+            original.id().sha256_hex(),
+            original.id().byte_length()
+        );
+        sb_test_support::block_on(self.resources().write(
+            sb_resources::WritePriority::User,
+            move |tx| {
+                tx.execute_batch(&statement).unwrap();
+                Ok(())
+            },
+        ))
+        .unwrap();
+    }
+}
 
 #[cfg(test)]
 mod attachment_tests;
