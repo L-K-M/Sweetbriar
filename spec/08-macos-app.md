@@ -442,6 +442,13 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   the previous rows and shows the error with Retry.
 - **Old archive:** it retires with the main window's content on
   restore, as Drafts (local) does; a retired row offers no action.
+- **Quitting** while mail is on its way (`held` in its undo window,
+  `queued` or `submitting`) asks first: "A message is still being sent",
+  because a closed Sweetbriar sends nothing (05 step 2). **Quit When
+  Sent** keeps the app open until the mail is out, then quits; if that
+  takes over a minute, it asks again. **Quit Anyway** leaves it in the Out
+  Box until the next launch. A scheduled message, one that waits for the
+  user, and a logout, restart or shutdown don't ask.
 
 ## Message list
 
