@@ -14,12 +14,16 @@ pub use coverage::{
 mod windows;
 pub use windows::{SearchSort, SearchSpec, SearchStatus};
 
-/// Required defaults, consumed only by date values that omit context.
+/// Required defaults, consumed only by date values that omit context, and
+/// whether the text is still being typed.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ParseContext {
     pub tz: String,
     /// UTC milliseconds since the Unix epoch.
     pub clock: i64,
+    /// The text's last word may still grow: it matches every word it
+    /// starts (spec/06 "Text still being typed").
+    pub typing: bool,
 }
 
 impl ParseContext {
@@ -27,6 +31,7 @@ impl ParseContext {
         sb_service::ParseContext {
             tz: self.tz,
             clock: self.clock,
+            typing: self.typing,
         }
     }
 }

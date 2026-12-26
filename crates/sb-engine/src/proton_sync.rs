@@ -36,14 +36,14 @@ use sb_resources::proton_sync::{
 use sb_resources::{
     APP_IDENTITY_REFUSED_REASON, AccountKind, AccountState, ApiCode, BackoffKind, EventAction,
     EventBatch, EventId, HUMAN_VERIFICATION_REASON, KeyStore, ListingAnchor, PROTON_MAX_PAGE_SIZE,
-    ProtonClient, ProtonError, Receipt, Secret, Session, StoreError, StoredAccount, Transaction,
-    WaitReason, WritePriority, accounts, clear_account_intents_waiting, earliest_hold_until,
-    mark_send_accepted, pause_for_reason, proton_account, proton_identities, queue_due_held,
-    recover_proton_submitting, resolve_account_breaker_event, run_once,
-    set_account_intents_waiting, unknown_proton_attempts,
+    ProtonAccount, ProtonClient, ProtonError, Receipt, RequestPriority, Secret, Session,
+    StoreError, StoredAccount, Transaction, WaitReason, WritePriority, accounts,
+    clear_account_intents_waiting, earliest_hold_until, mark_send_accepted, pause_for_reason,
+    proton_account, proton_identities, queue_due_held, recover_proton_submitting,
+    resolve_account_breaker_event, run_once, set_account_intents_waiting, unknown_proton_attempts,
 };
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -75,6 +75,10 @@ const CHANGES_PER_WRITE: usize = PAGE_SIZE as usize;
 /// Bodies per queue round: small enough that an event poll follows
 /// promptly (spec/04 "Sync loop" step 3: events stay timely).
 const BODY_BATCH: usize = 20;
+/// Bodies read from the store's queue at once. The read sorts every
+/// message without a body, so a long backlog doesn't pay for it each
+/// round.
+const BODY_READ: usize = 6 * BODY_BATCH;
 
 mod intents;
 
@@ -127,6 +131,31 @@ impl From<StoreError> for Halt {
     fn from(_: StoreError) -> Self {
         Self::Retry
     }
+}
+
+/// The bodies to fetch before the next event poll.
+#[derive(Default)]
+struct BodyQueue {
+    pending: VecDeque<PendingBody>,
+    /// The store had no more than was last read from it.
+    exhausted: bool,
+    /// The last hint was answered before any body was fetched, so the next
+    /// one waits for a body: hints can come faster than they are answered.
+    owes_body: bool,
+}
+
+impl BodyQueue {
+    fn has_more(&self) -> bool {
+        !(self.exhausted && self.pending.is_empty())
+    }
+}
+
+/// How one body's fetch ended, when nothing went wrong on the way.
+enum BodyOutcome {
+    /// Committed, or its failure recorded: it left the queue.
+    Settled,
+    /// Proton answered with another message.
+    OtherMessage,
 }
 
 /// Why a body's fetch stopped (spec/04 "Sync loop" step 3).
@@ -522,7 +551,10 @@ async fn run_loop(
             loop {
                 tokio::select! {
                     outcome = &mut syncing => break outcome,
-                    () = nudged(&mut network) => client.retry_now(),
+                    () = nudged(&mut network) => {
+                        client.retry_now();
+                        delay = FIRST_RETRY_DELAY;
+                    }
                     () = stopped(&mut wait) => return,
                 }
             }
@@ -723,6 +755,7 @@ impl Attempt<'_> {
         self.write(move |tx| set_account_intents_waiting(tx, &id, WaitReason::Resync, now))
             .await?;
         let mut revision = account.revision;
+        let mut asked = HashSet::new();
         let mut after = None;
         match (account.listing_state, account.pending_cursor) {
             (ProtonListingState::Listing, Some(_)) => {
@@ -806,6 +839,8 @@ impl Attempt<'_> {
                         })
                 })
                 .await?;
+            self.fetch_opened(account.key_generation, &mut asked)
+                .await?;
             let short = page.messages.len() < PAGE_SIZE as usize;
             after = Some(next);
             if short {
@@ -855,6 +890,7 @@ impl Attempt<'_> {
         poll.mark_unchanged();
         let mut stop = self.stop.clone();
         let mut active = self.active.clone();
+        let mut owes_body = false;
         loop {
             match self.poll_once().await {
                 Ok(true) => continue,
@@ -896,33 +932,45 @@ impl Attempt<'_> {
             if let Err(halt) = self.check_proton_evidence().await {
                 return halt;
             }
-            if let Err(halt) = self.drain_bodies().await {
-                return halt;
-            }
             let start = self.worker.resources().now();
-            let held = match self.earliest_held_window().await {
-                Ok(held) => held,
-                Err(halt) => return halt,
+            let mut bodies = BodyQueue {
+                owes_body,
+                ..BodyQueue::default()
             };
-            // A send backoff that elapses sooner also ends the wait
-            // (spec/05 step 7).
-            let due = [held, self.send_backoff.earliest_deadline()]
-                .into_iter()
-                .flatten()
-                .min();
-            let now = || self.worker.resources().now();
-            if let Some(halt) = wait_for_next_poll(
-                now,
-                &mut stop,
-                &mut poll,
-                &mut active,
-                &self.wake,
-                start,
-                due,
-            )
-            .await
-            {
-                return halt;
+            loop {
+                if let Err(halt) = self.drain_bodies(&mut bodies, &poll).await {
+                    return halt;
+                }
+                let held = match self.earliest_held_window().await {
+                    Ok(held) => held,
+                    Err(halt) => return halt,
+                };
+                // A send backoff that elapses sooner also ends the wait
+                // (spec/05 step 7).
+                let due = [held, self.send_backoff.earliest_deadline()]
+                    .into_iter()
+                    .flatten()
+                    .min();
+                let now = || self.worker.resources().now();
+                match wait_for_next_poll(
+                    now,
+                    &mut stop,
+                    &mut poll,
+                    &mut active,
+                    &self.wake,
+                    start,
+                    due,
+                    bodies.has_more(),
+                )
+                .await
+                {
+                    Next::Poll => {
+                        owes_body = bodies.owes_body;
+                        break;
+                    }
+                    Next::Bodies => {}
+                    Next::Halt(halt) => return halt,
+                }
             }
         }
     }
@@ -943,45 +991,105 @@ impl Attempt<'_> {
         }
     }
 
-    /// spec/04 "Acquire bodies": one small batch from the store's
-    /// queue, opened keys first, then newest. A content failure is
-    /// recorded and the queue moves on; a transport failure halts the
-    /// attempt for a retry.
-    async fn drain_bodies(&mut self) -> Result<(), Halt> {
-        let id = self.account_id.to_owned();
-        let account = self
-            .worker
-            .blocking({
-                let id = id.clone();
-                move |resources| resources.read(|tx| proton_account(tx, &id))
-            })
-            .await
-            .map_err(|_| Halt::Stopped)??
-            .ok_or(Halt::Ended)?;
+    /// spec/04 "Acquire bodies": one small batch of `queue`, opened keys
+    /// first, then newest, read from the store when it runs out. A
+    /// content failure is recorded and the queue moves on; a transport
+    /// failure halts the attempt for a retry. A poll hint ends the batch
+    /// before its next body: it may be a message the user just opened or
+    /// sent, and a body can take minutes. Two hints never pass without one.
+    async fn drain_bodies(
+        &mut self,
+        queue: &mut BodyQueue,
+        poll: &watch::Receiver<()>,
+    ) -> Result<(), Halt> {
+        let account = self.account().await?;
         if account.listing_state != ProtonListingState::Complete {
+            queue.exhausted = true;
             return Ok(());
         }
-        let opened = self.opened.keys(&id);
-        // Skipped messages stay in the store's queue, so ask for that
-        // many more: a run of them ahead can't fill every batch.
-        let limit = (BODY_BATCH + self.skipped.len()).min(MAX_PENDING_BODIES);
-        let pending = self
-            .worker
-            .blocking({
-                let id = self.account_id.to_owned();
-                move |resources| resources.read(|tx| pending_proton_bodies(tx, &id, &opened, limit))
-            })
-            .await
-            .map_err(|_| Halt::Stopped)??;
-        for body in pending {
+        let opened = self.opened.keys(self.account_id);
+        if queue.pending.is_empty() && !queue.exhausted {
+            // Skipped messages stay in the store's queue, so ask for that
+            // many more: a run of them ahead can't fill every batch.
+            let limit = (BODY_READ + self.skipped.len()).min(MAX_PENDING_BODIES);
+            let pending = self.pending_bodies(opened.clone(), limit).await?;
+            queue.exhausted = pending.len() < limit;
+            queue.pending = pending
+                .into_iter()
+                .filter(|body| !self.skipped.contains(&body.provider_key))
+                .collect();
+            // Nothing but skipped messages: another read says the same.
+            queue.exhausted |= queue.pending.is_empty();
+        }
+        for fetched in 0..BODY_BATCH {
+            if poll.has_changed().unwrap_or(false) && !queue.owes_body {
+                queue.owes_body = fetched == 0 && !queue.pending.is_empty();
+                break;
+            }
+            let Some(body) = queue.pending.pop_front() else {
+                break;
+            };
             if *self.stop.borrow() {
                 return Err(Halt::Stopped);
             }
-            if self.skipped.contains(&body.provider_key) {
-                continue;
-            }
-            self.acquire_one(&body, account.key_generation, account.revision)
+            let priority = if opened.contains(&body.provider_key) {
+                RequestPriority::Interactive
+            } else {
+                RequestPriority::Background
+            };
+            self.acquire_one(&body, account.key_generation, account.revision, priority)
                 .await?;
+            queue.owes_body = false;
+        }
+        Ok(())
+    }
+
+    /// The account's stored sync state.
+    async fn account(&self) -> Result<ProtonAccount, Halt> {
+        let id = self.account_id.to_owned();
+        self.worker
+            .blocking(move |resources| resources.read(|tx| proton_account(tx, &id)))
+            .await
+            .map_err(|_| Halt::Stopped)??
+            .ok_or(Halt::Ended)
+    }
+
+    async fn pending_bodies(
+        &self,
+        opened: Vec<String>,
+        limit: usize,
+    ) -> Result<Vec<PendingBody>, Halt> {
+        let id = self.account_id.to_owned();
+        Ok(self
+            .worker
+            .blocking(move |resources| {
+                resources.read(|tx| pending_proton_bodies(tx, &id, &opened, limit))
+            })
+            .await
+            .map_err(|_| Halt::Stopped)??)
+    }
+
+    /// The bodies of messages opened while the listing runs, which can
+    /// take minutes (spec/04 step 3). `asked` holds the keys already
+    /// tried during it: one that Proton answers with another message
+    /// waits for the queue, which can re-read its metadata.
+    async fn fetch_opened(
+        &self,
+        key_generation: i64,
+        asked: &mut HashSet<String>,
+    ) -> Result<(), Halt> {
+        let mut opened = self.opened.keys(self.account_id);
+        opened.retain(|key| !asked.contains(key));
+        if opened.is_empty() {
+            return Ok(());
+        }
+        let limit = opened.len();
+        for body in self.pending_bodies(opened.clone(), limit).await? {
+            if opened.contains(&body.provider_key) {
+                self.fetch_one(&body, key_generation, RequestPriority::Interactive)
+                    .await?;
+                asked.insert(body.provider_key);
+            }
         }
         Ok(())
     }
@@ -994,30 +1102,44 @@ impl Attempt<'_> {
         body: &PendingBody,
         key_generation: i64,
         revision: i64,
+        priority: RequestPriority,
     ) -> Result<(), Halt> {
-        let fetched = match self
-            .call_classified(|client, session| async move {
-                client.message(&session, &body.provider_key).await
-            })
-            .await
-        {
-            Ok(fetched) => fetched,
+        match self.fetch_one(body, key_generation, priority).await? {
+            BodyOutcome::Settled => {}
             // spec/04 step 3: the id in the response must equal
             // provider_key. The message's metadata is re-read by id and
             // applied as an event's change would; the body isn't
             // fetched again this run.
-            Err(FetchError::UnexpectedMessage) => {
+            BodyOutcome::OtherMessage => {
                 self.reread_metadata(body, revision).await?;
                 self.skipped.insert(body.provider_key.clone());
-                return Ok(());
             }
+        }
+        Ok(())
+    }
+
+    /// [`Attempt::acquire_one`]'s request, checks and commit.
+    async fn fetch_one(
+        &self,
+        body: &PendingBody,
+        key_generation: i64,
+        priority: RequestPriority,
+    ) -> Result<BodyOutcome, Halt> {
+        let fetched = match self
+            .call_classified(|client, session| async move {
+                client.message(&session, &body.provider_key, priority).await
+            })
+            .await
+        {
+            Ok(fetched) => fetched,
+            Err(FetchError::UnexpectedMessage) => return Ok(BodyOutcome::OtherMessage),
             // Past its bound the body fails for good, never truncated
             // and never fetched again this key generation (spec/04
             // "Timeouts").
             Err(FetchError::TooLarge) => {
                 self.record_failure(body.message_id, BodyFailure::TooLarge, key_generation)
                     .await?;
-                return Ok(());
+                return Ok(BodyOutcome::Settled);
             }
             Err(FetchError::Ended) => return Err(Halt::Ended),
             Err(_) => return Err(Halt::Retry),
@@ -1030,7 +1152,7 @@ impl Attempt<'_> {
             Err(failure) => {
                 self.record_failure(body.message_id, failure.into(), key_generation)
                     .await?;
-                return Ok(());
+                return Ok(BodyOutcome::Settled);
             }
         };
         let mut attachments = Vec::new();
@@ -1040,7 +1162,7 @@ impl Attempt<'_> {
                     let id = attachment.id.clone();
                     move |client, session| {
                         let id = id.clone();
-                        async move { client.attachment(&session, &id).await }
+                        async move { client.attachment(&session, &id, priority).await }
                     }
                 })
                 .await
@@ -1049,7 +1171,7 @@ impl Attempt<'_> {
                 Err(FetchError::TooLarge) => {
                     self.record_failure(body.message_id, BodyFailure::TooLarge, key_generation)
                         .await?;
-                    return Ok(());
+                    return Ok(BodyOutcome::Settled);
                 }
                 Err(FetchError::Ended) => return Err(Halt::Ended),
                 Err(_) => return Err(Halt::Retry),
@@ -1062,7 +1184,7 @@ impl Attempt<'_> {
                 Err(_) => {
                     self.record_failure(body.message_id, BodyFailure::Attachment, key_generation)
                         .await?;
-                    return Ok(());
+                    return Ok(BodyOutcome::Settled);
                 }
             };
             attachments.push((attachment.clone(), data));
@@ -1088,13 +1210,13 @@ impl Attempt<'_> {
                 // A body changes the account's coverage (spec/07
                 // `account_health`): wake its subscription.
                 self.worker.statuses().rows_changed();
-                Ok(())
+                Ok(BodyOutcome::Settled)
             }
             Err(failure) => match failure.reason() {
                 Some(_) => {
                     self.record_failure(body.message_id, failure, key_generation)
                         .await?;
-                    Ok(())
+                    Ok(BodyOutcome::Settled)
                 }
                 // A store failure is the caller's retry, never a
                 // recorded message failure.
@@ -1519,13 +1641,24 @@ impl Attempt<'_> {
     }
 }
 
-/// Wait out the poll interval before the next events poll; `None`
-/// polls again, `Some` halts the worker. `now` reads the engine's
+/// What [`wait_for_next_poll`] ended for.
+#[derive(Debug)]
+enum Next {
+    /// The events poll is due.
+    Poll,
+    /// Nothing else is, and the body queue has more.
+    Bodies,
+    Halt(Halt),
+}
+
+/// Wait out the poll interval before the next events poll. `now` reads the engine's
 /// clock and `start` is the poll's start by it; the deadline is
 /// `start + interval`, recomputed from `start` when the app-active
 /// signal changes, so a switch to active never waits out a running
 /// 2-min wait (spec/04 "Sync loop" step 2). A poll hint polls at
-/// once; a test wake only re-reads the clock.
+/// once; a test wake only re-reads the clock. `more` says that bodies
+/// are left: they go on at once unless anything else is due.
+#[allow(clippy::too_many_arguments)] // the signals a wait listens to
 async fn wait_for_next_poll(
     now: impl Fn() -> sb_resources::Timestamp,
     stop: &mut watch::Receiver<bool>,
@@ -1534,7 +1667,8 @@ async fn wait_for_next_poll(
     wake: &tokio::sync::Notify,
     start: sb_resources::Timestamp,
     due: Option<sb_resources::Timestamp>,
-) -> Option<Halt> {
+    more: bool,
+) -> Next {
     loop {
         let interval = if *active.borrow() {
             ACTIVE_POLL_INTERVAL
@@ -1546,23 +1680,23 @@ async fn wait_for_next_poll(
         let deadline = due.map_or(deadline, |due| due.as_millis().min(deadline));
         let remaining = deadline - now().as_millis();
         if remaining <= 0 {
-            return None;
+            return Next::Poll;
         }
         let sleep = tokio::time::sleep(Duration::from_millis(
             u64::try_from(remaining).unwrap_or(u64::MAX),
         ));
         tokio::select! {
-            () = sleep => return None,
-            () = stopped(stop) => return Some(Halt::Stopped),
+            biased;
+            () = stopped(stop) => return Next::Halt(Halt::Stopped),
             changed = poll.changed() => {
                 if changed.is_err() {
-                    return Some(Halt::Stopped);
+                    return Next::Halt(Halt::Stopped);
                 }
-                return None;
+                return Next::Poll;
             }
             changed = active.changed() => {
                 if changed.is_err() {
-                    return Some(Halt::Stopped);
+                    return Next::Halt(Halt::Stopped);
                 }
                 // Recompute the deadline from the wait's start with the
                 // new cadence.
@@ -1570,6 +1704,8 @@ async fn wait_for_next_poll(
             () = wake.notified() => {
                 // Re-read the clock; the deadline may have moved.
             }
+            () = std::future::ready(()), if more => return Next::Bodies,
+            () = sleep => return Next::Poll,
         }
     }
 }
@@ -1709,7 +1845,7 @@ mod tests {
 
     /// How long one wait lasts on tokio's paused clock, the store's
     /// clock standing at the wait's start.
-    async fn waited(due_ms: Option<i64>) -> Duration {
+    async fn waited(due_ms: Option<i64>, more: bool) -> (Next, Duration) {
         let (_stop_tx, mut stop) = watch::channel(false);
         let (_poll_tx, mut poll) = watch::channel(());
         let (_active_tx, mut active) = watch::channel(false);
@@ -1717,7 +1853,7 @@ mod tests {
         let start = sb_resources::Timestamp::from_millis(START_MS);
         let due = due_ms.map(sb_resources::Timestamp::from_millis);
         let began = tokio::time::Instant::now();
-        let halt = wait_for_next_poll(
+        let next = wait_for_next_poll(
             || start,
             &mut stop,
             &mut poll,
@@ -1725,22 +1861,40 @@ mod tests {
             &wake,
             start,
             due,
+            more,
         )
         .await;
-        assert!(halt.is_none(), "the wait ended on its deadline");
-        began.elapsed()
+        (next, began.elapsed())
+    }
+
+    /// How long a wait with nothing left to fetch lasts.
+    async fn rested(due_ms: Option<i64>) -> Duration {
+        let (next, elapsed) = waited(due_ms, false).await;
+        assert!(matches!(next, Next::Poll), "{next:?}: not the deadline");
+        elapsed
+    }
+
+    /// spec/04-sync-proton step 3: a backlog of bodies goes on at once,
+    /// but never past what is due.
+    #[tokio::test(start_paused = true)]
+    async fn a_body_backlog_takes_no_rest_until_something_is_due() {
+        let (next, elapsed) = waited(None, true).await;
+        assert!(matches!(next, Next::Bodies), "{next:?}");
+        assert_eq!(elapsed, Duration::ZERO);
+        let (next, _) = waited(Some(START_MS), true).await;
+        assert!(matches!(next, Next::Poll), "{next:?}");
     }
 
     #[tokio::test(start_paused = true)]
     async fn an_undo_window_that_ends_first_ends_the_wait() {
-        let window = waited(Some(START_MS + 7_000)).await;
+        let window = rested(Some(START_MS + 7_000)).await;
         assert!(
             (Duration::from_secs(7)..Duration::from_secs(8)).contains(&window),
             "the wait ended with the window: {window:?}"
         );
-        let interval = waited(None).await;
+        let interval = rested(None).await;
         assert!(interval >= INACTIVE_POLL_INTERVAL, "{interval:?}");
-        let later = waited(Some(START_MS + 10 * 60_000)).await;
+        let later = rested(Some(START_MS + 10 * 60_000)).await;
         assert!(
             later < INACTIVE_POLL_INTERVAL + Duration::from_secs(1),
             "a later window doesn't extend the wait: {later:?}"

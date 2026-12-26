@@ -16,15 +16,20 @@ public struct CoreConfig: Sendable, Equatable {
     }
 }
 
-/// Required Search defaults; dates with explicit context never consult these.
+/// Required Search defaults; dates with explicit context never consult
+/// the zone and clock.
 public struct ParseContext: Sendable, Equatable {
     public var tz: String
     /// UTC milliseconds since the Unix epoch.
     public var clock: Int64
+    /// The text's last word may still grow, so it matches every word it
+    /// starts (spec/06 "Text still being typed").
+    public var typing: Bool
 
-    public init(tz: String, clock: Int64) {
+    public init(tz: String, clock: Int64, typing: Bool = false) {
         self.tz = tz
         self.clock = clock
+        self.typing = typing
     }
 }
 

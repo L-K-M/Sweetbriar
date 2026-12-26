@@ -4,8 +4,8 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use sb_resources::{
-    CoverageCounts, ParseContext, Query, SearchScope as StoreScope, StoreError, Transaction,
-    UnknownCount, read_search_coverage_reusing,
+    CoverageCounts, ParseContext, Query, SearchInput, SearchScope as StoreScope, StoreError,
+    Transaction, UnknownCount, read_search_coverage_reusing,
 };
 
 use crate::{Coverage, Engine, EngineError, SearchIndexState, Timestamp};
@@ -212,9 +212,10 @@ impl Engine {
         text: String,
         tz: String,
         clock: Timestamp,
+        input: SearchInput,
     ) -> Result<String, EngineError> {
         self.compute(move || {
-            let context = ParseContext::new(&tz, clock);
+            let context = ParseContext::new(&tz, clock).with_input(input);
             Ok(Query::parse_text(&text, &context)?
                 .canonical_json()
                 .to_owned())

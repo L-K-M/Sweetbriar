@@ -9186,7 +9186,8 @@ public func FfiConverterTypePaletteColor_lower(_ value: PaletteColor) -> RustBuf
 
 
 /**
- * Required defaults, consumed only by date values that omit context.
+ * Required defaults, consumed only by date values that omit context, and
+ * whether the text is still being typed.
  */
 public struct ParseContext: Equatable, Hashable {
     public var tz: String
@@ -9194,15 +9195,25 @@ public struct ParseContext: Equatable, Hashable {
      * UTC milliseconds since the Unix epoch.
      */
     public var clock: Int64
+    /**
+     * The text's last word may still grow: it matches every word it
+     * starts (spec/06 "Text still being typed").
+     */
+    public var typing: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(tz: String, 
         /**
          * UTC milliseconds since the Unix epoch.
-         */clock: Int64) {
+         */clock: Int64, 
+        /**
+         * The text's last word may still grow: it matches every word it
+         * starts (spec/06 "Text still being typed").
+         */typing: Bool) {
         self.tz = tz
         self.clock = clock
+        self.typing = typing
     }
 
     
@@ -9222,13 +9233,15 @@ public struct FfiConverterTypeParseContext: FfiConverterRustBuffer {
         return
             try ParseContext(
                 tz: FfiConverterString.read(from: &buf), 
-                clock: FfiConverterInt64.read(from: &buf)
+                clock: FfiConverterInt64.read(from: &buf), 
+                typing: FfiConverterBool.read(from: &buf)
         )
     }
 
     public static func write(_ value: ParseContext, into buf: inout [UInt8]) {
         FfiConverterString.write(value.tz, into: &buf)
         FfiConverterInt64.write(value.clock, into: &buf)
+        FfiConverterBool.write(value.typing, into: &buf)
     }
 }
 
