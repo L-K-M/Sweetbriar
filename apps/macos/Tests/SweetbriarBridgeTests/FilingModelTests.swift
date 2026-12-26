@@ -410,6 +410,20 @@ struct FilingModelTests {
         #expect(FilingDestinations.labels(in: all).map(\.mailboxId) == [7])
     }
 
+    /// A folder the server no longer lists keeps its archived messages
+    /// here, but nothing can be filed into it.
+    @Test func nothingIsFiledIntoAFolderThatIsGone() {
+        var listed = all
+        for index in listed.indices { listed[index].gone = true }
+        #expect(FilingDestinations.folders(in: listed, shownMailboxId: nil).isEmpty)
+        #expect(FilingDestinations.labels(in: listed).isEmpty)
+        listed[4].role = .archive
+        #expect(FilingDestinations.archive(in: listed) == nil)
+        #expect(throws: FilingRefusal.noLongerExists(mailbox: listed[4].name)) {
+            try FilingDestinations.dropAction(onto: listed[4], shownMailboxId: nil)
+        }
+    }
+
     @Test func recentMailboxesComeFirstThenTheCoresOrder() {
         let ranked = FilingDestinations.ranked(all, recent: [6, 99, 2], query: "")
         #expect(ranked.map(\.mailboxId) == [6, 2, 1, 3, 4, 5, 7, 8])

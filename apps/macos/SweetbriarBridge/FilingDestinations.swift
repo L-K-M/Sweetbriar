@@ -36,21 +36,21 @@ public enum RecentMailboxes {
 public enum FilingDestinations {
     /// The account's Archive folder, or Gmail's All Mail (spec/04).
     public static func archive(in mailboxes: [Mailbox]) -> Mailbox? {
-        mailboxes.first { $0.kind == .folder && $0.role == .archive }
-            ?? mailboxes.first { $0.takesArchived }
+        mailboxes.first { $0.kind == .folder && $0.role == .archive && !$0.gone }
+            ?? mailboxes.first { $0.takesArchived && !$0.gone }
     }
 
     /// The folders a selection shown in `shownMailboxId` may move to.
     public static func folders(in mailboxes: [Mailbox], shownMailboxId: Int64?) -> [Mailbox] {
         mailboxes.filter {
-            $0.kind == .folder && $0.selectable && $0.role != .sent && $0.role != .drafts
-                && $0.mailboxId != shownMailboxId
+            $0.kind == .folder && $0.selectable && !$0.gone && $0.role != .sent
+                && $0.role != .drafts && $0.mailboxId != shownMailboxId
         }
     }
 
     /// The account's user labels.
     public static func labels(in mailboxes: [Mailbox]) -> [Mailbox] {
-        mailboxes.filter { $0.kind == .label }
+        mailboxes.filter { $0.kind == .label && !$0.gone }
     }
 
     /// What dropping rows on `mailbox` does (spec/08: a folder moves, a
@@ -61,6 +61,7 @@ public enum FilingDestinations {
         guard mailbox.mailboxId != shownMailboxId else {
             throw .alreadyThere(mailbox: mailbox.name)
         }
+        guard !mailbox.gone else { throw .noLongerExists(mailbox: mailbox.name) }
         if mailbox.kind == .label { return .addLabel(mailbox) }
         guard mailbox.selectable else { throw .holdsNoMessages(mailbox: mailbox.name) }
         return .move(to: mailbox)

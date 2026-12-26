@@ -93,6 +93,9 @@ pub struct Mailbox {
     /// Whether archiving moves here though it is no folder: Gmail's All
     /// Mail (spec/04 "Gmail").
     pub takes_archived: bool,
+    /// Whether the server no longer lists it. Its archived messages stay;
+    /// nothing can be filed into it.
+    pub gone: bool,
     pub kind: MailboxKind,
     pub selectable: bool,
     pub total: u64,
@@ -110,6 +113,7 @@ impl Mailbox {
             role: mailbox.role.map(MailboxRole::from_service),
             role_chosen: mailbox.role_chosen,
             takes_archived: mailbox.takes_archived,
+            gone: mailbox.gone,
             kind: match mailbox.kind {
                 sb_service::MailboxKind::Folder => MailboxKind::Folder,
                 sb_service::MailboxKind::Label => MailboxKind::Label,
@@ -344,6 +348,7 @@ mod tests {
                 role: None,
                 role_chosen: false,
                 takes_archived: false,
+                gone: false,
                 kind: MailboxKind::Folder,
                 selectable: true,
                 total: 2,

@@ -8770,6 +8770,11 @@ public struct Mailbox: Equatable, Hashable {
      * Mail (spec/04 "Gmail").
      */
     public var takesArchived: Bool
+    /**
+     * Whether the server no longer lists it. Its archived messages stay;
+     * nothing can be filed into it.
+     */
+    public var gone: Bool
     public var kind: MailboxKind
     public var selectable: Bool
     public var total: UInt64
@@ -8785,7 +8790,11 @@ public struct Mailbox: Equatable, Hashable {
         /**
          * Whether archiving moves here though it is no folder: Gmail's All
          * Mail (spec/04 "Gmail").
-         */takesArchived: Bool, kind: MailboxKind, selectable: Bool, total: UInt64, unread: UInt64) {
+         */takesArchived: Bool, 
+        /**
+         * Whether the server no longer lists it. Its archived messages stay;
+         * nothing can be filed into it.
+         */gone: Bool, kind: MailboxKind, selectable: Bool, total: UInt64, unread: UInt64) {
         self.mailboxId = mailboxId
         self.accountId = accountId
         self.name = name
@@ -8793,6 +8802,7 @@ public struct Mailbox: Equatable, Hashable {
         self.role = role
         self.roleChosen = roleChosen
         self.takesArchived = takesArchived
+        self.gone = gone
         self.kind = kind
         self.selectable = selectable
         self.total = total
@@ -8822,6 +8832,7 @@ public struct FfiConverterTypeMailbox: FfiConverterRustBuffer {
                 role: FfiConverterOptionTypeMailboxRole.read(from: &buf), 
                 roleChosen: FfiConverterBool.read(from: &buf), 
                 takesArchived: FfiConverterBool.read(from: &buf), 
+                gone: FfiConverterBool.read(from: &buf), 
                 kind: FfiConverterTypeMailboxKind.read(from: &buf), 
                 selectable: FfiConverterBool.read(from: &buf), 
                 total: FfiConverterUInt64.read(from: &buf), 
@@ -8837,6 +8848,7 @@ public struct FfiConverterTypeMailbox: FfiConverterRustBuffer {
         FfiConverterOptionTypeMailboxRole.write(value.role, into: &buf)
         FfiConverterBool.write(value.roleChosen, into: &buf)
         FfiConverterBool.write(value.takesArchived, into: &buf)
+        FfiConverterBool.write(value.gone, into: &buf)
         FfiConverterTypeMailboxKind.write(value.kind, into: &buf)
         FfiConverterBool.write(value.selectable, into: &buf)
         FfiConverterUInt64.write(value.total, into: &buf)

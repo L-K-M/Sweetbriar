@@ -115,6 +115,10 @@ struct AccountsSettingsTests {
         #expect(AccountsSettingsModel.chosenFolder(for: .archive, in: listed)?.name == "Old mail")
         #expect(AccountsSettingsModel.automaticTitle(for: .archive, in: listed) == "Automatic")
 
+        var gone = Self.folder(9, "Gone")
+        gone.gone = true
+        #expect(AccountsSettingsModel.folderChoices(for: .archive, in: [gone]).isEmpty)
+
         let bare = [Self.folder(1, "INBOX", .inbox), Self.folder(3, "Old mail")]
         #expect(AccountsSettingsModel.automaticTitle(for: .trash, in: bare) == "Automatic (none found)")
         var allMail = Self.folder(4, "All Mail", .all)

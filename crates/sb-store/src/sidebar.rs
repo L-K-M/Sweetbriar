@@ -78,6 +78,9 @@ pub struct StoredMailbox {
     /// Whether archiving moves here though it is no folder: Gmail's All
     /// Mail (spec/04 "Gmail").
     pub takes_archived: bool,
+    /// Whether the server no longer lists it. Its archived messages stay;
+    /// nothing can be filed into it.
+    pub gone: bool,
     pub kind: MailboxKind,
     pub selectable: bool,
     pub total: u64,
@@ -176,7 +179,8 @@ pub fn mailboxes(tx: &Transaction, account: &str) -> Result<Option<MailboxList>,
                (SELECT count(*) FROM d_list_rows r WHERE r.mailbox_id = m.mailbox_id),
                (SELECT count(*) FROM d_list_rows r
                 WHERE r.mailbox_id = m.mailbox_id AND r.unread = 1),
-               m.chosen_role IS NOT NULL AND m.chosen_role IS m.role, m.takes_archived
+               m.chosen_role IS NOT NULL AND m.chosen_role IS m.role, m.takes_archived,
+               m.sync_state = 'gone'
              FROM mailboxes m WHERE m.account_id = ?1
              ORDER BY CASE m.kind WHEN 'folder' THEN 0 WHEN 'label' THEN 1 ELSE 2 END,
                m.remote_name, m.mailbox_id",
@@ -196,6 +200,7 @@ pub fn mailboxes(tx: &Transaction, account: &str) -> Result<Option<MailboxList>,
                 row.get::<_, i64>(8)?,
                 row.get::<_, bool>(9)?,
                 row.get::<_, bool>(10)?,
+                row.get::<_, bool>(11)?,
             ))
         })
         .map_err(sql_error)?;
@@ -213,6 +218,7 @@ pub fn mailboxes(tx: &Transaction, account: &str) -> Result<Option<MailboxList>,
             unread,
             role_chosen,
             takes_archived,
+            gone,
         ) = row.map_err(sql_error)?;
         let role = match role {
             Some(text) => {
@@ -228,6 +234,7 @@ pub fn mailboxes(tx: &Transaction, account: &str) -> Result<Option<MailboxList>,
             role,
             role_chosen,
             takes_archived,
+            gone,
             kind: match kind.as_str() {
                 "folder" => MailboxKind::Folder,
                 "label" => MailboxKind::Label,

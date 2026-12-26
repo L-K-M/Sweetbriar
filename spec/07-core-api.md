@@ -775,7 +775,9 @@ a receipt or file-export command; Service/FFI exposure remains M1.7e/f.
     Keep parse errors/cancel/closed distinct from a successful empty list;
     a partial result is never substituted for a failed whole input/answer.
   - `mailboxes(account_id)` → each mailbox's id, name, delimiter, role,
-    kind and whether it is selectable, with its present occurrences and
+    kind, whether it is selectable and whether the server no longer lists
+    it (`gone`: shown, but never offered to file into), with its present
+    occurrences and
     the unread ones among them, read in one short transaction and tagged
     with the `list_generation` it shows. An unknown account is
     `NotFound`; empty mailboxes are listed;
