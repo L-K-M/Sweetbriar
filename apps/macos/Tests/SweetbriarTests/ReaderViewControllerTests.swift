@@ -648,14 +648,14 @@ func reopeningASelectionStartsAFreshBodyPresentation() async throws {
 func readerOpensMailtoLinksInSweetbriarsComposer() async throws {
     let source = try PresentationSource()
     defer { try? FileManager.default.removeItem(at: source.directory) }
-    try Data(JSONSerialization.data(withJSONObject: [
+    try JSONSerialization.data(withJSONObject: [
         "v": 1, "resources": [], "attachments": [],
         "links": [
             ["href": "https://example.test/safe", "warnings": []],
             ["href": "mailto:reader@example.test", "warnings": []],
             ["href": "mailto:warned@example.test", "warnings": ["text_domain"]],
         ],
-    ]).utf8).write(to: source.directory.appendingPathComponent("manifest.json"))
+    ]).write(to: source.directory.appendingPathComponent("manifest.json"))
     var opened: [URL] = []
     var composed: [URL] = []
     var confirmations: [(URL, [String])] = []
@@ -695,10 +695,10 @@ func readerOpensMailtoLinksInSweetbriarsComposer() async throws {
 func readerWithoutAComposerNeverAsksTheSystemToOpenAnEmailLink() async throws {
     let source = try PresentationSource()
     defer { try? FileManager.default.removeItem(at: source.directory) }
-    try Data(JSONSerialization.data(withJSONObject: [
+    try JSONSerialization.data(withJSONObject: [
         "v": 1, "resources": [], "attachments": [],
         "links": [["href": "mailto:reader@example.test", "warnings": []]],
-    ]).utf8).write(to: source.directory.appendingPathComponent("manifest.json"))
+    ]).write(to: source.directory.appendingPathComponent("manifest.json"))
     var opened: [URL] = []
     let controller = ReaderViewController(
         model: ReaderModel(source: source, preferred: .sanitizedHtml),
