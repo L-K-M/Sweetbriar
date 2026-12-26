@@ -429,6 +429,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             memory: readingViewMemory.model(source: bridge),
             appearance: appearanceModel
         )
+        reader.neighbour = { [weak messageList] shown, previous in
+            messageList?.model?.neighbour(of: shown, comingFrom: previous)
+        }
         self.reader = reader
         let drafts = DraftsListViewController(
             model: DraftListModel(source: bridge, catalog: bridge), appearance: appearanceModel)
