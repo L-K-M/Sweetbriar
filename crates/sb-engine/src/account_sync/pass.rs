@@ -36,7 +36,9 @@ use sb_resources::{
     StoreError, Timestamp, UidFlags, WritePriority,
 };
 
+use super::bodies::BodyQueue;
 use super::idle::{Scope, is_inbox};
+use super::{Carried, Queues, run_queues};
 use crate::engine::Worker;
 use crate::policy::{ListedMailbox, Policy};
 
@@ -69,6 +71,8 @@ pub(super) enum PassError {
     Session(ImapError),
     /// The server refused a command for this mailbox only.
     Refused { mailbox_id: i64 },
+    /// An intent or a body run inside the pass ended the session.
+    Queue(ImapError),
 }
 
 impl From<ImapError> for PassError {
@@ -125,15 +129,17 @@ impl IdentityChecks {
     }
 }
 
-/// Run one pass over `scope`, leaving out the mailboxes in `refusals`.
+/// Run one pass over `scope`, leaving out the refused mailboxes.
+/// A first sync takes minutes: the queues run between its mailboxes
+/// and header batches when the engine wakes the worker, so a message the
+/// user opens or files doesn't wait for the pass to end.
 pub(super) async fn run(
     worker: &Worker,
     account_id: &str,
     policy: Policy,
     connection: &mut Connection,
     scope: Scope,
-    refusals: &mut Refusals,
-    identity: &mut IdentityChecks,
+    carried: &mut Carried<'_>,
 ) -> Result<(), PassError> {
     let targets = match scope {
         Scope::All => discover(worker, account_id, policy, connection).await?,
@@ -153,9 +159,10 @@ pub(super) async fn run(
     };
     let mut epoch_changes: Vec<i64> = Vec::new();
     for target in targets {
-        if refusals.skips(target.mailbox_id, Instant::now()) {
+        if carried.refusals.skips(target.mailbox_id, Instant::now()) {
             continue;
         }
+        interrupted(worker, account_id, policy, connection, &mut carried.queues).await?;
         sync_mailbox(
             worker,
             account_id,
@@ -163,14 +170,14 @@ pub(super) async fn run(
             connection,
             &target,
             &mut epoch_changes,
-            identity,
+            carried,
         )
         .await
         .map_err(|error| match error {
-            ImapError::Command { .. } => PassError::Refused {
+            PassError::Session(ImapError::Command { .. }) => PassError::Refused {
                 mailbox_id: target.mailbox_id,
             },
-            error => PassError::Session(error),
+            error => error,
         })?;
     }
     // An epoch change on more than one mailbox at once is a rebuild of
@@ -199,21 +206,23 @@ async fn discover(
     connection: &mut Connection,
 ) -> Result<Vec<SyncTarget>, ImapError> {
     let listing = connection.list_mailboxes().await?.observation;
+    let rows: Vec<ListedMailbox<'_>> = listing
+        .iter()
+        .map(|summary| ListedMailbox {
+            name: &summary.name,
+            delimiter: summary.delimiter,
+            attributes: &summary.attributes,
+        })
+        .collect();
     let observed: Vec<ObservedMailbox> = listing
         .iter()
-        .map(|summary| {
-            let mapping = policy.map_mailbox(&ListedMailbox {
-                name: &summary.name,
-                delimiter: summary.delimiter,
-                attributes: &summary.attributes,
-            });
-            ObservedMailbox {
-                remote_name: summary.name.clone(),
-                delimiter: summary.delimiter,
-                kind: mapping.kind,
-                role: mapping.role,
-                selectable: mapping.selectable,
-            }
+        .zip(policy.map_listing(&rows))
+        .map(|(summary, mapping)| ObservedMailbox {
+            remote_name: summary.name.clone(),
+            delimiter: summary.delimiter,
+            kind: mapping.kind,
+            role: mapping.role,
+            selectable: mapping.selectable,
         })
         .collect();
     let id = account_id.to_owned();
@@ -230,6 +239,25 @@ async fn discover(
     Ok(targets.unwrap_or_default())
 }
 
+/// Run the queues if the engine woke the worker, and answer whether it
+/// did: they may leave another mailbox selected.
+async fn interrupted(
+    worker: &Worker,
+    account_id: &str,
+    policy: Policy,
+    connection: &mut Connection,
+    queues: &mut Queues,
+) -> Result<bool, PassError> {
+    if !queues.take_wake() {
+        return Ok(false);
+    }
+    queues.bodies = BodyQueue::default();
+    run_queues(worker, account_id, policy, connection, queues)
+        .await
+        .map_err(PassError::Queue)?;
+    Ok(true)
+}
+
 /// Steps 2, 3 and 5 to 7 for one mailbox.
 async fn sync_mailbox(
     worker: &Worker,
@@ -238,8 +266,8 @@ async fn sync_mailbox(
     connection: &mut Connection,
     target: &SyncTarget,
     epoch_changes: &mut Vec<i64>,
-    identity: &mut IdentityChecks,
-) -> Result<(), ImapError> {
+    carried: &mut Carried<'_>,
+) -> Result<(), PassError> {
     // Switching selections takes UNSELECT, which Bridge advertises; a
     // server without it ends the pass (`FreshConnectionRequired`), so
     // the generic policy will need a session per mailbox.
@@ -301,7 +329,7 @@ async fn sync_mailbox(
     // Step 7: the identity re-check, on the policy's own schedule. A
     // reused UID is superseded there and refetched below, as a UID the
     // cursor no longer knows.
-    if policy.identity_header().is_some() && identity.due(mailbox_id, Instant::now()) {
+    if policy.identity_header().is_some() && carried.identity.due(mailbox_id, Instant::now()) {
         identity_check(
             worker,
             account_id,
@@ -312,7 +340,7 @@ async fn sync_mailbox(
             &inventory.uids,
         )
         .await?;
-        identity.mark(mailbox_id, Instant::now());
+        carried.identity.mark(mailbox_id, Instant::now());
     }
 
     // Step 3's plan: read after the steps that change what is current.
@@ -365,8 +393,20 @@ async fn sync_mailbox(
         return Ok(());
     }
 
-    let chunks = wanted.chunks(MAX_HEADER_BATCH).count();
-    for (index, chunk) in wanted.chunks(MAX_HEADER_BATCH).enumerate() {
+    // Newest first (spec/04 step 3): the first batch already moves the
+    // checkpoint past every UID, and a pass that ends early leaves gaps
+    // below it, which the next one plans from the UID list again.
+    let chunks = wanted.rchunks(MAX_HEADER_BATCH).count();
+    for (index, chunk) in wanted.rchunks(MAX_HEADER_BATCH).enumerate() {
+        if index > 0
+            && interrupted(worker, account_id, policy, connection, &mut carried.queues).await?
+        {
+            let again = connection.examine(&target.remote_name).await?.observation;
+            if again.uid_validity.get() != uidvalidity {
+                // The next pass resolves the epoch change.
+                return Ok(());
+            }
+        }
         let request = HeaderRequest::new(
             chunk.to_vec(),
             HEADER_FIELDS
