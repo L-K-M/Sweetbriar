@@ -304,6 +304,16 @@ connection.
 | Any action in Scheduled | — | Not in the pilot | Scheduled sends are read-only |
 | Archive, move or trash from a label view (`Labels/*`) | — | Resolved to the message's folder occurrence (same `X-Pm-Internal-Id`, in INBOX, Archive, Spam, Trash or `Folders/*`), then `UID MOVE` of that occurrence | Proton keeps labels on a folder-to-folder move, so the message stays in the label view. The UI says so. If no folder occurrence is known, the action is refused |
 
+**Generic IMAP roles.** A mailbox's role comes from its LIST
+special-use attributes and from INBOX's name. Many servers mark
+nothing, and then Archive and Move to Trash would have nowhere to file.
+So a role no listed mailbox is marked for goes to the first folder with
+one of its usual names, ignoring case, such as Archive, Trash, Deleted
+Items, Papierkorb, Sent Items, Gesendet, Drafts, Entwürfe, Junk or Spam
+(`policy/generic_imap.rs` holds the list and its order). Only a
+selectable folder at the top level or directly below INBOX counts, and
+a folder marked for one role takes no other.
+
 **Generic IMAP policy** (Dovecot in CI; generic accounts later):
 - `UID MOVE` when `MOVE` is advertised. Otherwise copy and delete: `UID
   COPY`, check `COPYUID`, then `UID STORE +FLAGS.SILENT (\Deleted)` and
