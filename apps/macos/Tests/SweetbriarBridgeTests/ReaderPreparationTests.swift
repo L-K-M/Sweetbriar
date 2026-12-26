@@ -13,9 +13,13 @@ private final class PreparationSource: ReaderSource, @unchecked Sendable {
     let delayedID: Int64?
     let gate = Gate()
 
-    init(file: URL, remote: Set<Int64> = [], delayedID: Int64? = nil) {
+    /// Messages without a text part: a request for text brings HTML.
+    let htmlOnly: Bool
+
+    init(file: URL, remote: Set<Int64> = [], delayedID: Int64? = nil, htmlOnly: Bool = false) {
         self.file = file
         self.remote = remote
+        self.htmlOnly = htmlOnly
         self.delayedID = delayedID
     }
 
@@ -41,7 +45,8 @@ private final class PreparationSource: ReaderSource, @unchecked Sendable {
         }
         if messageID == delayedID { await gate.wait() }
         return BodyLease(
-            leaseId: "\(messageID)#\(serial)", kind: preferred, filePath: file.path, byteLength: 0,
+            leaseId: "\(messageID)#\(serial)", kind: htmlOnly ? .sanitizedHtml : preferred,
+            filePath: file.path, byteLength: 0,
             remoteContentBlocked: 0, warnings: [], manifestPath: file.path + ".json")
     }
 
@@ -121,6 +126,25 @@ struct ReaderPreparationTests {
             #expect(shownLease(model) == "3#3")
             await source.gate.open()
             #expect(await eventually { source.released.sorted() == ["1#1", "2#2"] })
+            model.close()
+        }
+    }
+
+    @Test("HTML is never shown ahead of a reader that can't block remote content")
+    func refusedHTMLIsNotPrepared() async throws {
+        try await withBody { file in
+            let source = PreparationSource(file: file, htmlOnly: true)
+            let model = ReaderModel(source: source, preferred: .sanitizedHtml)
+            await model.show(occurrenceID: 1)
+            await model.ruleListUnavailable(ticket: model.navigationTicket)
+            model.prepare(occurrenceID: 2)
+            try #require(await eventually { source.opened.last == 2 })
+
+            await model.show(occurrenceID: 2)
+            guard case .failed = model.state else {
+                Issue.record("shown: \(model.state)")
+                return
+            }
             model.close()
         }
     }

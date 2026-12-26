@@ -167,7 +167,7 @@ struct ComposeIdentityModelTests {
                 }
                 await model.reload()
                 #expect(model.isReady && model.choices.map(\.identityId) == ["a", "b"])
-                #expect(draft.content?.identityId == "b" && draft.content?.bodySource == "**Signature B**")
+                #expect(draft.content?.identityId == "b" && draft.content?.bodySource == "\n\n**Signature B**")
                 #expect(draft.content?.format == .plain && draft.content?.plainFlowed == false)
                 #expect(draft.content?.subject == content.subject && draft.content?.to == content.to)
                 #expect(
@@ -260,9 +260,9 @@ struct ComposeIdentityModelTests {
     @Test func onlyOwnedUneditedSignaturesAreAutomaticallyReplacedOrRemoved() async throws {
         try await withIdentityFixture { draft, model, _ in
             await model.reload()
-            #expect(draft.content?.bodySource == "Signature A")
+            #expect(draft.content?.bodySource == "\n\nSignature A")
             #expect(model.choose(identityId: "b") == .applied)
-            #expect(draft.content?.bodySource == "**Signature B**")
+            #expect(draft.content?.bodySource == "\n\n**Signature B**")
             #expect(model.choose(identityId: nil) == .applied)
             #expect(draft.content?.bodySource == "" && draft.content?.identityId == nil)
             #expect(model.choose(identityId: "a") == .applied)
@@ -273,7 +273,7 @@ struct ComposeIdentityModelTests {
             let decision = try #require(model.pendingDecision)
             #expect(draft.content?.identityId == "a")
             #expect(model.resolve(decisionId: decision.id, choice: .keepText) == .applied)
-            #expect(draft.content?.identityId == "b" && draft.content?.bodySource == "Signature A")
+            #expect(draft.content?.identityId == "b" && draft.content?.bodySource == "\n\nSignature A")
         }
     }
 
@@ -410,7 +410,7 @@ struct ComposeIdentityModelTests {
                 #expect(current?.content?.identityId == nil)
                 #expect(current?.content?.bodySource == "")
                 #expect(proposal.identityId == "a")
-                #expect(proposal.body == "Signature A")
+                #expect(proposal.body == "\n\nSignature A")
                 return false
             },
             body: { draft, model, _ in
