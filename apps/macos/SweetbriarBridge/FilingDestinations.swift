@@ -69,17 +69,12 @@ public enum FilingDestinations {
     /// ignoring case and diacritics: recent ones first, newest first,
     /// then the order they were given in.
     public static func ranked(_ mailboxes: [Mailbox], recent: [Int64], query: String) -> [Mailbox] {
-        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        let words = PaletteQuery.words(in: query)
         let rank = Dictionary(
             recent.enumerated().map { ($0.element, $0.offset) },
             uniquingKeysWith: { first, _ in first })
         return mailboxes.enumerated()
-            .filter { _, mailbox in
-                words.allSatisfy {
-                    mailbox.name.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive])
-                        != nil
-                }
-            }
+            .filter { _, mailbox in PaletteQuery.contains(mailbox.name, every: words) }
             .sorted { left, right in
                 let leftRank = rank[left.element.mailboxId] ?? Int.max
                 let rightRank = rank[right.element.mailboxId] ?? Int.max

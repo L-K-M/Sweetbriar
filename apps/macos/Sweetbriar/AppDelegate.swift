@@ -221,7 +221,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 guard let self, let occurrence = mainWindow?.replyOccurrenceId else { return }
                 composeFromMessage(.forward(occurrenceId: occurrence))
             },
-            isReplyEnabled: { [weak self] in self?.mainWindow?.replyOccurrenceId != nil }
+            isReplyEnabled: { [weak self] in self?.mainWindow?.replyOccurrenceId != nil },
+            onShowCommandPalette: { [weak self] in self?.mainWindow?.showCommandPalette() },
+            isCommandPaletteEnabled: { [weak self] in self?.mainWindow?.window?.isVisible == true }
         )
         NSApplication.shared.mainMenu = builder.makeMainMenu()
         menuBuilder = builder
