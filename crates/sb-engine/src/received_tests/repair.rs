@@ -61,7 +61,7 @@ fn seed_at(
     settled(&engine);
     write(&engine, |tx| {
         sb_resources::set_user_pause(tx, UserPause::Pause)?;
-        tx.execute_batch("UPDATE store_meta SET value='2' WHERE key='seen_address_target'; UPDATE store_meta SET value='3' WHERE key='mime_repair_target'").unwrap();
+        tx.execute_batch("UPDATE store_meta SET value='2' WHERE key='seen_address_target'; UPDATE store_meta SET value='4' WHERE key='mime_repair_target'").unwrap();
         Ok(())
     });
     engine.indexer().wake();
@@ -317,7 +317,7 @@ fn terminal_persistence_failure_is_explicit_retries_and_then_suppresses_unchange
                 .stale()
         });
         write(&engine, |tx| {
-            tx.execute_batch("UPDATE d_message_summary SET parser_version=2,subject='new',from_addr='new@x.test',snippet='body' WHERE acquisition_id=1; UPDATE d_list_rows SET sender='new@x.test',subject='new',snippet='body' WHERE message_id=1; UPDATE d_message_summary SET parser_version=1 WHERE acquisition_id=2").unwrap();
+            tx.execute_batch("UPDATE d_message_summary SET parser_version=3,subject='new',from_addr='new@x.test',snippet='body' WHERE acquisition_id=1; UPDATE d_list_rows SET sender='new@x.test',subject='new',snippet='body' WHERE message_id=1; UPDATE d_message_summary SET parser_version=1 WHERE acquisition_id=2").unwrap();
             Ok(())
         });
         fault(&engine, "d_repair_diagnoses", 2, cut);
@@ -445,7 +445,7 @@ fn an_expired_source_retry_is_consumed_before_a_global_nonretryable_abort() {
     clock.0.store(11_000, Ordering::SeqCst);
     write(&engine, |tx| {
         tx.execute(
-            "UPDATE store_meta SET value='3' WHERE key='mime_repair_target'",
+            "UPDATE store_meta SET value='4' WHERE key='mime_repair_target'",
             [],
         )
         .unwrap();
@@ -532,7 +532,7 @@ fn replaying_an_unchanged_received_key_does_not_rewrite_its_kept_row() {
 
 fn current_source(engine: &Engine) {
     write(engine, |tx| {
-        tx.execute_batch("UPDATE d_message_summary SET parser_version=2,subject='new',from_addr='new@x.test',snippet='body'; UPDATE d_list_rows SET sender='new@x.test',subject='new',snippet='body'").unwrap();
+        tx.execute_batch("UPDATE d_message_summary SET parser_version=3,subject='new',from_addr='new@x.test',snippet='body'; UPDATE d_list_rows SET sender='new@x.test',subject='new',snippet='body'").unwrap();
         Ok(())
     });
 }

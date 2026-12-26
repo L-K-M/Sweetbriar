@@ -2940,3 +2940,30 @@ fn imap_move_undo_ignores_a_copy_and_another_accounts_intent() {
     assert!(other.is_none(), "another account's intent");
     assert!(plan_undo(&store, "missing").unwrap().is_none());
 }
+
+/// A selection from a view or a search spans folders: what can move
+/// does, and what is already there is no reason to refuse the rest.
+#[test]
+fn a_mixed_selection_files_what_can_move() {
+    let (_scratch, store) = scratch();
+    let (inbox, archive) = filing_account(&store);
+    commit(&store, inbox, None, 2, vec![header(1, None, "A")]).unwrap();
+    commit(&store, archive, None, 2, vec![header(1, None, "B")]).unwrap();
+    let moving = occurrence_id(&store, inbox, 1);
+    let settled = occurrence_id(&store, archive, 1);
+    let planned = plan_filing(
+        &store,
+        vec![settled, moving, moving],
+        Some(archive),
+        ImapFilingOp::Move,
+    )
+    .unwrap();
+    assert_eq!(planned.len(), 1, "one intent for the one message to move");
+
+    let nothing = plan_filing(&store, vec![settled], Some(archive), ImapFilingOp::Move);
+    assert!(
+        matches!(&nothing, Err(StoreError::InvalidInput { message })
+            if message == "the messages are already in Archive"),
+        "{nothing:?}"
+    );
+}

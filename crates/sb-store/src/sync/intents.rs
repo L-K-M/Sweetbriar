@@ -6,7 +6,7 @@
 //! the occurrence acted on; Proton's planner, which spreads one intent
 //! over every occurrence of a message, stays its own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use rusqlite::{OptionalExtension, Transaction, params};
 
@@ -172,11 +172,13 @@ pub fn plan_imap_flag_intents(
 /// Plan one filing intent per occurrence, with the policy's checks, in
 /// the caller's transaction (spec/04 "Intents and the mutation
 /// matrix": Generic IMAP policy). A source that is a virtual mailbox
-/// resolves to the message's folder occurrence; a message with none is
-/// `InvalidInput`, as is a destination that is not a selectable folder
-/// of the account, a source equal to the destination, or an occurrence
-/// that is not `present`. `delete_to_trash` files to the account's
-/// Trash role and is `InvalidInput` when the server names none.
+/// resolves to the message's folder occurrence. A message with none, one
+/// already in the destination and an occurrence that is not `present`
+/// are skipped, so the rest of a selection still files; a selection
+/// that leaves nothing to file is `InvalidInput`, as is a destination
+/// that is not a selectable folder of the account. `delete_to_trash`
+/// files to the account's Trash role and is `InvalidInput` when the
+/// server names none.
 ///
 /// The local effect is the intent alone: the destination's UID is
 /// unknown until the server answers, so the next sync inserts that
@@ -222,6 +224,8 @@ pub fn plan_imap_filing(
     }
 
     let mut planned = Vec::new();
+    let mut sources = HashSet::new();
+    let mut already_there = false;
     for &occurrence_id in occurrence_ids {
         let (message_id, mailbox_id, kind, state): (i64, i64, String, String) = tx
             .query_row(
@@ -235,15 +239,13 @@ pub fn plan_imap_filing(
             .map_err(err)?
             .ok_or_else(|| StoreError::not_found(format!("occurrence {occurrence_id}")))?;
         if state != "present" {
-            return Err(StoreError::InvalidInput {
-                message: format!("occurrence {occurrence_id} is {state}, not present"),
-            });
+            continue;
         }
         // A virtual or label mailbox holds a view, not a location: the
         // action resolves to the message's folder occurrence, and the
         // intent targets that occurrence.
-        let (source_occurrence, source) = if kind == "folder" {
-            (occurrence_id, mailbox_id)
+        let folder = if kind == "folder" {
+            Some((occurrence_id, mailbox_id))
         } else {
             tx.query_row(
                 "SELECT o.occurrence_id, o.mailbox_id FROM occurrences o
@@ -256,14 +258,17 @@ pub fn plan_imap_filing(
             )
             .optional()
             .map_err(err)?
-            .ok_or_else(|| StoreError::InvalidInput {
-                message: "the message has no folder occurrence to file".to_owned(),
-            })?
+        };
+        let Some((source_occurrence, source)) = folder else {
+            continue;
         };
         if source == destination {
-            return Err(StoreError::InvalidInput {
-                message: format!("the message is already in {dest_name}"),
-            });
+            already_there = true;
+            continue;
+        }
+        // A message selected through a view and its folder moves once.
+        if !sources.insert(source_occurrence) {
+            continue;
         }
         let intent_id = new_id();
         tx.execute(
@@ -284,6 +289,15 @@ pub fn plan_imap_filing(
         )
         .map_err(err)?;
         planned.push(intent_id);
+    }
+    if planned.is_empty() {
+        return Err(StoreError::InvalidInput {
+            message: if already_there {
+                format!("the messages are already in {dest_name}")
+            } else {
+                "none of the messages is in a folder it can be filed from".to_owned()
+            },
+        });
     }
     Ok(planned)
 }

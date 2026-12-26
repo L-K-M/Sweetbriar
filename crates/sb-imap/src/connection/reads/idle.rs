@@ -86,6 +86,7 @@ impl Connection {
             return Ok(());
         }
         let mut wire = self.wire.take().ok_or(ImapError::Closed)?;
+        self.known_empty = false;
         let pending = std::mem::take(&mut self.pending_notices);
         for hint in &pending {
             notify(IdleEvent::Notice(hint));
