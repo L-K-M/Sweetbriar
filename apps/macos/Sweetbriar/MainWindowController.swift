@@ -109,6 +109,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Messages opened in their own windows (spec/08 "Message window").
     private let messageWindows = MessageWindows()
     private(set) var filing: FilingController?
+    /// View → Go to or Run… (spec/08 "Command palette"), while it is open.
+    private var commandPalette: CommandPaletteController?
     private var closed = false
     /// The split of the installed content, for View → Show Sidebar.
     private var split: NSSplitViewController?
@@ -226,6 +228,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         markRead?.cancel()
         // A closed window shows no Inbox.
         onInboxStateChanged?()
+        commandPalette?.dismiss()
     }
 
     /// Retire all old-context work before the shell opens any new handles.
@@ -253,6 +256,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         messageWindows.closeAll()
         filing?.retire()
         filing = nil
+        commandPalette?.dismiss()
+        commandPalette = nil
         retireWritersForRestore()
         let list = messageList
         let reader = self.reader
@@ -850,6 +855,17 @@ extension MainWindowController {
             parts.append(counted)
         }
         return (entry.title, parts.joined(separator: " · "))
+    }
+
+    /// View → Go to or Run… (⌘K): the palette over this window's
+    /// sidebar entries and the menu bar's commands (spec/08 "Command
+    /// palette").
+    func showCommandPalette() {
+        guard let window, let sidebar, let sidebarModel else { return NSSound.beep() }
+        let controller = commandPalette
+            ?? CommandPaletteController(window: window, sidebar: sidebar, model: sidebarModel)
+        commandPalette = controller
+        controller.show()
     }
 
     /// Edit → Find → Search Mail (⌥⌘F): into the toolbar's search

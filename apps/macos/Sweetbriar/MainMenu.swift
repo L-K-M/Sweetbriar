@@ -74,6 +74,10 @@ final class MainMenuBuilder: NSObject {
     private let onReplyAll: @MainActor () -> Void
     private let onForward: @MainActor () -> Void
     private let isReplyEnabled: @MainActor () -> Bool
+    /// View → Go to or Run… (spec/08 "Command palette").
+    private let onShowCommandPalette: @MainActor () -> Void
+    /// Whether a main window is open for the palette to open on.
+    private let isCommandPaletteEnabled: @MainActor () -> Bool
     private let onAddProtonAccount: @MainActor () -> Void
     private let onAddImapAccount: @MainActor () -> Void
     private let onAddGraphAccount: @MainActor () -> Void
@@ -101,6 +105,8 @@ final class MainMenuBuilder: NSObject {
 
         /// Sweetbriar → Settings….
         static let settings = command("settings")
+        /// Sweetbriar → Services, which macOS fills.
+        static let services = command("services")
         /// Help → Keyboard Shortcuts….
         static let showShortcuts = command("showShortcuts")
         /// File → New Message.
@@ -122,6 +128,8 @@ final class MainMenuBuilder: NSObject {
         static let sendMessage = command("sendMessage")
         /// Format → Make Plain Text or Make Markdown.
         static let toggleFormat = command("toggleFormat")
+        /// View → Go to or Run… (spec/08 "Command palette").
+        static let goToOrRun = command("goToOrRun")
         /// View → Message Source (spec/08 "Reader").
         static let messageSource = command("messageSource")
         /// View → Reading View.
@@ -226,6 +234,9 @@ final class MainMenuBuilder: NSObject {
     ///   - onReplyAll: Message → Reply All.
     ///   - onForward: Message → Forward.
     ///   - isReplyEnabled: whether exactly one occurrence is selected.
+    ///   - onShowCommandPalette: open View → Go to or Run… on the main
+    ///     window (spec/08 "Command palette").
+    ///   - isCommandPaletteEnabled: whether a main window is open.
     init(
         onFillSynthetic: @escaping @MainActor () -> Void,
         onShowPrototype: @escaping @MainActor () -> Void,
@@ -251,6 +262,8 @@ final class MainMenuBuilder: NSObject {
         onReplyAll: @escaping @MainActor () -> Void = {},
         onForward: @escaping @MainActor () -> Void = {},
         isReplyEnabled: @escaping @MainActor () -> Bool = { false },
+        onShowCommandPalette: @escaping @MainActor () -> Void = {},
+        isCommandPaletteEnabled: @escaping @MainActor () -> Bool = { true },
         latency: LatencyRecorder = .shared
     ) {
         self.latency = latency
@@ -278,6 +291,8 @@ final class MainMenuBuilder: NSObject {
         self.onShowShortcuts = onShowShortcuts
         self.onShowViewer = onShowViewer
         self.isWriteEnabled = isWriteEnabled
+        self.onShowCommandPalette = onShowCommandPalette
+        self.isCommandPaletteEnabled = isCommandPaletteEnabled
         super.init()
     }
 
@@ -313,6 +328,7 @@ final class MainMenuBuilder: NSObject {
         menu.addItem(settings)
         menu.addItem(.separator())
         let services = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
+        services.identifier = ItemID.services
         services.submenu = NSMenu(title: "Services")
         NSApplication.shared.servicesMenu = services.submenu
         menu.addItem(services)
@@ -453,12 +469,17 @@ final class MainMenuBuilder: NSObject {
         return item
     }
 
-    /// View: the window's sidebar and toolbar, the reader's renditions
-    /// (spec/08 "Reader") and full screen. AppKit's own items retitle
-    /// themselves (Show or Hide Sidebar, Show or Hide Toolbar).
+    /// View: the command palette, the window's sidebar and toolbar, the
+    /// reader's renditions (spec/08 "Reader") and full screen. AppKit's
+    /// own items retitle themselves (Show or Hide Sidebar, Show or Hide
+    /// Toolbar).
     private func makeViewMenu() -> NSMenuItem {
         let item = NSMenuItem()
         let menu = NSMenu(title: "View")
+        menu.addItem(Self.item(
+            "Go to or Run…", action: #selector(showCommandPalette(_:)), key: "k", target: self,
+            id: ItemID.goToOrRun))
+        menu.addItem(.separator())
         menu.addItem(Self.item(
             "Show Sidebar", action: #selector(NSSplitViewController.toggleSidebar(_:)), key: "s",
             modifiers: [.control, .command]))
@@ -529,6 +550,10 @@ final class MainMenuBuilder: NSObject {
 
     /// Help → Keyboard Shortcuts…: the shared reference window.
     @objc func showShortcuts(_ sender: Any?) { onShowShortcuts() }
+
+    /// View → Go to or Run… (⌘K): the palette over the main window's
+    /// sidebar entries and the menu bar's commands.
+    @objc private func showCommandPalette(_ sender: Any?) { onShowCommandPalette() }
 
     /// Message: Open in New Window, then Reply, Reply All and Forward,
     /// each from the message list's single selection or the key message
@@ -931,6 +956,7 @@ extension MainMenuBuilder: NSMenuItemValidation {
             .contains(action) {
             return isWriteEnabled()
         }
+        if menuItem.identifier == ItemID.goToOrRun { return isCommandPaletteEnabled() }
         if let identifier = menuItem.identifier, ItemID.benchmarks.contains(identifier) {
             return isBenchmarkEnabled()
         }
