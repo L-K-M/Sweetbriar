@@ -162,11 +162,17 @@ private actor HoldingSendSource: SendSource {
             attemptId: "attempt-1")
     }
     func scheduleSend(
-        idempotencyKey: String, draftId: String, revisionId: String, acks: [String], sendAtMs: Int64
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String],
+        sendAtMs: Int64, unlessAnswered: Bool
     ) async throws -> SendQueued {
         fatalError("not part of this test")
     }
     func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        fatalError("not part of this test")
+    }
+    func setReplyReminder(
+        idempotencyKey: String, attemptId: String, remindAtMs: Int64?
+    ) async throws -> Receipt {
         fatalError("not part of this test")
     }
     func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt {

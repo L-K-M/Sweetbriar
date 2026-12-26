@@ -60,6 +60,8 @@ public final class OutBoxModel {
         case sendAgain
         case keepAsDraft
         case retryRejectedRecipients
+        case remindTomorrow
+        case removeReminder
     }
 
     nonisolated static let noSubject = "No Subject"
@@ -101,15 +103,20 @@ public final class OutBoxModel {
         self.canWrite = canWrite
     }
 
-    /// The actions `id`'s row admits (spec/08 "Out Box"); none for a
-    /// history row, an id that isn't listed, or a retired model.
+    /// The actions `id`'s row admits (spec/08 "Out Box"); none for an id
+    /// that isn't listed or a retired model, and for a history row only
+    /// ending the reminder it waits for.
     public func actions(for id: String) -> [Action] {
         guard !isRetired,
-              let row = rows.first(where: { $0.id == id }),
-              !row.isHistory
+              let row = rows.first(where: { $0.id == id })
         else { return [] }
         let attempt = row.row
-        var actions: [Action] = []
+        let waits = attempt.remindAtMs != nil && attempt.answeredAtMs == nil
+        if row.isHistory {
+            let sent = attempt.state == .accepted || attempt.resolution == .markedSent
+            return sent && waits ? [.removeReminder] : []
+        }
+        var actions: [Action] = attempt.unanswered ? [.remindTomorrow, .removeReminder] : []
         switch attempt.state {
         case .held, .queued:
             if attempt.state == .held && attempt.sendAtMs != nil { actions.append(.sendNow) }
@@ -137,7 +144,9 @@ public final class OutBoxModel {
     public static func needsConfirmation(_ action: Action) -> Bool {
         switch action {
         case .sendAgain, .keepAsDraft: return true
-        case .sendNow, .cancelSend, .confirmAndSend, .markAsSent, .retryRejectedRecipients: return false
+        case .sendNow, .cancelSend, .confirmAndSend, .markAsSent, .retryRejectedRecipients,
+            .remindTomorrow, .removeReminder:
+            return false
         }
     }
 
@@ -165,6 +174,14 @@ public final class OutBoxModel {
                 try await resolve(id, key, .keptAsDraft)
             case .retryRejectedRecipients:
                 _ = try await source.retryRejectedRecipients(idempotencyKey: key, attemptId: id)
+            case .remindTomorrow:
+                let time = ReplyReminder.oneDay.time(after: now())
+                _ = try await source.setReplyReminder(
+                    idempotencyKey: key, attemptId: id,
+                    remindAtMs: time.map { Int64($0.timeIntervalSince1970 * 1000) })
+            case .removeReminder:
+                _ = try await source.setReplyReminder(
+                    idempotencyKey: key, attemptId: id, remindAtMs: nil)
             }
         } catch {
             if !isRetired {
@@ -244,8 +261,12 @@ public final class OutBoxModel {
         switch row.state {
         case .held:
             if let sendAtMs = row.sendAtMs {
-                let time = SendLater.formatted(Date(timeIntervalSince1970: TimeInterval(sendAtMs) / 1000))
-                return row.missed ? "Not sent: Sweetbriar wasn't open at \(time)" : "Sends \(time)"
+                let sendAt = Date(timeIntervalSince1970: TimeInterval(sendAtMs) / 1000)
+                let time = SendLater.formatted(sendAt)
+                if row.missed { return "Not sent: Sweetbriar wasn't open at \(time)" }
+                guard row.cancelIfAnswered else { return "Sends \(time)" }
+                return sendAt > now
+                    ? "Sends \(time) unless someone replies first" : "Checking for replies before sending"
             }
             let left = Double(row.holdUntilMs ?? 0) / 1000 - now.timeIntervalSince1970
             return "Sending in \(max(Int(left.rounded(.up)), 0)) s"
@@ -258,13 +279,24 @@ public final class OutBoxModel {
         case .outcomeUnknown:
             switch row.resolution {
             case nil: return "Outcome unknown"
-            case .markedSent: return "Marked as sent"
+            case .markedSent: return sent("Marked as sent", row)
             case .sendAgain: return "Sent again"
             case .keptAsDraft: return "Kept as draft"
             }
-        case .accepted: return "Sent"
+        case .accepted:
+            return sent("Sent", row)
         case .failed: return "Failed"
-        case .cancelled: return "Cancelled"
+        case .cancelled:
+            return row.answeredAtMs == nil ? "Cancelled" : "Not sent: someone replied first"
         }
+    }
+
+    /// `word`, with what is known about replies when a reminder was set.
+    nonisolated private static func sent(_ word: String, _ row: OutBoxRow) -> String {
+        guard let remindAtMs = row.remindAtMs else { return word }
+        if row.answeredAtMs != nil { return "\(word), and someone replied" }
+        if row.unanswered { return "\(word), no reply yet" }
+        let time = SendLater.formatted(Date(timeIntervalSince1970: TimeInterval(remindAtMs) / 1000))
+        return "\(word), reminder \(time) if nobody replies"
     }
 }

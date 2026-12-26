@@ -55,3 +55,28 @@ public enum SendLater {
         time.formatted(date: .abbreviated, time: .shortened)
     }
 }
+
+/// How long after a message is sent to say that nobody has answered it
+/// (spec/05 "Answers").
+public enum ReplyReminder: Int, CaseIterable, Sendable {
+    case never = 0
+    case oneDay = 1
+    case threeDays = 3
+    case oneWeek = 7
+
+    public var title: String {
+        switch self {
+        case .never: return "Never"
+        case .oneDay: return "After 1 Day"
+        case .threeDays: return "After 3 Days"
+        case .oneWeek: return "After 1 Week"
+        }
+    }
+
+    /// The reminder's time for a message sent at `sent`, on the same clock
+    /// time; nil without a reminder.
+    public func time(after sent: Date, calendar: Calendar = .current) -> Date? {
+        guard self != .never else { return nil }
+        return calendar.date(byAdding: .day, value: rawValue, to: sent)
+    }
+}

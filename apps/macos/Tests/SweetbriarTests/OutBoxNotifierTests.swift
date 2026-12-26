@@ -8,7 +8,7 @@ import Testing
     /// An Out Box to look at; nothing else is asked of it.
     private actor StaticOutBox: SendSource {
         private var box: OutBox
-        init(_ rows: [OutBoxRow]) { box = OutBox(live: rows, history: []) }
+        init(_ rows: [OutBoxRow], history: [OutBoxRow] = []) { box = OutBox(live: rows, history: history) }
         func outBox() async throws -> OutBox { box }
 
         private func unused() -> CoreFailure { .unavailable(reason: "not part of this test") }
@@ -16,9 +16,15 @@ import Testing
             idempotencyKey: String, draftId: String, revisionId: String, acks: [String]
         ) async throws -> SendQueued { throw unused() }
         func scheduleSend(
-            idempotencyKey: String, draftId: String, revisionId: String, acks: [String], sendAtMs: Int64
+            idempotencyKey: String, draftId: String, revisionId: String, acks: [String],
+            sendAtMs: Int64, unlessAnswered: Bool
         ) async throws -> SendQueued { throw unused() }
         func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+            throw unused()
+        }
+        func setReplyReminder(
+            idempotencyKey: String, attemptId: String, remindAtMs: Int64?
+        ) async throws -> Receipt {
             throw unused()
         }
         func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt { throw unused() }
@@ -45,12 +51,16 @@ import Testing
         func withdraw(accountId: String) async {}
     }
 
-    private func scheduled(_ attemptId: String, missed: Bool) -> OutBoxRow {
+    private func scheduled(
+        _ attemptId: String, missed: Bool, state: AttemptState = .held, remindAtMs: Int64? = nil,
+        unanswered: Bool = false, answeredAtMs: Int64? = nil
+    ) -> OutBoxRow {
         OutBoxRow(
             attemptId: attemptId, draftId: "d", accountId: "a", identityId: "i",
-            envelopeFrom: "me@example.test", subject: "Private plans", recipients: [], state: .held,
+            envelopeFrom: "me@example.test", subject: "Private plans", recipients: [], state: state,
             createdAtMs: 0, updatedAtMs: 0, holdUntilMs: 1_700_000_000_000,
-            sendAtMs: 1_700_000_000_000, missed: missed, resolvedAtMs: nil, sendRequestedAtMs: nil,
+            sendAtMs: 1_700_000_000_000, missed: missed, remindAtMs: remindAtMs,
+            unanswered: unanswered, answeredAtMs: answeredAtMs, resolvedAtMs: nil, sendRequestedAtMs: nil,
             protonDraftId: nil, finalReply: nil, resolution: nil, sentCopy: .serverSaves,
             waitsForConfirmation: false, sentCopyAppeared: false, sentCopyWarning: false, evidence: [])
     }
@@ -73,6 +83,29 @@ import Testing
             let notification = try #require(posted.first)
             #expect(notification.userInfo[OutBoxNotifier.outBoxKey] == "late")
             #expect(!"\(notification)".contains("Private plans"))
+        }
+
+        /// A reply that never came, and one that came before the message
+        /// went out; only what was found since the launch.
+        @Test func repliesAndTheirAbsenceAreAnnounced() async throws {
+            let started = Date(timeIntervalSince1970: 1_700_000_000)
+            let source = StaticOutBox(
+                [scheduled("quiet", missed: false, state: .accepted, remindAtMs: 5, unanswered: true)],
+                history: [
+                    scheduled("before", missed: false, state: .cancelled, answeredAtMs: 1_699_999_999_000),
+                    scheduled("since", missed: false, state: .cancelled, answeredAtMs: 1_700_000_001_000),
+                    scheduled("plain", missed: false, state: .cancelled),
+                    scheduled("over", missed: false, state: .accepted, answeredAtMs: 1_700_000_001_000),
+                ])
+            let poster = RecordingPoster()
+            let notifier = OutBoxNotifier(source: source, poster: poster, started: started)
+
+            await notifier.check()
+            await notifier.check()
+
+            let posted = await poster.notifications
+            #expect(posted.map(\.identifier) == ["no-reply.quiet.5", "answered-send.since"])
+            #expect(!"\(posted)".contains("Private plans"))
         }
 
         /// Refused permission isn't an announcement: a later grant shows it.

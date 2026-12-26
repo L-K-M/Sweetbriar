@@ -1372,17 +1372,18 @@ extension CoreBridge: SendSource {
         return SendQueued(queued)
     }
 
-    /// `schedule_send(draft_id, revision_id, acks, send_at)` under a
-    /// shell-made key, like `sendDraft`.
+    /// `schedule_send(draft_id, revision_id, acks, send_at,
+    /// unless_answered)` under a shell-made key, like `sendDraft`.
     public func scheduleSend(
-        idempotencyKey: String, draftId: String, revisionId: String, acks: [String], sendAtMs: Int64
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String],
+        sendAtMs: Int64, unlessAnswered: Bool
     ) async throws -> SendQueued {
         let token = SweetbriarCore.CancelToken()
         let queued = try await Self.withCancellation(token: token) {
             try await self.core.scheduleSend(
                 token: token, idempotencyKey: idempotencyKey, draftId: draftId,
                 revisionId: revisionId, acks: acks,
-                schedule: SweetbriarCore.SendSchedule(sendAtMs: sendAtMs, unlessAnswered: false)
+                schedule: SweetbriarCore.SendSchedule(sendAtMs: sendAtMs, unlessAnswered: unlessAnswered)
             )
         }
         return SendQueued(queued)
@@ -1394,6 +1395,20 @@ extension CoreBridge: SendSource {
         let receipt = try await Self.withCancellation(token: token) {
             try await self.core.sendScheduledNow(
                 token: token, idempotencyKey: idempotencyKey, attemptId: attemptId
+            )
+        }
+        return Receipt(receipt)
+    }
+
+    /// `set_reply_reminder(attempt_id, remind_at)` under a shell-made key.
+    public func setReplyReminder(
+        idempotencyKey: String, attemptId: String, remindAtMs: Int64?
+    ) async throws -> Receipt {
+        let token = SweetbriarCore.CancelToken()
+        let receipt = try await Self.withCancellation(token: token) {
+            try await self.core.setReplyReminder(
+                token: token, idempotencyKey: idempotencyKey, attemptId: attemptId,
+                remindAtMs: remindAtMs
             )
         }
         return Receipt(receipt)

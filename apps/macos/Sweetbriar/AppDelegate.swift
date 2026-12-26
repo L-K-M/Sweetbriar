@@ -25,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// is open and stopped with the archive or at termination
     /// (spec/10 "Notifications").
     private var newMailNotifier: NewMailNotifier?
-    /// Announces scheduled messages Sweetbriar wasn't open to send.
+    /// Announces what became of a scheduled message, and missing replies.
     private var outBoxNotifier: OutBoxNotifier?
     /// Ends the workers' backoffs after a sleep or a network change.
     private var networkWatch: NetworkWatch?

@@ -24,6 +24,7 @@ actor FakeOutBoxSource: SendSource {
     private var readGate: Gate?
     private var actionGate: Gate?
     private(set) var calls: [Call] = []
+    private(set) var reminders: [Int64?] = []
     private(set) var reads = 0
 
     func set(_ box: OutBox) { self.box = box }
@@ -49,7 +50,8 @@ actor FakeOutBoxSource: SendSource {
     }
 
     func scheduleSend(
-        idempotencyKey: String, draftId: String, revisionId: String, acks: [String], sendAtMs: Int64
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String],
+        sendAtMs: Int64, unlessAnswered: Bool
     ) async throws -> SendQueued {
         fatalError("the Out Box never queues a draft")
     }
@@ -57,6 +59,13 @@ actor FakeOutBoxSource: SendSource {
     func sendScheduledNow(idempotencyKey key: String, attemptId: String) async throws -> Receipt {
         try await record("send_scheduled_now", key: key, attemptId: attemptId)
         return Self.receipt("send_scheduled_now")
+    }
+    func setReplyReminder(
+        idempotencyKey key: String, attemptId: String, remindAtMs: Int64?
+    ) async throws -> Receipt {
+        try await record("set_reply_reminder", key: key, attemptId: attemptId)
+        reminders.append(remindAtMs)
+        return Self.receipt("set_reply_reminder")
     }
 
     func cancelSend(idempotencyKey key: String, attemptId: String) async throws -> Receipt {
@@ -123,6 +132,10 @@ private func outBoxRow(
     holdUntilMs: Int64? = nil,
     sendAtMs: Int64? = nil,
     missed: Bool = false,
+    cancelIfAnswered: Bool = false,
+    remindAtMs: Int64? = nil,
+    unanswered: Bool = false,
+    answeredAtMs: Int64? = nil,
     resolution: UnknownResolution? = nil,
     waitsForConfirmation: Bool = false,
     updatedAtMs: Int64 = 1_700_000_000_000
@@ -131,7 +144,8 @@ private func outBoxRow(
         attemptId: attemptId, draftId: "draft-\(attemptId)", accountId: "a1",
         identityId: "i1", envelopeFrom: "me@example.test", subject: subject, recipients: recipients, state: state,
         createdAtMs: 1_699_999_999_000, updatedAtMs: updatedAtMs,
-        holdUntilMs: holdUntilMs, sendAtMs: sendAtMs, missed: missed, resolvedAtMs: nil, sendRequestedAtMs: nil,
+        holdUntilMs: holdUntilMs, sendAtMs: sendAtMs, missed: missed, cancelIfAnswered: cancelIfAnswered,
+        remindAtMs: remindAtMs, unanswered: unanswered, answeredAtMs: answeredAtMs, resolvedAtMs: nil, sendRequestedAtMs: nil,
         protonDraftId: nil, finalReply: nil, resolution: resolution,
         sentCopy: .serverSaves, waitsForConfirmation: waitsForConfirmation,
         sentCopyAppeared: true, sentCopyWarning: false, evidence: [])
@@ -287,6 +301,51 @@ func aScheduledRowSaysItsTimeAndCanGoNow() async throws {
     await model.perform(.sendNow, on: "missed")
     let call = try #require(await fake.calls.first)
     #expect(call.method == "send_scheduled_now" && call.attemptId == "missed" && !call.key.isEmpty)
+}
+
+/// What a row says about replies, and what the user can do about them
+/// (spec/05 "Answers", spec/08 "Out Box").
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func aRowSaysWhatItKnowsAboutReplies() async throws {
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let ahead: Int64 = 1_700_000_100_000
+    let past: Int64 = 1_699_999_900_000
+    let time = SendLater.formatted(Date(timeIntervalSince1970: 1_700_000_100))
+    let fake = FakeOutBoxSource()
+    await fake.set(
+        OutBox(
+            live: [
+                outBoxRow("depends", state: .held, sendAtMs: ahead, cancelIfAnswered: true),
+                outBoxRow("due", state: .held, sendAtMs: past, cancelIfAnswered: true),
+                outBoxRow("unanswered", state: .accepted, remindAtMs: past, unanswered: true),
+            ],
+            history: [
+                outBoxRow("waiting", state: .accepted, remindAtMs: ahead),
+                outBoxRow("marked", state: .outcomeUnknown, remindAtMs: ahead, resolution: .markedSent),
+                outBoxRow("answered", state: .accepted, remindAtMs: past, answeredAtMs: past),
+                outBoxRow("overtaken", state: .cancelled, sendAtMs: past, answeredAtMs: past),
+                outBoxRow("plain", state: .accepted),
+            ]))
+    let model = OutBoxModel(source: fake, now: { now })
+    await model.reload()
+
+    #expect(model.rows.map(\.status) == [
+        "Sends \(time) unless someone replies first", "Checking for replies before sending",
+        "Sent, no reply yet", "Sent, reminder \(time) if nobody replies",
+        "Marked as sent, reminder \(time) if nobody replies", "Sent, and someone replied",
+        "Not sent: someone replied first", "Sent",
+    ])
+    #expect(model.actions(for: "due") == [.sendNow, .cancelSend])
+    #expect(model.actions(for: "unanswered") == [.remindTomorrow, .removeReminder])
+    #expect(["waiting", "marked"].allSatisfy { model.actions(for: $0) == [.removeReminder] })
+    #expect(["answered", "overtaken", "plain"].allSatisfy { model.actions(for: $0).isEmpty })
+
+    await model.perform(.remindTomorrow, on: "unanswered")
+    await model.perform(.removeReminder, on: "waiting")
+    let tomorrow = try #require(Calendar.current.date(byAdding: .day, value: 1, to: now))
+    #expect(await fake.reminders == [Int64(tomorrow.timeIntervalSince1970) * 1000, nil])
+    #expect(await fake.calls.map(\.attemptId) == ["unanswered", "waiting"])
 }
 
 /// Each action runs its own command once, under a fresh non-empty key,

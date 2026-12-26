@@ -40,4 +40,19 @@ import Testing
         #expect(offered(at(10, 20)) == ["Tomorrow Morning 11/8"])
         #expect(offered(at(4, 5)) == ["This Morning 4/8", "This Evening 4/18", "Tomorrow Morning 5/8"])
     }
+
+    /// Across the change to summer time on 28 March 2027, too.
+    @Test func aReminderKeepsTheClockTime() {
+        let sent = calendar.date(from: DateComponents(year: 2027, month: 3, day: 27, hour: 9))!
+        let days = ReplyReminder.allCases.map { reminder in
+            reminder.time(after: sent, calendar: calendar).map {
+                calendar.dateComponents([.month, .day, .hour], from: $0)
+            }
+        }
+        #expect(
+            days == [
+                nil, DateComponents(month: 3, day: 28, hour: 9), DateComponents(month: 3, day: 30, hour: 9),
+                DateComponents(month: 4, day: 3, hour: 9),
+            ])
+    }
 }
