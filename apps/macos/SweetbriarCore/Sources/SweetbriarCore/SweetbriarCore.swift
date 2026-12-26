@@ -6035,17 +6035,29 @@ public struct BodyLease: Equatable, Hashable {
     public var filePath: String
     public var byteLength: UInt64
     public var remoteContentBlocked: UInt32
+    /**
+     * The domain the message claims to come from, when the account's own
+     * mail server says it failed that domain's check (spec/10 "Trust
+     * display").
+     */
+    public var failedSender: String?
     public var warnings: [RenderWarning]
     public var manifestPath: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(leaseId: String, kind: BodyKind, filePath: String, byteLength: UInt64, remoteContentBlocked: UInt32, warnings: [RenderWarning], manifestPath: String?) {
+    public init(leaseId: String, kind: BodyKind, filePath: String, byteLength: UInt64, remoteContentBlocked: UInt32, 
+        /**
+         * The domain the message claims to come from, when the account's own
+         * mail server says it failed that domain's check (spec/10 "Trust
+         * display").
+         */failedSender: String?, warnings: [RenderWarning], manifestPath: String?) {
         self.leaseId = leaseId
         self.kind = kind
         self.filePath = filePath
         self.byteLength = byteLength
         self.remoteContentBlocked = remoteContentBlocked
+        self.failedSender = failedSender
         self.warnings = warnings
         self.manifestPath = manifestPath
     }
@@ -6071,6 +6083,7 @@ public struct FfiConverterTypeBodyLease: FfiConverterRustBuffer {
                 filePath: FfiConverterString.read(from: &buf), 
                 byteLength: FfiConverterUInt64.read(from: &buf), 
                 remoteContentBlocked: FfiConverterUInt32.read(from: &buf), 
+                failedSender: FfiConverterOptionString.read(from: &buf), 
                 warnings: FfiConverterSequenceTypeRenderWarning.read(from: &buf), 
                 manifestPath: FfiConverterOptionString.read(from: &buf)
         )
@@ -6082,6 +6095,7 @@ public struct FfiConverterTypeBodyLease: FfiConverterRustBuffer {
         FfiConverterString.write(value.filePath, into: &buf)
         FfiConverterUInt64.write(value.byteLength, into: &buf)
         FfiConverterUInt32.write(value.remoteContentBlocked, into: &buf)
+        FfiConverterOptionString.write(value.failedSender, into: &buf)
         FfiConverterSequenceTypeRenderWarning.write(value.warnings, into: &buf)
         FfiConverterOptionString.write(value.manifestPath, into: &buf)
     }

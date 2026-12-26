@@ -765,16 +765,22 @@ public struct BodyLease: Sendable, Equatable {
     public var filePath: String
     public var byteLength: UInt64
     public var remoteContentBlocked: UInt32
+    /// The domain the message claims to come from, when the account's own
+    /// mail server says it failed that domain's check (spec/10 "Trust
+    /// display").
+    public var failedSender: String?
     public var warnings: [RenderWarning]
     public var manifestPath: String?
 
     public init(leaseId: String, kind: BodyKind, filePath: String, byteLength: UInt64,
-                remoteContentBlocked: UInt32, warnings: [RenderWarning], manifestPath: String?) {
+                remoteContentBlocked: UInt32, failedSender: String? = nil, warnings: [RenderWarning],
+                manifestPath: String?) {
         self.leaseId = leaseId
         self.kind = kind
         self.filePath = filePath
         self.byteLength = byteLength
         self.remoteContentBlocked = remoteContentBlocked
+        self.failedSender = failedSender
         self.warnings = warnings
         self.manifestPath = manifestPath
     }

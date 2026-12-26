@@ -604,6 +604,21 @@ pub fn credential_pause(
     Ok(reason.as_deref().and_then(CredentialPause::from_reason))
 }
 
+/// The IMAP server of the generic IMAP account holding `message_id`; any
+/// other account's message has none.
+pub fn generic_imap_host(tx: &Transaction, message_id: i64) -> Result<Option<String>, StoreError> {
+    tx.query_row(
+        "SELECT e.imap_host FROM logical_messages lm
+         JOIN accounts a ON a.account_id = lm.account_id AND a.provider = 'generic_imap'
+         JOIN imap_endpoints e ON e.account_id = a.account_id
+         WHERE lm.message_id = ?1",
+        params![message_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|e| classify(e, "read a message's mail server"))
+}
+
 /// The account's stored `credential_ref` (spec/02): the retry path
 /// re-sets the secret by it after a `needs_attention` pause.
 pub fn credential_ref(tx: &Transaction, account_id: &str) -> Result<String, StoreError> {

@@ -65,6 +65,10 @@ pub struct BodyLease {
     pub file_path: String,
     pub byte_length: u64,
     pub remote_content_blocked: u32,
+    /// The domain the message claims to come from, when the account's own
+    /// mail server says it failed that domain's check (spec/10 "Trust
+    /// display").
+    pub failed_sender: Option<String>,
     pub warnings: Vec<RenderWarning>,
     pub manifest_path: Option<String>,
 }
@@ -112,6 +116,7 @@ impl Core {
             file_path: body.file_path,
             byte_length: body.byte_length,
             remote_content_blocked: body.remote_content_blocked,
+            failed_sender: body.failed_sender,
             warnings: body
                 .warnings
                 .iter()
