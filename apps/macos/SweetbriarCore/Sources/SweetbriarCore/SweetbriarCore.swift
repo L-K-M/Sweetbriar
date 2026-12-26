@@ -1306,7 +1306,7 @@ public protocol CoreProtocol: AnyObject, Sendable {
     /**
      * Only the one-time code and verifier enter the core. Tokens stay there.
      */
-    func connectGraph(token: CancelToken, key: String, tenant: String, client: String, code: Data, verifier: Data) async throws  -> String
+    func connectGraph(token: CancelToken, key: String, tenant: String?, client: String, code: Data, verifier: Data) async throws  -> String
     
     /**
      * `continue_proton_sign_in(sign_in_id, step)` (spec/07): the next
@@ -2312,12 +2312,12 @@ open func chooseFolder(token: CancelToken, idempotencyKey: String, accountId: St
     /**
      * Only the one-time code and verifier enter the core. Tokens stay there.
      */
-open func connectGraph(token: CancelToken, key: String, tenant: String, client: String, code: Data, verifier: Data)async throws  -> String  {
+open func connectGraph(token: CancelToken, key: String, tenant: String?, client: String, code: Data, verifier: Data)async throws  -> String  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_sb_ffi_fn_method_core_connect_graph(
-                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(key),FfiConverterString.lower(tenant),FfiConverterString.lower(client),FfiConverterData.lower(code),FfiConverterData.lower(verifier)
+                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(key),FfiConverterOptionString.lower(tenant),FfiConverterString.lower(client),FfiConverterData.lower(code),FfiConverterData.lower(verifier)
                 )
             },
             pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
@@ -20076,7 +20076,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_sb_ffi_checksum_method_core_choose_folder() != 23463) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_sb_ffi_checksum_method_core_connect_graph() != 16615) {
+    if (uniffi_sb_ffi_checksum_method_core_connect_graph() != 14353) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_continue_proton_sign_in() != 25506) {

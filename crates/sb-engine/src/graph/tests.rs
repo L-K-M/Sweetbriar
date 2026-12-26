@@ -108,8 +108,7 @@ fn interrupted_page_resumes_without_redownloading_committed_mail() {
     assert_eq!(mailboxes.len(), 1);
     assert_eq!((mailboxes[0].total, mailboxes[0].unread), (1, 0));
     assert_eq!(
-        block_on(engine.connect_graph("receipt", String::new(), String::new(), vec![], vec![]))
-            .unwrap(),
+        block_on(engine.connect_graph("receipt", None, String::new(), vec![], vec![])).unwrap(),
         id
     );
     assert_eq!(secrets.calls(SecretOp::Set), 1);
@@ -895,4 +894,28 @@ fn undo_send_cancels_a_graph_hold_without_a_request() {
         crate::AttemptState::Cancelled
     );
     block_on(engine.shutdown()).unwrap();
+}
+
+/// A sign-in at the address that any organization shares names no
+/// tenant: the account does, and only one canonical ID counts.
+#[test]
+fn the_account_names_its_organization() {
+    const ORGANIZATION: &str = "/v1.0/organization?$select=id";
+    for (answer, expected) in [
+        (
+            r#"{"value":[{"id":"3F2B1A0C-1111-2222-3333-444455556666","displayName":null}]}"#,
+            Ok("3f2b1a0c-1111-2222-3333-444455556666".to_owned()),
+        ),
+        (r#"{"value":[]}"#, Err(Error::Invalid)),
+        (r#"{"value":[{"id":"../common"}]}"#, Err(Error::Invalid)),
+        (
+            r#"{"value":[{"id":"3f2b1a0c-1111-2222-3333-444455556666"},{"id":"9a8b7c6d-5555-6666-7777-888899990000"}]}"#,
+            Err(Error::Invalid),
+        ),
+    ] {
+        let mut api = Client::scripted(vec![(ORGANIZATION, Ok(answer))]);
+        assert_eq!(block_on(api.organization()), expected, "{answer}");
+    }
+    let mut api = Client::scripted(vec![(ORGANIZATION, Err(Error::Access))]);
+    assert_eq!(block_on(api.organization()), Err(Error::Access));
 }

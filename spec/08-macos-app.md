@@ -330,9 +330,9 @@ IMAP settings, separate from importing messages. No discovery on launch.
   sign-in in the same sheet. The address is shown there and passed to
   Microsoft's page as the account to offer. That page can sign in another
   mailbox, so mark an account as added by the address that was connected,
-  and name that address where it differs. MailMaven saves no directory or
-  application ID, so the user enters both; the next account of the same
-  import starts with what was entered last. A personal Outlook.com
+  and name that address where it differs. If the user enters their
+  organization's own registration, the next account of the same import
+  starts with it. A personal Outlook.com
   account, told by its address, and one on an organization's own Exchange
   server are listed, with the reason they can't be added. MailMaven's
   local store (`type` 3 or 10) is no account and isn't counted as skipped.

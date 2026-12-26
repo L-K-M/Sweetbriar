@@ -2,6 +2,7 @@
 // authorize URL, the S256 challenge, fresh randomness and strict
 // callback validation, checked without a window or a session.
 
+import AuthenticationServices
 import Foundation
 import Testing
 
@@ -46,6 +47,18 @@ struct GraphAccountTests {
         #expect(query["code_challenge_method"] == "S256")
         #expect(query["client_secret"] == nil)
         #expect(query["login_hint"] == nil)
+        #expect(query["prompt"] == "select_account")
+    }
+
+    /// Without IDs of the user's own, Sweetbriar's registration takes a
+    /// work or school account of any organization, not a personal one.
+    @Test func theAuthorizeURLNeedsNoIDsOfTheUser() throws {
+        #expect(GraphAuth.canonicalUUID(GraphAuth.client) == GraphAuth.client)
+        let url = try #require(GraphAuth.authorizeURL(
+            tenant: nil, client: GraphAuth.client, state: Self.state, challenge: Self.challenge))
+        #expect(url.host() == "login.microsoftonline.com")
+        #expect(url.path() == "/organizations/oauth2/v2.0/authorize")
+        #expect(url.query()?.contains("client_id=\(GraphAuth.client)&") == true)
     }
 
     /// An imported account's address reaches Microsoft whole: a plus
@@ -58,6 +71,7 @@ struct GraphAccountTests {
         let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery)
         #expect(query.split(separator: "&").contains("login_hint=alex%2Bmail%26x%3D1@example.org"))
         #expect(!query.contains("+"))
+        #expect(!query.contains("prompt="))
     }
 
     @Test func theChallengeIsTheS256HashOfTheVerifier() {
@@ -76,12 +90,16 @@ struct GraphAccountTests {
 
     @Test func onlyOurCallbackWithThisStateYieldsACode() throws {
         #expect(try GraphAuth.code(from: callback("code=abc&state=state-1"), expectedState: Self.state) == "abc")
+        // Microsoft answers with a slash after the registered address.
+        let answer = try #require(URL(string: "ch.lkmc.sweetbriar://auth/?code=abc&state=state-1"))
+        #expect(try GraphAuth.code(from: answer, expectedState: Self.state) == "abc")
         let refused = [
             "ch.lkmc.sweetbriar://auth:1234?code=abc&state=state-1",
             "ch.lkmc.sweetbriar://auth?code=abc&state=state-1&error=",
             "https://auth?code=abc&state=state-1",
             "ch.lkmc.sweetbriar://evil?code=abc&state=state-1",
             "ch.lkmc.sweetbriar://auth/x?code=abc&state=state-1",
+            "ch.lkmc.sweetbriar://auth//?code=abc&state=state-1",
             "ch.lkmc.sweetbriar://auth?code=abc",
             "ch.lkmc.sweetbriar://auth?state=state-1",
             "ch.lkmc.sweetbriar://auth?code=&state=state-1",
@@ -95,6 +113,27 @@ struct GraphAccountTests {
             let url = try #require(URL(string: address))
             #expect(throws: (any Error).self) { try GraphAuth.code(from: url, expectedState: Self.state) }
         }
+    }
+
+    /// macOS calls back on a queue of its own, not on the main thread.
+    /// This doesn't compile unless the handler may be called there.
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func theAnswerMayArriveOnAnyThread() async throws {
+        func answer(_ reply: URL?, _ error: (any Error)?) async -> Result<URL, any Error> {
+            await withCheckedContinuation { continuation in
+                let handler = GraphAuthSession.completion { result in
+                    MainActor.assertIsolated()
+                    continuation.resume(returning: result)
+                }
+                DispatchQueue.global().async { handler(reply, error) }
+            }
+        }
+        let reply = callback("code=abc&state=state-1")
+        #expect(try await answer(reply, nil).get() == reply)
+        let cancelled = await answer(nil, ASWebAuthenticationSessionError(.canceledLogin))
+        #expect(throws: GraphAuthError.cancelled) { try cancelled.get() }
+        let failed = await answer(nil, ASWebAuthenticationSessionError(.presentationContextInvalid))
+        #expect(throws: GraphAuthError.unavailable) { try failed.get() }
     }
 
     @Test func anErrorCallbackIsRefusedAndNeverEchoed() {

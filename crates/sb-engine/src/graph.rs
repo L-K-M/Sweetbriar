@@ -52,10 +52,12 @@ fn attention(failure: &Failure) -> Option<&'static str> {
 
 impl Engine {
     /// Redeem a one-time code from the system authentication session.
+    /// Without a tenant the code came from the address that any
+    /// organization shares, and the account's own tenant is read.
     pub async fn connect_graph(
         &self,
         key: &str,
-        tenant: String,
+        tenant: Option<String>,
         client: String,
         code: Vec<u8>,
         verifier: Vec<u8>,
@@ -77,7 +79,7 @@ impl Engine {
             {
                 return Ok(receipt_account_id(&saved)?);
             }
-            let (mut api, refresh) = Client::sign_in(&tenant, &client, grant)
+            let (mut api, refresh) = Client::sign_in(tenant.as_deref(), &client, grant)
                 .await
                 .map_err(setup_error)?;
             if !api.can_file() || !api.can_send() {
@@ -87,6 +89,10 @@ impl Engine {
             }
             let profile = api.profile().await.map_err(setup_error)?;
             api.inbox().await.map_err(setup_error)?;
+            let tenant = match tenant {
+                Some(tenant) => tenant,
+                None => api.organization().await.map_err(setup_error)?,
+            };
             let email=profile.mail.filter(|s|sb_resources::AddressOperand::parse(s).is_ok()).ok_or_else(||EngineError::unavailable("Microsoft 365 did not return a primary email address. Check your Exchange Online mailbox."))?;
             let display=profile.display_name.filter(|v|valid(v) && v.len()<=256).unwrap_or_else(||email.clone());
             let name = profile.user_principal_name;
@@ -357,7 +363,11 @@ async fn restore(
     // cancelled or unverified response retain it for the next attempt.
     let (mut api, rotated) = request(
         stop,
-        Client::sign_in(&account.tenant, &account.client, Grant::Refresh(refresh)),
+        Client::sign_in(
+            Some(&account.tenant),
+            &account.client,
+            Grant::Refresh(refresh),
+        ),
     )
     .await?;
     let local_id = account.account_id.clone();

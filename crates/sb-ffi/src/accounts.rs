@@ -203,7 +203,7 @@ impl Core {
         &self,
         token: Arc<CancelToken>,
         key: String,
-        tenant: String,
+        tenant: Option<String>,
         client: String,
         code: Vec<u8>,
         verifier: Vec<u8>,

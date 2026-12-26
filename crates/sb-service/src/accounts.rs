@@ -269,7 +269,7 @@ impl Core {
     pub async fn connect_graph(
         &self,
         key: &str,
-        tenant: String,
+        tenant: Option<String>,
         client: String,
         code: Vec<u8>,
         verifier: Vec<u8>,
