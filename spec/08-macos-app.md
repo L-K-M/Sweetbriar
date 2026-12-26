@@ -260,7 +260,12 @@ IMAP settings, separate from importing messages. No discovery on launch.
 
 - On request, read MailMaven's SettingsBackup/MailAccounts.plist or
   a backup the user chooses. For Apple Mail, request only account
-  settings from the running app with macOS Automation permission.
+  settings from the running app with macOS Automation permission. For
+  Thunderbird, read the default profile that
+  ~/Library/Thunderbird/profiles.ini names. Its prefs.js is parsed as
+  text and never evaluated; logins.json and key4.db, which hold the
+  passwords, are never read. A running Thunderbird does not matter,
+  since reading is read-only.
   These native adapters in SweetbriarBridge supply form values only.
   Never request passwords, tokens, messages or keychain items. Never
   run code from a source or print source data in errors.
@@ -268,6 +273,10 @@ IMAP settings, separate from importing messages. No discovery on launch.
   report skipped entries. Only IMAP settings are eligible. Exclude
   loopback endpoints such as Proton Bridge. Allow recovery from unreadable
   files, missing permissions, and empty or partially usable sources.
+  Thunderbird's POP, news and local folder accounts are skipped, as is
+  an account whose server, username or address is unusable. An account
+  that signs in with OAuth is offered like any other, and the review
+  form asks for its password.
 - Review one account at a time in a fresh, editable IMAP form. Show the
   destination before asking for a password. Use the first address and
   optional sender name. Require TLS, using STARTTLS for port 143 or
