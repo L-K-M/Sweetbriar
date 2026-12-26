@@ -265,6 +265,8 @@ fn a_store_migrating_in_starts_due() {
          ALTER TABLE send_attempts DROP COLUMN proton_uploads_json;
          ALTER TABLE send_attempts DROP COLUMN proton_draft_id;
          ALTER TABLE send_recipients DROP COLUMN scheme;
+         ALTER TABLE message_headers DROP COLUMN automatic;
+         ALTER TABLE d_message_summary DROP COLUMN automatic;
          PRAGMA user_version = 24;",
     );
 

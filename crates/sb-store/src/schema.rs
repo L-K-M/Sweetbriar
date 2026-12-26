@@ -77,7 +77,8 @@ const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35, 41];
 /// version 45 adds the four columns that watch for an answer (05).
 /// Version 46 records a Microsoft 365 filing grant.
 /// Version 47 records the Graph send request boundary.
-/// Version 48 drops the list rows IMAP inventories left behind.
+/// Version 48 drops the list rows IMAP inventories left behind;
+/// version 49 tells automatic messages apart (05 "Answers").
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -270,6 +271,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 48,
         run: migration_48,
+    },
+    Migration {
+        version: 49,
+        run: migration_49,
     },
 ];
 
@@ -1390,6 +1395,19 @@ fn migration_48(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
     )
     .map_err(bug)?;
     list_rows::advance_generation(tx).map(drop)
+}
+
+/// Version 49 (spec/02, spec/05 "Answers"): whether a program sent a
+/// message by itself. NULL for the mail stored before, which nothing
+/// asks about.
+fn migration_49(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "ALTER TABLE message_headers ADD COLUMN automatic INTEGER
+           CHECK (automatic IS NULL OR automatic IN (0,1));
+         ALTER TABLE d_message_summary ADD COLUMN automatic INTEGER
+           CHECK (automatic IS NULL OR automatic IN (0,1));",
+    )
+    .map_err(bug)
 }
 
 /// One version-4 UUID from the randomness seam. A seam that can't

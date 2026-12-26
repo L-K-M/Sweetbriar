@@ -138,6 +138,8 @@ pub struct ImportSummary {
     pub references_json: Option<String>,
     pub list_id: Option<String>,
     pub delivered_to_json: Option<String>,
+    /// As `HeaderColumns::automatic`. A repaired version doesn't carry it.
+    pub automatic: Option<bool>,
     pub has_attachments: bool,
     pub snippet: Option<String>,
 }
@@ -574,13 +576,14 @@ pub(crate) fn save_summary(
     let stored = tx.execute(
         "INSERT INTO d_message_summary (acquisition_id, parser_version, parse_state,
          header_message_id, subject, from_addr, from_name, reply_to_json, to_json, cc_json,
-         date_header, in_reply_to, references_json, list_id, delivered_to_json, has_attachments, snippet)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+         date_header, in_reply_to, references_json, list_id, delivered_to_json, automatic, has_attachments, snippet)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
          ON CONFLICT(acquisition_id) DO NOTHING",
         params![acquisition, summary.parser_version, summary.parse_state.name(),
             summary.header_message_id, summary.subject, summary.from_addr, summary.from_name,
             reply_to?, to, cc, summary.date_header, summary.in_reply_to, references?,
-            summary.list_id, delivered_to?, summary.has_attachments, summary.snippet],
+            summary.list_id, delivered_to?, summary.automatic, summary.has_attachments,
+            summary.snippet],
     ).map(|changed| changed > 0).map_err(sql_error)?;
     if stored {
         // A first summary carries its address keys in the same transaction (02).

@@ -12,24 +12,39 @@ use sb_resources::{
 use crate::threading::base_subject;
 
 /// What the stored mail says about the account's sends and reminders that
-/// depend on an answer and were due at `due`, each with whether someone
-/// answered; those nothing changes for are left out. `due` is when the
-/// poll that brought the mail up to date began: whatever came due since
-/// then waits for the next one.
+/// depend on an answer.
+#[derive(Default)]
+pub(crate) struct Decisions {
+    /// Each with whether someone answered; those nothing changes for are
+    /// left out.
+    pub(crate) decided: Vec<(ReplyWatch, bool)>,
+    /// Some wait for a message's body to say whether a person wrote it.
+    pub(crate) undecided: bool,
+}
+
+/// The [`Decisions`] about what was due at `due`: when the poll that
+/// brought the mail up to date began. Whatever came due since then waits
+/// for the next one.
 pub(crate) fn decisions(
     tx: &Transaction,
     account_id: &str,
     due: Timestamp,
-) -> Result<Vec<(ReplyWatch, bool)>, StoreError> {
-    let mut decided = Vec::new();
+) -> Result<Decisions, StoreError> {
+    let mut decisions = Decisions::default();
     for watch in due_reply_watches(tx, account_id, due)? {
-        let mail = mail_from_others_since(tx, watch.since)?;
-        let answered = mail.iter().any(|message| answers(&watch, message));
-        if answered || !watch.asks_user {
-            decided.push((watch, answered));
+        let mail = mail_from_others_since(tx, watch.since, due)?;
+        let answers: Vec<&PossibleAnswer> = mail
+            .iter()
+            .filter(|message| answers(&watch, message))
+            .collect();
+        let answered = answers.iter().any(|message| !message.may_be_automatic);
+        if !answered && !answers.is_empty() {
+            decisions.undecided = true;
+        } else if answered || !watch.asks_user {
+            decisions.decided.push((watch, answered));
         }
     }
-    Ok(decided)
+    Ok(decisions)
 }
 
 /// Act on the [`decisions`] in one write, read again in it: the user may
@@ -40,7 +55,7 @@ pub(crate) fn settle(
     due: Timestamp,
     now: Timestamp,
 ) -> Result<(), StoreError> {
-    for (watch, answered) in decisions(tx, account_id, due)? {
+    for (watch, answered) in decisions(tx, account_id, due)?.decided {
         settle_reply_watch(tx, &watch, answered, now)?;
     }
     Ok(())
@@ -87,6 +102,7 @@ mod tests {
             from: from.to_owned(),
             subject: Some(subject.to_owned()),
             names: names.iter().map(|&id| id.to_owned()).collect(),
+            may_be_automatic: false,
         }
     }
 

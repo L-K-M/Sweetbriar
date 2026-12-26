@@ -26,6 +26,7 @@ Partial {
         references: [],
         list_id: None,
         delivered_to: [],
+        automatic: false,
         has_attachments: false,
         snippet: Some(
             "!!!@@@%%%not-base64-at-all%%%\n",

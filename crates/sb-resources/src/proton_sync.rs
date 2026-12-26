@@ -28,6 +28,9 @@ const STARRED: &str = "10";
 const FLAG_REPLIED: u32 = 1 << 5;
 const FLAG_REPLIED_ALL: u32 = 1 << 6;
 const FLAG_FORWARDED: u32 = 1 << 7;
+/// The message is an autoresponse. Without the bit nothing is known: an
+/// automatic reply from elsewhere shows only in its header block.
+const FLAG_AUTO: u32 = 1 << 4;
 
 /// The keyword a forwarded message carries, as IMAP spells it.
 const FORWARDED_KEYWORD: &str = "$Forwarded";
@@ -53,6 +56,7 @@ pub fn listed_message(metadata: &MessageMetadata) -> ListedMessage {
             to_json: addresses(&metadata.to_list),
             cc_json: addresses(&metadata.cc_list),
             date_header: millis(metadata.time),
+            automatic: (metadata.flags & FLAG_AUTO != 0).then_some(true),
             ..HeaderColumns::default()
         },
         internal_date: millis(metadata.time).map(Timestamp::from_millis),

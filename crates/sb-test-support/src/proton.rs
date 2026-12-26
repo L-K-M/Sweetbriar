@@ -348,6 +348,12 @@ impl FakeMessage {
         self
     }
 
+    /// Sets the flag Proton gives its own autoresponder's messages.
+    pub fn autoresponse(mut self) -> Self {
+        self.flags |= 1 << 4;
+        self
+    }
+
     /// Replaces the stored header block (M2.16a).
     pub fn with_header(mut self, block: &str) -> Self {
         self.header = block.to_owned();

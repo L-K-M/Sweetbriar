@@ -142,14 +142,60 @@ fn a_missed_send_is_never_queued_for_want_of_an_answer() {
 fn only_others_newer_mail_may_answer() {
     let (_scratch, _paths, store) = scratch();
     seed_reply(&store);
-    let mail = reading(&store, |tx| mail_from_others_since(tx, now()));
+    let mail = reading(&store, |tx| mail_from_others_since(tx, now(), now()));
     assert_eq!(
         mail,
         [PossibleAnswer {
             from: "a@x.net".to_owned(),
             subject: Some("Re: s".to_owned()),
             names: vec!["asked@x.net".to_owned()],
+            may_be_automatic: false,
         }]
+    );
+}
+
+/// An automatic reply is left out. A message that can't be told yet is
+/// marked, but only while its body may still come.
+#[test]
+fn automatic_mail_is_left_out_and_unread_headers_are_waited_for() {
+    let (_scratch, _paths, store) = scratch();
+    seed_reply(&store);
+    let mail = |sql: &'static str| {
+        writing(&store, move |tx| {
+            tx.execute_batch(sql)
+                .map_err(|e| StoreError::internal(e.to_string()))
+        });
+        reading(&store, |tx| mail_from_others_since(tx, now(), now()))
+            .iter()
+            .map(|message| message.may_be_automatic)
+            .collect::<Vec<_>>()
+    };
+    let nothing: [bool; 0] = [];
+
+    assert_eq!(
+        mail("UPDATE message_headers SET automatic = 1 WHERE message_id = 3"),
+        nothing
+    );
+    assert_eq!(
+        mail("UPDATE message_headers SET automatic = 0 WHERE message_id = 3"),
+        [false]
+    );
+    // First seen long ago, it says all it ever will.
+    assert_eq!(
+        mail("UPDATE message_headers SET automatic = NULL WHERE message_id = 3"),
+        [false]
+    );
+    assert_eq!(
+        mail("UPDATE occurrences SET first_seen_at = 9000000000000 WHERE message_id = 3"),
+        [true]
+    );
+    assert_eq!(
+        mail(
+            "INSERT INTO proton_body_failures (message_id, reason, attempts, key_generation, last_at)
+             SELECT 3, 'decrypt', 1, 1, 0"
+        ),
+        [false],
+        "its body can't be read"
     );
 }
 

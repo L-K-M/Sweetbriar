@@ -47,6 +47,7 @@ pub fn header_columns(raw_fields: &[u8]) -> HeaderColumns {
         in_reply_to: owned(summary.in_reply_to()),
         references_json: strings(summary.references()),
         list_id: owned(summary.list_id()),
+        automatic: Some(summary.automatic()),
     }
 }
 
