@@ -25,8 +25,8 @@ use sb_platform::{Secret, SecretError, valid_credential_ref};
 use sb_store::accounts::{
     AddressMode, CredentialPause, EndpointSecurity, IdentitySendable, ImapEndpoint, ImapProvider,
     NewBridgeAccount, NewIdentity, NewImapAccount, NewImapEndpoint, credential_pause,
-    credential_ref, insert_bridge_account, insert_imap_account, pause_for_credential,
-    reactivate_after_credential,
+    credential_ref, generic_imap_endpoint, insert_bridge_account, insert_imap_account,
+    pause_for_credential, reactivate_after_credential,
 };
 use sb_store::{Receipt, StoreError, Transaction, WritePriority, replay, run_once};
 
@@ -34,6 +34,9 @@ use crate::{ImapHost, ImapTrust, Resources};
 
 /// The command name `add_imap_account` receipts are stored under.
 pub const ADD_IMAP_ACCOUNT: &str = "add_imap_account";
+
+/// The command name `update_imap_password` receipts are stored under.
+pub const UPDATE_IMAP_PASSWORD: &str = "update_imap_password";
 
 /// The command name `add_bridge_account` receipts are stored under.
 pub const ADD_BRIDGE_ACCOUNT: &str = "add_bridge_account";
@@ -394,19 +397,12 @@ async fn probe_bridge(
 
 /// Probe a generic server: connect, log in, and read the capabilities
 /// and mailbox roles spec/04's compatibility ledger wants.
-async fn probe_imap(params: &ImapAccountParams, password: Password) -> Result<String, ImapError> {
-    let options = ConnectOptions {
-        host: host_of(&params.host),
-        port: params.imap_port,
-        host_policy: HostPolicy::Any,
-        trust: ImapTrust::Platform,
-        user: params.username.clone(),
-        password,
-    };
-    let mut connection = match params.imap_security {
-        EndpointSecurity::Tls => Connection::connect(options).await?,
-        EndpointSecurity::StartTls => Connection::connect_starttls(options).await?,
-    };
+async fn probe_imap(
+    endpoint: &ImapEndpoint,
+    pin: Option<CertificatePin>,
+    password: Password,
+) -> Result<String, ImapError> {
+    let mut connection = connect_account(endpoint, pin, password).await?;
     let capabilities = connection.capability().await?;
     let mailboxes: Vec<MailboxSummary> = connection.list_mailboxes().await?.observation;
     let _ = connection.logout().await;
@@ -446,8 +442,8 @@ pub fn certificate_pin_from_pem(pem: &[u8]) -> Result<CertificatePin, BridgeAcco
 /// "Connections"): the literal `127.0.0.1` under the loopback-only
 /// policy (spec/10), the account's pin, and a password the worker read
 /// fresh for this attempt. Implicit TLS or STARTTLS as the endpoint
-/// says. The pilot connects Bridge accounts only; the caller checks the
-/// provider.
+/// says. A generic account has a pin only in tests
+/// ([`Resources::generic_imap_pin`]).
 pub async fn connect_account(
     endpoint: &ImapEndpoint,
     pin: Option<CertificatePin>,
@@ -467,7 +463,7 @@ pub async fn connect_account(
         ImapProvider::GenericImap => (
             host_of(&endpoint.host),
             HostPolicy::Any,
-            ImapTrust::Platform,
+            pin.map_or(ImapTrust::Platform, ImapTrust::Pinned),
         ),
     };
     let options = ConnectOptions {
@@ -563,13 +559,22 @@ impl Resources {
                 "the IMAP password must be non-empty UTF-8 without CR, LF or NUL",
             )
         })?;
-        let capabilities_json = probe_imap(&params, password)
-            .await
-            .map_err(classify_imap_probe)?;
-
         let account_id = self.new_uuid_string();
         let credential_ref = format!("account/{account_id}/imap-password");
         debug_assert!(valid_credential_ref(&credential_ref));
+        let endpoint = ImapEndpoint {
+            provider: ImapProvider::GenericImap,
+            host: params.host.trim().to_owned(),
+            port: params.imap_port,
+            security: params.imap_security,
+            username: params.username.clone(),
+            credential_ref: credential_ref.clone(),
+            trusted_cert_sha256: None,
+        };
+        let capabilities_json = probe_imap(&endpoint, self.generic_imap_pin, password)
+            .await
+            .map_err(classify_imap_probe)?;
+
         let identities: Vec<NewIdentity> = params
             .identities
             .iter()
@@ -655,6 +660,62 @@ impl Resources {
             receipt,
             needs_attention,
         })
+    }
+
+    /// The pin a generic account's connections use: `None` but for a
+    /// test's own server.
+    pub fn generic_imap_pin(&self) -> Option<CertificatePin> {
+        self.generic_imap_pin
+    }
+
+    /// spec/07's `update_imap_password` up to the account's rows: the
+    /// new password logs in to the account's stored server, then replaces
+    /// the stored one by the same reference. A refusal changes nothing.
+    /// `None` when `idempotency_key` already ran. `store_secret` as for
+    /// [`add_bridge_account`](Self::add_bridge_account).
+    pub async fn verify_imap_password<S, F>(
+        &self,
+        idempotency_key: &str,
+        account_id: &str,
+        password: Secret,
+        store_secret: S,
+    ) -> Result<Option<Receipt>, BridgeAccountError>
+    where
+        S: FnOnce(String, Secret) -> F,
+        F: Future<Output = Result<(), SecretError>>,
+    {
+        let (key, id) = (idempotency_key.to_owned(), account_id.to_owned());
+        let (earlier, endpoint) = self
+            .write(WritePriority::User, move |tx| {
+                match replay(tx, &key, UPDATE_IMAP_PASSWORD)? {
+                    Some(receipt) => Ok((Some(receipt), None)),
+                    None => Ok((None, generic_imap_endpoint(tx, &id)?)),
+                }
+            })
+            .await
+            .map_err(BridgeAccountError::Store)?;
+        if earlier.is_some() {
+            return Ok(earlier);
+        }
+        let Some(endpoint) = endpoint else {
+            return Err(invalid(
+                "account",
+                "only an IMAP account has a password to change here",
+            ));
+        };
+        let login = Password::from_secret(&password).map_err(|_| {
+            invalid(
+                "password",
+                "the IMAP password must be non-empty UTF-8 without CR, LF or NUL",
+            )
+        })?;
+        probe_imap(&endpoint, self.generic_imap_pin, login)
+            .await
+            .map_err(classify_imap_probe)?;
+        store_secret(endpoint.credential_ref, password)
+            .await
+            .map_err(BridgeAccountError::SecretStore)?;
+        Ok(None)
     }
 
     /// spec/07's `add_bridge_account` for the Proton Bridge preset,

@@ -57,8 +57,9 @@ pub struct StoredAccount {
     pub state: AccountState,
     pub state_reason: Option<String>,
     pub sort_order: i64,
-    /// A Proton account's sign-in username, which "Sign in again"
-    /// fixes (spec/08); `None` for other kinds.
+    /// The username a Proton account signs in with again or a generic
+    /// IMAP account changes its password for (spec/08); `None` for every
+    /// other account, a Bridge one included.
     pub username: Option<String>,
 }
 
@@ -88,8 +89,10 @@ pub fn accounts(tx: &Transaction) -> Result<Vec<StoredAccount>, StoreError> {
     let mut statement = tx
         .prepare_cached(
             "SELECT a.account_id, a.kind, a.display_name, a.state, a.state_reason,
-                    a.sort_order, p.username
+                    a.sort_order, coalesce(p.username, e.username)
              FROM accounts a LEFT JOIN proton_accounts p ON p.account_id = a.account_id
+             LEFT JOIN imap_endpoints e
+               ON e.account_id = a.account_id AND a.provider = 'generic_imap'
              ORDER BY a.sort_order, a.account_id",
         )
         .map_err(sql_error)?;

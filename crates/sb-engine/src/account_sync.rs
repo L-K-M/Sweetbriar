@@ -482,7 +482,7 @@ async fn run_account(
                 return;
             }
         },
-        ImapProvider::GenericImap => None,
+        ImapProvider::GenericImap => worker.resources().generic_imap_pin(),
     };
     let mut connector = AccountConnector {
         worker: worker.clone(),
@@ -1030,7 +1030,7 @@ fn retrying_pause(cause: &ImapError) -> Option<ConnectionPause> {
         ImapError::Io {
             kind: ErrorKind::ConnectionRefused,
             ..
-        } => Some(ConnectionPause::BridgeNotRunning),
+        } => Some(ConnectionPause::ConnectionRefused),
         _ => None,
     }
 }

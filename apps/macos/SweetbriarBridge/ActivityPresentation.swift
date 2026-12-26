@@ -59,13 +59,17 @@ public struct ActivityPresentation: Sendable {
         case .disconnected:
             return ActivityLine(title: "Disconnected")
         case .signInAgain:
-            return ActivityLine(title: "Sign in again")
+            return ActivityLine(
+                title: kind == .imap ? "The server refused the username or password" : "Sign in again")
         case .verify:
             return ActivityLine(title: "Proton asks you to verify")
         case .versionRefused(let message):
             return ActivityLine(
                 title: "Proton refused this version of Sweetbriar", detail: message
             )
+        case .secretStore(let reason) where kind == .imap:
+            // An IMAP account's connection pauses arrive here too.
+            return ActivityLine(title: "Needs attention", detail: reason)
         case .secretStore(let reason):
             return ActivityLine(title: "Can't reach the secret store", detail: reason)
         case .offline(let nextRetry):
@@ -163,11 +167,14 @@ public struct ActivityPresentation: Sendable {
     }
 
     /// Whether the row offers "Sign in again": a disconnected account
-    /// and a refused refresh both sign in again (spec/07).
-    public static func offersSignInAgain(_ condition: AccountCondition) -> Bool {
+    /// and a refused refresh both sign in again (spec/07). A generic
+    /// IMAP account changes its password, also when none is stored.
+    public static func offersSignInAgain(_ condition: AccountCondition, for account: Account) -> Bool {
         switch condition {
         case .signInAgain, .disconnected:
-            return true
+            return account.kind != .imap || account.changesPassword
+        case .secretStore:
+            return account.changesPassword
         default:
             return false
         }

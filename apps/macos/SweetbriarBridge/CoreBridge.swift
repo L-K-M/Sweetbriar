@@ -1180,6 +1180,20 @@ extension CoreBridge: ImapAccountSetupSource {
     }
 }
 
+extension CoreBridge: ImapPasswordSource {
+    public func updateImapPassword(
+        idempotencyKey: String, accountId: String, password: Data
+    ) async throws {
+        let token = SweetbriarCore.CancelToken()
+        _ = try await Self.withCancellation(token: token) {
+            try await self.core.updateImapPassword(
+                token: token, idempotencyKey: idempotencyKey, accountId: accountId,
+                password: password
+            )
+        }
+    }
+}
+
 /// Proton sign-in (spec/07); the types and their mapping live in
 /// `ProtonSignIn.swift`.
 extension CoreBridge: ProtonSignInSource {
