@@ -128,7 +128,7 @@ fn requested_fields() -> String {
 
 /// The header fields the sync loop asks for, as the server echoes them.
 const HEADER_FIELDS: &str = "DATE FROM REPLY-TO TO CC SUBJECT MESSAGE-ID IN-REPLY-TO \
-     REFERENCES LIST-ID DELIVERED-TO X-ORIGINAL-TO X-PM-INTERNAL-ID";
+     REFERENCES LIST-ID CONTENT-TYPE DELIVERED-TO X-ORIGINAL-TO X-PM-INTERNAL-ID";
 
 /// INBOX's answers when it also holds the oversized message.
 fn oversized_inbox(profile: &Profile) -> Vec<Step> {
@@ -1084,10 +1084,50 @@ fn a_message_in_several_mailboxes_is_fetched_once_and_never_marks_it_seen() {
     shutdown_promptly(engine);
 }
 
+/// Mail synced while the indexer is parked is indexed within the session
+/// (spec/06 "Index maintenance"): no restart, import or rebuild needed.
+#[test]
+fn synced_mail_wakes_the_parked_indexer() {
+    let scratch = ScratchDir::new("account-worker-index");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![bridge_script(true), body_script()]).unwrap();
+    let engine = open(&scratch, &secrets);
+    eventually("the indexer parks", || engine.indexer().waiting());
+
+    let account = add(&engine, server.port());
+
+    eventually("the body is acquired", || acquired(&engine, &account) == 1);
+    eventually("the body is indexed", || {
+        engine
+            .resources()
+            .read(|tx| {
+                Ok(tx
+                    .query_row(
+                        "SELECT NOT EXISTS (SELECT 1 FROM d_index_queue)
+                           AND EXISTS (SELECT 1 FROM d_search_docs)",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            })
+            .unwrap()
+    });
+    shutdown_promptly(engine);
+}
+
 /// A session that runs a pass and then the account's intents: the
 /// shared message is marked unread (spec/04 "Intents and the mutation
 /// matrix").
 fn flag_intent_script() -> Script {
+    let profile = Profile::bridge();
+    flag_change_script(vec![
+        profile.store_flag_step("INBOX", "\\Seen", false),
+        profile.confirm_flags_step("INBOX", ""),
+    ])
+}
+
+/// [`woken_script`] for a change to the \Seen flag of INBOX's message.
+fn flag_change_script(intent: Vec<Step>) -> Script {
     let profile = Profile::bridge();
     let mut inbox = vec![
         profile.examine_step("INBOX"),
@@ -1096,13 +1136,7 @@ fn flag_intent_script() -> Script {
     ];
     // The change stands on the server.
     inbox[2].send[0] = Reply::untagged("1 FETCH (UID 7 FLAGS ())");
-    woken_script(
-        vec![
-            profile.store_flag_step("INBOX", "\\Seen", false),
-            profile.confirm_flags_step("INBOX", ""),
-        ],
-        inbox,
-    )
+    woken_script(intent, inbox)
 }
 
 /// A session that runs a pass, rests under an IDLE that never hints
@@ -1274,6 +1308,80 @@ fn a_local_change_wakes_a_worker_resting_under_idle() {
     shutdown_promptly(engine);
 }
 
+/// The state and attempts of a flag change the server answers with
+/// `refusal`, once the worker has settled it.
+fn refused_flag_change(name: &str, refusal: &str, settled: &str) -> (String, i64) {
+    let scratch = ScratchDir::new(name);
+    let secrets = Arc::new(FakeSecrets::new());
+    let script = flag_change_script(vec![Step::on(
+        Expect::command("UID STORE"),
+        vec![Reply::TaggedNo(refusal.to_owned())],
+    )]);
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        script,
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    let idles = commands(&server, "IDLE");
+    let engine = open(&scratch, &secrets);
+    rests(&server, idles);
+    let id = account.clone();
+    let occurrence: i64 = engine
+        .resources()
+        .read(move |tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT o.occurrence_id FROM occurrences o
+                     JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                     WHERE o.account_id = ?1 AND m.remote_name = 'INBOX' AND o.uid = 7",
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap())
+        })
+        .unwrap();
+    block_on(engine.set_flags(
+        "refused-flag-1",
+        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
+        Vec::new(),
+        vec!["\\Seen".to_owned()],
+    ))
+    .expect("the flag change is planned");
+    eventually("the refusal is recorded", || {
+        intents(&engine, &account)
+            .iter()
+            .any(|(state, _, attempts)| state == settled && (*attempts > 0 || state == "parked"))
+    });
+    let (state, _, attempts) = intents(&engine, &account).remove(0);
+    assert_eq!(commands(&server, "UID STORE"), 1);
+    shutdown_promptly(engine);
+    (state, attempts)
+}
+
+/// A busy server's NO says nothing about the next attempt; only a
+/// response code that names a lasting refusal parks the change at once.
+#[test]
+fn a_refused_flag_change_waits_unless_the_refusal_lasts() {
+    assert_eq!(
+        refused_flag_change(
+            "account-worker-busy",
+            "[INUSE] mailbox is locked",
+            "pending"
+        ),
+        ("pending".to_owned(), 1)
+    );
+    assert_eq!(
+        refused_flag_change("account-worker-refused", "[NOPERM] read-only", "parked").0,
+        "parked"
+    );
+}
+
 /// A session that runs a pass and then files the shared message into
 /// Archive with `UID MOVE` (spec/04 "Generic IMAP policy").
 fn move_intent_script() -> Script {
@@ -1281,7 +1389,10 @@ fn move_intent_script() -> Script {
         vec![
             Step::on(
                 Expect::command("UID MOVE 7 Archive"),
-                vec![Reply::ok("[COPYUID 4100 7 12] MOVE completed")],
+                vec![
+                    Reply::untagged("OK [COPYUID 4100 7 12] Moved UIDs."),
+                    Reply::ok("MOVE completed"),
+                ],
             ),
             // The source UID is gone: no FETCH row answers.
             Step::on(

@@ -151,6 +151,17 @@ public struct ActivityPresentation: Sendable {
         return ActivityLine(title: mailbox.name, detail: "\(local) of \(count(total))")
     }
 
+    /// The messages Microsoft 365 listed and didn't deliver
+    /// (spec/04-sync-graph), or nothing when it delivered them all.
+    public func unfetched(_ messages: UInt64) -> ActivityLine? {
+        guard messages > 0 else { return nil }
+        return ActivityLine(
+            title: "\(count(messages)) "
+                + (messages == 1 ? "message" : "messages") + " not downloaded",
+            detail: "Microsoft 365 refused access, or the message is over 200 MB. "
+                + "Sweetbriar asks for refused messages again within a day.")
+    }
+
     /// Whether the row offers "Sign in again": a disconnected account
     /// and a refused refresh both sign in again (spec/07).
     public static func offersSignInAgain(_ condition: AccountCondition) -> Bool {

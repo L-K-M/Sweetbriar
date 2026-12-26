@@ -106,8 +106,8 @@ There is no CONDSTORE, so sync per mailbox works like this:
 3. **Fetch new messages.** The UIDs of the last full UID list that have no
    occurrence, newest first, in batches of 250, fetching `(UID FLAGS
    INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (DATE FROM REPLY-TO TO
-   CC SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES LIST-ID DELIVERED-TO
-   X-ORIGINAL-TO X-PM-INTERNAL-ID)])`.
+   CC SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES LIST-ID CONTENT-TYPE
+   DELIVERED-TO X-ORIGINAL-TO X-PM-INTERNAL-ID)])`.
    - The first batch moves `uidnext` past every listed UID. A pass that
      ends early leaves the older ones out, and the next pass finds them
      in its UID list, as it does one that Bridge materialized late.
@@ -287,7 +287,13 @@ connection.
      then destination verification (the matrix) → `done`;
    - **`copy`** (add label): tagged `OK` with `COPYUID`, then the
      destination occurrence verified → `done`;
-   - a `NO` that will persist → `parked`;
+   - a `NO` changed nothing (RFC 3501 COPY, RFC 6851 MOVE) and the
+     session goes on. A response code that names a lasting refusal
+     (`NOPERM`, `CANNOT`, `NONEXISTENT`, `OVERQUOTA`, `TRYCREATE`,
+     `READ-ONLY`, `TOOBIG`) → `parked`. Any other `NO`, such as
+     `INUSE`, `UNAVAILABLE` or one without a code, counts an attempt and
+     retries on the intents' own schedule (04-sync-proton "Failures"),
+     which parks the fifth;
    - a connection drop → back to `pending`, with a reconcile-before-retry
      flag.
 4. **Reconcile before retry,** per policy. After a drop, the engine
@@ -322,6 +328,10 @@ connection.
 | Archive, move or trash from a label view (`Labels/*`) | — | Resolved to the message's folder occurrence (same `X-Pm-Internal-Id`, in INBOX, Archive, Spam, Trash or `Folders/*`), then `UID MOVE` of that occurrence | Proton keeps labels on a folder-to-folder move, so the message stays in the label view. The UI says so. If no folder occurrence is known, the action is refused |
 
 **Generic IMAP policy** (Dovecot in CI; generic accounts later):
+- A selection that spans mailboxes files what can move. A message
+  already in the destination, one with no folder occurrence and one no
+  longer present are skipped; the command is refused only when nothing
+  is left to file.
 - `UID MOVE` when `MOVE` is advertised. Otherwise copy and delete: `UID
   COPY`, check `COPYUID`, then `UID STORE +FLAGS.SILENT (\Deleted)` and
   `UID EXPUNGE <uid>` (UIDPLUS required).
@@ -330,7 +340,8 @@ connection.
   destination's current UIDVALIDITY, names the new UID and `UID FETCH
   <uid> (UID)` in the destination finds it. A `move` also needs the
   source UID gone:
-  - `UID MOVE` removes it. Without `COPYUID` (no UIDPLUS), the move is
+  - `UID MOVE` removes it. Its `COPYUID` arrives in an untagged `OK`
+    before the tagged one. Without `COPYUID` (no UIDPLUS), the move is
     `done` when the source UID is gone; the destination arrives with the
     next sync.
   - The copy-and-delete fallback records each phase (copied, flagged

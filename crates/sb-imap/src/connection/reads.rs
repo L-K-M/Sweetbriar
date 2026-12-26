@@ -109,6 +109,15 @@ impl ReadKind {
         }
     }
 
+    /// Whether a tagged NO leaves the session as it was. The caller
+    /// retries or parks the one intent it was running.
+    fn mutates(self) -> bool {
+        matches!(
+            self,
+            Self::FlagStore | Self::UidCopy | Self::UidMove | Self::UidExpunge
+        )
+    }
+
     fn needs_selection(self) -> bool {
         matches!(
             self,
@@ -290,6 +299,7 @@ impl Connection {
             name: selection.mailbox.clone(),
             uid_validity: selection.uid_validity,
         });
+        self.known_empty = selection.exists == 0;
         Ok(ReadObservation {
             observation: selection,
             notices,
@@ -317,7 +327,19 @@ impl Connection {
                 collect,
             ),
         )
-        .await?;
+        .await;
+        let observed = match observed {
+            Ok(observed) => observed,
+            Err(error) => {
+                if matches!(error, ImapError::Refused { .. }) {
+                    self.wire = Some(wire);
+                }
+                return Err(error);
+            }
+        };
+        self.known_empty &= !observed
+            .iter()
+            .any(|notice| matches!(notice, MailboxNotice::Changed { .. }));
         for notice in observed {
             if !notices.contains(&notice) {
                 notices.push(notice);
@@ -325,6 +347,20 @@ impl Connection {
         }
         self.wire = Some(wire);
         Ok(notices)
+    }
+}
+
+/// Whether a NO's response code (RFC 3501, RFC 5530) says that the same
+/// command will be refused again. A code that names a passing state
+/// (`INUSE`, `UNAVAILABLE`, `LIMIT`), an unknown one and none at all
+/// leave a later attempt worth making.
+fn lasting_refusal(code: &Code<'_>) -> bool {
+    match code {
+        Code::ReadOnly | Code::TryCreate | Code::OverQuota | Code::TooBig => true,
+        Code::Other(code) => ["NOPERM", "CANNOT", "NONEXISTENT", "OVERQUOTA"]
+            .iter()
+            .any(|name| code.inner().eq_ignore_ascii_case(name.as_bytes())),
+        _ => false,
     }
 }
 
@@ -400,6 +436,12 @@ where
             Response::Status(Status::Tagged(reply)) => {
                 if reply.tag.inner() != command.tag.inner() {
                     return Err(ImapError::UnexpectedCompletion);
+                }
+                if reply.body.kind == StatusKind::No && kind.mutates() && gate.reusable() {
+                    return Err(ImapError::Refused {
+                        operation: kind.operation(),
+                        lasting: reply.body.code.as_ref().is_some_and(lasting_refusal),
+                    });
                 }
                 if reply.body.kind != StatusKind::Ok {
                     return Err(ImapError::command(

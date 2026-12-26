@@ -219,7 +219,7 @@ fn captured_revision_ack_leaves_late_eligibility_of_an_old_id_owed() {
         let resources = weak.upgrade().unwrap();
         if event == Event::Committed && !first.swap(true, Ordering::SeqCst) {
             block_on(resources.write(WritePriority::User, |tx| {
-                tx.execute_batch("UPDATE d_message_summary SET parser_version=2,from_name='Updated' WHERE acquisition_id=(SELECT min(acquisition_id) FROM logical_messages)").unwrap();
+                tx.execute_batch("UPDATE d_message_summary SET parser_version=3,from_name='Updated' WHERE acquisition_id=(SELECT min(acquisition_id) FROM logical_messages)").unwrap();
                 assert_eq!(tx.execute(BUMP, []).unwrap(), 1);
                 Ok(())
             })).unwrap();

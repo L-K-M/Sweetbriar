@@ -2,7 +2,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sb_resources::graph::{self, Client, Error, Grant, GraphAccount, GraphMessage};
+use sb_resources::graph::{
+    self, Client, Error, Grant, GraphAccount, GraphMessage, UnfetchedReason,
+};
 use sb_resources::{Secret, StoreError, WritePriority, receipt_account_id, replay, run_once};
 use tokio::sync::watch;
 
@@ -14,6 +16,8 @@ use crate::{Engine, EngineError};
 
 const COMMAND: &str = "connect_graph";
 const POLL: u64 = 300;
+/// How many refused messages one sync asks for again.
+const MAX_RETRIES_PER_SYNC: usize = 50;
 const KEYCHAIN: &str = "Unlock the Keychain and sign in to Microsoft 365 again.";
 pub(crate) const SIGN_IN: &str = "Sign in again using Add Microsoft 365 Account. Your administrator may need to approve mail access.";
 
@@ -379,10 +383,131 @@ async fn sync(
             }
         }
         if done {
-            return Ok(());
+            return retry_unfetched(worker, id, api, threads, stop).await;
         }
     }
     Err(Error::Invalid.into())
+}
+
+/// Ask again for the refused messages whose wait is over.
+async fn retry_unfetched(
+    worker: &Worker,
+    id: &str,
+    api: &mut Client,
+    threads: &Arc<ThreadRebuilds>,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<(), Failure> {
+    let account = id.to_owned();
+    let now = worker.resources().now();
+    let due = worker
+        .blocking(move |r| {
+            r.read(|tx| graph::due_unfetched(tx, &account, now, MAX_RETRIES_PER_SYNC))
+        })
+        .await??;
+    let mut acquired = false;
+    let mut retried = Ok(());
+    for message in due {
+        let (account, mailbox, key) = (
+            message.account.clone(),
+            message.mailbox,
+            message.key.clone(),
+        );
+        match fetch(worker, api, stop, message).await {
+            Ok(Fetched::Acquired) => acquired = true,
+            Ok(Fetched::Unfetched) => {}
+            Ok(Fetched::Current | Fetched::Gone) => {
+                worker
+                    .resources()
+                    .write(WritePriority::Sync, move |tx| {
+                        graph::forget_unfetched(tx, &account, mailbox, &[key])
+                    })
+                    .await?;
+            }
+            Err(failure) => {
+                retried = Err(failure);
+                break;
+            }
+        }
+    }
+    if acquired {
+        announce(worker, threads);
+    }
+    retried
+}
+
+/// New mail is in the archive: index it, file its senders and thread it.
+fn announce(worker: &Worker, threads: &Arc<ThreadRebuilds>) {
+    worker.indexer().wake();
+    worker.received().wake();
+    schedule_threads(worker, threads);
+}
+
+/// What became of one listed message.
+enum Fetched {
+    /// Its original was fetched and stored.
+    Acquired,
+    /// The archive already holds it; its folder and flags were updated.
+    Current,
+    /// It left the mailbox after it was listed.
+    Gone,
+    /// Microsoft 365 did not deliver it; it is recorded as unfetched.
+    Unfetched,
+}
+
+/// Bring one listed message into the archive. A refusal of this message
+/// alone, or one over the download limit, is recorded so that the rest
+/// of the account goes on; every other failure ends the sync.
+async fn fetch(
+    worker: &Worker,
+    api: &mut Client,
+    stop: &mut watch::Receiver<bool>,
+    mut message: GraphMessage,
+) -> Result<Fetched, Failure> {
+    let update = message.clone();
+    let now = worker.resources().now();
+    if worker
+        .resources()
+        .write(WritePriority::Sync, move |tx| {
+            graph::update_graph_message(tx, &update, now)
+        })
+        .await?
+    {
+        return Ok(Fetched::Current);
+    }
+    let listed = match (message.read, message.starred, message.draft) {
+        (Some(_), Some(_), Some(_)) => Ok(()),
+        // A change names only what changed; a new row needs all three.
+        _ => request(stop, api.message(&message.key)).await.map(|full| {
+            message.read = full.is_read;
+            message.starred = full.flag.map(|flag| flag.status == FLAGGED);
+            message.draft = full.is_draft;
+        }),
+    };
+    let delivered = match listed {
+        Ok(()) => request(stop, api.mime(&message.key)).await,
+        Err(error) => Err(error),
+    };
+    let reason = match delivered {
+        Ok(mime) => {
+            worker
+                .blocking(move |r| graph::acquire(r, message, &mime))
+                .await??;
+            return Ok(Fetched::Acquired);
+        }
+        Err(Error::Missing) => return Ok(Fetched::Gone),
+        Err(Error::Access) => UnfetchedReason::Refused,
+        Err(Error::TooLarge) => UnfetchedReason::TooLarge,
+        Err(error) => return Err(error.into()),
+    };
+    let now = worker.resources().now();
+    worker
+        .resources()
+        .write(WritePriority::Sync, move |tx| {
+            graph::note_unfetched(tx, &message, reason, now)
+        })
+        .await?;
+    worker.statuses().rows_changed();
+    Ok(Fetched::Unfetched)
 }
 
 async fn folder(
@@ -421,7 +546,9 @@ async fn folder(
                 cursor = None;
                 continue;
             }
-            Err(Error::Missing) if !inbox => return Ok(()),
+            // The Inbox stands for the account. Any other folder that is
+            // gone or refused stays as it was and the rest go on.
+            Err(Error::Missing | Error::Access) if !inbox => return Ok(()),
             result => result?,
         };
         let (link, done) = page.checkpoint()?;
@@ -430,48 +557,33 @@ async fn folder(
         }
         cursor = Some(link.to_owned());
         let mut acquired = false;
+        let mut removed = Vec::new();
         // Earlier writes remain committed if a later fetch on the page fails.
         let applied = async {
             for change in page.value {
                 if *stop.borrow() {
                     return Err(Failure::Local);
                 }
-                let Some(message) = observation(id, mailbox.id, change)? else {
-                    continue;
-                };
-                let update = message.clone();
-                let now = worker.resources().now();
-                if worker
-                    .resources()
-                    .write(WritePriority::Sync, move |tx| {
-                        graph::update_graph_message(tx, &update, now)
-                    })
-                    .await?
-                {
+                if change.removed.is_some() {
+                    removed.push(change.id);
                     continue;
                 }
-                let mime = match request(stop, api.mime(&message.key)).await {
-                    Err(Error::Missing) => continue, // Removed between the listing and the fetch.
-                    result => result?,
-                };
-                worker
-                    .blocking(move |r| graph::acquire(r, message, &mime))
-                    .await??;
-                acquired = true;
+                let message = observation(id, mailbox.id, change)?;
+                acquired |= matches!(fetch(worker, api, stop, message).await?, Fetched::Acquired);
             }
             Ok::<_, Failure>(())
         }
         .await;
         if acquired {
-            worker.indexer().wake();
-            worker.received().wake();
-            schedule_threads(worker, threads);
+            announce(worker, threads);
         }
         applied?;
         let checkpoint = cursor.clone();
+        let account = id.to_owned();
         worker
             .resources()
             .write(WritePriority::Sync, move |tx| {
+                graph::forget_unfetched(tx, &account, mailbox.id, &removed)?;
                 graph::graph_checkpoint(tx, mailbox.id, checkpoint.as_deref(), done)
             })
             .await?;
@@ -481,25 +593,20 @@ async fn folder(
     }
 }
 
-fn observation(
-    id: &str,
-    mailbox: i64,
-    change: graph::Message,
-) -> Result<Option<GraphMessage>, Error> {
-    if change.removed.is_some() {
-        return Ok(None);
-    }
+const FLAGGED: &str = "flagged";
+
+fn observation(id: &str, mailbox: i64, change: graph::Message) -> Result<GraphMessage, Error> {
     if !valid(&change.id) {
         return Err(Error::Invalid);
     }
-    Ok(Some(GraphMessage {
+    Ok(GraphMessage {
         account: id.to_owned(),
         mailbox,
         key: change.id,
-        read: change.is_read.ok_or(Error::Invalid)?,
-        starred: change.flag.ok_or(Error::Invalid)?.status == "flagged",
-        draft: change.is_draft.ok_or(Error::Invalid)?,
-    }))
+        read: change.is_read,
+        starred: change.flag.map(|flag| flag.status == FLAGGED),
+        draft: change.is_draft,
+    })
 }
 
 #[cfg(test)]

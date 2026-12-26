@@ -13,6 +13,7 @@
 mod compose;
 mod document;
 mod extract;
+mod header_text;
 mod import_flags;
 mod limits;
 mod mbox;
@@ -132,7 +133,12 @@ fn run(bytes: &[u8], limits: &Limits) -> ParseOutcome {
         warnings.push(ParseWarning::Malformed { parts: malformed });
     }
     if let Some(root) = message.parts.first() {
-        extract::extract_headers(&root.headers, &mut summary);
+        header_text::with_whole_text(
+            &root.headers,
+            &message.raw_message,
+            header_text::declared_charset(&message),
+            |headers| extract::extract_headers(headers, &mut summary),
+        );
     }
     summary.set_has_attachments(!message.attachments.is_empty());
     if let Some(preview) = extract::body_preview(&message) {
@@ -233,11 +239,17 @@ fn partial_summary(walked: walk::Walked<'_>, data: &[u8], limits: &Limits) -> Pa
             .end
             .min(range.start + limits.max_header_bytes())
             .min(data.len());
-        let mut stream = MessageStream::new(&data[range.start..end]);
+        let block = &data[range.start..end];
+        let mut stream = MessageStream::new(block);
         let mut headers = Vec::new();
         let parser = extract::summary_parser();
         stream.parse_headers(&parser, &mut headers);
-        extract::extract_headers(&headers, &mut summary);
+        header_text::with_whole_text(
+            &headers,
+            block,
+            header_text::block_charset(&headers),
+            |headers| extract::extract_headers(headers, &mut summary),
+        );
     }
     if let Some(extent) = &walked.first_text {
         summary.set_snippet(extract::extent_snippet(&walked.regions, extent));

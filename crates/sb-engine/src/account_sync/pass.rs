@@ -42,7 +42,7 @@ use crate::engine::Worker;
 use crate::policy::{ListedMailbox, Policy};
 
 /// spec/04 step 3's header fields.
-const HEADER_FIELDS: [&str; 13] = [
+const HEADER_FIELDS: [&str; 14] = [
     "DATE",
     "FROM",
     "REPLY-TO",
@@ -53,6 +53,8 @@ const HEADER_FIELDS: [&str; 13] = [
     "IN-REPLY-TO",
     "REFERENCES",
     "LIST-ID",
+    // Its charset reads unencoded text in the other fields.
+    "CONTENT-TYPE",
     "DELIVERED-TO",
     "X-ORIGINAL-TO",
     "X-PM-INTERNAL-ID",

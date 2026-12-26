@@ -785,8 +785,9 @@ a receipt or file-export command; Service/FFI exposure remains M1.7e/f.
     healthy); its warnings (addresses whose keys didn't unlock); open
     breaker events (id, mailbox, count, detected time); coverage
     (`coverage(scope)` for the account); for a Proton account, its
-    Proton coverage (04-sync-proton "Coverage"); and the last sync
-    time. The verify condition says whether the engine holds Proton's
+    Proton coverage (04-sync-proton "Coverage"); for a Microsoft 365
+    account, how many listed messages it did not deliver
+    (04-sync-graph); and the last sync time. The verify condition says whether the engine holds Proton's
     challenge (04-sync-proton "Human verification during sync"). A
     `disconnected` account's condition is disconnected, offering "Sign
     in again". Retry
@@ -1707,6 +1708,10 @@ callback retains no Resources/Engine owner cycle and adds no durable data or
 failure gate. Diagnostic, staging, population-ACK and unchanged work do not alter
 these keys, so they cannot create a self-wake loop. Import's counted producer
 still owns its existing post-commit wake, including request-drop delivery.
+
+A second observer of the same kind watches `index_inputs`, which every queued
+index row advances, and wakes the indexer (06). Publishing takes rows off the
+queue without advancing it, so the indexer cannot wake itself.
 
 Native proof covers changed/unchanged/malformed/missing values, replacement,
 independent observers, statement/deferred-FK COMMIT rollback and unpolled accepted

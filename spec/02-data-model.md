@@ -1820,6 +1820,15 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
   `{"address", "name"}` objects, with `null` for a missing part;
   `references_json` and `delivered_to_json` hold strings. An empty list
   is NULL. `date_header` is UTC milliseconds.
+- **Header text that senders encode wrongly** still reads whole. RFC 2047
+  forbids splitting a letter across two encoded words, and some senders
+  do it: neighbouring words of one charset whose bytes only decode
+  together are joined. Unencoded bytes that aren't UTF-8 are read in the
+  charset the message declares, its own or its first text part's, else
+  as windows-1252. Only a field that would otherwise hold U+FFFD is read
+  this way. IMAP sync fetches `Content-Type` with the headers for that
+  charset. Parser version 3 and extractor version 3 add this, and stored
+  mail is read again in the background.
 - **The representative occurrence** stands for its logical message in
   per-message windows (`Flagged`, `Search`, `View`, `Thread`; 07). It
   is the message's present occurrence in a `folder` mailbox, else in a
@@ -1953,6 +1962,24 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
   checkpoints. It snapshots first and rebuilds accounts and acquisition
   sources to allow the new kind, provider and provenance. A case-sensitive
   immutable Graph ID identifies the original within one account.
+- **Migration 42** adds `graph_unfetched` (04-sync-graph "Retrieval and
+  persistence"), the messages Microsoft 365 listed and did not deliver:
+
+  ```sql
+  CREATE TABLE graph_unfetched (                 -- listed by Microsoft 365, not in the archive
+    account_id      TEXT NOT NULL,
+    provider_key    TEXT NOT NULL,                      -- the immutable Graph ID
+    mailbox_id      INTEGER NOT NULL,
+    reason          TEXT NOT NULL CHECK (reason IN ('refused','too_large')),
+    attempts        INTEGER NOT NULL CHECK (attempts > 0),
+    first_at        INTEGER NOT NULL,
+    next_attempt_at INTEGER,                            -- NULL: not asked for again
+    PRIMARY KEY (account_id, provider_key),
+    FOREIGN KEY (mailbox_id, account_id) REFERENCES mailboxes(mailbox_id, account_id)
+  ) STRICT, WITHOUT ROWID;
+  ```
+
+  It only adds a table, so it takes no snapshot.
 - **Before any migration that rewrites or drops data,** the engine takes a
   `VACUUM INTO` snapshot, keeping the last two. Migration 28 is the first;
   migration 1 has none. A new store migrating from version 0 holds
