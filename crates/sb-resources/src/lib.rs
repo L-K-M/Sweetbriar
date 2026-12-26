@@ -472,7 +472,7 @@ impl Resources {
     /// Open with a secret store and the pin of a loopback server that
     /// stands for a generic IMAP one, whose certificate no platform
     /// verifier would accept.
-    #[cfg(any(test, feature = "test-seams"))]
+    #[cfg(feature = "test-seams")]
     pub fn open_with_generic_imap(
         data_root: &Path,
         secrets: Arc<dyn SecretStore>,
