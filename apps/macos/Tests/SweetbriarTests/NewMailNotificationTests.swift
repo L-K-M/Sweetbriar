@@ -173,6 +173,8 @@ struct NewMailNotificationTests {
             NewMailInboxState(isActive: true, shownAccountIds: ["proton-1"]))
         #expect(await poster.withdrawals == ["proton-1"])
 
+        await notifier.updateInboxState(
+            NewMailInboxState(isActive: false, shownAccountIds: ["proton-1"]))
         await notifier.handle(Self.mail(count: 1))
         let posted = try #require(await poster.notifications.last)
         #expect(posted.body == "1 new message", "the count starts again")
