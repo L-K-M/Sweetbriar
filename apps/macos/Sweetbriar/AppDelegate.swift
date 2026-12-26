@@ -30,6 +30,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var terminating = false
     /// Set once the archive closed; no new-mail notifier starts after.
     private var archiveIsClosed = false
+    /// Email links, and those that wait for the archive (spec/08 "mailto
+    /// links").
+    private lazy var mailto = MailtoOpener(
+        admission: { [weak self] in self?.backups?.draftAdmission ?? .later },
+        compose: { [weak self] in self?.composeWindows?.newMessage(link: $0) },
+        refuse: { [weak self] in self?.presentError("Couldn't open the email link", $0) })
     /// The roots this launch opened: the arguments', a test host's
     /// private pair, or nil for the platform's defaults.
     private(set) var archiveRoots: CoreConfig?
@@ -114,6 +120,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             self.reconcileNewMailNotifications(isActive: NSApplication.shared.isActive)
         }
 
+        Task { @MainActor [weak self] in
+            do {
+                _ = try await session.bridge()
+            } catch {
+                guard let self, !self.terminating else { return }
+                self.mailto.fail(error)
+            }
+        }
+
         let backups = SharedBackups(
             beforeRestore: { [weak self] in
                 // Close the Activity window before the swap, so its
@@ -154,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow.onInboxStateChanged = { [weak self] in
             self?.reconcileNewMailNotifications(isActive: NSApplication.shared.isActive)
         }
+        mainWindow.onOpenMailto = { [weak self] url in self?.openMailto(url) ?? false }
         mainWindow.showWindow(nil)
         mainWindow.start()
 
@@ -239,6 +255,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func composeFromMessage(_ source: DraftSource) {
         guard !terminating else { return }
         composeWindows?.compose(source: source)
+    }
+
+    /// A `mailto:` URL opened with Sweetbriar (spec/08 "mailto links"):
+    /// it fills a new compose window and never sends anything. The
+    /// Microsoft sign-in callback is answered by its own session, so no
+    /// other URL is handled here.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.scheme?.lowercased() == "mailto" {
+            openMailto(url)
+        }
+    }
+
+    /// Whether the link was accepted; a refusal says why.
+    @discardableResult
+    private func openMailto(_ url: URL) -> Bool {
+        !terminating && mailto.open(url)
     }
 
     /// Window → Activity: bring the shared window forward, else make
@@ -564,6 +596,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func archiveClosed() async {
         archiveIsClosed = true
+        if !terminating {
+            mailto.fail(
+                CoreFailure.unavailable(reason: "The archive is closed. Quit and reopen Sweetbriar."))
+        }
         await newMailNotifier?.stop()
         newMailNotifier = nil
         settingsWindow?.retireEditor()

@@ -83,6 +83,19 @@ final class SharedBackups {
 
     var canCompose: Bool { canWrite && diagnostic == nil }
 
+    /// Whether a link that asks for a draft gets one now, waits, or can't
+    /// have one. The first health read takes a moment after launch.
+    var draftAdmission: MailtoOpener.Admission {
+        if canCompose { return .now }
+        if case .readOnly = current?.health?.integrity {
+            return .never(reason: "The archive is damaged, so Sweetbriar can't save a new message.")
+        }
+        if let error = current?.healthError {
+            return .never(reason: "Sweetbriar couldn't check the archive: \(error.localizedDescription)")
+        }
+        return .later
+    }
+
     /// Count pending opens too: restore must not race a create whose window
     /// has not appeared yet. Release only after a flush or confirmed abandonment
     /// has drained any begun command.

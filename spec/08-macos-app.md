@@ -1078,6 +1078,33 @@ Implements [15-account-colors](../research/15-account-colors.md):
   - `…ShouldIncreaseContrast` and `…ShouldReduceTransparency`;
   - Dark Mode.
 
+### mailto links
+
+- Sweetbriar registers the `mailto` scheme as an Editor, so macOS can
+  make it the default mail app. Settings → Sending says whether it is
+  the default and offers "Use Sweetbriar for Email Links", which asks
+  macOS to set it. Nothing is set without that click, and a refusal
+  shows its reason.
+- A `mailto:` URL opened with Sweetbriar, or clicked in Sweetbriar's
+  own reader, opens a new compose window with its fields filled in and
+  never sends anything. The reader's link rules and warnings still
+  decide whether a clicked link opens at all; other links are
+  unchanged.
+- A URL that arrives before a draft can be written waits until then, at
+  most five at a time: the archive may still be opening or unchecked, or
+  a restore may run. An archive that can't open, is damaged or has closed
+  drops them with one message and refuses later ones with its reason.
+- The URL is read as RFC 6068 says: recipients in the path and in
+  `to=`, `cc=` and `bcc=`, then `subject=` and `body=`. Header names
+  ignore case, repeated address headers combine, and the first subject
+  and body win. Values are percent-decoded as UTF-8, and a `+` stays a
+  plus sign. Control characters never reach a field (10).
+- Limits: 100 recipients, 998 characters of subject, 64 KiB of body
+  and 128 KiB for the whole URL. A link over a limit, or with an
+  address the composer's own parser refuses, is refused with its
+  reason, never cut.
+- Bcc recipients show in the composer's Bcc field.
+
 ## Account chips
 
 An account chip names the account a surface acts for (research 15's P1
