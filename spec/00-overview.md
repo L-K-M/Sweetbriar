@@ -18,10 +18,10 @@ mail client for Proton Mail.
   identifies itself honestly, paces its traffic like a standard client,
   and shows any refusal (research/proton-api).
 - **Microsoft 365 work or school accounts** via [Graph](04-sync-graph.md)
-  with OAuth, read-only sync and local search.
+  with OAuth, sync, local search, flags, filing and sending.
 - **Generic IMAP accounts** (owner decision, 2026-12-04;
   04-sync-imap): read, search, flag and file over IMAP with the
-  `generic_imap` policy, Dovecot included. Sending stays Proton-only:
+  `generic_imap` policy, Dovecot included. IMAP is receive-only:
   no SMTP submission is in this revision.
 - **Search:** exact local full-text search (FTS5) with field queries and
   visible coverage.
