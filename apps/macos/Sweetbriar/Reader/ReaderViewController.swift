@@ -373,7 +373,10 @@ final class ReaderViewController: NSViewController {
     }
 
     private func loadSelection(_ selection: Set<Int64>) async {
-        guard selection.count == 1, let id = selection.first else { return }
+        guard selection.count == 1, let id = selection.first else {
+            model.prepare(occurrenceID: nil)
+            return
+        }
         guard await model.show(occurrenceID: id) else { return }
         updateReadingToggle()
         clearReadingNote()
