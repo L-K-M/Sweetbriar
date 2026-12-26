@@ -205,6 +205,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             // Reopening the same selection starts a fresh presentation.
             showReaderSelection(messageList?.list?.selectedIDs ?? [])
         }
+        onInboxStateChanged?()
     }
 
     /// The pending mark's target: the one shown row, when that is what
@@ -214,11 +215,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return targets.first
     }
 
+    func windowDidMiniaturize(_ notification: Notification) { onInboxStateChanged?() }
+
+    func windowDidDeminiaturize(_ notification: Notification) { onInboxStateChanged?() }
+
     func windowWillClose(_ notification: Notification) {
         closed = true
         // Dock reopen reuses this controller, so release without retiring its model.
         reader?.select([])
         markRead?.cancel()
+        // A closed window shows no Inbox.
+        onInboxStateChanged?()
     }
 
     /// Retire all old-context work before the shell opens any new handles.
@@ -238,6 +245,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         outBox?.retire()
         messageList?.onGeneration = nil
         messageList?.onSelectionChange = nil
+        messageList?.onSpecChanged = nil
         cancelAutomaticRead()
         windowFlags = nil
         mailboxFlags = nil
@@ -251,6 +259,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         reader?.close()
         sidebarModel = nil
         sidebar = nil
+        // A retired content shows no Inbox.
+        onInboxStateChanged?()
         messageList = nil
         self.drafts = nil
         self.outBox = nil
@@ -402,6 +412,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Accounts re-reads its list.
     var onAccountAdded: (@MainActor () -> Void)?
     var onComposeFromMessage: (@MainActor (DraftSource) -> Void)?
+    /// The shown Inboxes or their unread counts changed, for the
+    /// new-mail notifier (spec/10 "Notifications").
+    var onInboxStateChanged: (@MainActor () -> Void)?
 
     /// Tests hold the default Unified Inbox choice here, after the
     /// sidebar's first reload, to order it against an explicit choice.
@@ -469,6 +482,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             self.markRead?.cancel()
             drafts?.reload()
             self.updateTitle()
+            self.onInboxStateChanged?()
         }
         sidebar.onChooseOutBox = { [weak self, weak outBox, weak listPane] in
             guard let self, contentSerial == serial else { return }
@@ -478,6 +492,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             self.markRead?.cancel()
             outBox?.reload()
             self.updateTitle()
+            self.onInboxStateChanged?()
         }
         sidebar.onChoiceRenamed = { [weak self] in self?.updateTitle() }
         messageList.onCountChange = { [weak self] count in
@@ -489,6 +504,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self, contentSerial == serial else { return }
             listSaw(generation)
         }
+        messageList.onSpecChanged = { [weak self] in self?.onInboxStateChanged?() }
         messageList.onSelectionChange = { [weak self] ids in
             guard let self, !closed, contentSerial == serial else { return }
             guard self.listPane?.pane == .messages else { return }
@@ -588,6 +604,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self, !Task.isCancelled, contentSerial == serial else { return }
             sidebar.reloadSections()
             updateTitle()
+            onInboxStateChanged?()
             await beforeDefaultChoice?()
             guard !Task.isCancelled, contentSerial == serial else { return }
             // A list chosen while the sidebar loaded stays chosen.
@@ -692,6 +709,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         revealPendingAccountInbox()
     }
 
+    /// What the window shows of the accounts' Inboxes, as the new-mail
+    /// notifier's withdrawal rule needs it (spec/10 "Notifications").
+    func inboxState(isActive: Bool) -> NewMailInboxState {
+        let mailboxes = sidebarModel?.mailboxes ?? [:]
+        // A hidden list still holds its spec, so only a list pane that
+        // shows messages counts.
+        let hidden = closed || window?.isMiniaturized == true || listPane?.pane != .messages
+        let spec = hidden ? nil : messageList?.shownSpec
+        return NewMailInboxState(
+            isActive: isActive,
+            shownAccountIds: NewMailInboxState.shownInboxAccountIds(
+                for: spec, mailboxes: mailboxes),
+            unreadByAccount: NewMailInboxState.unreadInboxByAccount(in: mailboxes))
+    }
+
     private func revealPendingAccountInbox() {
         guard !closed, let accountId = pendingAccountReveal,
             let sidebarModel, let sidebar
@@ -704,6 +736,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 guard !Task.isCancelled, contentSerial == serial else { return }
                 sidebar.reloadSections()
                 updateTitle()
+                onInboxStateChanged?()
             }
             guard let entryID = sidebarModel.inboxEntryID(accountId: accountId) else {
                 self.pendingAccountReveal = nil
@@ -735,6 +768,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             self.updateDockBadge()
             sidebar.reloadSections()
             updateTitle()
+            onInboxStateChanged?()
         }
     }
 
@@ -749,6 +783,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             self.updateDockBadge()
             sidebar.reloadSections()
             updateTitle()
+            onInboxStateChanged?()
         }
     }
 }

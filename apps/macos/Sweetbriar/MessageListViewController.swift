@@ -91,6 +91,10 @@ final class MessageListViewController: NSViewController {
     /// The selection, by occurrence id, whenever it changes.
     var onSelectionChange: (@MainActor (Set<Int64>) -> Void)?
 
+    /// The shown list changed, by a choice or by Search presenting or
+    /// clearing its results.
+    var onSpecChanged: (@MainActor () -> Void)?
+
     /// A search was saved as a view; the shell selects it (spec/08).
     var onViewSaved: (@MainActor (SavedView) -> Void)?
 
@@ -333,6 +337,7 @@ final class MessageListViewController: NSViewController {
         let ticket = tickets.next()
         rememberSelection(across: spec, ticket: ticket)
         open(spec, ticket: ticket)
+        onSpecChanged?()
     }
 
     /// Open the shown list again after its open failed (Try Again). It
