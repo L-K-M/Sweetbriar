@@ -220,6 +220,81 @@ async fn login_disabled_is_refused() {
     assert_eq!(server.unexpected_count(), 0, "no fallback answers");
 }
 
+/// The capabilities of a server that takes `AUTHENTICATE PLAIN` alone.
+fn plain_only() -> Profile {
+    Profile::bridge().with_capabilities(&["IMAP4rev1", "LOGINDISABLED", "AUTH=PLAIN"])
+}
+
+/// NUL, the user, NUL and the password (RFC 4616), in base64.
+const PLAIN_ANSWER: &str = "AG93bmVyQGV4YW1wbGUub3JnAGJyaWRnZS1wYXNzd29yZA==";
+
+/// A session where the server asks for the credentials and then sends
+/// `verdict`.
+fn plain_script(verdict: Vec<Reply>) -> Script {
+    Script::new(vec![
+        plain_only().capability_step(),
+        Step::on(
+            Expect::command("AUTHENTICATE PLAIN"),
+            vec![Reply::Continuation(String::new())],
+        ),
+        Step::on(Expect::command(PLAIN_ANSWER), verdict),
+        plain_only().capability_step(),
+    ])
+    .implicit_tls()
+}
+
+/// RFC 9051 6.2.3: `LOGINDISABLED` rules out LOGIN, not signing in. The
+/// credentials wait for the server's continuation.
+#[tokio::test]
+async fn a_server_that_disables_login_can_take_authenticate_plain() {
+    let accepted = plain_script(vec![Reply::ok("signed in")]);
+    let server = FakeImapServer::serve(vec![accepted]).expect("serve");
+
+    let mut connection = Connection::connect(options(localhost(), server.port()))
+        .await
+        .expect("AUTH=PLAIN signs in");
+    assert_eq!(
+        received_commands(&server),
+        [
+            "T1 CAPABILITY",
+            "T2 AUTHENTICATE PLAIN",
+            PLAIN_ANSWER,
+            "T3 CAPABILITY",
+        ]
+    );
+    assert_eq!(server.unexpected_count(), 0, "no fallback answers");
+    // The script is over, but the socket still belongs to a live session.
+    let _ = connection.capability().await;
+}
+
+/// A refusal after the credentials is about them; one before they were
+/// asked for is not, and sends none.
+#[tokio::test]
+async fn only_a_refusal_after_the_credentials_is_about_them() {
+    let refused = plain_script(vec![Reply::TaggedNo("[AUTHENTICATIONFAILED]".into())]);
+    let server = FakeImapServer::serve(vec![refused]).expect("serve");
+    let err = Connection::connect(options(localhost(), server.port()))
+        .await
+        .expect_err("the credentials are refused");
+    assert!(matches!(err, ImapError::LoginRefused), "got {err:?}");
+
+    let unavailable = Script::new(vec![
+        plain_only().capability_step(),
+        Step::on(
+            Expect::command("AUTHENTICATE PLAIN"),
+            vec![Reply::TaggedNo("[UNAVAILABLE] try later".into())],
+        ),
+    ])
+    .implicit_tls();
+    let server = FakeImapServer::serve(vec![unavailable]).expect("serve");
+    let err = Connection::connect(options(localhost(), server.port()))
+        .await
+        .expect_err("the mechanism is refused");
+    assert!(matches!(err, ImapError::Command { .. }), "got {err:?}");
+    let commands = received_commands(&server);
+    assert_eq!(commands, ["T1 CAPABILITY", "T2 AUTHENTICATE PLAIN"]);
+}
+
 #[tokio::test]
 async fn loopback_policy_refuses_non_loopback() {
     let listener = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).expect("bind ::1");

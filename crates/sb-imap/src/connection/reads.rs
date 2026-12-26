@@ -25,7 +25,7 @@ use super::{Connection, write_command};
 use crate::error::ImapError;
 use crate::gate::{FrameKind, Gate};
 use crate::mailbox::{
-    ExamineBuilder, MailboxSelection, MailboxStatus, MailboxSummary, list_row, status_row,
+    ExamineBuilder, MailboxSelection, MailboxStatus, MailboxSummary, list_row, names, status_row,
 };
 
 // Metadata remains bounded independently of b3's larger body-literal budget.
@@ -50,6 +50,9 @@ pub enum MailboxNotice {
         /// The previous selection, or None for an unattributed update.
         mailbox: Option<MailboxContext>,
     },
+    /// A mailbox other than the selected one changed, as a server says
+    /// after [`Connection::notify_others`].
+    OtherChanged,
     /// Refresh mailbox discovery, including roles and delimiters.
     MailboxListChanged,
     /// Refresh capabilities before evaluating a provider policy.
@@ -90,8 +93,15 @@ enum ReadKind {
     UidMove,
     UidExpunge,
     SelectedCapability,
+    Notify,
     Idle,
 }
+
+/// Asks for the selected mailbox's changes as they happen, which is what a
+/// client gets without NOTIFY, and for a STATUS of any other mailbox whose
+/// messages or flags change (RFC 5465). The codec knows no NOTIFY.
+const NOTIFY_SET: &str = "NOTIFY SET (selected (MessageNew MessageExpunge FlagChange)) \
+                          (personal (MessageNew MessageExpunge FlagChange))";
 
 impl ReadKind {
     fn operation(self) -> &'static str {
@@ -113,6 +123,7 @@ impl ReadKind {
             Self::UidMove => "UID MOVE",
             Self::UidExpunge => "UID EXPUNGE",
             Self::SelectedCapability => "CAPABILITY",
+            Self::Notify => "NOTIFY",
             Self::Idle => "IDLE",
         }
     }
@@ -123,7 +134,12 @@ impl ReadKind {
     fn survives_refusal(self) -> bool {
         matches!(
             self,
-            Self::Status | Self::FlagStore | Self::UidCopy | Self::UidMove | Self::UidExpunge
+            Self::Status
+                | Self::FlagStore
+                | Self::UidCopy
+                | Self::UidMove
+                | Self::UidExpunge
+                | Self::Notify
         )
     }
 
@@ -141,6 +157,7 @@ impl ReadKind {
                 | Self::UidMove
                 | Self::UidExpunge
                 | Self::SelectedCapability
+                | Self::Notify
                 | Self::Idle
         )
     }
@@ -179,6 +196,31 @@ impl Connection {
         };
         self.pending_notices = notices;
         Ok(capabilities)
+    }
+
+    /// Ask the server to report changes in the mailboxes other than the
+    /// selected one too, while [`Connection::watch_idle`] runs. Answers
+    /// whether it will: not when it doesn't advertise `NOTIFY` or refuses.
+    pub async fn notify_others(&mut self) -> Result<bool, ImapError> {
+        let advertised = self
+            .capabilities
+            .iter()
+            .any(|capability| capability.to_string().eq_ignore_ascii_case("NOTIFY"));
+        if !advertised {
+            return Ok(false);
+        }
+        // `NOOP` stands in for the command the codec can't spell.
+        match self
+            .read_metadata(CommandBody::Noop, ReadKind::Notify, |_| Ok(()))
+            .await
+        {
+            Ok(notices) => {
+                self.pending_notices = notices;
+                Ok(true)
+            }
+            Err(ImapError::Refused { .. }) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// LIST all mailbox names. No provider roles are interpreted here.
@@ -464,7 +506,10 @@ where
     // The exact encoder preserves a numeric `u32::MAX` UID that the
     // codec's sequence normalization would rewrite as '*'. Non-FETCH
     // commands delegate to the codec unchanged.
-    let bytes = crate::metadata_encoding::encode(&command)?;
+    let bytes = match kind {
+        ReadKind::Notify => format!("{} {NOTIFY_SET}\r\n", command.tag.inner()).into_bytes(),
+        _ => crate::metadata_encoding::encode(&command)?,
+    };
     if bytes.len() > MAX_METADATA_BYTES {
         return Err(ImapError::command(
             kind.operation(),
@@ -607,6 +652,11 @@ fn notice(
                 list_row(data)?;
             }
             MailboxNotice::MailboxListChanged
+        }
+        Response::Data(Data::Status { mailbox, .. })
+            if context.is_some_and(|selected| !names(mailbox, &selected.name)) =>
+        {
+            MailboxNotice::OtherChanged
         }
         Response::Data(Data::Capability(_)) => MailboxNotice::CapabilitiesChanged,
         Response::Status(Status::Untagged(body)) => match (&body.code, &body.kind) {

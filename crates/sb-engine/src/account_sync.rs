@@ -797,8 +797,9 @@ async fn serve(
             if std::mem::take(&mut carried.queues.filed) {
                 schedule.look_now(Instant::now());
             }
-            let live = watching && idle.borrow().live;
-            let due = rested_from + schedule.rest(rested_from, live);
+            let mut seen = *idle.borrow();
+            seen.live &= watching;
+            let due = rested_from + schedule.rest(rested_from, seen);
             tokio::select! {
                 // A returned network raises the wake too: the session it
                 // may have killed is replaced first.
@@ -809,7 +810,7 @@ async fn serve(
                 changed = idle.changed(), if watching => {
                     if changed.is_err() {
                         watching = false;
-                    } else if schedule.hinted(*idle.borrow()) {
+                    } else if schedule.hinted(Instant::now(), *idle.borrow()) {
                         break;
                     }
                 }
