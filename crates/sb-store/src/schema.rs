@@ -73,7 +73,8 @@ const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35, 41];
 /// registrations, mail provenance and per-folder delta links; version 42
 /// adds `graph_unfetched`, the messages it listed and did not deliver;
 /// version 43 rewords the generic IMAP pauses that spoke of Bridge;
-/// version 44 adds `send_attempts.send_at`, a scheduled send's time (05).
+/// version 44 adds `send_attempts.send_at`, a scheduled send's time (05);
+/// version 45 adds the four columns that watch for an answer (05).
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -250,6 +251,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 44,
         run: migration_44,
+    },
+    Migration {
+        version: 45,
+        run: migration_45,
     },
 ];
 
@@ -1311,6 +1316,19 @@ fn migration_43(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
 fn migration_44(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
     tx.execute_batch("ALTER TABLE send_attempts ADD COLUMN send_at INTEGER;")
         .map_err(bug)
+}
+
+/// Version 45 (spec/02, spec/05 "Answers"): whether a scheduled send
+/// depends on an answer, and the reminder about one that didn't come.
+fn migration_45(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "ALTER TABLE send_attempts ADD COLUMN cancel_if_answered INTEGER NOT NULL DEFAULT 0
+           CHECK (cancel_if_answered IN (0,1));
+         ALTER TABLE send_attempts ADD COLUMN remind_at INTEGER;
+         ALTER TABLE send_attempts ADD COLUMN unanswered_at INTEGER;
+         ALTER TABLE send_attempts ADD COLUMN answered_at INTEGER;",
+    )
+    .map_err(bug)
 }
 
 /// One version-4 UUID from the randomness seam. A seam that can't

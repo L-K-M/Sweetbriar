@@ -1381,7 +1381,8 @@ extension CoreBridge: SendSource {
         let queued = try await Self.withCancellation(token: token) {
             try await self.core.scheduleSend(
                 token: token, idempotencyKey: idempotencyKey, draftId: draftId,
-                revisionId: revisionId, acks: acks, sendAtMs: sendAtMs
+                revisionId: revisionId, acks: acks,
+                schedule: SweetbriarCore.SendSchedule(sendAtMs: sendAtMs, unlessAnswered: false)
             )
         }
         return SendQueued(queued)

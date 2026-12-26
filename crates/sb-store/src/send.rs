@@ -20,6 +20,13 @@ use crate::query::AddressOperand;
 use crate::schema::classify;
 use crate::sidebar::AccountKind;
 
+mod replies;
+
+pub use replies::{
+    PossibleAnswer, ReplyWatch, ReplyWatchKind, due_reply_watches, mail_from_others_since,
+    set_reply_reminder, settle_reply_watch,
+};
+
 /// The user's answer to an `outcome_unknown` attempt (spec/05 step 6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnknownResolution {
@@ -68,6 +75,15 @@ pub struct SendAttempt {
     pub to: Vec<DraftRecipient>,
     pub cc: Vec<DraftRecipient>,
     pub bcc: Vec<DraftRecipient>,
+}
+
+/// When a scheduled attempt goes out (spec/05 step 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SendSchedule {
+    pub at: Timestamp,
+    /// Only if nobody has answered the message it replies to by then
+    /// (spec/05 "Answers").
+    pub unless_answered: bool,
 }
 
 /// One attachment the attempt has already uploaded to Proton's draft,
@@ -314,23 +330,39 @@ pub fn send_draft(
 }
 
 /// [`send_draft`] for a time the user chose (spec/05 step 1): held until
-/// `send_at`, or until the undo window ends if that is later.
+/// then, or until the undo window ends if that is later. Only a reply can
+/// depend on an answer.
 pub fn schedule_send(
     tx: &Transaction,
     attempt: &SendAttempt,
     object: &PublishedObject,
-    send_at: Timestamp,
+    schedule: SendSchedule,
     undo_seconds: i64,
     now: Timestamp,
 ) -> Result<(), StoreError> {
-    let ahead = send_at.as_millis().saturating_sub(now.as_millis());
+    let ahead = schedule.at.as_millis().saturating_sub(now.as_millis());
     if !(1..=MAX_SCHEDULE_AHEAD_MS).contains(&ahead) {
         return Err(StoreError::InvalidInput {
             message: "a scheduled send's time must lie ahead, by a year at most".to_owned(),
         });
     }
-    let hold_until = undo_window_end(undo_seconds, now)?.max(send_at.as_millis());
-    hold_draft(tx, attempt, object, hold_until, Some(send_at), now)
+    if schedule.unless_answered && !is_reply(tx, &attempt.draft_id)? {
+        return Err(StoreError::InvalidInput {
+            message: "only a reply can wait for an answer to the same message".to_owned(),
+        });
+    }
+    let hold_until = undo_window_end(undo_seconds, now)?.max(schedule.at.as_millis());
+    hold_draft(tx, attempt, object, hold_until, Some(schedule), now)
+}
+
+fn is_reply(tx: &Transaction, draft_id: &str) -> Result<bool, StoreError> {
+    tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM drafts
+         WHERE draft_id = ?1 AND reply_to_occurrence_id IS NOT NULL)",
+        params![draft_id],
+        |row| row.get(0),
+    )
+    .map_err(|e| classify(e, "read a draft's source"))
 }
 
 fn undo_window_end(undo_seconds: i64, now: Timestamp) -> Result<i64, StoreError> {
@@ -350,7 +382,7 @@ fn hold_draft(
     attempt: &SendAttempt,
     object: &PublishedObject,
     hold_until: i64,
-    send_at: Option<Timestamp>,
+    schedule: Option<SendSchedule>,
     now: Timestamp,
 ) -> Result<(), StoreError> {
     let err = |e| classify(e, "queue a send attempt");
@@ -443,8 +475,8 @@ fn hold_draft(
     tx.execute(
         "INSERT INTO send_attempts (attempt_id, draft_id, revision_id, account_id,
             config_generation, identity_id, mime_sha256, message_id_header, envelope_from,
-            state, hold_until, sent_copy, created_at, updated_at, send_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'held', ?10, ?11, ?12, ?12, ?13)",
+            state, hold_until, sent_copy, created_at, updated_at, send_at, cancel_if_answered)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'held', ?10, ?11, ?12, ?12, ?13, ?14)",
         params![
             attempt.attempt_id,
             attempt.draft_id,
@@ -458,7 +490,8 @@ fn hold_draft(
             hold_until,
             sent_copy,
             now_ms,
-            send_at.map(|at| at.as_millis())
+            schedule.map(|schedule| schedule.at.as_millis()),
+            schedule.is_some_and(|schedule| schedule.unless_answered)
         ],
     )
     .map_err(err)?;
@@ -565,7 +598,8 @@ pub fn send_scheduled_now(
     let err = |e| classify(e, "send a scheduled attempt now");
     let queued = tx
         .execute(
-            "UPDATE send_attempts SET state = 'queued', updated_at = ?2
+            "UPDATE send_attempts SET state = 'queued', updated_at = ?2,
+                    remind_at = remind_at + ?2 - send_at
              WHERE attempt_id = ?1 AND state = 'held' AND send_at IS NOT NULL",
             params![attempt_id, now.as_millis()],
         )
@@ -596,14 +630,15 @@ fn missed_before(now: Timestamp) -> i64 {
 
 /// `queue_due_held(now)` (spec/05 step 2): every `held` attempt whose
 /// undo window has passed becomes `queued`, all accounts, in one
-/// statement, except a missed scheduled one. The `held` guard lets a
-/// cancel that committed first win. Returns how many attempts moved.
+/// statement, except a missed scheduled one and one that depends on an
+/// answer, which only [`settle_reply_watch`] queues. The `held` guard lets
+/// a cancel that committed first win. Returns how many attempts moved.
 pub fn queue_due_held(tx: &Transaction, now: Timestamp) -> Result<usize, StoreError> {
     let moved = tx
         .execute(
             "UPDATE send_attempts SET state = 'queued', updated_at = ?1
              WHERE state = 'held' AND hold_until IS NOT NULL AND hold_until <= ?1
-               AND (send_at IS NULL OR send_at > ?2)",
+               AND cancel_if_answered = 0 AND (send_at IS NULL OR send_at > ?2)",
             params![now.as_millis(), missed_before(now)],
         )
         .map_err(|e| classify(e, "queue due held send attempts"))?;
@@ -1383,8 +1418,11 @@ pub fn resolve_unknown_send(
             tx.execute(
                 "INSERT INTO send_attempts (attempt_id, draft_id, revision_id, account_id,
                     config_generation, identity_id, mime_sha256, message_id_header,
-                    envelope_from, state, hold_until, sent_copy, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'held', ?10, ?11, ?12, ?12)",
+                    envelope_from, state, hold_until, sent_copy, created_at, updated_at,
+                    remind_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'held', ?10, ?11, ?12, ?12,
+                    (SELECT remind_at FROM send_attempts
+                     WHERE attempt_id = ?13 AND remind_at > ?12))",
                 params![
                     new_attempt_id,
                     draft_id,
@@ -1397,7 +1435,8 @@ pub fn resolve_unknown_send(
                     envelope_from,
                     hold_until,
                     sent_copy,
-                    now_ms
+                    now_ms,
+                    attempt_id
                 ],
             )
             .map_err(err)?;
@@ -1700,6 +1739,18 @@ pub struct OutBoxRow {
     /// A scheduled attempt still `held` too long after its time: nothing
     /// sends it until the user says so (spec/05 step 2).
     pub missed: bool,
+    /// A scheduled reply that goes out only if nobody answers first
+    /// (spec/05 "Answers").
+    pub cancel_if_answered: bool,
+    /// When the user is to be reminded that nobody answered (spec/05
+    /// "Answers").
+    pub remind_at: Option<Timestamp>,
+    /// The reminder came due and nobody has answered: the row waits for
+    /// the user.
+    pub unanswered: bool,
+    /// When Sweetbriar found the answer that cancelled the send or ended
+    /// the reminder.
+    pub answered_at: Option<Timestamp>,
     pub resolved_at: Option<Timestamp>,
     pub send_requested_at: Option<Timestamp>,
     /// The Proton draft the attempt created, which becomes the sent
@@ -1769,7 +1820,10 @@ pub fn out_box(tx: &Transaction, now: Timestamp) -> Result<OutBox, StoreError> {
                        s.state, s.created_at, s.updated_at, s.hold_until, s.resolved_at,
                        s.send_requested_at, s.proton_draft_id, s.final_reply, s.resolution,
                        s.sent_copy, s.config_generation, a.config_generation AS account_generation,
-                       s.envelope_from, s.send_at,
+                       s.envelope_from, s.send_at, s.cancel_if_answered, s.remind_at,
+                       s.answered_at,
+                       s.remind_at IS NOT NULL AND s.unanswered_at IS NOT NULL
+                         AND s.answered_at IS NULL AS unanswered,
                        (SELECT count(*) FROM logical_messages lm
                         JOIN occurrences o ON o.message_id = lm.message_id
                          AND o.account_id = lm.account_id AND o.state = 'present'
@@ -1790,11 +1844,12 @@ pub fn out_box(tx: &Transaction, now: Timestamp) -> Result<OutBox, StoreError> {
                     created_at, updated_at, hold_until, resolved_at, send_requested_at,
                     proton_draft_id, final_reply, resolution, sent_copy, newer_attempts,
                     config_generation, account_generation, sent_copy_hits, envelope_from,
-                    send_at
+                    send_at, cancel_if_answered, remind_at, answered_at, unanswered
              FROM candidates
              WHERE state IN ('held','queued','submitting')
                 OR (state = 'outcome_unknown' AND resolution IS NULL)
                 OR (state = 'failed' AND newer_attempts = 0)
+                OR unanswered
                 OR (updated_at >= ?1 AND (
                      state IN ('accepted','cancelled')
                      OR (state = 'outcome_unknown' AND resolution IS NOT NULL)
@@ -1821,6 +1876,7 @@ pub fn out_box(tx: &Transaction, now: Timestamp) -> Result<OutBox, StoreError> {
             AttemptState::Failed => newer_attempts == 0,
             AttemptState::Accepted | AttemptState::Cancelled => false,
         };
+        let unanswered: bool = row.get(24).map_err(err)?;
         let sent_copy = SentCopy::from_stored(&row.get::<_, String>(14).map_err(err)?)?;
         let sent_copy_hits: i64 = row.get(18).map_err(err)?;
         let proton_draft_id: Option<String> = row.get(11).map_err(err)?;
@@ -1837,7 +1893,7 @@ pub fn out_box(tx: &Transaction, now: Timestamp) -> Result<OutBox, StoreError> {
             && sent_copy_hits == 0
             && now.as_millis().saturating_sub(updated_at.as_millis()) >= SENT_COPY_WARNING_AFTER_MS;
         candidates.push((
-            live,
+            live || unanswered,
             OutBoxRow {
                 recipients: Vec::new(),
                 attempt_id,
@@ -1856,6 +1912,16 @@ pub fn out_box(tx: &Transaction, now: Timestamp) -> Result<OutBox, StoreError> {
                 send_at: send_at.map(Timestamp::from_millis),
                 missed: state == AttemptState::Held
                     && send_at.is_some_and(|at| at <= missed_before(now)),
+                cancel_if_answered: row.get(21).map_err(err)?,
+                remind_at: row
+                    .get::<_, Option<i64>>(22)
+                    .map_err(err)?
+                    .map(Timestamp::from_millis),
+                unanswered,
+                answered_at: row
+                    .get::<_, Option<i64>>(23)
+                    .map_err(err)?
+                    .map(Timestamp::from_millis),
                 resolved_at: row
                     .get::<_, Option<i64>>(9)
                     .map_err(err)?

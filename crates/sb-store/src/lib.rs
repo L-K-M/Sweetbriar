@@ -118,7 +118,7 @@ pub use schema::schema_version;
 pub use send::{
     ClaimedRecipient, ClaimedSend, OutBox, OutBoxRecipient, OutBoxRow, ProtonUpload, RecipientKind,
     RecipientScheme, RecipientState, SendAttempt, SendFailure, SendFailureRejection, SendParent,
-    SendParentKind, SentCopy, UnknownResolution, cancel_send, claim_send_attempt,
+    SendParentKind, SendSchedule, SentCopy, UnknownResolution, cancel_send, claim_send_attempt,
     commit_send_requested, confirm_send_route, mark_outcome_unknown, mark_send_accepted,
     mark_send_failed, out_box, queue_due_held, record_proton_draft, record_proton_upload,
     record_recipient_schemes, reply_headers, reply_source_account, requeue_before_request,

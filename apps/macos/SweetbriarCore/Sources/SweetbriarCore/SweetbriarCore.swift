@@ -1948,12 +1948,13 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func retryRejectedRecipients(token: CancelToken, idempotencyKey: String, attemptId: String) async throws  -> Receipt
     
     /**
-     * `schedule_send(draft_id, revision_id, acks, send_at_ms)` (spec/07
-     * "Commands"): `send_draft` for a time the user chose, in UTC
-     * milliseconds. A time that isn't ahead, or is more than a year
-     * ahead, is `InvalidInput`.
+     * `schedule_send(draft_id, revision_id, acks, send_at,
+     * unless_answered)` (spec/07 "Commands"): `send_draft` for a time the
+     * user chose. A time that isn't ahead, or is more than a year ahead,
+     * is `InvalidInput`, and so is `unless_answered` for a draft that
+     * isn't a reply.
      */
-    func scheduleSend(token: CancelToken, idempotencyKey: String, draftId: String, revisionId: String, acks: [String], sendAtMs: Int64) async throws  -> SendQueued
+    func scheduleSend(token: CancelToken, idempotencyKey: String, draftId: String, revisionId: String, acks: [String], schedule: SendSchedule) async throws  -> SendQueued
     
     /**
      * `send_draft(draft_id, revision_id, acks)` (spec/07 "Commands"):
@@ -1974,6 +1975,15 @@ public protocol CoreProtocol: AnyObject, Sendable {
      * replays its receipt, which answers `{"attempt_id": ...}`.
      */
     func sendScheduledNow(token: CancelToken, idempotencyKey: String, attemptId: String) async throws  -> Receipt
+    
+    /**
+     * `set_reply_reminder(attempt_id, remind_at_ms)` (spec/07
+     * "Commands"): remind the user at that time if nobody has answered
+     * the attempt by then; null ends its reminder. An attempt that was
+     * not sent is `Conflict`, an unknown one `NotFound`, a time that
+     * isn't ahead `InvalidInput`.
+     */
+    func setReplyReminder(token: CancelToken, idempotencyKey: String, attemptId: String, remindAtMs: Int64?) async throws  -> Receipt
     
     /**
      * `accounts()` (spec/07): every account, by sort order then id.
@@ -4078,17 +4088,18 @@ open func retryRejectedRecipients(token: CancelToken, idempotencyKey: String, at
 }
     
     /**
-     * `schedule_send(draft_id, revision_id, acks, send_at_ms)` (spec/07
-     * "Commands"): `send_draft` for a time the user chose, in UTC
-     * milliseconds. A time that isn't ahead, or is more than a year
-     * ahead, is `InvalidInput`.
+     * `schedule_send(draft_id, revision_id, acks, send_at,
+     * unless_answered)` (spec/07 "Commands"): `send_draft` for a time the
+     * user chose. A time that isn't ahead, or is more than a year ahead,
+     * is `InvalidInput`, and so is `unless_answered` for a draft that
+     * isn't a reply.
      */
-open func scheduleSend(token: CancelToken, idempotencyKey: String, draftId: String, revisionId: String, acks: [String], sendAtMs: Int64)async throws  -> SendQueued  {
+open func scheduleSend(token: CancelToken, idempotencyKey: String, draftId: String, revisionId: String, acks: [String], schedule: SendSchedule)async throws  -> SendQueued  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_sb_ffi_fn_method_core_schedule_send(
-                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterString.lower(draftId),FfiConverterString.lower(revisionId),FfiConverterSequenceString.lower(acks),FfiConverterInt64.lower(sendAtMs)
+                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterString.lower(draftId),FfiConverterString.lower(revisionId),FfiConverterSequenceString.lower(acks),FfiConverterTypeSendSchedule_lower(schedule)
                 )
             },
             pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
@@ -4137,6 +4148,29 @@ open func sendScheduledNow(token: CancelToken, idempotencyKey: String, attemptId
             rustFutureFunc: {
                 uniffi_sb_ffi_fn_method_core_send_scheduled_now(
                         self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterString.lower(attemptId)
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeReceipt_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `set_reply_reminder(attempt_id, remind_at_ms)` (spec/07
+     * "Commands"): remind the user at that time if nobody has answered
+     * the attempt by then; null ends its reminder. An attempt that was
+     * not sent is `Conflict`, an unknown one `NotFound`, a time that
+     * isn't ahead `InvalidInput`.
+     */
+open func setReplyReminder(token: CancelToken, idempotencyKey: String, attemptId: String, remindAtMs: Int64?)async throws  -> Receipt  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_set_reply_reminder(
+                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterString.lower(attemptId),FfiConverterOptionInt64.lower(remindAtMs)
                 )
             },
             pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
@@ -9100,6 +9134,26 @@ public struct OutBoxRow: Equatable, Hashable {
      * sends it until the user says so (spec/05 step 2).
      */
     public var missed: Bool
+    /**
+     * A scheduled reply that goes out only if nobody answers first
+     * (spec/05 "Answers").
+     */
+    public var cancelIfAnswered: Bool
+    /**
+     * When the user is to be reminded that nobody answered (spec/05
+     * "Answers").
+     */
+    public var remindAtMs: Int64?
+    /**
+     * The reminder came due and nobody has answered: the row waits for
+     * the user.
+     */
+    public var unanswered: Bool
+    /**
+     * When Sweetbriar found the answer that cancelled the send or ended
+     * the reminder.
+     */
+    public var answeredAtMs: Int64?
     public var resolvedAtMs: Int64?
     public var sendRequestedAtMs: Int64?
     /**
@@ -9149,7 +9203,23 @@ public struct OutBoxRow: Equatable, Hashable {
         /**
          * A scheduled attempt still `held` too long after its time: nothing
          * sends it until the user says so (spec/05 step 2).
-         */missed: Bool, resolvedAtMs: Int64?, sendRequestedAtMs: Int64?, 
+         */missed: Bool, 
+        /**
+         * A scheduled reply that goes out only if nobody answers first
+         * (spec/05 "Answers").
+         */cancelIfAnswered: Bool, 
+        /**
+         * When the user is to be reminded that nobody answered (spec/05
+         * "Answers").
+         */remindAtMs: Int64?, 
+        /**
+         * The reminder came due and nobody has answered: the row waits for
+         * the user.
+         */unanswered: Bool, 
+        /**
+         * When Sweetbriar found the answer that cancelled the send or ended
+         * the reminder.
+         */answeredAtMs: Int64?, resolvedAtMs: Int64?, sendRequestedAtMs: Int64?, 
         /**
          * The Proton draft the attempt created, which becomes the sent
          * message (spec/02, 05 "Drafts on the server").
@@ -9189,6 +9259,10 @@ public struct OutBoxRow: Equatable, Hashable {
         self.holdUntilMs = holdUntilMs
         self.sendAtMs = sendAtMs
         self.missed = missed
+        self.cancelIfAnswered = cancelIfAnswered
+        self.remindAtMs = remindAtMs
+        self.unanswered = unanswered
+        self.answeredAtMs = answeredAtMs
         self.resolvedAtMs = resolvedAtMs
         self.sendRequestedAtMs = sendRequestedAtMs
         self.protonDraftId = protonDraftId
@@ -9230,6 +9304,10 @@ public struct FfiConverterTypeOutBoxRow: FfiConverterRustBuffer {
                 holdUntilMs: FfiConverterOptionInt64.read(from: &buf), 
                 sendAtMs: FfiConverterOptionInt64.read(from: &buf), 
                 missed: FfiConverterBool.read(from: &buf), 
+                cancelIfAnswered: FfiConverterBool.read(from: &buf), 
+                remindAtMs: FfiConverterOptionInt64.read(from: &buf), 
+                unanswered: FfiConverterBool.read(from: &buf), 
+                answeredAtMs: FfiConverterOptionInt64.read(from: &buf), 
                 resolvedAtMs: FfiConverterOptionInt64.read(from: &buf), 
                 sendRequestedAtMs: FfiConverterOptionInt64.read(from: &buf), 
                 protonDraftId: FfiConverterOptionString.read(from: &buf), 
@@ -9257,6 +9335,10 @@ public struct FfiConverterTypeOutBoxRow: FfiConverterRustBuffer {
         FfiConverterOptionInt64.write(value.holdUntilMs, into: &buf)
         FfiConverterOptionInt64.write(value.sendAtMs, into: &buf)
         FfiConverterBool.write(value.missed, into: &buf)
+        FfiConverterBool.write(value.cancelIfAnswered, into: &buf)
+        FfiConverterOptionInt64.write(value.remindAtMs, into: &buf)
+        FfiConverterBool.write(value.unanswered, into: &buf)
+        FfiConverterOptionInt64.write(value.answeredAtMs, into: &buf)
         FfiConverterOptionInt64.write(value.resolvedAtMs, into: &buf)
         FfiConverterOptionInt64.write(value.sendRequestedAtMs, into: &buf)
         FfiConverterOptionString.write(value.protonDraftId, into: &buf)
@@ -11867,6 +11949,77 @@ public func FfiConverterTypeSendQueued_lift(_ buf: RustBuffer) throws -> SendQue
 #endif
 public func FfiConverterTypeSendQueued_lower(_ value: SendQueued) -> RustBuffer {
     return FfiConverterTypeSendQueued.lower(value)
+}
+
+
+/**
+ * When a scheduled send goes out (spec/05 step 1).
+ */
+public struct SendSchedule: Equatable, Hashable {
+    /**
+     * UTC milliseconds.
+     */
+    public var sendAtMs: Int64
+    /**
+     * Only if nobody has answered the message it replies to by then
+     * (spec/05 "Answers").
+     */
+    public var unlessAnswered: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * UTC milliseconds.
+         */sendAtMs: Int64, 
+        /**
+         * Only if nobody has answered the message it replies to by then
+         * (spec/05 "Answers").
+         */unlessAnswered: Bool) {
+        self.sendAtMs = sendAtMs
+        self.unlessAnswered = unlessAnswered
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SendSchedule: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSendSchedule: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SendSchedule {
+        return
+            try SendSchedule(
+                sendAtMs: FfiConverterInt64.read(from: &buf), 
+                unlessAnswered: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SendSchedule, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.sendAtMs, into: &buf)
+        FfiConverterBool.write(value.unlessAnswered, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSendSchedule_lift(_ buf: RustBuffer) throws -> SendSchedule {
+    return try FfiConverterTypeSendSchedule.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSendSchedule_lower(_ value: SendSchedule) -> RustBuffer {
+    return FfiConverterTypeSendSchedule.lower(value)
 }
 
 
@@ -20018,13 +20171,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_sb_ffi_checksum_method_core_retry_rejected_recipients() != 65200) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_sb_ffi_checksum_method_core_schedule_send() != 11909) {
+    if (uniffi_sb_ffi_checksum_method_core_schedule_send() != 15177) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_send_draft() != 30998) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_send_scheduled_now() != 62220) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_sb_ffi_checksum_method_core_set_reply_reminder() != 59530) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_accounts() != 35560) {

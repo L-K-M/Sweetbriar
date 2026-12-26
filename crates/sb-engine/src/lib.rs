@@ -72,6 +72,7 @@ mod rebuild;
 mod received;
 mod recipients;
 mod recovery;
+mod replies;
 pub use recovery::{RecoveryAnchor, RecoveryPage};
 #[cfg(test)]
 mod received_tests;
@@ -122,6 +123,7 @@ pub use rebuild::SearchRebuildStarted;
 pub use recipients::{BlockedRecipient, RecipientAllowance, RecipientFence};
 pub use sb_resources::ParseCode as SearchParseCode;
 pub use sb_resources::QualifiedStage;
+pub use sb_resources::SendSchedule;
 pub use sb_resources::UnknownResolution;
 pub use sb_resources::{
     BackupGeneration, BackupGenerationState, FAILED_GENERATIONS_LISTED, GenerationVerdict,

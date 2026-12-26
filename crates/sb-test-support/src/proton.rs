@@ -338,6 +338,16 @@ impl FakeMessage {
         self
     }
 
+    pub fn with_subject(mut self, subject: &str) -> Self {
+        self.subject = subject.to_owned();
+        self
+    }
+
+    pub fn from_address(mut self, address: &str) -> Self {
+        self.sender = json!({"Name": "", "Address": address});
+        self
+    }
+
     /// Replaces the stored header block (M2.16a).
     pub fn with_header(mut self, block: &str) -> Self {
         self.header = block.to_owned();
