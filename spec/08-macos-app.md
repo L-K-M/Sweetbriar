@@ -73,7 +73,8 @@ The main window is laid out as Mail's on macOS 26:
 **Accounts: folders.** An IMAP account's row carries an Archive folder and
 a Trash folder menu once its folders are listed: where Archive and Move
 to Trash file its messages. "Automatic" follows the server's marks and
-the usual names and says which folder that is; below it are the
+the usual names and says which folder that is (All Mail for a Gmail
+account's archive); below it are the
 account's folders that play no other role. The choice applies at once and
 moves nothing (07 `choose_folder`). Accounts whose provider fixes its
 folders don't show the menus.
@@ -1238,7 +1239,7 @@ and the undo toast offers **Undo** for 10 s.
 - **The selection** is captured when the command is invoked. Archive
   and Move to Trash run one call per account, so a refused account
   changes nothing while the others keep their effect. Archive moves to
-  the account's Archive folder. Move to… and the label commands need
+  the account's Archive folder, or on Gmail to All Mail (04). Move to… and the label commands need
   one account, since a message never moves between accounts. A mailbox
   window's whole selection of more than 1,000 rows passes its
   `SelectionToken`. Any other selection over 1,000 rows is refused

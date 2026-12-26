@@ -122,7 +122,11 @@ final class AccountsSettingsModel {
     /// While another is chosen, that folder isn't known.
     static func automaticTitle(for role: FolderRole, in mailboxes: [Mailbox]) -> String {
         if chosenFolder(for: role, in: mailboxes) != nil { return "Automatic" }
-        let found = mailboxes.first { $0.kind == .folder && $0.role == role.mailboxRole }
+        let found =
+            switch role {
+            case .archive: FilingDestinations.archive(in: mailboxes)
+            case .trash: mailboxes.first { $0.kind == .folder && $0.role == .trash }
+            }
         return "Automatic (\(found?.name ?? "none found"))"
     }
 

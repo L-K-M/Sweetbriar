@@ -361,6 +361,9 @@ public struct Mailbox: Sendable, Equatable {
     /// Whether the user chose this folder for its role (spec/04 "Generic
     /// IMAP roles").
     public var roleChosen: Bool
+    /// Whether archiving moves here though it is no folder: Gmail's All
+    /// Mail (spec/04 "Gmail").
+    public var takesArchived: Bool
     public var kind: MailboxKind
     public var selectable: Bool
     public var total: UInt64
@@ -373,6 +376,7 @@ public struct Mailbox: Sendable, Equatable {
         delimiter: String?,
         role: MailboxRole?,
         roleChosen: Bool = false,
+        takesArchived: Bool = false,
         kind: MailboxKind,
         selectable: Bool,
         total: UInt64,
@@ -384,6 +388,7 @@ public struct Mailbox: Sendable, Equatable {
         self.delimiter = delimiter
         self.role = role
         self.roleChosen = roleChosen
+        self.takesArchived = takesArchived
         self.kind = kind
         self.selectable = selectable
         self.total = total

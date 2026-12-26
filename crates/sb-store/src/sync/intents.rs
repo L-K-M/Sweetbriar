@@ -6,11 +6,13 @@
 //! the occurrence acted on; Proton's planner, which spreads one intent
 //! over every occurrence of a message, stays its own.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use crate::intents::{FlagChange, IntentFlag, IntentOrigin, MOVED_ELSEWHERE, QuarantineReason};
+use crate::intents::{
+    FlagChange, IntentFlag, IntentOrigin, MOVED_ELSEWHERE, QuarantineReason, finish_intent_done,
+};
 use crate::list_rows;
 use crate::schema::classify;
 use crate::{StoreError, Timestamp};
@@ -169,6 +171,10 @@ pub fn plan_imap_flag_intents(
     Ok(planned)
 }
 
+/// A selected occurrence: its message and mailbox, that mailbox's kind,
+/// the occurrence's state and the mailbox's role.
+type FiledRow = (i64, i64, String, String, Option<String>);
+
 /// Plan one filing intent per occurrence, with the policy's checks, in
 /// the caller's transaction (spec/04 "Intents and the mutation
 /// matrix": Generic IMAP policy). A source that is a virtual mailbox
@@ -176,7 +182,9 @@ pub fn plan_imap_flag_intents(
 /// already in the destination and an occurrence that is not `present`
 /// are skipped, so the rest of a selection still files; a selection
 /// that leaves nothing to file is `InvalidInput`, as is a destination
-/// that is not a selectable folder of the account. `delete_to_trash`
+/// that is not a selectable folder of the account. Gmail's All Mail takes
+/// moves too (spec/04 "Gmail"): only a message in the Inbox, Spam or
+/// Trash isn't there yet, so any other counts as there. `delete_to_trash`
 /// files to the account's Trash role and is `InvalidInput` when the
 /// server names none.
 ///
@@ -207,17 +215,18 @@ pub fn plan_imap_filing(
             });
         }
     };
-    let (dest_name, dest_kind, dest_state): (String, String, String) = tx
+    let (dest_name, dest_kind, dest_state, takes_archived): (String, String, String, bool) = tx
         .query_row(
-            "SELECT remote_name, kind, sync_state FROM mailboxes
+            "SELECT remote_name, kind, sync_state, takes_archived FROM mailboxes
              WHERE mailbox_id = ?1 AND account_id = ?2",
             params![destination, account_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
         .map_err(err)?
         .ok_or_else(|| StoreError::not_found(format!("mailbox {destination}")))?;
-    if dest_kind != "folder" || dest_state == "gone" {
+    let archives = takes_archived && op == ImapFilingOp::Move;
+    if (dest_kind != "folder" && !archives) || dest_state == "gone" {
         return Err(StoreError::InvalidInput {
             message: format!("{dest_name} is not a folder a message can be filed into"),
         });
@@ -227,13 +236,21 @@ pub fn plan_imap_filing(
     let mut sources = HashSet::new();
     let mut already_there = false;
     for &occurrence_id in occurrence_ids {
-        let (message_id, mailbox_id, kind, state): (i64, i64, String, String) = tx
+        let (message_id, mailbox_id, kind, state, role): FiledRow = tx
             .query_row(
-                "SELECT o.message_id, o.mailbox_id, m.kind, o.state
+                "SELECT o.message_id, o.mailbox_id, m.kind, o.state, m.role
                  FROM occurrences o JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
                  WHERE o.occurrence_id = ?1 AND o.account_id = ?2",
                 params![occurrence_id, account_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .optional()
             .map_err(err)?
@@ -245,24 +262,29 @@ pub fn plan_imap_filing(
         // action resolves to the message's folder occurrence, and the
         // intent targets that occurrence.
         let folder = if kind == "folder" {
-            Some((occurrence_id, mailbox_id))
+            Some((occurrence_id, mailbox_id, role))
         } else {
             tx.query_row(
-                "SELECT o.occurrence_id, o.mailbox_id FROM occurrences o
+                "SELECT o.occurrence_id, o.mailbox_id, m.role FROM occurrences o
                  JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
                  WHERE o.message_id = ?1 AND o.account_id = ?2 AND o.state = 'present'
                    AND m.kind = 'folder'
-                 ORDER BY o.occurrence_id LIMIT 1",
+                 ORDER BY m.role IS 'inbox' DESC, o.occurrence_id LIMIT 1",
                 params![message_id, account_id],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(err)?
         };
-        let Some((source_occurrence, source)) = folder else {
+        let Some((source_occurrence, source, source_role)): Option<(i64, i64, Option<String>)> =
+            folder
+        else {
+            already_there |= mailbox_id == destination;
             continue;
         };
-        if source == destination {
+        let is_archived =
+            archives && !matches!(source_role.as_deref(), Some("inbox" | "junk" | "trash"));
+        if source == destination || is_archived {
             already_there = true;
             continue;
         }
@@ -376,7 +398,9 @@ pub fn plan_imap_move_undo(
 
 /// The inverse of a generic-IMAP move: a move back to the recorded
 /// source mailbox. It targets the occurrence the move left in its
-/// destination, because that is where the message is now.
+/// destination, because that is where the message is now. What Gmail
+/// archived out of the Inbox stays in All Mail, so its way back is a copy
+/// (spec/04 "Gmail").
 ///
 /// A move the worker has not started is cancelled instead. A message
 /// that is no longer in the move's destination is `Conflict` "Moved
@@ -431,18 +455,21 @@ fn plan_move_undo(
             "nothing records where the move put the message",
         ));
     };
-    let into: Option<(Option<i64>, String)> = tx
+    let into: Option<(Option<i64>, String, bool)> = tx
         .query_row(
-            "SELECT uidvalidity, sync_state FROM mailboxes
+            "SELECT uidvalidity, sync_state, takes_archived FROM mailboxes
              WHERE mailbox_id = ?1 AND account_id = ?2",
             params![destination, account_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
         .map_err(err)?;
+    let was_archived = matches!(into, Some((_, _, true)));
     match into {
-        Some((_, state)) if state == "gone" => return Err(StoreError::conflict(MOVED_ELSEWHERE)),
-        Some((Some(epoch), _)) if epoch == uid_validity => {}
+        Some((_, state, _)) if state == "gone" => {
+            return Err(StoreError::conflict(MOVED_ELSEWHERE));
+        }
+        Some((Some(epoch), _, _)) if epoch == uid_validity => {}
         // A destination renumbered since the move: its UIDs no longer
         // name the copy.
         _ => {
@@ -482,15 +509,16 @@ fn plan_move_undo(
 
     // The folder it left has to still be a folder a message can be
     // filed into; otherwise the inverse intent would only quarantine.
-    let back: Option<(String, String)> = tx
+    let back: Option<(String, String, Option<String>)> = tx
         .query_row(
-            "SELECT kind, sync_state FROM mailboxes WHERE mailbox_id = ?1 AND account_id = ?2",
+            "SELECT kind, sync_state, role FROM mailboxes
+             WHERE mailbox_id = ?1 AND account_id = ?2",
             params![source, account_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
         .map_err(err)?;
-    let Some((back_kind, back_state)) = back else {
+    let Some((back_kind, back_state, back_role)) = back else {
         return Err(StoreError::conflict(
             "the folder the message left no longer exists",
         ));
@@ -503,13 +531,21 @@ fn plan_move_undo(
 
     // The same token undone again, under another idempotency key: the
     // copy is still present until the first inverse runs and a sync
-    // sees it go, so only the undo already planned for it tells.
+    // sees it go, so only the undo already planned for it tells. An
+    // earlier one undid an earlier move: Gmail's All Mail has one copy
+    // of a message however often it is archived.
     let already: i64 = tx
         .query_row(
             "SELECT count(*) FROM intents
              WHERE account_id = ?1 AND origin = ?2 AND target_json = ?3
-               AND state IN ('pending', 'in_flight', 'parked', 'done')",
-            params![account_id, IntentOrigin::Undo.as_str(), target_json(target)],
+               AND state IN ('pending', 'in_flight', 'parked', 'done')
+               AND rowid > (SELECT rowid FROM intents WHERE intent_id = ?4)",
+            params![
+                account_id,
+                IntentOrigin::Undo.as_str(),
+                target_json(target),
+                stored.intent_id
+            ],
             |row| row.get(0),
         )
         .map_err(err)?;
@@ -517,6 +553,11 @@ fn plan_move_undo(
         return Err(StoreError::conflict("the move was already undone"));
     }
 
+    let op = if was_archived && back_role.as_deref() == Some("inbox") {
+        ImapFilingOp::Copy
+    } else {
+        ImapFilingOp::Move
+    };
     let generation = account_generation(tx, account_id)?;
     let undo_id = new_id();
     tx.execute(
@@ -528,7 +569,7 @@ fn plan_move_undo(
             undo_id,
             account_id,
             generation,
-            ImapFilingOp::Move.as_str(),
+            op.as_str(),
             target_json(target),
             filing_args(destination, source),
             IntentOrigin::Undo.as_str(),
@@ -537,6 +578,70 @@ fn plan_move_undo(
     )
     .map_err(err)?;
     Ok(vec![undo_id])
+}
+
+/// Mark a claimed filing intent `done`. Where the message was already in
+/// the destination under another logical message, as in Gmail's All Mail,
+/// its tags and note go with it (spec/04 "Gmail").
+pub fn finish_imap_filing(tx: &Transaction, intent_id: &str, now: i64) -> Result<(), StoreError> {
+    finish_intent_done(tx, intent_id, now)?;
+    let moved: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT o.message_id, there.message_id FROM intents i
+             JOIN occurrences o
+               ON o.occurrence_id = json_extract(i.target_json, '$.occurrence_ids[0]')
+             JOIN occurrences there
+               ON there.mailbox_id = json_extract(i.args_json, '$.destination_mailbox_id')
+              AND there.uidvalidity = json_extract(i.evidence_json, '$.copied.uid_validity')
+              AND there.uid = json_extract(i.evidence_json, '$.copied.destination_uid')
+              AND there.state = 'present'
+             WHERE i.intent_id = ?1 AND i.op IN ('move', 'delete_to_trash')
+               AND there.message_id <> o.message_id",
+            params![intent_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| classify(e, "find where a filed message already was"))?;
+    match moved {
+        Some((from, to)) => crate::tags::carry(tx, from, to),
+        None => Ok(()),
+    }
+}
+
+/// The messages the account's own moves put into `mailbox_id`, by the UID
+/// each `COPYUID` receipt names. A generic server's copy carries no other
+/// evidence of which message it is (spec/04 "Generic IMAP policy"). A
+/// copy counts only out of Gmail's All Mail, where both are one message.
+pub(super) fn filed_messages(
+    tx: &Transaction,
+    account_id: &str,
+    mailbox_id: i64,
+    uidvalidity: u32,
+) -> Result<HashMap<u32, i64>, StoreError> {
+    let err = |e| classify(e, "read the account's filed messages");
+    let mut statement = tx
+        .prepare_cached(
+            "SELECT json_extract(i.evidence_json, '$.copied.destination_uid'), o.message_id
+             FROM intents i
+             JOIN occurrences o
+               ON o.occurrence_id = json_extract(i.target_json, '$.occurrence_ids[0]')
+             JOIN mailboxes source ON source.mailbox_id = o.mailbox_id
+             WHERE i.account_id = ?1 AND i.evidence_json IS NOT NULL
+               AND (i.op IN ('move', 'delete_to_trash')
+                    OR (i.op = 'copy' AND source.takes_archived = 1))
+               AND json_extract(i.args_json, '$.destination_mailbox_id') = ?2
+               AND json_extract(i.evidence_json, '$.copied.uid_validity') = ?3
+             ORDER BY i.rowid",
+        )
+        .map_err(err)?;
+    let filed = statement
+        .query_map(params![account_id, mailbox_id, uidvalidity], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .map_err(err)?
+        .collect::<Result<_, _>>()
+        .map_err(err)?;
+    Ok(filed)
 }
 
 /// The phases an intent has recorded so far (`intents.evidence_json`).

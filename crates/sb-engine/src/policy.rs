@@ -91,6 +91,15 @@ impl Policy {
         mappings
     }
 
+    /// Whether a message moved into this mailbox is archived though it is
+    /// no folder (spec/04 "Gmail").
+    pub(crate) fn takes_archived(&self, mapping: &MailboxMapping, capabilities: &[String]) -> bool {
+        match self {
+            Self::ProtonBridge => false,
+            Self::GenericImap => generic_imap::takes_archived(mapping, capabilities),
+        }
+    }
+
     /// Map one listed mailbox to its `mailboxes` shape. `selectable`
     /// is a protocol rule shared by every policy; `kind` and `role`
     /// are the policy's own.

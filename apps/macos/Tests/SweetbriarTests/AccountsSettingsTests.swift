@@ -117,6 +117,12 @@ struct AccountsSettingsTests {
 
         let bare = [Self.folder(1, "INBOX", .inbox), Self.folder(3, "Old mail")]
         #expect(AccountsSettingsModel.automaticTitle(for: .trash, in: bare) == "Automatic (none found)")
+        var allMail = Self.folder(4, "All Mail", .all)
+        allMail.kind = .virtual
+        allMail.takesArchived = true
+        #expect(
+            AccountsSettingsModel.automaticTitle(for: .archive, in: bare + [allMail])
+                == "Automatic (All Mail)")
     }
 
     @Test func aCommandReReadsAccounts() async {

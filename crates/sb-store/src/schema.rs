@@ -80,7 +80,8 @@ const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35, 41];
 /// Version 48 drops the list rows IMAP inventories left behind;
 /// version 49 tells automatic messages apart (05 "Answers");
 /// version 50 keeps the user's Archive and Trash folders (04 "Generic
-/// IMAP roles").
+/// IMAP roles"); version 51 marks the mailbox Gmail archives into (04
+/// "Gmail").
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -281,6 +282,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 50,
         run: migration_50,
+    },
+    Migration {
+        version: 51,
+        run: migration_51,
     },
 ];
 
@@ -1429,6 +1434,16 @@ fn migration_50(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
            WHERE chosen_role IS NOT NULL;
          UPDATE mailboxes SET listed_role = role
          WHERE account_id IN (SELECT account_id FROM accounts WHERE kind = 'imap');",
+    )
+    .map_err(bug)
+}
+
+/// Version 51 (spec/02, spec/04 "Gmail"): whether a mailbox that isn't a
+/// folder takes archived messages. The next listing says so.
+fn migration_51(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "ALTER TABLE mailboxes ADD COLUMN takes_archived INTEGER NOT NULL DEFAULT 0
+           CHECK (takes_archived IN (0,1));",
     )
     .map_err(bug)
 }

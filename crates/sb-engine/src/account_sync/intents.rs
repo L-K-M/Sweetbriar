@@ -10,13 +10,13 @@ use std::num::NonZeroU32;
 
 use sb_resources::sync::{
     ClaimedImapIntent, ImapIntentAction, ImapIntentTarget, claim_next_imap_intent,
-    imap_account_generation, imap_destination, imap_intent_evidence, imap_intent_target,
-    record_imap_evidence,
+    finish_imap_filing, imap_account_generation, imap_destination, imap_intent_evidence,
+    imap_intent_target, record_imap_evidence,
 };
 use sb_resources::{
     Connection, CopyReceipt, HeaderBytes, HeaderFetchMode, HeaderRequest, ImapError, IntentFlag,
-    QuarantineReason, SystemFlag, WritePriority, finish_intent_done, park_intent,
-    quarantine_intent_because, record_intent_failure, return_intent_to_pending,
+    QuarantineReason, SystemFlag, WritePriority, park_intent, quarantine_intent_because,
+    record_intent_failure, return_intent_to_pending,
 };
 
 use super::Worker;
@@ -435,7 +435,7 @@ async fn finish(worker: &Worker, intent_id: &str) {
     let _ = worker
         .resources()
         .write(WritePriority::Sync, move |tx| {
-            finish_intent_done(tx, &intent, now)
+            finish_imap_filing(tx, &intent, now)
         })
         .await;
 }

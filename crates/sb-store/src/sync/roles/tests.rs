@@ -55,6 +55,7 @@ fn list(store: &Store, listing: &'static [Listed]) {
                 kind: MailboxKind::Folder,
                 role: *role,
                 selectable: true,
+                takes_archived: false,
             })
             .collect();
         reconcile_mailboxes(tx, "g", &observed).map(drop)

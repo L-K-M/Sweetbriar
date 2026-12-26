@@ -521,6 +521,7 @@ CREATE TABLE mailboxes (
   graph_cursor TEXT,
   listed_role TEXT CHECK (listed_role IN ('inbox','sent','drafts','trash','junk','archive','all','flagged')), -- IMAP: the role the last listing gave it (migration 50)
   chosen_role TEXT CHECK (chosen_role IN ('archive','trash')), -- the role the user gave it (04 "Generic IMAP roles")
+  takes_archived INTEGER NOT NULL DEFAULT 0 CHECK (takes_archived IN (0,1)), -- archiving moves here though it is no folder (04 "Gmail", migration 51)
   UNIQUE (account_id, remote_name),
   UNIQUE (mailbox_id, account_id)
 ) STRICT;
@@ -2016,6 +2017,8 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
   `d_message_summary`, null for the mail stored before (05 "Answers").
 - **Migration 50** adds `listed_role`, copied from `role` for IMAP
   accounts, and `chosen_role` to `mailboxes` (04 "Generic IMAP roles").
+- **Migration 51** adds `mailboxes.takes_archived`, 0 until the next
+  listing (04 "Gmail").
 - **Before any migration that rewrites or drops data,** the engine takes a
   `VACUUM INTO` snapshot, keeping the last two. Migration 28 is the first;
   migration 1 has none. A new store migrating from version 0 holds

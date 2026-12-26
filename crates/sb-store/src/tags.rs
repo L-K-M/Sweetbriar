@@ -69,6 +69,22 @@ pub fn remove_tag(
     Ok((tag_id, removed))
 }
 
+/// Give `to` the tags and the note of `from`, which left the mailbox for
+/// a copy the store knows as `to`. A note `to` already has stays.
+pub(crate) fn carry(tx: &Transaction, from: i64, to: i64) -> Result<(), StoreError> {
+    for sql in [
+        "INSERT OR IGNORE INTO message_tags (message_id, tag_id, added_at)
+         SELECT ?2, tag_id, added_at FROM message_tags WHERE message_id = ?1",
+        "DELETE FROM message_tags WHERE message_id = ?1 AND ?2 <> ?1",
+        "UPDATE OR IGNORE notes SET message_id = ?2, revision = revision + 1
+         WHERE message_id = ?1",
+    ] {
+        tx.execute(sql, params![from, to])
+            .map_err(|e| classify(e, "carry a filed message's tags and note"))?;
+    }
+    Ok(())
+}
+
 /// `set_note(message_id, text)` (spec/07): one note per message, its
 /// Markdown source replaced; empty text removes it. An unknown message
 /// is `NotFound`; rewriting the same source changes nothing.

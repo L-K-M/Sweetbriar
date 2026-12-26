@@ -392,6 +392,17 @@ struct FilingModelTests {
         }
     }
 
+    /// Gmail has no Archive folder; its All Mail takes archived messages
+    /// unless the user chose a folder.
+    @Test func archivingGoesToTheArchiveFolderElseToGmailsAllMail() {
+        #expect(FilingDestinations.archive(in: all) == nil)
+        var gmail = all
+        gmail[3].takesArchived = true
+        #expect(FilingDestinations.archive(in: gmail)?.mailboxId == 4)
+        gmail[4].role = .archive
+        #expect(FilingDestinations.archive(in: gmail)?.mailboxId == 5)
+    }
+
     @Test func movesListFoldersExceptSentDraftsAndTheShownOne() {
         let folders = FilingDestinations.folders(in: all, shownMailboxId: 1)
         #expect(folders.map(\.mailboxId) == [5, 6])

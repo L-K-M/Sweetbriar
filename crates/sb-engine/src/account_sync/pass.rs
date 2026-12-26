@@ -292,6 +292,11 @@ async fn discover(
     connection: &mut Connection,
 ) -> Result<Vec<SyncTarget>, ImapError> {
     let listing = connection.list_mailboxes().await?.observation;
+    let capabilities: Vec<String> = connection
+        .capabilities()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     let rows: Vec<ListedMailbox<'_>> = listing
         .iter()
         .map(|summary| ListedMailbox {
@@ -309,6 +314,7 @@ async fn discover(
             kind: mapping.kind,
             role: mapping.role,
             selectable: mapping.selectable,
+            takes_archived: policy.takes_archived(&mapping, &capabilities),
         })
         .collect();
     let id = account_id.to_owned();

@@ -270,6 +270,7 @@ fn a_store_migrating_in_starts_due() {
          DROP INDEX mailboxes_chosen_role;
          ALTER TABLE mailboxes DROP COLUMN chosen_role;
          ALTER TABLE mailboxes DROP COLUMN listed_role;
+         ALTER TABLE mailboxes DROP COLUMN takes_archived;
          PRAGMA user_version = 24;",
     );
 
