@@ -1,0 +1,28 @@
+From: Courier Service <dispatch@carrier.example.invalid>
+To: Mira Lindqvist <mira@example.invalid>
+Subject: Parcel TRK-88123 is on its way
+Date: Tue, 06 Jan 2026 18:40:00 +0100
+Message-ID: <shipping-trk-88123@carrier.example.invalid>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="shipping-boundary"
+
+--shipping-boundary
+Content-Type: text/plain; charset=utf-8
+
+Parcel TRK-88123 left our depot on 2026-01-06 and arrives on 2026-01-08.
+
+--shipping-boundary
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<p>Parcel <strong>TRK-88123</strong> left our depot on 2026-01-06
+and is expected on <strong>2026-01-08</strong> between 09:00 and 18:00.</p>
+<table>
+  <tr><th>Tracking</th><th>Depot</th><th>Weight</th></tr>
+  <tr><td>TRK-88123</td><td>Leipzig Hub 4</td><td>1.8 kg</td></tr>
+</table>
+<p>Deliver to: Mira Lindqvist, 14 Lindenweg, 04109 Leipzig.</p>
+<p><a href="https://carrier.example.invalid/track/TRK-88123">Track the parcel</a></p>
+</body></html>
+
+--shipping-boundary--

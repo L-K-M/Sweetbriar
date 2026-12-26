@@ -4788,12 +4788,14 @@ dependencies = [
 name = "xtask"
 version = "0.0.1"
 dependencies = [
+ "html5ever",
  "sb-mime",
  "serde",
  "serde_json",
  "toml",
  "uniffi_bindgen",
  "uniffi_meta",
+ "url",
 ]
 
 [[package]]

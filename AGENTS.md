@@ -14,6 +14,7 @@ cargo xtask notices   # regenerate THIRD_PARTY_NOTICES.md
 cargo xtask check-layers  # the spec/01 layer-boundary checker
 cargo xtask ffi --bindings-only  # regenerate the committed Swift bindings
 cargo xtask check-ffi     # bindings drift and import check + the async-callback lint
+cargo xtask reader-fidelity <directory>  # what the reader loses of each .eml; quotes the mail
 scripts/build.sh          # macOS: build Sweetbriar.app into dist/ (--help for options)
 scripts/build.sh --install  # also replace /Applications/Sweetbriar.app
 bash scripts/test-build-install.sh  # test --install against a fake macOS toolchain

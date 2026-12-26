@@ -26,3 +26,7 @@ uniffi_meta = "=0.32.2"
 # mail (plan M6.3b1). An existing workspace crate, not a new external
 # dependency; the tool role is outside the layer graph.
 sb-mime = { version = "0.0.1", path = "../crates/sb-mime" }
+# `reader-fidelity` reads HTML and link addresses as `sb-mime` does, with
+# the same pinned crates; neither is new to the workspace.
+html5ever = "=0.40.1"
+url = "=2.5.9"
