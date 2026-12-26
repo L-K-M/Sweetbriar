@@ -508,3 +508,30 @@ mod steps {
         assert_eq!(step(&["5"], Some("6")), label());
     }
 }
+
+/// New mail is searchable without a restart: the body commit wakes the
+/// parked indexer (spec/06).
+#[tokio::test]
+async fn new_mail_wakes_the_parked_indexer() {
+    let h = filed().await;
+    let body_of = |key: &str| {
+        format!(
+            "SELECT COUNT(*) FROM logical_messages
+             WHERE provider_key = '{key}' AND acquisition_id IS NOT NULL"
+        )
+    };
+    until(&h, "m1's body", |h| count(h, &body_of("m1")) == 1).await;
+    until(&h, "the indexer catches up", |h| {
+        count(h, "SELECT COUNT(*) FROM d_index_queue") == 0 && h.engine.indexer().waiting()
+    })
+    .await;
+
+    h.server
+        .add_message(USER, FakeMessage::new("m2").with_labels(&[INBOX, ALL_MAIL]));
+
+    until(&h, "m2's body", |h| count(h, &body_of("m2")) == 1).await;
+    until(&h, "m2 indexed", |h| {
+        count(h, "SELECT COUNT(*) FROM d_index_queue") == 0
+    })
+    .await;
+}
