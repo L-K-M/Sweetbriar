@@ -1661,7 +1661,7 @@ fn a_filed_message_shows_in_its_new_mailbox_at_once(kind: Kind) {
     let idles = commands(&server, "IDLE");
     let engine = kind.open(&scratch, &secrets);
     rests(&server, idles);
-    let passes = commands(&server, "EXAMINE");
+    let before = server.received().len();
     file_to_archive(&engine, &account);
 
     // The look asks for a mailbox's STATUS and reads it before it asks for
@@ -1679,7 +1679,19 @@ fn a_filed_message_shows_in_its_new_mailbox_at_once(kind: Kind) {
         assert_eq!(messages(&engine, &account).0, 1, "the same message");
     }
     // INBOX after the move and with the look, and the one that changed.
-    assert_eq!(commands(&server, "EXAMINE") - passes, 3);
+    // What follows the look isn't its own: a generic account then fetches
+    // the body, since it can't tell that it has the message.
+    let received = server.received();
+    let since: Vec<&str> = received[before..]
+        .iter()
+        .filter_map(|command| Some(command.line.split_once(' ')?.1))
+        .collect();
+    let last = since.iter().rposition(|line| line.starts_with("STATUS"));
+    let read: Vec<&str> = since[..last.expect("a STATUS")]
+        .iter()
+        .filter_map(|line| line.strip_prefix("EXAMINE "))
+        .collect();
+    assert_eq!(read, ["INBOX", "INBOX", "Archive"]);
     shutdown_promptly(engine);
 }
 
