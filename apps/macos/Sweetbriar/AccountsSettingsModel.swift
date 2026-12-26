@@ -109,7 +109,8 @@ final class AccountsSettingsModel {
     /// The folders that can play `role`: the ones that play no other.
     static func folderChoices(for role: FolderRole, in mailboxes: [Mailbox]) -> [Mailbox] {
         mailboxes.filter {
-            $0.kind == .folder && $0.selectable && ($0.role == nil || $0.role == role.mailboxRole)
+            $0.kind == .folder && $0.selectable && !$0.gone
+                && ($0.role == nil || $0.role == role.mailboxRole)
         }
     }
 

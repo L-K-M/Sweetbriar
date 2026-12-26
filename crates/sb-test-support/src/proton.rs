@@ -1198,6 +1198,17 @@ impl FakeProtonServer {
         self.log.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// Forgets the requests so far and every event but the last, for a
+    /// run too long to keep them. The client must have read the events.
+    pub fn forget_history(&self) {
+        self.log.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        for account in state.accounts.values_mut() {
+            let old = account.events.len().saturating_sub(1);
+            account.events.drain(..old);
+        }
+    }
+
     /// How many flag mutation calls the server has handled (plan
     /// M3.1a). A fault answered before the route, or a refused
     /// connection, does not count: nothing reached the handler.

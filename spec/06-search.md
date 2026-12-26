@@ -667,6 +667,14 @@ value   := (bare | '"' quoted '"') "*"?
   value are a phrase. Thus punctuation identifiers and quoted phrases use
   the same unicode61 tokenization as the index. No fuzzy match or raw FTS
   operators in v1.
+- **Turkish `i` and `ı`:** the tokenizer folds the capitals `I` and `İ` to
+  `i` and keeps the small `ı`, so the capitals don't say which letter was
+  meant. A value matches with either letter in every place: `ısparta`,
+  `isparta` and `ISPARTA` find the same mail, and so do `diyarbakır` and
+  `DİYARBAKIR`. One with more than four of these letters matches as it is,
+  with every `ı` as `i` and with every `i` as `ı`. The index and the
+  parsed query stay as they are; only the match expression names the
+  other spellings.
 - **Prefixes:** a `*` right after a bare or quoted text value (`invo*`,
   `"tax invo"*`) makes its last token match every term it starts; the
   tokens before it stay whole. It is part of `text` and `contains` values

@@ -242,6 +242,28 @@ fn mailboxes_carry_counts_and_their_generation() {
     );
 }
 
+/// A folder the server dropped is still listed for the mail archived from
+/// it, and says so.
+#[test]
+fn a_dropped_mailbox_is_listed_as_gone() {
+    let (mut conn, archive) = store();
+    mailbox(&conn, &archive, "Kept", "folder", None);
+    let dropped = mailbox(&conn, &archive, "Dropped", "folder", None);
+    conn.execute(
+        "UPDATE mailboxes SET sync_state = 'gone' WHERE mailbox_id = ?1",
+        [dropped],
+    )
+    .unwrap();
+    let tx = conn.transaction().unwrap();
+    let list = mailboxes(&tx, &archive).unwrap().unwrap();
+    let gone: Vec<(&str, bool)> = list
+        .mailboxes
+        .iter()
+        .map(|mailbox| (mailbox.name.as_str(), mailbox.gone))
+        .collect();
+    assert_eq!(gone, [("Dropped", true), ("Kept", false)]);
+}
+
 /// An unknown account has no mailbox list; a known one without
 /// mailboxes has an empty one, even when another account has some.
 #[test]

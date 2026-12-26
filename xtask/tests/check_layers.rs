@@ -516,6 +516,39 @@ fn check_failure_reports_compiler_message() {
     );
 }
 
+/// Only sb-platform asks for the target system, on the machine at hand or
+/// another one; an exception that is no longer needed goes.
+#[test]
+fn the_target_system_is_asked_for_only_where_layers_toml_says() {
+    let case = "positive";
+    let root = copy(case);
+    let lib = root.join("crates/sb-store/src/lib.rs");
+    let mut src = std::fs::read_to_string(&lib).expect("lib.rs");
+    let line = src.lines().count() + 2;
+    src.push_str("\n#[cfg(target_os = \"windows\")]\npub const ELSEWHERE: u8 = 1;\n");
+    std::fs::write(&lib, src).expect("write lib.rs");
+    let report = check_workspace(&root).expect("checks");
+    let file = "crates/sb-store/src/lib.rs";
+    expect_violation(&report, case, file, line, "asks for the target system");
+    assert_eq!(report.violations.len(), 1);
+
+    let layers = root.join("layers.toml");
+    let mut config = std::fs::read_to_string(&layers).expect("layers.toml");
+    config.push_str("\n[platform_cfg]\n\"crates/sb-store/src/lib.rs\" = \"a reason\"\n");
+    std::fs::write(&layers, &config).expect("write layers.toml");
+    let report = check_workspace(&root).expect("checks");
+    assert!(
+        report.violations.is_empty(),
+        "{}",
+        render(&report.violations)
+    );
+
+    config.push_str("\"crates/sb-engine/src/lib.rs\" = \"none any more\"\n");
+    std::fs::write(&layers, config).expect("write layers.toml");
+    let report = check_workspace(&root).expect("checks");
+    expect_violation(&report, case, "layers.toml", 1, "no longer asks");
+}
+
 /// The real workspace must satisfy its own `layers.toml`.
 #[test]
 fn real_workspace_passes() {

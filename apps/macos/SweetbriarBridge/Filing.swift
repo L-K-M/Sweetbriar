@@ -137,6 +137,8 @@ public enum FilingRefusal: Error, Sendable, Equatable, LocalizedError {
     case alreadyThere(mailbox: String)
     /// A drop on a mailbox that takes no messages of its own.
     case holdsNoMessages(mailbox: String)
+    /// A drop on a mailbox the server no longer lists.
+    case noLongerExists(mailbox: String)
 
     public var errorDescription: String? {
         switch self {
@@ -165,6 +167,8 @@ public enum FilingRefusal: Error, Sendable, Equatable, LocalizedError {
             "The messages are already in \(mailbox)."
         case .holdsNoMessages(let mailbox):
             "\(mailbox) holds no messages of its own."
+        case .noLongerExists(let mailbox):
+            "The server no longer has \(mailbox). Choose another folder."
         }
     }
 }
