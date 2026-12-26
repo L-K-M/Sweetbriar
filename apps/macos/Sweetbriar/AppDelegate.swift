@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var newMailNotifier: NewMailNotifier?
     /// Announces what became of a scheduled message, and missing replies.
     private var outBoxNotifier: OutBoxNotifier?
+    private var unsentMail: UnsentMailCheck?
     /// Ends the workers' backoffs after a sleep or a network change.
     private var networkWatch: NetworkWatch?
     private var hangWatch: HangWatch?
@@ -123,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 source: bridge, poster: UNUserNotificationCenterPoster())
             self.outBoxNotifier = outBoxNotifier
             outBoxNotifier.start()
+            self.unsentMail = UnsentMailCheck(outBox: { try await bridge.outBox() })
             // The window may already show an Inbox: start from what
             // it shows now, not from an empty state.
             self.reconcileNewMailNotifications(isActive: NSApplication.shared.isActive)
@@ -630,6 +632,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         newMailNotifier = nil
         await outBoxNotifier?.stop()
         outBoxNotifier = nil
+        unsentMail = nil
         settingsWindow?.retireEditor()
         retireActivityWindow()
         await composeCues?.stopAndWait()
@@ -695,8 +698,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         guard !terminating else { return .terminateLater }
         terminating = true
+        let asksAboutMail = !UnsentMailCheck.isSystemQuit
         Task { @MainActor in
-            guard await composeWindows?.closeForQuit() != false else {
+            let mayQuit = asksAboutMail ? await unsentMail?.mayQuit() : nil
+            guard mayQuit != false, await composeWindows?.closeForQuit() != false else {
                 terminating = false
                 NSApplication.shared.reply(toApplicationShouldTerminate: false)
                 return
