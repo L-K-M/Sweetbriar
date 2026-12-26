@@ -243,6 +243,10 @@ fn policy(minted: &HashSet<String>, resources: ResourcePolicy) -> Builder<'stati
                     .filter(|href| href.len() <= MAX_HREF_BYTES)
                     .map(Into::into);
             }
+            if attr == "hidden" {
+                // Any value hides; none is worth passing on.
+                return Some("".into());
+            }
             let limit = match attr {
                 "title" => MAX_HREF_BYTES,
                 "style" => MAX_STYLE_BYTES,
@@ -254,7 +258,7 @@ fn policy(minted: &HashSet<String>, resources: ResourcePolicy) -> Builder<'stati
         resources,
         ResourcePolicy::Rewritten | ResourcePolicy::Outgoing
     ) {
-        policy.add_generic_attributes(["style"]);
+        policy.add_generic_attributes(["style", "hidden"]);
         policy.add_tags(["img"]);
         policy.add_tag_attributes("img", ["src", "alt", "width", "height"]);
         // The reader's internal scheme never reaches a recipient.

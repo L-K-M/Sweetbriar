@@ -138,10 +138,16 @@ and D24, D29.
     `list-style-type`, `margin` and `padding` with their sides,
     `border` with its sides and its `-width`, `-style` and `-color`
     parts, `border-collapse`, `border-spacing`, `width`, `min-width`,
-    `max-width`, `height`, and `background-image` holding only a minted
-    `sweetbriar-cid:` URL. Values are keywords, numbers, lengths and
+    `max-width`, `height`, `visibility`, `display` with the value `none`
+    alone, and `background-image` holding only a minted
+    `sweetbriar-cid:` URL. So text the sender hid, such as a preview
+    line, stays hidden; so does an element with a `hidden` attribute.
+    The plain text made from HTML leaves it out as well; the message
+    list's preview and Search keep it.
+    For these two an `!important` decides which declaration counts, and
+    isn't written out. Values are keywords, numbers, lengths and
     percentages, colors (`#hex`, names, `rgb()`, `rgba()`, `hsl()`,
-    `hsla()`) and font names; any other function, `!important`, a
+    `hsla()`) and font names; any other function, any other `!important`, a
     custom property or `var()` drops the declaration, and the rest of
     the style stays;
   - `cid:` URLs resolve only within the body's own multipart/related

@@ -3,7 +3,7 @@ use crate::RenderWarningCode;
 use crate::rendition::Inventory;
 use cssparser::{
     AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserState,
-    QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, ToCss, Token,
+    QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, ToCss, Token, parse_important,
 };
 
 const PROPERTIES: &[&str] = &[
@@ -129,13 +129,25 @@ enum Context {
 
 pub(crate) fn sanitize(css: &str, state: &mut Inventory<'_>) -> String {
     let mut parser = Parser::new(css);
-    let mut declarations = Declarations { state };
+    let mut declarations = Declarations {
+        state,
+        display: Hiding::default(),
+        visibility: Hiding::default(),
+    };
     let mut output = String::new();
     let mut rejected = false;
     for declaration in RuleBodyParser::new(&mut parser, &mut declarations) {
         match declaration {
             Ok(css) => output.push_str(&css),
             Err(_) => rejected = true,
+        }
+    }
+    for (name, hiding) in [
+        ("display", &declarations.display),
+        ("visibility", &declarations.visibility),
+    ] {
+        if let Some(value) = hiding.kept {
+            output.push_str(&format!("{name}:{value};"));
         }
     }
     if rejected {
@@ -147,6 +159,91 @@ pub(crate) fn sanitize(css: &str, state: &mut Inventory<'_>) -> String {
 }
 struct Declarations<'a, 'b> {
     state: &'a mut Inventory<'b>,
+    display: Hiding,
+    visibility: Hiding,
+}
+
+/// The words of a `display` value that shows its element.
+const DISPLAYS: &[&str] = &[
+    "block",
+    "inline",
+    "flow",
+    "flow-root",
+    "list-item",
+    "contents",
+    "inline-block",
+    "flex",
+    "inline-flex",
+    "grid",
+    "inline-grid",
+    "table",
+    "inline-table",
+    "table-row-group",
+    "table-header-group",
+    "table-footer-group",
+    "table-row",
+    "table-cell",
+    "table-column-group",
+    "table-column",
+    "table-caption",
+    "ruby",
+    "ruby-base",
+    "ruby-text",
+    "math",
+    "-webkit-box",
+    "-webkit-inline-box",
+    "-webkit-flex",
+    "-webkit-inline-flex",
+    "initial",
+    "inherit",
+    "unset",
+    "revert",
+    "revert-layer",
+];
+
+/// Whether an element's text shows, by its own attributes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Showing {
+    /// As its parent's does.
+    Inherited,
+    /// Not, but an element inside it may.
+    Hidden,
+    /// Even inside a hidden element.
+    Visible,
+    /// Nor does anything inside it.
+    Absent,
+}
+
+/// Read back what [`sanitize`] wrote at the end of a `style`.
+pub(crate) fn showing(style: &str) -> Showing {
+    let (rest, showing) = if let Some(rest) = style.strip_suffix("visibility:hidden;") {
+        (rest, Showing::Hidden)
+    } else if let Some(rest) = style.strip_suffix("visibility:visible;") {
+        (rest, Showing::Visible)
+    } else {
+        (style, Showing::Inherited)
+    };
+    if rest.ends_with("display:none;") {
+        return Showing::Absent;
+    }
+    showing
+}
+
+/// What a `style` says about hiding its element with one property, by the
+/// cascade within it: the last declaration counts, but none overrides an
+/// `!important` one unless it is `!important` too.
+#[derive(Default)]
+struct Hiding {
+    /// The value to keep; none when the element shows as usual.
+    kept: Option<&'static str>,
+    important: bool,
+}
+impl Hiding {
+    fn declare(&mut self, kept: Option<&'static str>, important: bool) {
+        if important || !self.important {
+            *self = Self { kept, important };
+        }
+    }
 }
 impl<'i> DeclarationParser<'i> for Declarations<'_, '_> {
     type Declaration = String;
@@ -158,6 +255,9 @@ impl<'i> DeclarationParser<'i> for Declarations<'_, '_> {
         _: &ParserState,
     ) -> Result<String, ParseError<()>> {
         let name = name.to_ascii_lowercase();
+        if name == "display" || name == "visibility" {
+            return self.parse_hiding(&name, input);
+        }
         let value = if property(&name) {
             if name == "background-image" {
                 let url = input.expect_url()?.to_string();
@@ -183,6 +283,50 @@ impl<'i> DeclarationParser<'i> for Declarations<'_, '_> {
                 Err(ParseError::custom(()))
             }
         }
+    }
+}
+impl Declarations<'_, '_> {
+    /// `display` and `visibility`, which `sanitize` writes out once the
+    /// whole `style` is read. Of `display` only `none` is kept: any other
+    /// value could lay the message out in a way the reader doesn't
+    /// expect. `visibility` also keeps `visible`, which shows an element
+    /// inside a hidden one.
+    fn parse_hiding(
+        &mut self,
+        name: &str,
+        input: &mut Parser<'_>,
+    ) -> Result<String, ParseError<()>> {
+        let mut words = vec![input.expect_ident()?.to_ascii_lowercase()];
+        while let Ok(word) = input.try_parse(|input| input.expect_ident().cloned()) {
+            words.push(word.to_ascii_lowercase());
+        }
+        let important = input.try_parse(parse_important).is_ok();
+        input.expect_exhausted()?;
+
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let kept = match (name, words.as_slice()) {
+            ("display", ["none"]) => Some("none"),
+            ("display", words) if words.iter().all(|word| DISPLAYS.contains(word)) => None,
+            ("visibility", ["hidden" | "collapse"]) => Some("hidden"),
+            ("visibility", ["visible" | "initial"]) => Some("visible"),
+            ("visibility", ["inherit" | "unset" | "revert" | "revert-layer"]) => None,
+            // Not a value: as in a browser, an earlier declaration stands.
+            _ => {
+                self.state.warn(RenderWarningCode::UnsupportedContent);
+                return Err(ParseError::custom(()));
+            }
+        };
+        let hiding = if name == "display" {
+            &mut self.display
+        } else {
+            &mut self.visibility
+        };
+        hiding.declare(kept, important);
+        if kept.is_some() {
+            return Ok(String::new());
+        }
+        self.state.warn(RenderWarningCode::UnsupportedContent);
+        Err(ParseError::custom(()))
     }
 }
 impl<'i> AtRuleParser<'i> for Declarations<'_, '_> {

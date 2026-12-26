@@ -211,7 +211,10 @@ pub fn render(input: &RenderInput, token: &str, preferred: RenderKind) -> Rendit
         state.result.manifest.links = sanitized.links().to_vec();
         retain_referenced_resources(sanitized.html(), &mut state)?;
         Some(if preferred == RenderKind::PlainText {
-            crate::search_document::html_to_plain_text(sanitized.html())
+            crate::search_document::html_to_plain_text(
+                sanitized.html(),
+                crate::search_document::HiddenText::LeftOut,
+            )
         } else {
             sanitized.html().to_owned()
         })
@@ -727,7 +730,7 @@ mod tests {
     #[test]
     fn css_keeps_only_the_spec_properties_and_value_categories() {
         let kept = "color:#aabbcc;background-color:RGBA(1,2,3,.5);font-family:'Example Font',serif;font-size:12px;font-weight:700;font-style:italic;text-align:center;text-decoration:underline;text-indent:2em;line-height:120%;vertical-align:top;white-space:pre-wrap;list-style-type:disc;margin:1px 2px;padding-left:3px;border:1px solid red;border-top-color:blue;border-width:2px;border-collapse:collapse;border-spacing:2px;width:80%;min-width:1px;max-width:40rem;height:20px;";
-        let dropped = "position:fixed;display:none;opacity:0;--x:red;color:var(--x);width:calc(1px + 2px);height:1px!important;background-image:url(/remote);font-family:expression(foo);color:red!bad;";
+        let dropped = "position:fixed;display:flex;opacity:0;--x:red;color:var(--x);width:calc(1px + 2px);height:1px!important;background-image:url(/remote);font-family:expression(foo);color:red!bad;";
         let html = format!("<p style=\"{}{}\">text</p>", kept, dropped);
         let result = run(&html);
         let els = elements(result.content());
@@ -753,6 +756,58 @@ mod tests {
         );
         assert_eq!(result.remote_content_blocked(), 1);
         assert!(has_warning(&result, RenderWarningCode::UnsupportedContent));
+    }
+
+    /// What the sender hid stays hidden (a receipt's preview line, say),
+    /// by the cascade within each `style`.
+    #[test]
+    fn hidden_text_stays_hidden_and_nothing_else_of_display_is_kept() {
+        for (css, kept) in [
+            ("display:none", Some("display:none;")),
+            ("DISPLAY: None !important;", Some("display:none;")),
+            (
+                "display:none;mso-hide:all;color:red",
+                Some("color:red;display:none;"),
+            ),
+            ("display:none;display:block", None),
+            (
+                "display:none!important;display:block",
+                Some("display:none;"),
+            ),
+            ("display:block;display:none", Some("display:none;")),
+            ("display:inline-block", None),
+            ("display:none none", None),
+            // As a browser, ignore a value that isn't one.
+            ("display:none;display:not-real", Some("display:none;")),
+            ("display:none;display:none none", Some("display:none;")),
+            ("display:none;display:inline flex", None),
+            ("display:none;display:-webkit-box", None),
+            ("display:none;display:initial", None),
+            (
+                "visibility:hidden;visibility:not-real",
+                Some("visibility:hidden;"),
+            ),
+            ("visibility:hidden;visibility:inherit", None),
+            (
+                "visibility:hidden;visibility:initial",
+                Some("visibility:visible;"),
+            ),
+            ("visibility:hidden", Some("visibility:hidden;")),
+            ("visibility:collapse", Some("visibility:hidden;")),
+            ("visibility:visible", Some("visibility:visible;")),
+            ("visibility:var(--x)", None),
+        ] {
+            let result = run(&format!("<div style=\"{css}\">text</div>"));
+            let style = elements(result.content())[0].1.get("style").cloned();
+            assert_eq!(style.as_deref(), kept, "{css}");
+        }
+
+        let result = run(r#"<p hidden="until-found">a</p><p HIDDEN>b</p><p>c</p>"#);
+        let hidden: Vec<bool> = elements(result.content())
+            .iter()
+            .map(|(_, attributes)| attributes.get("hidden").is_some_and(String::is_empty))
+            .collect();
+        assert_eq!(hidden, [true, true, false]);
     }
 
     #[test]
@@ -836,6 +891,34 @@ mod tests {
             srcset("data:image/png,AAAA 1x, /a 2x, /b, /c 3x"),
             ["data:image/png,AAAA", "/a", "/b", "/c"]
         );
+    }
+
+    /// The plain text of an HTML message says what its layout shows.
+    #[test]
+    fn plain_text_leaves_out_what_the_sender_hid() {
+        for (html, plain) in [
+            (
+                "<div style='display:none'>Preview <b>line</b></div><p>Hello</p>",
+                "Hello",
+            ),
+            ("<p hidden>Preview</p><p>Hello</p>", "Hello"),
+            (
+                "<div style='color:red;visibility:hidden'>Gone<br><p>too</p><p style='visibility:visible'>Hello</p></div>",
+                "Hello",
+            ),
+            (
+                "<div style='display:none'><p style='visibility:visible'>Gone</p></div>Hello",
+                "Hello",
+            ),
+            (
+                "<p style=\"font-family:';display:none;'\">Hello</p>",
+                "Hello",
+            ),
+            ("<p style='display:none;display:block'>Hello</p>", "Hello"),
+        ] {
+            let result = render(&input(html), "lease_1", RenderKind::PlainText);
+            assert_eq!(result.content(), plain, "{html}");
+        }
     }
 
     #[test]
