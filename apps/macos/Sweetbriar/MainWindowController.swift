@@ -360,7 +360,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         signIn?.begin(signingInAgain: account)
     }
 
-    func beginGraphAccountSetup() {
+    /// File → Add Microsoft 365 Account…, or Sign In Again for `account`,
+    /// whose address the sheet and Microsoft's page then name.
+    func beginGraphAccountSetup(signingInAgain account: Account? = nil) {
+        guard let account, let bridge else { return showGraphAccountSheet(address: nil) }
+        Task {
+            let identities = try? await bridge.composeCatalog(preferredAccountId: nil).identities
+            showGraphAccountSheet(address: identities?.first {
+                $0.accountId == account.accountId && $0.isDefault
+            }?.email)
+        }
+    }
+
+    private func showGraphAccountSheet(address: String?) {
         guard backups.canWrite, let window, window.attachedSheet == nil, let bridge else { return }
         let serial = contentSerial
         let sheet = NSWindow()
@@ -375,7 +387,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             },
             dismiss: { [weak sheet] in
                 if let sheet { sheet.sheetParent?.endSheet(sheet) }
-            }
+            },
+            address: address
         )
         let host = NSHostingController(rootView: view)
         sheet.contentViewController = host

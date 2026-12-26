@@ -206,7 +206,7 @@ struct GraphAccountSheet: View {
     let revision: UInt64
     let connect: @MainActor (_ tenant: String?, _ client: String, _ code: Data, _ verifier: Data) async throws -> Void
     let dismiss: @MainActor () -> Void
-    /// The address of an imported account.
+    /// The address of an account that is imported or signs in again.
     var address: String?
     /// Leaves the form with the registration as it stands.
     var back: ((GraphRegistration) -> Void)?

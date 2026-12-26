@@ -18,10 +18,11 @@ application IDs and signs in at that tenant's address.
 
 Use the system authentication session and authorization code flow with
 fresh random state and S256 PKCE. For an account imported from another app
-(spec/08) pass its address as `login_hint`; otherwise ask Microsoft's page
-to offer a choice of accounts. Reject malformed or mismatched callbacks.
-Microsoft puts a slash after the registered address. Request delegated
-User.Read, Mail.ReadWrite, Mail.Send and offline_access. No client secret.
+(spec/08), and for one that signs in again, show its address and pass it as
+`login_hint`; otherwise ask Microsoft's page to offer a choice of accounts.
+Reject malformed or mismatched callbacks. Microsoft puts a slash after the
+registered address. Request delegated User.Read, Mail.ReadWrite, Mail.Send
+and offline_access. No client secret.
 Check /me and Inbox access before connecting. Bind the account to the
 tenant and directory object ID, including after refresh. Signing in again
 to the same mailbox resumes it without duplicating the account.
