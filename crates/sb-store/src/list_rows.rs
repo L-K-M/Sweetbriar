@@ -55,6 +55,9 @@ fn sources(source: Source) -> String {
     )
 }
 
+/// A message without a server's date sorts by its Date header. That is
+/// whatever the sender wrote, so one that lies after the message was here
+/// counts as the time it came: a forged date can't pin it to the top.
 fn projected(source: Source) -> String {
     let [date, name, address, subject, snippet, attachments] = source.fields([
         "date_header",
@@ -65,7 +68,7 @@ fn projected(source: Source) -> String {
         "has_attachments",
     ]);
     format!("o.occurrence_id,o.mailbox_id,mb.role,o.account_id,
-        coalesce(o.internal_date,h.date_header,{date},o.first_seen_at),o.message_id,
+        coalesce(o.internal_date,min(coalesce(h.date_header,{date},o.first_seen_at),o.first_seen_at)),o.message_id,
         coalesce(nullif(json_extract(h.from_json,'$[0].name'),''),json_extract(h.from_json,'$[0].address'),nullif({name},''),{address}),
         coalesce(h.subject,{subject}),{snippet},1-o.f_seen,o.f_flagged,coalesce({attachments},0)")
 }

@@ -223,6 +223,62 @@ fn migration_3_fills_rows_for_existing_occurrences() {
 
 /// A generation that isn't a decimal count is `Corrupt`, and advancing
 /// adds exactly one.
+/// A Date header is whatever the sender wrote. One after the message was
+/// first seen counts as that moment, for new rows and, with migration 52,
+/// for the ones stored before; a server's own date always stands.
+#[test]
+fn a_date_header_from_the_future_sorts_by_arrival() {
+    let mut conn = migrated(&MIGRATIONS[..51]);
+    let account = archive(&conn);
+    let folder = add_mailbox(&conn, &account, "Inbox", "folder", Some("inbox"));
+    let future = FIXED_NOW_MS + 1;
+    let dated = |date: i64| {
+        let message = add_message(&conn, &account, None);
+        conn.execute(
+            "INSERT INTO message_headers (message_id, raw_fields, date_header, fetched_at)
+             VALUES (?1, x'00', ?2, ?3)",
+            params![message, date, FIXED_NOW_MS],
+        )
+        .unwrap();
+        add_occurrence(&conn, &account, folder, message, "present", true, false)
+    };
+    let (forged, honest, served) = (dated(future), dated(1000), dated(1000));
+    conn.execute(
+        "UPDATE occurrences SET internal_date = ?2 WHERE occurrence_id = ?1",
+        [served, future],
+    )
+    .unwrap();
+    let dates = |conn: &Connection| -> Vec<i64> {
+        [forged, honest, served]
+            .map(|occurrence| {
+                conn.query_row(
+                    "SELECT sort_date FROM d_list_rows WHERE occurrence_id = ?1",
+                    [occurrence],
+                    |row| row.get(0),
+                )
+                .unwrap()
+            })
+            .to_vec()
+    };
+    let expected = [FIXED_NOW_MS, 1000, future];
+
+    let tx = conn.transaction().unwrap();
+    refresh(&tx, &BTreeSet::from([forged, honest, served])).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(dates(&conn), expected);
+
+    // As the rows were before.
+    conn.execute(
+        "UPDATE d_list_rows SET sort_date = ?2 WHERE occurrence_id = ?1",
+        [forged, future],
+    )
+    .unwrap();
+    let before = generation(&conn).unwrap();
+    run_migrations(&mut conn, &test_seams(real_fs()), MIGRATIONS).unwrap();
+    assert_eq!(dates(&conn), expected);
+    assert_eq!(generation(&conn).unwrap(), before + 1);
+}
+
 #[test]
 fn the_generation_is_a_checked_decimal_count() {
     let mut conn = migrated(MIGRATIONS);

@@ -1795,8 +1795,11 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
 - **`d_list_rows`** is the covering index for keyset-paginated mailbox
   windows (research 03, 13). `sort_date` is the occurrence's
   `internal_date`, else `message_headers.date_header`, else
-  `d_message_summary.date_header` (imports), else `first_seen_at`. It is derived, but kept transactionally
-  current, because the list must reflect a flag change instantly.
+  `d_message_summary.date_header` (imports), else `first_seen_at`. A Date
+  header later than `first_seen_at` counts as `first_seen_at`, so a forged
+  one can't keep a message at the top. It is derived, but kept
+  transactionally current, because the list must reflect a flag change
+  instantly.
   Unified views ("all inboxes") page over `d_list_rows_unified` by role.
   - Search walks (M1.6r3c–d, 06) read migrations 15 and 16's additive
     indexes in the SQL block above. All-scope occurrence walks read the
@@ -2019,6 +2022,9 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
   accounts, and `chosen_role` to `mailboxes` (04 "Generic IMAP roles").
 - **Migration 51** adds `mailboxes.takes_archived`, 0 until the next
   listing (04 "Gmail").
+- **Migration 52** corrects `d_list_rows.sort_date` where a Date header
+  lay after `first_seen_at`. It only changes a derived table, so it takes
+  no snapshot.
 - **Before any migration that rewrites or drops data,** the engine takes a
   `VACUUM INTO` snapshot, keeping the last two. Migration 28 is the first;
   migration 1 has none. A new store migrating from version 0 holds

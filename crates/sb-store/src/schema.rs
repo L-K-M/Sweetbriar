@@ -81,7 +81,7 @@ const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35, 41];
 /// version 49 tells automatic messages apart (05 "Answers");
 /// version 50 keeps the user's Archive and Trash folders (04 "Generic
 /// IMAP roles"); version 51 marks the mailbox Gmail archives into (04
-/// "Gmail").
+/// "Gmail"); version 52 corrects rows sorted by a date after their arrival.
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -286,6 +286,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 51,
         run: migration_51,
+    },
+    Migration {
+        version: 52,
+        run: migration_52,
     },
 ];
 
@@ -1446,6 +1450,25 @@ fn migration_51(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
            CHECK (takes_archived IN (0,1));",
     )
     .map_err(bug)
+}
+
+/// Version 52 (spec/02 `d_list_rows`): a message whose Date header lies
+/// after it was first seen sorts by when that was.
+fn migration_52(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    let moved = tx
+        .execute(
+            "UPDATE d_list_rows SET sort_date = o.first_seen_at FROM occurrences o
+             WHERE o.occurrence_id = d_list_rows.occurrence_id AND o.internal_date IS NULL
+               AND d_list_rows.sort_date > o.first_seen_at",
+            [],
+        )
+        .map_err(bug)?;
+    if moved == 0 {
+        return Ok(());
+    }
+
+    threads::note_new_messages(tx)?;
+    list_rows::advance_generation(tx).map(drop)
 }
 
 /// One version-4 UUID from the randomness seam. A seam that can't
