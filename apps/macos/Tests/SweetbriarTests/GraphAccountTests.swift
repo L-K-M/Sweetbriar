@@ -76,12 +76,16 @@ struct GraphAccountTests {
 
     @Test func onlyOurCallbackWithThisStateYieldsACode() throws {
         #expect(try GraphAuth.code(from: callback("code=abc&state=state-1"), expectedState: Self.state) == "abc")
+        // Microsoft answers with a slash after the registered address.
+        let answer = try #require(URL(string: "ch.lkmc.sweetbriar://auth/?code=abc&state=state-1"))
+        #expect(try GraphAuth.code(from: answer, expectedState: Self.state) == "abc")
         let refused = [
             "ch.lkmc.sweetbriar://auth:1234?code=abc&state=state-1",
             "ch.lkmc.sweetbriar://auth?code=abc&state=state-1&error=",
             "https://auth?code=abc&state=state-1",
             "ch.lkmc.sweetbriar://evil?code=abc&state=state-1",
             "ch.lkmc.sweetbriar://auth/x?code=abc&state=state-1",
+            "ch.lkmc.sweetbriar://auth//?code=abc&state=state-1",
             "ch.lkmc.sweetbriar://auth?code=abc",
             "ch.lkmc.sweetbriar://auth?state=state-1",
             "ch.lkmc.sweetbriar://auth?code=&state=state-1",

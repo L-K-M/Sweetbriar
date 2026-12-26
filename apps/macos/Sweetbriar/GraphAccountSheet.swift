@@ -72,13 +72,14 @@ enum GraphAuth {
     }
 
     /// The authorization code from a callback, or a refusal. The
-    /// callback must be ours, repeat no parameter, carry the state this
+    /// callback must be ours (Microsoft puts a slash after the registered
+    /// address), repeat no parameter, carry the state this
     /// attempt sent, and carry exactly one of `code` and `error`.
     static func code(from url: URL, expectedState: String) throws -> String {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.scheme?.lowercased() == redirectScheme, components.host?.lowercased() == "auth",
               components.port == nil, components.user == nil, components.password == nil, components.fragment == nil,
-              components.path.isEmpty, let items = components.queryItems,
+              ["", "/"].contains(components.path), let items = components.queryItems,
               Set(items.map(\.name)).count == items.count
         else { throw GraphAuthError.malformedCallback }
         func single(_ name: String) -> String? {
