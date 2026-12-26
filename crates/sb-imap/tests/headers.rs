@@ -723,7 +723,7 @@ async fn an_oversized_literal_announcement_is_refused_before_its_bytes_arrive() 
 #[tokio::test]
 async fn bridge_profile_header_frames_without_metadata_yield_no_fabricated_rows() {
     let fields = "DATE FROM REPLY-TO TO CC SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES \
-                  LIST-ID DELIVERED-TO X-ORIGINAL-TO X-PM-INTERNAL-ID";
+                  LIST-ID CONTENT-TYPE DELIVERED-TO X-ORIGINAL-TO X-PM-INTERNAL-ID";
     let names: Vec<&str> = fields.split_whitespace().collect();
     let request = full(&[7], &names);
     let (server, mut client) = selected(vec![Profile::bridge().fetch_headers_step("INBOX")]).await;
