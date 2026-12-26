@@ -548,7 +548,10 @@ async fn run_loop(
             loop {
                 tokio::select! {
                     outcome = &mut syncing => break outcome,
-                    () = nudged(&mut network) => client.retry_now(),
+                    () = nudged(&mut network) => {
+                        client.retry_now();
+                        delay = FIRST_RETRY_DELAY;
+                    }
                     () = stopped(&mut wait) => return,
                 }
             }
@@ -982,7 +985,8 @@ impl Attempt<'_> {
     /// first, then newest, read from the store when it runs out. A
     /// content failure is recorded and the queue moves on; a transport
     /// failure halts the attempt for a retry. A poll hint ends the batch
-    /// early: it may be a message the user just opened.
+    /// before its next body: it may be a message the user just opened or
+    /// sent, and a body can take minutes.
     async fn drain_bodies(
         &mut self,
         queue: &mut BodyQueue,
@@ -1008,6 +1012,9 @@ impl Attempt<'_> {
             queue.exhausted |= queue.pending.is_empty();
         }
         for _ in 0..BODY_BATCH {
+            if poll.has_changed().unwrap_or(false) {
+                break;
+            }
             let Some(body) = queue.pending.pop_front() else {
                 break;
             };
@@ -1021,9 +1028,6 @@ impl Attempt<'_> {
             };
             self.acquire_one(&body, account.key_generation, account.revision, priority)
                 .await?;
-            if poll.has_changed().unwrap_or(false) {
-                break;
-            }
         }
         Ok(())
     }

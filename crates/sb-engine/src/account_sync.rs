@@ -543,10 +543,14 @@ async fn run_account(
             }
             Recovery::Restart => {
                 tokio::select! {
-                    () = tokio::time::sleep(RESTART_DELAY) => continue,
-                    () = nudged(&mut network) => continue,
+                    () = tokio::time::sleep(RESTART_DELAY) => {}
+                    () = nudged(&mut network) => {
+                        reconnector = Reconnector::new();
+                        sessions = SessionBackoff::new();
+                    }
                     () = stopped(stop.clone()) => return,
                 }
+                continue;
             }
         };
         record(worker, account_id, Transition::Connected).await;

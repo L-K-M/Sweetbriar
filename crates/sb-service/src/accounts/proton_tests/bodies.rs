@@ -175,6 +175,43 @@ async fn a_backlog_of_bodies_is_fetched_without_waiting_for_the_next_poll() {
     assert_eq!(body_fetches(&h), newest_first);
 }
 
+/// spec/04-sync-proton step 3: a hint that comes before a batch, as when a
+/// message is sent, is answered first; a body can take minutes.
+#[tokio::test]
+async fn a_hint_is_answered_before_the_next_body() {
+    let h = setup(vec![TestAccount::new(USER, PASSWORD)]).await;
+    h.server.add_message(
+        USER,
+        FakeMessage::new("m00")
+            .with_time(100)
+            .with_labels(&["0", "5"]),
+    );
+    // The first poll waits, and the hint comes meanwhile.
+    let latest = "/core/v4/events/latest";
+    h.server.set_fault(Some(Fault::Then(
+        Box::new(Fault::OnceAt {
+            path: latest.to_owned(),
+            fault: Box::new(Fault::Stall(std::time::Duration::ZERO)),
+        }),
+        Box::new(Fault::HoldAt {
+            path: "/core/v4/events/".to_owned(),
+        }),
+    )));
+    let (_id, _state) = begin(&h, "hint").await;
+    let paths = || h.server.requests().into_iter().map(|request| request.path);
+    let is_poll = |path: &String| path.starts_with("/core/v4/events/") && path != latest;
+    wait_for(|| paths().any(|path| is_poll(&path))).await;
+    h.core.engine().poll_proton_events();
+    h.server.set_fault(None);
+    until_acquired(&h, "m00").await;
+
+    let polls = paths()
+        .take_while(|path| path != "/mail/v4/messages/m00")
+        .filter(is_poll)
+        .count();
+    assert_eq!(polls, 2, "the hint's poll came before the body");
+}
+
 /// spec/04-sync-proton step 3: the first listing of a large account takes
 /// minutes, and a message opened meanwhile doesn't wait for its end.
 #[tokio::test]
