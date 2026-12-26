@@ -94,10 +94,11 @@ pub use sb_proton::{
     DraftTemplate, EventAction, EventBatch, EventId, FinishedSignIn, FullMessage,
     HumanVerification, Identity, KeyStore, Label, LabelKind, ListingAnchor,
     MAX_PAGE_SIZE as PROTON_MAX_PAGE_SIZE, MessageMetadata, MessageMutation,
-    ModulusSignatureVerifier, MutationError, ProtonDraftAttachment, ProtonError,
-    RECIPIENT_TYPE_EXTERNAL, RECIPIENT_TYPE_INTERNAL, RecipientKeys, RefusalKind, STARRED_LABEL_ID,
-    SecretBuffer, SecretString, SendAttachment, SendBody, SendError, SendPackages, SendRecipient,
-    SendRefusal, SendTransportError, Session, SignIn, SignInStep, Trust,
+    ModulusSignatureVerifier, MutationError, Priority as RequestPriority, ProtonDraftAttachment,
+    ProtonError, RECIPIENT_TYPE_EXTERNAL, RECIPIENT_TYPE_INTERNAL, RecipientKeys, RefusalKind,
+    STARRED_LABEL_ID, SecretBuffer, SecretString, SendAttachment, SendBody, SendError,
+    SendPackages, SendRecipient, SendRefusal, SendTransportError, Session, SignIn, SignInStep,
+    Trust,
 };
 // The send lane's transport items (M4.3g): the lane drives the
 // submission calls and their crypto the way sb-proton's fake-server

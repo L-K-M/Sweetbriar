@@ -6,7 +6,7 @@
 use super::events::{assert_occurrences, event_requests, until};
 use super::*;
 
-use sb_test_support::{FakeAttachment, FakeMessage};
+use sb_test_support::{FakeAttachment, FakeMessage, Fault};
 
 /// Wait for a condition, waking the account's worker once.
 async fn wait_for(mut condition: impl FnMut() -> bool) {
@@ -148,6 +148,86 @@ async fn a_message_in_three_labels_is_fetched_once_and_its_body_opens() {
         std::fs::read(&attachment.file_path).unwrap(),
         b"synthetic attachment bytes"
     );
+}
+
+/// spec/04-sync-proton step 3: a queue longer than its batch goes on at
+/// once. Nothing here wakes the worker, whose next poll is 30 s away.
+#[tokio::test]
+async fn a_backlog_of_bodies_is_fetched_without_waiting_for_the_next_poll() {
+    let h = setup(vec![TestAccount::new(USER, PASSWORD)]).await;
+    for index in 0..23 {
+        h.server.add_message(
+            USER,
+            FakeMessage::new(&format!("m{index:02}"))
+                .with_time(100 + index)
+                .with_labels(&["0", "5"]),
+        );
+    }
+    let (_id, state) = begin(&h, "backlog").await;
+    listed(&h.core, &account_id(&state)).await;
+
+    wait_for(|| count(&h.scratch, "acquisitions") == 23).await;
+
+    let newest_first: Vec<String> = (0..23)
+        .rev()
+        .map(|index| format!("/mail/v4/messages/m{index:02}"))
+        .collect();
+    assert_eq!(body_fetches(&h), newest_first);
+}
+
+/// spec/04-sync-proton step 3: the first listing of a large account takes
+/// minutes, and a message opened meanwhile doesn't wait for its end.
+#[tokio::test]
+async fn a_message_opened_during_the_listing_is_fetched_between_its_pages() {
+    let h = setup(vec![TestAccount::new(USER, PASSWORD)]).await;
+    for index in 0..160 {
+        h.server.add_message(
+            USER,
+            FakeMessage::new(&format!("m{index:03}"))
+                .with_time(100 + index)
+                .with_labels(&["0", "5"]),
+        );
+    }
+    // The first page is served, and the second waits.
+    let listing = "/mail/v4/messages".to_owned();
+    let hold = Fault::HoldAt {
+        path: listing.clone(),
+    };
+    h.server.set_fault(Some(Fault::Then(
+        Box::new(Fault::OnceAt {
+            path: listing.clone(),
+            fault: Box::new(Fault::Stall(std::time::Duration::ZERO)),
+        }),
+        Box::new(hold.clone()),
+    )));
+    let (_id, state) = begin(&h, "open-during-listing").await;
+    let id = account_id(&state);
+    wait_for(|| count(&h.scratch, "logical_messages") == 150).await;
+
+    let message = message_id(&h, "m100");
+    let opened = h.core.open_body(message, crate::BodyKind::PlainText).await;
+    assert!(opened.is_err(), "it isn't downloaded yet");
+    // A third page would come after the second: hold it too, so that the
+    // body can only have come from between them.
+    h.server.set_fault(Some(Fault::Then(
+        Box::new(Fault::OnceAt {
+            path: listing,
+            fault: Box::new(Fault::Stall(std::time::Duration::ZERO)),
+        }),
+        Box::new(Fault::HoldAt {
+            path: "/mail/v4/messages/count".to_owned(),
+        }),
+    )));
+    until_acquired(&h, "m100").await;
+
+    assert_ne!(
+        proton_column(&h, &id, "listing_state = 'complete'"),
+        1,
+        "the listing still runs"
+    );
+    assert_eq!(body_fetches(&h), vec!["/mail/v4/messages/m100".to_owned()]);
+    h.server.set_fault(None);
+    listed(&h.core, &id).await;
 }
 
 #[tokio::test]
