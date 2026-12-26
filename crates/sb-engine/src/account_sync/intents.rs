@@ -27,14 +27,15 @@ use crate::policy::Policy;
 const MAX_INTENTS_PER_DRAIN: usize = 8;
 
 /// Run a batch of the account's claimable intents and answer whether more
-/// may be left. A transport failure ends the
-/// session, as a pass's does; the intent it interrupted is left
-/// `in_flight` and returns to `pending` at the next startup recovery.
+/// may be left; `filed` becomes true once one put a message into another
+/// mailbox. A transport failure ends the session, as a pass's does; the
+/// intent it interrupted is left `in_flight` and returns to `pending` at the next startup recovery.
 pub(super) async fn drain(
     worker: &Worker,
     account_id: &str,
     policy: Policy,
     connection: &mut Connection,
+    filed: &mut bool,
 ) -> Result<bool, ImapError> {
     for _ in 0..MAX_INTENTS_PER_DRAIN {
         let id = account_id.to_owned();
@@ -50,6 +51,10 @@ pub(super) async fn drain(
             return Ok(false);
         };
         run_one(worker, account_id, policy, connection, &claimed).await?;
+        *filed |= matches!(
+            claimed.action,
+            ImapIntentAction::Move { .. } | ImapIntentAction::Copy { .. }
+        );
     }
     Ok(true)
 }

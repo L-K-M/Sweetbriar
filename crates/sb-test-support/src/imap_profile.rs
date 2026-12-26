@@ -163,6 +163,34 @@ impl Profile {
         )
     }
 
+    /// `STATUS` for one mailbox, with the counts `examine_step` and
+    /// `fetch_flags_step` give.
+    pub fn status_step(&self, mailbox: &str) -> Step {
+        let members = memberships(mailbox);
+        let uidnext = members.iter().map(|&(_, uid, _)| uid + 1).max();
+        let unseen = members
+            .iter()
+            .filter(|(_, _, flags)| !flags.contains("\\Seen"))
+            .count();
+        // A name with a space goes out quoted.
+        let name = if mailbox.contains(' ') {
+            format!("\"{mailbox}\"")
+        } else {
+            mailbox.to_owned()
+        };
+        Step::on(
+            Expect::command(format!("STATUS {name}")),
+            vec![
+                Reply::untagged(format!(
+                    "STATUS {name} (MESSAGES {} UIDNEXT {} UIDVALIDITY {UIDVALIDITY} UNSEEN {unseen})",
+                    members.len(),
+                    uidnext.unwrap_or(1),
+                )),
+                Reply::ok("STATUS completed"),
+            ],
+        )
+    }
+
     /// `UID SEARCH ALL`, including an explicit SEARCH frame when empty.
     pub fn uid_search_step(&self, mailbox: &str) -> Step {
         let uids = memberships(mailbox)

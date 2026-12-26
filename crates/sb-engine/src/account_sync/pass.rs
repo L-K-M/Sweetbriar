@@ -33,7 +33,7 @@ use sb_resources::sync::{
 };
 use sb_resources::{
     Connection, FlagCoverage, HeaderBytes, HeaderFetchMode, HeaderRequest, HeaderRow, ImapError,
-    StoreError, Timestamp, UidFlags, WritePriority,
+    MailboxStatus, StoreError, Timestamp, UidFlags, WritePriority,
 };
 
 use super::bodies::BodyQueue;
@@ -73,6 +73,9 @@ pub(super) enum PassError {
     Refused { mailbox_id: i64 },
     /// An intent or a body run inside the pass ended the session.
     Queue(ImapError),
+    /// The server failed STATUS: the session is gone, and nothing asks
+    /// for it again.
+    Look,
 }
 
 impl From<ImapError> for PassError {
@@ -98,6 +101,78 @@ impl Refusals {
     fn skips(&mut self, mailbox_id: i64, now: Instant) -> bool {
         self.until.retain(|_, until| now < *until);
         self.until.contains_key(&mailbox_id)
+    }
+}
+
+/// What each mailbox looked like when a pass last read it, to tell from
+/// its STATUS alone whether it changed since (spec/04 step 5).
+#[derive(Debug, Default)]
+pub(super) struct Looks {
+    last: HashMap<i64, MailboxStatus>,
+    /// Mailboxes to read with the next look whatever their STATUS: a
+    /// message was gone from them, which a second inventory decides
+    /// (spec/04 step 6), or their flags couldn't all be read.
+    again: HashSet<i64>,
+    /// The server failed STATUS once: the full passes find everything.
+    unusable: bool,
+}
+
+impl Looks {
+    /// A pass is reading the mailbox, which looks like `status`.
+    fn read(&mut self, mailbox_id: i64, status: MailboxStatus) {
+        self.last.insert(mailbox_id, status);
+        self.again.remove(&mailbox_id);
+    }
+
+    fn read_again(&mut self, mailbox_id: i64) {
+        self.again.insert(mailbox_id);
+    }
+
+    /// Whether `status` says more than the last pass over the mailbox
+    /// knew. One that no pass has read yet waits for the full pass, which
+    /// reads it first.
+    fn changed(&self, mailbox_id: i64, status: MailboxStatus) -> bool {
+        self.last.get(&mailbox_id).is_some_and(|last| {
+            let next_differs = last.uid_next.is_some()
+                && status.uid_next.is_some()
+                && last.uid_next != status.uid_next;
+            next_differs
+                || last.uid_validity != status.uid_validity
+                || last.messages != status.messages
+                || last.unseen != status.unseen
+        })
+    }
+}
+
+/// Whether `target` needs a pass, by its STATUS. A mailbox the server
+/// refuses it for waits for the full pass.
+async fn looks_changed(
+    connection: &mut Connection,
+    target: &SyncTarget,
+    looks: &mut Looks,
+) -> Result<bool, PassError> {
+    if looks.again.contains(&target.mailbox_id) {
+        return Ok(true);
+    }
+    if looks.unusable {
+        return Ok(false);
+    }
+    // The selected mailbox isn't asked for its STATUS (RFC 3501 section
+    // 6.3.10); a pass over it costs little more.
+    if connection
+        .selection()
+        .is_some_and(|selected| selected.name == target.remote_name)
+    {
+        return Ok(true);
+    }
+    match connection.status(&target.remote_name).await {
+        Ok(status) => Ok(looks.changed(target.mailbox_id, status.observation)),
+        Err(ImapError::Refused { .. }) => Ok(false),
+        Err(ImapError::Command { .. }) => {
+            looks.unusable = true;
+            Err(PassError::Look)
+        }
+        Err(error) => Err(PassError::Session(error)),
     }
 }
 
@@ -143,7 +218,7 @@ pub(super) async fn run(
 ) -> Result<(), PassError> {
     let targets = match scope {
         Scope::All => discover(worker, account_id, policy, connection).await?,
-        Scope::Inbox => {
+        Scope::Changed | Scope::Inbox => {
             let id = account_id.to_owned();
             let targets = worker
                 .blocking(move |resources| resources.read(|tx| sync_targets(tx, &id)))
@@ -153,7 +228,7 @@ pub(super) async fn run(
             };
             targets
                 .into_iter()
-                .filter(|target| is_inbox(&target.remote_name))
+                .filter(|target| scope == Scope::Changed || is_inbox(&target.remote_name))
                 .collect()
         }
     };
@@ -163,6 +238,12 @@ pub(super) async fn run(
             continue;
         }
         interrupted(worker, account_id, policy, connection, &mut carried.queues).await?;
+        if scope == Scope::Changed
+            && !is_inbox(&target.remote_name)
+            && !looks_changed(connection, &target, &mut carried.looks).await?
+        {
+            continue;
+        }
         sync_mailbox(
             worker,
             account_id,
@@ -268,9 +349,6 @@ async fn sync_mailbox(
     epoch_changes: &mut Vec<i64>,
     carried: &mut Carried<'_>,
 ) -> Result<(), PassError> {
-    // Switching selections takes UNSELECT, which Bridge advertises; a
-    // server without it ends the pass (`FreshConnectionRequired`), so
-    // the generic policy will need a session per mailbox.
     let selection = connection.examine(&target.remote_name).await?.observation;
     let uidvalidity = selection.uid_validity.get();
     let mailbox_id = target.mailbox_id;
@@ -299,6 +377,23 @@ async fn sync_mailbox(
 
     let sweep = connection.flag_sweep().await?.observation;
     let inventory = sweep.inventory;
+    let unseen = sweep.rows.iter().filter(|row| {
+        !row.flags
+            .iter()
+            .any(|flag| flag.eq_ignore_ascii_case("\\Seen"))
+    });
+    let status = MailboxStatus {
+        uid_validity: selection.uid_validity,
+        uid_next: selection.uid_next,
+        messages: selection.exists,
+        unseen: u32::try_from(unseen.count()).unwrap_or(u32::MAX),
+    };
+    carried.looks.read(mailbox_id, status);
+    if sweep.coverage == FlagCoverage::Incomplete {
+        // The count of unread messages is a guess that the server's could
+        // match by chance.
+        carried.looks.read_again(mailbox_id);
+    }
     // Step 5: the flags of the occurrences this pass already knows.
     // A store failure only skips the sweep: the next pass reads them
     // again, and the rows fetched below carry their own flags.
@@ -319,12 +414,15 @@ async fn sync_mailbox(
         let id = account_id.to_owned();
         let mailbox_id = target.mailbox_id;
         let now = worker.resources().now();
-        let _ = worker
+        let recorded = worker
             .resources()
             .write(WritePriority::Sync, move |tx| {
                 record_inventory(tx, &id, mailbox_id, uidvalidity, &uids, now)
             })
             .await;
+        if recorded.is_ok_and(|stats| stats.withheld > 0) {
+            carried.looks.read_again(mailbox_id);
+        }
     }
     // Step 7: the identity re-check, on the policy's own schedule. A
     // reused UID is superseded there and refetched below, as a UID the

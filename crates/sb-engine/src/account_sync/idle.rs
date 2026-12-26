@@ -31,6 +31,10 @@ pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(60);
 /// interval for the mailboxes IDLE does not watch.
 pub(super) const FULL_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
+/// How often the worker looks for changes in the mailboxes other than
+/// INBOX between two full passes (spec/04 step 5).
+pub(super) const LOOK_INTERVAL: Duration = Duration::from_secs(3 * 60);
+
 /// What the watcher tells the sync worker.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct IdleState {
@@ -47,15 +51,19 @@ pub(super) struct IdleState {
 pub(super) enum Scope {
     /// LIST, then every selectable mailbox.
     All,
+    /// INBOX, and the other mailboxes whose STATUS changed.
+    Changed,
     /// INBOX alone, after a hint or a poll.
     Inbox,
 }
 
 /// When the worker's passes run: a full pass first and every
-/// `FULL_INTERVAL` or when the mailbox list changed, an INBOX pass
+/// `FULL_INTERVAL` or when the mailbox list changed, a look at the
+/// other mailboxes every `LOOK_INTERVAL` between them, an INBOX pass
 /// on each hint, or every `POLL_INTERVAL` while IDLE is not live.
 pub(super) struct Schedule {
     next_full: Instant,
+    next_look: Instant,
     inbox_seen: u64,
     list_seen: u64,
 }
@@ -64,6 +72,7 @@ impl Schedule {
     pub(super) fn new(now: Instant) -> Self {
         Self {
             next_full: now,
+            next_look: now + LOOK_INTERVAL,
             inbox_seen: 0,
             list_seen: 0,
         }
@@ -83,19 +92,31 @@ impl Schedule {
         self.inbox_seen = idle.inbox_hints;
         self.list_seen = idle.list_hints;
         if now < self.next_full && !list_changed {
-            return Scope::Inbox;
+            if now < self.next_look {
+                return Scope::Inbox;
+            }
+            self.next_look = now + LOOK_INTERVAL;
+            return Scope::Changed;
         }
         self.next_full = now + FULL_INTERVAL;
+        self.next_look = now + LOOK_INTERVAL;
         Scope::All
+    }
+
+    /// Look at the other mailboxes with the next pass, which starts now:
+    /// the worker changed one of them.
+    pub(super) fn look_now(&mut self, now: Instant) {
+        self.next_look = now;
     }
 
     /// How long to rest after a pass, unless a hint arrives first.
     pub(super) fn rest(&self, now: Instant, idle_live: bool) -> Duration {
-        let full = self.next_full.saturating_duration_since(now);
+        let next = self.next_full.min(self.next_look);
+        let next = next.saturating_duration_since(now);
         if idle_live {
-            full
+            next
         } else {
-            full.min(POLL_INTERVAL)
+            next.min(POLL_INTERVAL)
         }
     }
 }

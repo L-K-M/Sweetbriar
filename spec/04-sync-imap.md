@@ -74,7 +74,11 @@ docs (checked 2026-10-12). They must be requalified on the owner's Mac
     answer closes the connection and is retried like a drop; `BAD` is a
     protocol fault. Neither asks for another password.
 - **Mailbox state:** `EXAMINE` (read-only) unless a write is planned.
-  Leave with `UNSELECT`, never `CLOSE`.
+  Leave with `UNSELECT`, never `CLOSE`. A server without `UNSELECT`
+  (RFC 3691) is sent `EXAMINE` of the next mailbox twice: the first
+  leaves the old one without an expunge (RFC 3501), and only the answer
+  to the second is read, so an update still on its way from the old
+  mailbox can't count for the new one.
 - **Reads:** body fetches use `BODY.PEEK[]`, so reading never sets
   `\Seen` remotely. Read state changes only through an explicit
   `set_flags` intent.
@@ -135,7 +139,8 @@ There is no CONDSTORE, so sync per mailbox works like this:
        equals the logical message's `provider_key`;
      - **`generic_imap`:** `OBJECTID`/`EMAILID` match where advertised
        and qualified. Otherwise the body's `Message-ID` and `Date` must
-       equal those in `message_headers`. This is weaker: it relies on
+       equal those in `message_headers`, and one missing there must be
+       missing from the body. This is weaker: it relies on
        RFC 3501's rule that a UID isn't reused within an epoch.
    - On a mismatch the body isn't attached: the mailbox gets a header
      resync and any intents on that occurrence are quarantined
@@ -148,6 +153,18 @@ There is no CONDSTORE, so sync per mailbox works like this:
    INBOX every 60 s while active, others every 15 min, plus after IDLE
    notifications. Changed flags update occurrences. Pending local flag
    intents take precedence (below).
+   - **Between two full passes** the worker looks at the other mailboxes
+     every 3 min: `STATUS` gives each one's message and unseen counts,
+     `UIDNEXT` and `UIDVALIDITY`, and only a mailbox where one of them
+     differs from its last pass is synced (steps 2 to 7). So new mail a
+     server rule filed, a message read or moved elsewhere, and a deletion
+     show within minutes; a change of other flags waits for the full pass.
+     The look also runs right after a move or copy the worker made, so the
+     message shows in its new mailbox. A mailbox a message was gone from is
+     read with the next look too, for step 6's second inventory.
+   - A mailbox whose `STATUS` is refused with `NO` waits for the full
+     pass. A server that fails the command otherwise isn't asked again
+     while Sweetbriar runs.
 6. **Check the inventory.** After the flag sweep's full UID list, UIDs
    that are stored as `present` but absent from the server become
    `vanish_pending`.

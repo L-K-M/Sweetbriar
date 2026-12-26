@@ -27,8 +27,9 @@ pub enum BodyExpectation {
     /// this key.
     ProviderKey(String),
     /// `generic_imap`: the fetched message's `Message-ID` and `Date`
-    /// must equal the stored `message_headers` values; a stored value
-    /// that is absent can never match.
+    /// must equal the stored `message_headers` values. One the stored
+    /// headers lack must be missing from the message too: plenty of mail
+    /// has no `Message-ID`.
     Headers {
         message_id: Option<String>,
         /// Epoch milliseconds, as `message_headers.date_header`.
@@ -73,7 +74,7 @@ pub fn acquire_imap_body(
     now: Timestamp,
 ) -> Result<ImapBodyCommit, ImapBodyFailure> {
     let raw_header = header_block(&body.bytes);
-    if !matches(expectation, raw_header, &body.bytes) {
+    if !matches(expectation, raw_header) {
         return Err(ImapBodyFailure::Mismatch);
     }
     let columns = header_columns(raw_header);
@@ -95,21 +96,47 @@ pub fn acquire_imap_body(
 }
 
 /// Whether the fetched bytes are the message's, by the policy's rule.
-fn matches(expectation: &BodyExpectation, raw_header: &[u8], message: &[u8]) -> bool {
+fn matches(expectation: &BodyExpectation, raw_header: &[u8]) -> bool {
     match expectation {
         BodyExpectation::ProviderKey(key) => {
             crate::sync::provider_key_of(raw_header).as_deref() == Some(key.as_str())
         }
         BodyExpectation::Headers { message_id, date } => {
-            let outcome = sb_mime::parse(message, &Limits::default());
-            let Some(summary) = outcome.summary() else {
-                return false;
-            };
-            let (Some(expected_id), Some(expected_date)) = (message_id, date) else {
-                return false;
-            };
-            summary.message_id() == Some(expected_id.as_str())
-                && summary.date().map(|parsed| parsed.as_millis()) == Some(*expected_date)
+            // Read as the stored ones were, so that a malformed field is
+            // the same on both sides.
+            let found = header_columns(raw_header);
+            found.header_message_id == *message_id && found.date_header == *date
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headers_match_with_what_they_lack() {
+        const ID: &str = "Message-ID: <a@example.test>\r\n";
+        const DATE: &str = "Date: Mon, 2 Nov 2026 09:15:02 +0000\r\n";
+        let known = |id: bool, date: bool| BodyExpectation::Headers {
+            message_id: id.then(|| "a@example.test".to_owned()),
+            date: date.then_some(1_793_610_902_000),
+        };
+        let header = |id: bool, date: bool| {
+            let field = |shown: bool, line: &'static str| if shown { line } else { "" };
+            format!("Subject: s\r\n{}{}\r\n", field(id, ID), field(date, DATE)).into_bytes()
+        };
+        let cases = [(true, true), (true, false), (false, true), (false, false)];
+        for stored in cases {
+            for fetched in cases {
+                assert_eq!(
+                    matches(&known(stored.0, stored.1), &header(fetched.0, fetched.1)),
+                    stored == fetched,
+                    "{stored:?} {fetched:?}"
+                );
+            }
+        }
+        let other = b"Message-ID: <b@example.test>\r\n\r\n";
+        assert!(!matches(&known(true, false), other));
     }
 }

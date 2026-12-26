@@ -48,18 +48,37 @@ fn only_hints_wake_a_pass_and_idle_s_state_sets_the_rest() {
     // IDLE starting or stopping is no hint.
     assert!(!schedule.hinted(idle(true, 3, 0)));
     assert!(schedule.hinted(idle(true, 4, 0)));
-    // Live IDLE rests until the full pass; without it, INBOX polls.
-    assert_eq!(schedule.rest(start, true), FULL_INTERVAL);
+    // Live IDLE rests until the next look; without it, INBOX polls.
+    assert_eq!(schedule.rest(start, true), LOOK_INTERVAL);
     assert_eq!(schedule.rest(start, false), POLL_INTERVAL);
-    assert_eq!(
-        schedule.rest(start + FULL_INTERVAL - Duration::from_secs(5), false),
-        Duration::from_secs(5)
-    );
+    // The full pass comes first once it is nearer than either.
+    let near = start + FULL_INTERVAL - Duration::from_secs(5);
+    schedule.scope(near, idle(false, 3, 0));
+    assert_eq!(schedule.rest(near, false), Duration::from_secs(5));
     // An overdue full pass rests not at all.
     assert_eq!(
         schedule.rest(start + 2 * FULL_INTERVAL, true),
         Duration::ZERO
     );
+}
+
+#[test]
+fn the_other_mailboxes_are_looked_at_between_full_passes() {
+    let start = Instant::now();
+    let live = idle(true, 0, 0);
+    let mut schedule = Schedule::new(start);
+    schedule.scope(start, live);
+
+    let look = start + LOOK_INTERVAL;
+    assert_eq!(schedule.scope(look - POLL_INTERVAL, live), Scope::Inbox);
+    assert_eq!(schedule.scope(look, live), Scope::Changed);
+    assert_eq!(schedule.rest(look, true), LOOK_INTERVAL);
+
+    // A message the worker filed doesn't wait for the interval.
+    schedule.look_now(look);
+    assert_eq!(schedule.rest(look, true), Duration::ZERO);
+    assert_eq!(schedule.scope(look, live), Scope::Changed);
+    assert_eq!(schedule.scope(start + FULL_INTERVAL, live), Scope::All);
 }
 
 #[test]

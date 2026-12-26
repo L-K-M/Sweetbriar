@@ -29,7 +29,7 @@ pub use header_observations::{
     HeaderBatch, HeaderBytes, HeaderCoverage, HeaderFetchMode, HeaderRequest, HeaderRequestError,
     HeaderRow,
 };
-pub use mailbox::{MailboxSelection, MailboxSummary};
+pub use mailbox::{MailboxSelection, MailboxStatus, MailboxSummary};
 pub use reconnect::{ConnectAttempt, Connector, ReconnectError, ReconnectWait, Reconnector};
 pub use secret::Password;
 pub use tls::{CertificatePin, PemError};

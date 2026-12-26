@@ -39,6 +39,16 @@ fn setup(mut extra: Vec<Step>) -> Script {
     Script::new(steps).implicit_tls()
 }
 
+/// A session on a server that doesn't advertise UNSELECT.
+fn without_unselect(extra: Vec<Step>) -> Script {
+    let profile = Profile::bridge().with_capabilities(&["IMAP4rev1", "ID"]);
+    let mut script = setup(extra);
+    script.steps[0] = profile.capability_step();
+    script.steps[2] = profile.capability_step();
+    script.steps.remove(4);
+    script
+}
+
 fn examined(epoch: u32, count: u32) -> Vec<Reply> {
     vec![
         Reply::untagged("FLAGS (\\Seen \\Answered)"),
@@ -219,30 +229,77 @@ async fn an_in_flight_old_epoch_cannot_qualify_a_new_selection() {
 }
 
 #[tokio::test]
-async fn a_server_without_unselect_requires_a_fresh_connection() {
-    let profile = Profile::bridge().with_capabilities(&["IMAP4rev1", "ID"]);
-    let mut script = setup(vec![Step::on(
-        Expect::command("EXAMINE"),
-        examined(4100, 1),
-    )]);
-    script.steps[0] = profile.capability_step();
-    script.steps[2] = profile.capability_step();
-    let server = FakeImapServer::serve(vec![script]).unwrap();
+async fn a_server_without_unselect_is_left_by_examining_twice() {
+    // The old selection's last updates reach the client inside the first
+    // answer; one that named the new epoch would qualify the wrong mailbox.
+    let mut leaving = examined(50, 0);
+    leaving.insert(0, Reply::untagged("9 EXISTS"));
+    leaving.insert(
+        0,
+        Reply::untagged("OK [UIDVALIDITY 4100] previous selection"),
+    );
+    leaving.insert(0, Reply::untagged("1 FETCH (UID 7 FLAGS (\\Seen))"));
+    let server = FakeImapServer::serve(vec![without_unselect(vec![
+        Step::on(Expect::command("EXAMINE INBOX"), examined(4100, 1)),
+        Step::on(Expect::command("EXAMINE Other"), leaving),
+        Step::on(Expect::command("EXAMINE Other"), examined(50, 0)),
+    ])])
+    .unwrap();
     let mut client = Connection::connect(options(server.port())).await.unwrap();
     client.examine("INBOX").await.unwrap();
-    assert!(matches!(
-        client.examine("Other").await,
-        Err(ImapError::FreshConnectionRequired)
-    ));
-    assert!(matches!(
-        client.list_mailboxes().await,
-        Err(ImapError::Closed)
-    ));
+
+    let other = client.examine("Other").await.unwrap();
+
+    assert_eq!(other.observation.uid_validity.get(), 50);
+    assert_eq!(other.observation.exists, 0);
     assert_eq!(
-        server.received().len(),
-        5,
-        "no CLOSE, EXPUNGE or second selection"
+        other.notices,
+        [MailboxNotice::Changed { mailbox: None }],
+        "the old selection's update is kept as a hint"
     );
+    let commands: Vec<String> = server
+        .received()
+        .iter()
+        .skip(4)
+        .map(|command| {
+            let (_, line) = command.line.split_once(' ').unwrap();
+            line.to_owned()
+        })
+        .collect();
+    assert_eq!(
+        commands,
+        ["EXAMINE INBOX", "EXAMINE Other", "EXAMINE Other"]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_first_examine_never_starts_a_new_selection() {
+    for first in [
+        Reply::TaggedNo("refused".into()),
+        Reply::Raw(b"WRONG OK unrelated\r\n".to_vec()),
+    ] {
+        let server = FakeImapServer::serve(vec![without_unselect(vec![
+            Step::on(Expect::command("EXAMINE INBOX"), examined(4100, 1)),
+            Step::on(
+                Expect::command("EXAMINE Other"),
+                vec![first, Reply::ok("later completion")],
+            ),
+            Step::on(Expect::command("EXAMINE Other"), examined(50, 0)),
+        ])])
+        .unwrap();
+        let mut client = Connection::connect(options(server.port())).await.unwrap();
+        client.examine("INBOX").await.unwrap();
+        assert!(client.examine("Other").await.is_err());
+        assert!(matches!(
+            client.list_mailboxes().await,
+            Err(ImapError::Closed)
+        ));
+        assert_eq!(
+            server.received().len(),
+            6,
+            "the barrier is the last command"
+        );
+    }
 }
 
 #[tokio::test]
@@ -467,4 +524,66 @@ async fn dovecot_mailbox_observations() {
     let again = client.examine("INBOX").await.unwrap().observation;
     assert_eq!(again.uid_validity, selected.uid_validity);
     client.logout().await.unwrap();
+}
+
+/// STATUS answers for one mailbox without touching the selection; a NO
+/// keeps the session, and an answer without a count is no observation.
+#[tokio::test]
+async fn status_reads_a_mailbox_beside_the_selected_one() {
+    let full = |text: &str| vec![Reply::untagged(text), Reply::ok("done")];
+    let (server, mut client) = connected(vec![
+        Step::on(Expect::command("EXAMINE INBOX"), examined(4100, 1)),
+        Step::on(
+            Expect::command("STATUS \"All Mail\""),
+            vec![
+                // News of the selection, and of another mailbox.
+                Reply::untagged("2 EXISTS"),
+                Reply::untagged("STATUS Other (MESSAGES 9 UIDNEXT 9 UIDVALIDITY 9 UNSEEN 9)"),
+                Reply::untagged(
+                    "STATUS \"All Mail\" (UNSEEN 3 UIDVALIDITY 7 MESSAGES 12 UIDNEXT 40)",
+                ),
+                Reply::ok("done"),
+            ],
+        ),
+        Step::on(
+            Expect::command("STATUS Gone"),
+            vec![Reply::TaggedNo("[NONEXISTENT] no such mailbox".into())],
+        ),
+        Step::on(
+            Expect::command("STATUS Entw&APw-rfe"),
+            full("STATUS Entw&APw-rfe (MESSAGES 0 UIDVALIDITY 8 UNSEEN 0)"),
+        ),
+        Step::on(
+            Expect::command("STATUS Short"),
+            full("STATUS Short (MESSAGES 0 UIDVALIDITY 8)"),
+        ),
+    ])
+    .await;
+    client.examine("INBOX").await.unwrap();
+
+    let all = client.status("All Mail").await.unwrap();
+    let status = all.observation;
+    assert_eq!((status.messages, status.unseen), (12, 3));
+    assert_eq!(status.uid_validity.get(), 7);
+    assert_eq!(status.uid_next.unwrap().get(), 40);
+    assert!(matches!(
+        &all.notices[..],
+        [MailboxNotice::Changed { mailbox: Some(MailboxContext { name, .. }) }] if name == "INBOX"
+    ));
+    assert_eq!(client.selection().unwrap().name, "INBOX");
+
+    assert!(matches!(
+        client.status("Gone").await,
+        Err(ImapError::Refused {
+            operation: "STATUS",
+            ..
+        })
+    ));
+    let drafts = client.status("Entwürfe").await.unwrap().observation;
+    assert_eq!(drafts.uid_next, None);
+    assert!(matches!(
+        client.status("Short").await,
+        Err(ImapError::Command { .. })
+    ));
+    drop(server);
 }

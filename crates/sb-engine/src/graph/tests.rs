@@ -364,3 +364,14 @@ fn a_change_that_names_only_the_read_mark_keeps_the_rest() {
     let archived = synced("graph-partial", vec![first, marked]);
     assert_eq!((archived.inbox, archived.unfetched), ((3, 1), 0));
 }
+
+#[test]
+fn a_stop_ends_a_request_that_never_answers() {
+    let answer = block_on(async {
+        let (send, mut stop) = watch::channel(false);
+        let asked = request(&mut stop, std::future::pending::<Result<(), Error>>());
+        let (answer, ()) = tokio::join!(asked, async { send.send(true).unwrap() });
+        answer
+    });
+    assert!(matches!(answer, Err(Error::Network)));
+}
