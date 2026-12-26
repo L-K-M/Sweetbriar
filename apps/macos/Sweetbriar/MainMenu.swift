@@ -105,6 +105,8 @@ final class MainMenuBuilder: NSObject {
 
         /// Sweetbriar → Settings….
         static let settings = command("settings")
+        /// Sweetbriar → Services, which macOS fills.
+        static let services = command("services")
         /// Help → Keyboard Shortcuts….
         static let showShortcuts = command("showShortcuts")
         /// File → New Message.
@@ -326,6 +328,7 @@ final class MainMenuBuilder: NSObject {
         menu.addItem(settings)
         menu.addItem(.separator())
         let services = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
+        services.identifier = ItemID.services
         services.submenu = NSMenu(title: "Services")
         NSApplication.shared.servicesMenu = services.submenu
         menu.addItem(services)

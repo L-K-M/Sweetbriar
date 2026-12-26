@@ -51,7 +51,8 @@ enum CommandPaletteCommands {
         for item in menu.items {
             if let submenu = item.submenu {
                 // Services and Open Recent hold AppKit's own items.
-                guard submenu !== NSApp.servicesMenu, submenu.title != openRecentTitle
+                guard item.identifier != MainMenuBuilder.ItemID.services,
+                    submenu.title != openRecentTitle
                 else { continue }
                 let title = submenu.title.isEmpty ? item.title : submenu.title
                 collect(submenu, path: path + [title], into: &commands)

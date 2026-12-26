@@ -61,10 +61,11 @@ private func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
 @MainActor
 private func syntheticMenu(
     _ probe: PaletteProbe, window: NSWindow
-) -> (menu: NSMenu, services: NSMenu) {
+) -> NSMenu {
     let services = NSMenu(title: "Services")
     services.addItem(item("Send to Example", #selector(PaletteProbe.run(_:)), target: probe))
     let servicesItem = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
+    servicesItem.identifier = MainMenuBuilder.ItemID.services
     servicesItem.submenu = services
     let hidden = item("Hidden", #selector(PaletteProbe.run(_:)), target: probe)
     hidden.isHidden = true
@@ -104,7 +105,7 @@ private func syntheticMenu(
         // The Window menu's window list: AppKit's own item for a window.
         item("Sweetbriar", #selector(NSWindow.makeKeyAndOrderFront(_:)), target: window),
     ]))
-    return (menu, services)
+    return menu
 }
 
 @MainActor
@@ -188,10 +189,7 @@ struct CommandPaletteCommandsTests {
             styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let (menu, services) = syntheticMenu(probe, window: window)
-        let previousServices = NSApp.servicesMenu
-        NSApp.servicesMenu = services
-        defer { NSApp.servicesMenu = previousServices }
+        let menu = syntheticMenu(probe, window: window)
 
         let commands = CommandPaletteCommands.commands(in: menu)
         #expect(commands.map(\.title) == [
@@ -391,14 +389,9 @@ struct CommandPaletteControllerTests {
             window: window, controller: controller, sidebar: sidebar, probe: probe, focus: focus)
     }
 
-    /// Open the palette over the stage's window, with the synthetic
-    /// menu registered the way the app registers its Services menu.
+    /// Open the palette over the stage's window, with the synthetic menu.
     private func open(_ stage: Stage) throws -> CommandPalette {
-        let (menu, services) = syntheticMenu(stage.probe, window: stage.window)
-        let previousServices = NSApp.servicesMenu
-        NSApp.servicesMenu = services
-        defer { NSApp.servicesMenu = previousServices }
-        stage.controller.show(menu: menu)
+        stage.controller.show(menu: syntheticMenu(stage.probe, window: stage.window))
         return try #require(stage.controller.palette)
     }
 
@@ -444,7 +437,8 @@ struct CommandPaletteControllerTests {
         try await wait(until: { !stage.probe.ran.isEmpty })
 
         #expect(stage.probe.ran == ["Reply All"])
-        #expect(stage.window.isKeyWindow)
+        // No window is key while another app is in front.
+        if NSApp.isActive { #expect(stage.window.isKeyWindow) }
         #expect(stage.window.firstResponder === stage.focus)
         #expect(stage.controller.palette == nil)
     }
@@ -483,8 +477,7 @@ struct CommandPaletteControllerTests {
         defer { stage.window.close() }
         let palette = try open(stage)
 
-        let (menu, _) = syntheticMenu(stage.probe, window: stage.window)
-        stage.controller.show(menu: menu)
+        stage.controller.show(menu: syntheticMenu(stage.probe, window: stage.window))
         #expect(stage.controller.palette === palette)
         stage.controller.dismiss()
         #expect(stage.controller.palette == nil)
