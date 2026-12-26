@@ -451,6 +451,8 @@ final class OutBoxViewController: NSViewController, NSTableViewDataSource, NSTab
         case .keepAsDraft: return ("Keep as Draft…", "keepAsDraft")
         case .retryRejectedRecipients:
             return ("Retry Rejected Recipients", "retryRejectedRecipients")
+        case .remindTomorrow: return ("Remind Me Tomorrow", "remindTomorrow")
+        case .removeReminder: return ("Remove Reminder", "removeReminder")
         }
     }
 

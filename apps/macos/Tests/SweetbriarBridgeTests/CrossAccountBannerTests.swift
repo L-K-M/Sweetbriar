@@ -56,11 +56,17 @@ private actor NoticeSource: SendSource {
     }
 
     func scheduleSend(
-        idempotencyKey: String, draftId: String, revisionId: String, acks: [String], sendAtMs: Int64
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String],
+        sendAtMs: Int64, unlessAnswered: Bool
     ) async throws -> SendQueued {
         fatalError("the banner never sends")
     }
     func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        fatalError("the banner never sends")
+    }
+    func setReplyReminder(
+        idempotencyKey: String, attemptId: String, remindAtMs: Int64?
+    ) async throws -> Receipt {
         fatalError("the banner never sends")
     }
     func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt {

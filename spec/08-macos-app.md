@@ -388,11 +388,15 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   group, each in the core's order. A row shows the frozen subject or
   "No Subject", the To then Cc addresses (Bcc is not shown; the frozen
   recipients carry no names), the state ("Sending in N s" while `held`,
-  "Sends <time>" for a scheduled one, "Not sent: Sweetbriar wasn't open at
-  <time>" for a missed one (05 step 2), "Queued",
+  "Sends <time>" for a scheduled one, "Sends <time> unless someone replies
+  first" for one that depends on an answer (05 "Answers") and "Checking for
+  replies before sending" once its time has come, "Not sent: Sweetbriar
+  wasn't open at <time>" for a missed one (05 step 2), "Queued",
   "Account changed; confirm sending with the new settings" (05),
   "Sending", "Outcome unknown", "Failed",
-  "Sent", "Cancelled", and for a resolved unknown "Marked as sent",
+  "Sent", "Sent, reminder <time> if nobody replies", "Sent, no reply yet"
+  or "Sent, and someone replied" with a reminder, "Cancelled", "Not sent:
+  someone replied first", and for a resolved unknown "Marked as sent",
   "Sent again" or "Kept as draft") and the last update time.
 - **From:** each row shows the route the attempt froze, on its own line
   apart from the state: an identity chip (Account chips) labelled with
@@ -413,6 +417,9 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   - `held` or `queued`: **Cancel Send** (`cancel_send`, 05 step 2), and
     before it, for a scheduled one still `held`, **Send Now**
     (`send_scheduled_now`);
+  - a sent message nobody has answered: **Remind Me Tomorrow** and
+    **Remove Reminder** (`set_reply_reminder`); one still waiting for its
+    reminder, in History: **Remove Reminder**;
   - `queued` waiting for confirmation: **Confirm and Send**
     (`confirm_send_route`);
   - unresolved `outcome_unknown`: **Mark as Sent**, **Send Again…** and
@@ -437,6 +444,14 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   the previous rows and shows the error with Retry.
 - **Old archive:** it retires with the main window's content on
   restore, as Drafts (local) does; a retired row offers no action.
+- **Quitting** while mail is on its way (`held` in its undo window,
+  `queued` or `submitting`) asks first: "A message is still being sent",
+  because a closed Sweetbriar sends nothing (05 step 2). **Quit When
+  Sent** keeps the app open until the mail is out, then quits; if that
+  takes over a minute, it asks again. **Quit Anyway** leaves it in the Out
+  Box until the next launch. The question belongs to no window: a compose
+  window closes by itself when its undo window ends. A scheduled message, one that waits for the
+  user, and a logout, restart or shutdown don't ask.
 
 ## Message list
 
@@ -917,6 +932,12 @@ A message window is the reader for one message on its own, with its own
   the same sheet. The menu and the sheet say that Sweetbriar must be open
   then (05 step 2). The window then closes without a countdown: the Out
   Box shows the message and cancels it.
+- **Replies** (05 "Answers") are two choices in the same menu: "Don't Send
+  If Someone Replies First", offered on a reply and used by the times above
+  it, and "Remind Me If Nobody Replies" with never, 1 day, 3 days or 1 week
+  after sending, which Send uses too. The send bar repeats what is chosen.
+  A reminder that can't be set never holds the message back; the bar says
+  so.
 - **Composer probes (M0):** CJK marked text, right-to-left text, and undo
   across formatting. Pasted HTML, inline images and the external editor
   came in M4.4e.

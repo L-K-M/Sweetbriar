@@ -13,6 +13,7 @@ private actor FakeSendSource: SendSource {
         var revisionId: String
         var acks: [String]
         var sendAtMs: Int64?
+        var unlessAnswered = false
     }
     struct Cancel: Equatable {
         var key: String
@@ -25,11 +26,13 @@ private actor FakeSendSource: SendSource {
 
     private(set) var sends: [Send] = []
     private(set) var cancels: [Cancel] = []
+    private(set) var reminders: [Int64?] = []
     private(set) var noticeQueries: [NoticeQuery] = []
     private var attemptId = "attempt-1"
     private var conflictOnFirstSend = false
     private var error: (any Error)?
     private var cancellationError: (any Error)?
+    private var reminderError: (any Error)?
     private var notice: CrossAccountNotice?
     private var noticeError: (any Error)?
 
@@ -45,6 +48,8 @@ private actor FakeSendSource: SendSource {
         self.notice = notice
         self.noticeError = noticeError
     }
+
+    func refuseReminders(_ error: any Error) { reminderError = error }
 
     func sendDraft(
         idempotencyKey: String, draftId: String, revisionId: String, acks: [String]
@@ -63,12 +68,13 @@ private actor FakeSendSource: SendSource {
     }
 
     func scheduleSend(
-        idempotencyKey: String, draftId: String, revisionId: String, acks: [String], sendAtMs: Int64
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String],
+        sendAtMs: Int64, unlessAnswered: Bool
     ) async throws -> SendQueued {
         sends.append(
             Send(
                 key: idempotencyKey, draftId: draftId, revisionId: revisionId, acks: acks,
-                sendAtMs: sendAtMs))
+                sendAtMs: sendAtMs, unlessAnswered: unlessAnswered))
         if let error { throw error }
         return SendQueued(
             receipt: Receipt(command: "schedule_send", resultJson: "{}", createdAtMs: 0),
@@ -77,6 +83,13 @@ private actor FakeSendSource: SendSource {
 
     func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt {
         fatalError("not part of the compose send flow")
+    }
+    func setReplyReminder(
+        idempotencyKey: String, attemptId: String, remindAtMs: Int64?
+    ) async throws -> Receipt {
+        reminders.append(remindAtMs)
+        if let reminderError { throw reminderError }
+        return Receipt(command: "set_reply_reminder", resultJson: "{}", createdAtMs: 0)
     }
 
     func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt {
@@ -273,6 +286,46 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
         #expect(send.revisionId == "revision-1" && send.acks == ["ack-1"])
         #expect(settle.calls == 1 && close.calls == 1)
         #expect(model.state == .idle)
+    }
+
+    /// A reminder counts from the time the message is sent (spec/05
+    /// "Answers").
+    @Test func theChosenReminderFollowsTheSend() async throws {
+        let source = FakeSendSource()
+        let close = CloseSpy()
+        let model = makeModel(source, FakeSendSettingsSource(), GatedSleep(), SettleSpy(), close)
+        let time = Date(timeIntervalSince1970: 1_900_000_000)
+        #expect(await model.schedule(at: time))
+        #expect(await source.reminders.isEmpty, "none unless chosen")
+
+        model.reminder = .threeDays
+        model.unlessAnswered = true
+        #expect(await model.schedule(at: time))
+        let due = try #require(ReplyReminder.threeDays.time(after: time))
+        #expect(await source.reminders == [Int64(due.timeIntervalSince1970) * 1000])
+        #expect(await source.sends.map(\.unlessAnswered) == [false, true])
+        #expect(close.calls == 2)
+    }
+
+    /// The message is on its way whatever becomes of its reminder.
+    @Test func aRefusedReminderIsShownAndNeverHoldsTheMessageBack() async throws {
+        let source = FakeSendSource()
+        await source.refuseReminders(CoreFailure.unavailable(reason: "not now"))
+        let close = CloseSpy()
+        let model = makeModel(source, FakeSendSettingsSource(), GatedSleep(), SettleSpy(), close)
+        model.reminder = .oneDay
+
+        #expect(await model.schedule(at: Date(timeIntervalSince1970: 1_900_000_000)))
+        guard case .failed(let message) = model.state else {
+            Issue.record("the missing reminder shows: \(model.state)")
+            return
+        }
+        #expect(message.hasPrefix("The message is scheduled. The reminder couldn't be set"))
+        #expect(close.calls == 0)
+
+        #expect(await model.send())
+        #expect(model.state == .held(attemptId: "attempt-1", remaining: 7))
+        #expect(model.reminderError != nil)
     }
 
     /// Another time is another action; the same time again is a retry.

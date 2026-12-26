@@ -1,9 +1,9 @@
 import Foundation
 import SweetbriarBridge
 
-/// Says that a scheduled message wasn't sent, because Sweetbriar wasn't
-/// open in time (spec/05 step 2, spec/10 "Notifications"). The user may
-/// take such a message for sent, so the Out Box alone isn't enough.
+/// Says what became of a sent or scheduled message when the user can't
+/// know (spec/10 "Notifications"): Sweetbriar wasn't open to send it,
+/// someone replied before it went out, or nobody has replied to it.
 @MainActor
 final class OutBoxNotifier {
     /// The `userInfo` key that leads a tap to the Out Box.
@@ -12,12 +12,15 @@ final class OutBoxNotifier {
     private let source: any SendSource
     private let poster: any NewMailPoster
     private var loop: Task<Void, Never>?
-    /// The attempts already announced, for the session.
+    /// What was already announced, for the session.
     private var announced: Set<String> = []
+    /// Answers found before this are old news.
+    private let started: Date
 
-    init(source: any SendSource, poster: any NewMailPoster) {
+    init(source: any SendSource, poster: any NewMailPoster, started: Date = Date()) {
         self.source = source
         self.poster = poster
+        self.started = started
     }
 
     deinit { loop?.cancel() }
@@ -42,25 +45,54 @@ final class OutBoxNotifier {
         await running?.value
     }
 
-    /// Announce each missed attempt once. A failed read is tried again
-    /// with the next look.
+    /// Announce each piece of news once. A failed read is tried again with
+    /// the next look.
     func check() async {
         guard let box = try? await source.outBox() else { return }
-        for row in box.live where row.missed && !announced.contains(row.attemptId) {
+        for row in box.live + box.history {
+            guard let notification = notification(for: row),
+                !announced.contains(notification.identifier)
+            else { continue }
             guard await poster.requestAuthorization(), !Task.isCancelled else { return }
-            announced.insert(row.attemptId)
-            await poster.post(Self.notification(for: row))
+            announced.insert(notification.identifier)
+            await poster.post(notification)
         }
     }
 
     /// Without the subject: previews may be off (spec/10).
-    static func notification(for row: OutBoxRow) -> NewMailNotification {
-        let time = Date(timeIntervalSince1970: TimeInterval(row.sendAtMs ?? 0) / 1000)
-        return NewMailNotification(
-            identifier: "missed-send.\(row.attemptId)", threadIdentifier: "missed-send",
-            title: "A scheduled message wasn't sent", subtitle: nil,
-            body: "Sweetbriar wasn't open at \(SendLater.formatted(time)). "
-                + "Send or cancel it in the Out Box.",
-            userInfo: [outBoxKey: row.attemptId])
+    private func notification(for row: OutBoxRow) -> NewMailNotification? {
+        if row.missed {
+            return Self.notification(
+                "missed-send.\(row.attemptId)", row, title: "A scheduled message wasn't sent",
+                body: "Sweetbriar wasn't open at \(Self.formatted(row.sendAtMs)). "
+                    + "Send or cancel it in the Out Box.")
+        }
+        if row.unanswered {
+            // Each time asked for is news of its own.
+            return Self.notification(
+                "no-reply.\(row.attemptId).\(row.remindAtMs ?? 0)", row, title: "Nobody has replied",
+                body: "You asked to be reminded of a message you sent on "
+                    + "\(Self.formatted(row.sendRequestedAtMs ?? row.createdAtMs)).")
+        }
+        if row.state == .cancelled, let answeredAtMs = row.answeredAtMs,
+            Double(answeredAtMs) / 1000 >= started.timeIntervalSince1970
+        {
+            return Self.notification(
+                "answered-send.\(row.attemptId)", row, title: "A scheduled message wasn't sent",
+                body: "Someone replied first. The message is back in Drafts.")
+        }
+        return nil
+    }
+
+    private static func notification(
+        _ identifier: String, _ row: OutBoxRow, title: String, body: String
+    ) -> NewMailNotification {
+        NewMailNotification(
+            identifier: identifier, threadIdentifier: "out-box", title: title, subtitle: nil,
+            body: body, userInfo: [outBoxKey: row.attemptId])
+    }
+
+    private static func formatted(_ milliseconds: Int64?) -> String {
+        SendLater.formatted(Date(timeIntervalSince1970: TimeInterval(milliseconds ?? 0) / 1000))
     }
 }

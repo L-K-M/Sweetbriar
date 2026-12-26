@@ -1239,6 +1239,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         withObservationTracking {
             _ = sendModel?.state
             _ = sendModel?.undoError
+            _ = sendModel?.reminder
+            _ = sendModel?.unlessAnswered
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, !finished else { return }
@@ -1523,13 +1525,17 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             undoSendButton.isEnabled = true
             sendStatusLabel.stringValue = sendModel.undoError.map {
                 "Sending in \(remaining) s. Couldn't undo: \($0)"
-            } ?? "Sending in \(remaining) s"
+            } ?? "Sending in \(remaining) s" + (sendModel.reminderError.map { ". \($0)" } ?? "")
         case .failed(let message):
             sendBar.isHidden = false
             undoSendButton.isHidden = true
             sendStatusLabel.stringValue = message
         default:
-            sendBar.isHidden = true
+            let choices = Self.replyChoices(
+                reminder: sendModel.reminder, unlessAnswered: sendModel.unlessAnswered)
+            sendBar.isHidden = choices == nil
+            undoSendButton.isHidden = true
+            sendStatusLabel.stringValue = choices ?? ""
         }
     }
 
@@ -1788,11 +1794,61 @@ extension ComposeWindowController: NSMenuDelegate {
             title: "Choose a Time…", action: #selector(sendMessageLater(_:)), keyEquivalent: "")
         other.target = self
         menu.addItem(other)
+        menu.addItem(.separator())
+        if model.draft?.replyToOccurrenceId != nil {
+            let unless = NSMenuItem(
+                title: "Don't Send If Someone Replies First",
+                action: #selector(toggleUnlessAnswered(_:)), keyEquivalent: "")
+            unless.target = self
+            unless.state = sendModel?.unlessAnswered == true ? .on : .off
+            menu.addItem(unless)
+        }
+        let remind = NSMenuItem(title: "Remind Me If Nobody Replies", action: nil, keyEquivalent: "")
+        remind.submenu = reminderMenu()
+        menu.addItem(remind)
+        menu.addItem(.separator())
         // A menu can't carry a sheet's explanation, so it says the one
         // thing a preset depends on.
         let note = NSMenuItem(title: "Sweetbriar must be open then", action: nil, keyEquivalent: "")
         note.isEnabled = false
         menu.addItem(note)
+    }
+
+    private func reminderMenu() -> NSMenu {
+        let menu = NSMenu()
+        for reminder in ReplyReminder.allCases {
+            let item = NSMenuItem(
+                title: reminder.title, action: #selector(chooseReminder(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = reminder.rawValue
+            item.state = sendModel?.reminder == reminder ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func toggleUnlessAnswered(_ sender: Any?) {
+        guard canSendNow else { return }
+        sendModel?.unlessAnswered.toggle()
+    }
+
+    @objc private func chooseReminder(_ sender: NSMenuItem) {
+        guard canSendNow, let reminder = ReplyReminder(rawValue: sender.tag) else { return }
+        sendModel?.reminder = reminder
+    }
+
+    /// What the send bar says before sending: the choices in Send Later's
+    /// menu, which is closed while the user writes. Nil without any.
+    static func replyChoices(reminder: ReplyReminder, unlessAnswered: Bool) -> String? {
+        var lines: [String] = []
+        if unlessAnswered { lines.append("If you send this later, it goes out only if nobody replies first.") }
+        switch reminder {
+        case .never: break
+        case .oneDay: lines.append("You'll be reminded after 1 day if nobody replies.")
+        case .threeDays: lines.append("You'll be reminded after 3 days if nobody replies.")
+        case .oneWeek: lines.append("You'll be reminded after 1 week if nobody replies.")
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: " ")
     }
 }
 
