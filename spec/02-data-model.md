@@ -1820,6 +1820,15 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
   `{"address", "name"}` objects, with `null` for a missing part;
   `references_json` and `delivered_to_json` hold strings. An empty list
   is NULL. `date_header` is UTC milliseconds.
+- **Header text that senders encode wrongly** still reads whole. RFC 2047
+  forbids splitting a letter across two encoded words, and some senders
+  do it: neighbouring words of one charset whose bytes only decode
+  together are joined. Unencoded bytes that aren't UTF-8 are read in the
+  charset the message declares, its own or its first text part's, else
+  as windows-1252. Only a field that would otherwise hold U+FFFD is read
+  this way. IMAP sync fetches `Content-Type` with the headers for that
+  charset. Parser version 3 and extractor version 3 add this, and stored
+  mail is read again in the background.
 - **The representative occurrence** stands for its logical message in
   per-message windows (`Flagged`, `Search`, `View`, `Thread`; 07). It
   is the message's present occurrence in a `folder` mailbox, else in a
