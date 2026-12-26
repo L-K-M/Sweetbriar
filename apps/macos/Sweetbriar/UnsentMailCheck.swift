@@ -85,7 +85,21 @@ final class UnsentMailCheck {
         }
     }
 
+    /// The question belongs to the app and not to a window: a compose
+    /// window closes by itself when its undo window ends, and would take a
+    /// sheet and the quit's answer with it.
     static func askUser(_ count: Int) async -> Answer {
+        let response = await withCheckedContinuation { continuation in
+            fromRunLoop { continuation.resume(returning: question(count).runModal()) }
+        }
+        return switch response {
+        case .alertFirstButtonReturn: .quitWhenSent
+        case .alertThirdButtonReturn: .quitAnyway
+        default: .cancel
+        }
+    }
+
+    private static func question(_ count: Int) -> NSAlert {
         let alert = NSAlert()
         alert.messageText =
             count == 1 ? "A message is still being sent" : "\(count) messages are still being sent"
@@ -95,24 +109,18 @@ final class UnsentMailCheck {
         alert.addButton(withTitle: "Quit When Sent")
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Quit Anyway")
-        let app = NSApplication.shared
-        let window = app.mainWindow ?? app.orderedWindows.first { $0.isVisible && $0.canBecomeMain }
-        let response =
-            if let window { await alert.beginSheetModal(for: window) } else { alert.runModal() }
-        return switch response {
-        case .alertFirstButtonReturn: .quitWhenSent
-        case .alertThirdButtonReturn: .quitAnyway
-        default: .cancel
-        }
+        return alert
     }
 
-    /// From the run loop, not from the task that decided it: a quit waits
-    /// for the core in a loop of its own, which a main-actor task would
-    /// hold up.
     static func quitApp() {
-        RunLoop.main.perform(inModes: [.common]) {
-            MainActor.assumeIsolated { NSApplication.shared.terminate(nil) }
-        }
+        fromRunLoop { NSApplication.shared.terminate(nil) }
+    }
+
+    /// From the run loop, not from the task that asked: the question and a
+    /// quit run a loop of their own, in which every main-actor task would
+    /// have to wait for that one.
+    private static func fromRunLoop(_ work: @escaping @MainActor @Sendable () -> Void) {
+        RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated(work) }
     }
 
     /// Whether the quit under way belongs to a logout, restart or shutdown,

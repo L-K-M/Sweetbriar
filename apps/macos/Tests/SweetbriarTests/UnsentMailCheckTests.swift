@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import SweetbriarBridge
 import Testing
 
@@ -95,6 +95,39 @@ import Testing
             bench.answer = .cancel
             #expect(await !check.mayQuit())
             #expect(bench.asked == [1, 1])
+        }
+
+        /// A compose window closes by itself once its undo window ends. The
+        /// question must stay up, or the quit would never get its answer.
+        @Test(.timeLimit(.minutes(1))) func theQuestionOutlivesTheWindowInFront() async throws {
+            let compose = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            compose.isReleasedWhenClosed = false
+            compose.orderFrontRegardless()
+            let answer = Task { await UnsentMailCheck.askUser(1) }
+
+            var cancel: NSButton?
+            while cancel == nil {
+                try await Task.sleep(for: .milliseconds(10))
+                cancel = NSApp.windows.filter(\.isVisible).lazy.compactMap(cancelButton).first
+            }
+            compose.close()
+            try await Task.sleep(for: .milliseconds(50))
+            let question = try #require(cancel?.window)
+            #expect(question.isVisible && question.sheetParent == nil)
+            cancel?.performClick(nil)
+            #expect(await answer.value == .cancel)
+        }
+
+        /// The question's Cancel, when `window` is the question.
+        private func cancelButton(in window: NSWindow) -> NSButton? {
+            func buttons(_ view: NSView) -> [NSButton] {
+                view.subviews.flatMap { ($0 as? NSButton).map { [$0] } ?? buttons($0) }
+            }
+            let all = window.contentView.map(buttons) ?? []
+            guard all.contains(where: { $0.title == "Quit When Sent" }) else { return nil }
+            return all.first { $0.title == "Cancel" }
         }
     }
 #endif

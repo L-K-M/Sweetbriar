@@ -449,7 +449,8 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   because a closed Sweetbriar sends nothing (05 step 2). **Quit When
   Sent** keeps the app open until the mail is out, then quits; if that
   takes over a minute, it asks again. **Quit Anyway** leaves it in the Out
-  Box until the next launch. A scheduled message, one that waits for the
+  Box until the next launch. The question belongs to no window: a compose
+  window closes by itself when its undo window ends. A scheduled message, one that waits for the
   user, and a logout, restart or shutdown don't ask.
 
 ## Message list
