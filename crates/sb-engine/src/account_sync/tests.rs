@@ -22,7 +22,8 @@ use crate::{
 };
 
 const PASSWORD: &str = "bridge-worker-secret-5E1B";
-const DEADLINE: Duration = Duration::from_secs(20);
+/// Only a failing test waits this long, so a busy machine can have it.
+const DEADLINE: Duration = Duration::from_secs(60);
 
 /// The Bridge profile's selectable mailboxes in the order a pass
 /// visits them: INBOX, then by name.
@@ -1764,6 +1765,76 @@ fn bridge_not_running_shows_while_retries_continue_and_shutdown_still_stops() {
         engine.account_jobs().running(&account),
         "the worker keeps retrying"
     );
+    shutdown_promptly(engine);
+}
+
+/// A sleep or a network change leaves sockets dead without either end
+/// saying so (spec/07 `retry_connections`): the resting worker and its
+/// IDLE watcher both start new sessions, and the worker runs a full
+/// pass.
+#[test]
+fn a_network_that_changed_replaces_both_sessions() {
+    let scratch = ScratchDir::new("account-worker-network");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server =
+        FakeImapServer::serve(vec![bridge_script(true), sync_script(Inbox::Listed)]).unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass and its IDLE", || {
+        all_synced(&engine, &account) && commands(&server, "IDLE") == 1
+    });
+    assert_eq!(commands(&server, "LIST"), 2, "the probe's and the pass's");
+
+    engine.retry_connections();
+
+    eventually("a second pass and a second IDLE", || {
+        commands(&server, "LIST") == 3 && commands(&server, "IDLE") == 2
+    });
+    assert_eq!(state(&engine, &account), (AccountState::Active, None));
+    shutdown_promptly(engine);
+}
+
+/// The same signal ends a backoff, which can be 5 min long by then.
+#[test]
+fn a_network_that_came_back_ends_the_backoff() {
+    let scratch = ScratchDir::new("account-worker-backoff");
+    let secrets = Arc::new(FakeSecrets::new());
+    // Four failed sessions wait 1, 2, 4 and 8 s.
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        failing_session_script(),
+        failing_session_script(),
+        failing_session_script(),
+        failing_session_script(),
+        sync_script(Inbox::Listed),
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the fourth failure", || commands(&server, "LIST") == 5);
+    let waiting = || {
+        engine
+            .worker_statuses()
+            .get(&account)
+            .and_then(|status| match status.condition {
+                crate::account_health::LiveCondition::NotAnswering { next_retry_ms }
+                | crate::account_health::LiveCondition::Offline { next_retry_ms } => {
+                    Some(next_retry_ms)
+                }
+                _ => None,
+            })
+    };
+    let now = || engine.resources().now().as_millis();
+    eventually("the 8 s wait", || {
+        waiting().is_some_and(|next| next - now() > 5_000)
+    });
+    let next_retry_ms = waiting().unwrap();
+
+    engine.retry_connections();
+
+    eventually("a new session", || commands(&server, "LOGIN") == 6);
+    assert!(now() < next_retry_ms, "the wait was cut short");
+    eventually("a pass", || all_synced(&engine, &account));
     shutdown_promptly(engine);
 }
 

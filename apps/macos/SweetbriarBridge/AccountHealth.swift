@@ -21,6 +21,8 @@ public struct AccountHealth: Sendable, Equatable {
     public var coverage: SearchCoverage
     /// A Proton account's sync coverage; absent for another kind.
     public var proton: ProtonCoverage?
+    /// Messages Microsoft 365 listed and didn't deliver; 0 for another kind.
+    public var unfetched: UInt64
     /// The worker's last successful sync; absent when never synced.
     public var lastSync: Date?
 
@@ -28,7 +30,7 @@ public struct AccountHealth: Sendable, Equatable {
         accountId: String, state: AccountState, stateReason: String?,
         condition: AccountCondition, warnings: [String],
         breakerEvents: [AccountBreakerEvent], coverage: SearchCoverage,
-        proton: ProtonCoverage? = nil, lastSync: Date?
+        proton: ProtonCoverage? = nil, unfetched: UInt64 = 0, lastSync: Date?
     ) {
         self.accountId = accountId
         self.state = state
@@ -38,6 +40,7 @@ public struct AccountHealth: Sendable, Equatable {
         self.breakerEvents = breakerEvents
         self.coverage = coverage
         self.proton = proton
+        self.unfetched = unfetched
         self.lastSync = lastSync
     }
 
@@ -51,6 +54,7 @@ public struct AccountHealth: Sendable, Equatable {
             breakerEvents: value.breakerEvents.map(AccountBreakerEvent.init),
             coverage: SearchCoverage(value.coverage),
             proton: value.proton.map(ProtonCoverage.init),
+            unfetched: value.unfetched,
             lastSync: value.lastSyncMs.map(Date.epochMilliseconds)
         )
     }

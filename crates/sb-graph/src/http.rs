@@ -20,6 +20,8 @@ use crate::Error;
 pub(super) const GRAPH: &str = "graph.microsoft.com";
 pub(super) const LOGIN: &str = "login.microsoftonline.com";
 
+const ERROR_LIMIT: usize = 64 * 1024;
+
 #[cfg(feature = "test-seams")]
 type Script = std::collections::VecDeque<(&'static str, Result<&'static str, Error>)>;
 
@@ -88,10 +90,25 @@ impl Endpoint {
             match response.status() {
                 StatusCode::OK => (),
                 StatusCode::GONE => return Err(Error::Expired),
-                StatusCode::NOT_FOUND => return Err(Error::Missing),
+                StatusCode::NOT_FOUND => {
+                    return Err(match error_code(response.into_body()).await.as_deref() {
+                        Some(code) if lost_sync_state(code) => Error::Expired,
+                        _ => Error::Missing,
+                    });
+                }
                 StatusCode::UNAUTHORIZED => return Err(Error::Unauthorized),
                 StatusCode::FORBIDDEN => return Err(Error::Access),
                 StatusCode::BAD_REQUEST if self.host == LOGIN => return Err(Error::Access),
+                // Only the code tells an expired delta link from a
+                // request Graph can't read.
+                StatusCode::BAD_REQUEST
+                | StatusCode::CONFLICT
+                | StatusCode::PRECONDITION_FAILED => {
+                    return Err(match error_code(response.into_body()).await.as_deref() {
+                        Some(code) if lost_sync_state(code) => Error::Expired,
+                        _ => Error::Invalid,
+                    });
+                }
                 StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
                     let seconds = response
                         .headers()
@@ -127,6 +144,33 @@ impl Endpoint {
     }
 }
 
+/// Graph's documented error object. Its message is server text and is
+/// never read.
+#[derive(serde::Deserialize)]
+struct Refusal {
+    error: RefusalCode,
+}
+
+#[derive(serde::Deserialize)]
+struct RefusalCode {
+    code: String,
+}
+
+/// The code of a refused request, or `None` when the body holds none.
+async fn error_code(body: hyper::body::Incoming) -> Option<String> {
+    let body = Limited::new(body, ERROR_LIMIT).collect().await.ok()?;
+    let refusal: Refusal = serde_json::from_slice(&body.to_bytes()).ok()?;
+    Some(refusal.error.code)
+}
+
+/// Whether Graph no longer knows a delta link, which it reports with
+/// 410 or another 4xx and one of these codes.
+fn lost_sync_state(code: &str) -> bool {
+    ["syncStateNotFound", "syncStateInvalid", "resyncRequired"]
+        .iter()
+        .any(|known| code.eq_ignore_ascii_case(known))
+}
+
 pub(super) fn graph_url(raw: &str) -> Result<Url, Error> {
     let url = Url::parse(raw).map_err(|_| Error::Invalid)?;
     if raw.len() > 32768
@@ -155,12 +199,21 @@ mod tests {
             .build()
             .unwrap();
         rt.block_on(async {
-            for (status, expected) in [
-                ("302 Found", Error::Invalid),
-                ("403 Forbidden", Error::Access),
-                ("410 Gone", Error::Expired),
-                ("429 Too Many Requests", Error::Throttle(78)),
-                ("200 OK", Error::TooLarge),
+            const LOST: &str = r#"{"error":{"code":"SyncStateNotFound","message":"secret"}}"#;
+            for (status, body, expected) in [
+                ("302 Found", "secret", Error::Invalid),
+                ("400 Bad Request", "secret", Error::Invalid),
+                ("400 Bad Request", LOST, Error::Expired),
+                ("403 Forbidden", "secret", Error::Access),
+                (
+                    "404 Not Found",
+                    r#"{"error":{"code":"ErrorItemNotFound"}}"#,
+                    Error::Missing,
+                ),
+                ("404 Not Found", LOST, Error::Expired),
+                ("410 Gone", "secret", Error::Expired),
+                ("429 Too Many Requests", "secret", Error::Throttle(78)),
+                ("200 OK", "secret", Error::TooLarge),
             ] {
                 let (socket, mut server) = tokio::io::duplex(4096);
                 let (sender, driver) = handshake(TokioIo::new(socket)).await.unwrap();
@@ -169,8 +222,9 @@ mod tests {
                     let mut request = [0; 1024];
                     assert_ne!(server.read(&mut request).await.unwrap(), 0);
                     let response = format!(
-                        "HTTP/1.1 {status}\r\nContent-Length: 6\r\nRetry-After: 78\r\n\
-                         Location: https://example.org/\r\n\r\nsecret"
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nRetry-After: 78\r\n\
+                         Location: https://example.org/\r\n\r\n{body}",
+                        body.len()
                     );
                     server.write_all(response.as_bytes()).await.unwrap();
                 });

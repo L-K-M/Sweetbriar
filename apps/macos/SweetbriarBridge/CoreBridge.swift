@@ -729,6 +729,13 @@ public final class CoreBridge: Sendable {
         return Receipt(receipt)
     }
 
+    /// `retry_connections` (spec/07 "Account management"): a lifecycle
+    /// signal for a Mac that woke or whose network changed.
+    public func retryConnections() async throws {
+        // The core call takes no cancel token: it only raises a signal.
+        try await core.retryConnections()
+    }
+
     /// `set_app_active` (spec/07 "Account management"): a lifecycle
     /// signal, not a command — no key, no receipt, nothing stored.
     public func setAppActive(_ active: Bool) async throws {
