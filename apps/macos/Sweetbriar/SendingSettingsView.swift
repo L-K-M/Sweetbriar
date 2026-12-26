@@ -108,6 +108,8 @@ struct SendingSettingsView: View {
         if let loadError = signatures.loadError {
             Text(loadError).foregroundStyle(.red)
                 .accessibilityIdentifier("signatureLoadError")
+            Button("Retry") { Task { await signatures.load() } }
+                .disabled(signatures.isLoading)
         }
         if signatures.isLoading && signatures.identities.isEmpty {
             ProgressView("Loading sending addresses…")

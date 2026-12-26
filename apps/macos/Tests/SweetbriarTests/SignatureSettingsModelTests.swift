@@ -180,6 +180,50 @@ struct SignatureSettingsModelTests {
         #expect(model.isDirty("a") && model.isDirty("b"))
     }
 
+    /// What became of a save stands under the address it was for.
+    @Test func anotherAddressShowsNothingOfASave() async {
+        let source = FakeSignatureSource(Self.catalog())
+        let model = SignatureSettingsModel(source: source)
+        await model.load()
+        model.setText("Typed", for: "a")
+        await model.save(identityId: "a")
+        model.select("b")
+        #expect(model.status == nil)
+        model.select("a")
+        #expect(model.status == "Signature saved.")
+
+        await source.fail(CoreFailure.unavailable(reason: "the core is closed"))
+        model.setText("Typed again", for: "a")
+        #expect(model.status == nil)
+        await model.save(identityId: "a")
+        model.select("b")
+        #expect(model.saveError == nil)
+        model.setText("For B", for: "b")
+        model.select("a")
+        #expect(model.saveError != nil, "typing for another address clears nothing here")
+        model.setText("Typed", for: "a")
+        #expect(model.saveError == nil)
+    }
+
+    /// The first read may still run when a save's own read lands.
+    @Test func anOlderReadThatFinishesLaterIsDropped() async {
+        let source = FakeSignatureSource(Self.catalog())
+        let model = SignatureSettingsModel(source: source)
+        await model.load()
+        await source.holdNextRead()
+        let older = Task { await model.load() }
+        while await source.reads < 2 { await Task.yield() }
+
+        model.setText("Typed", for: "a")
+        await model.save(identityId: "a")
+        await source.release()
+        #expect(await older.value)
+
+        #expect(model.identities.first { $0.identityId == "a" }?.signatureSource == "Typed")
+        #expect(!model.isDirty("a"))
+        #expect(!model.isLoading)
+    }
+
     @Test func anAddressThatIsNoLongerListedIsNotSaved() async {
         let source = FakeSignatureSource(Self.catalog())
         let model = SignatureSettingsModel(source: source)
@@ -226,6 +270,8 @@ private actor FakeSignatureSource: ComposeCatalogSource, IdentitySignatureSource
     private(set) var reads = 0
     private var failure: (any Error)?
     private var catalogFailure: (any Error)?
+    private var holdsNextRead = false
+    private var held: CheckedContinuation<Void, Never>?
 
     init(_ catalog: ComposeCatalog) {
         self.catalog = catalog
@@ -233,6 +279,14 @@ private actor FakeSignatureSource: ComposeCatalogSource, IdentitySignatureSource
 
     func fail(_ failure: (any Error)?) { self.failure = failure }
     func failCatalog(_ failure: (any Error)?) { catalogFailure = failure }
+
+    /// The next read answers with what is stored now, but only once
+    /// `release` is called.
+    func holdNextRead() { holdsNextRead = true }
+    func release() {
+        held?.resume()
+        held = nil
+    }
 
     /// Another window's change: a new signature at a new revision.
     func store(signature: String?, revision: Int64, for identityId: String) {
@@ -249,7 +303,12 @@ private actor FakeSignatureSource: ComposeCatalogSource, IdentitySignatureSource
     func composeCatalog(preferredAccountId: String?) async throws -> ComposeCatalog {
         reads += 1
         if let catalogFailure { throw catalogFailure }
-        return catalog
+        let answer = catalog
+        if holdsNextRead {
+            holdsNextRead = false
+            await withCheckedContinuation { held = $0 }
+        }
+        return answer
     }
 
     func setIdentitySignature(request: IdentitySignatureRequest) async throws -> Receipt {

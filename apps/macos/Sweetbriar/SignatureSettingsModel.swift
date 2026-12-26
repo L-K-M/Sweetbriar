@@ -19,10 +19,23 @@ final class SignatureSettingsModel {
     private var loadSucceeded = false
     /// The last list read's failure; the last good list stays shown.
     private(set) var loadError: String?
-    /// The last save's failure, shown until the next save.
-    private(set) var saveError: String?
+    /// The last save's failure, shown until the next edit or save.
+    var saveError: String? { shownOutcome?.error }
     /// The last save's short success text, shown until the next edit or save.
-    private(set) var status: String?
+    var status: String? { shownOutcome?.status }
+    /// What became of the last save. It is shown under its own address only.
+    private var outcome: Outcome?
+    private struct Outcome {
+        var identityId: String
+        var status: String?
+        var error: String?
+    }
+    private var shownOutcome: Outcome? {
+        outcome.flatMap { sameStoredID($0.identityId, selectedIdentityId) ? $0 : nil }
+    }
+    /// The newest load: an older one that finishes later is dropped, so
+    /// it can't bring back a signature that was replaced.
+    @ObservationIgnored private var loadTicket: UInt64 = 0
     /// One edit per identity, keyed by the id's UTF-8 bytes and kept
     /// until the window closes: switching the address loses nothing.
     private var edits: [Data: String] = [:]
@@ -46,10 +59,13 @@ final class SignatureSettingsModel {
     /// then the first identity that can send.
     @discardableResult
     func load() async -> Bool {
+        loadTicket &+= 1
+        let mine = loadTicket
         isLoading = true
-        defer { isLoading = false }
+        defer { if mine == loadTicket { isLoading = false } }
         do {
             let catalog = try await source.composeCatalog(preferredAccountId: nil)
+            guard mine == loadTicket else { return true }
             identities = catalog.identities.filter { ComposeIdentityModel.isSelectable($0) }
             loadError = nil
             loadSucceeded = true
@@ -61,6 +77,7 @@ final class SignatureSettingsModel {
             }
             return true
         } catch {
+            guard mine == loadTicket else { return true }
             // A cancelled read (the tab went away) is no failure to show.
             if !(error is CancellationError) { loadError = error.localizedDescription }
             loadSucceeded = false
@@ -81,7 +98,7 @@ final class SignatureSettingsModel {
 
     func setText(_ text: String, for identityId: String) {
         edits[Data(identityId.utf8)] = text
-        status = nil
+        if sameStoredID(identityId, outcome?.identityId) { outcome = nil }
     }
 
     /// Whether saving would change what is stored.
@@ -98,8 +115,9 @@ final class SignatureSettingsModel {
     func save(identityId: String) async {
         guard !isSaving else { return }
         guard let identity = identity(identityId) else {
-            saveError = "That address is no longer listed."
-            status = nil
+            outcome = Outcome(
+                identityId: selectedIdentityId ?? identityId,
+                error: "That address is no longer listed.")
             return
         }
         guard isDirty(identityId) else { return }
@@ -107,31 +125,34 @@ final class SignatureSettingsModel {
             identityId: identity.identityId, expectedRevision: identity.revision,
             text: text(for: identityId))
         isSaving = true
-        saveError = nil
-        status = nil
+        outcome = nil
         defer { isSaving = false }
+        func fail(_ error: String) { outcome = Outcome(identityId: identityId, error: error) }
+        func succeed(_ status: String) { outcome = Outcome(identityId: identityId, status: status) }
         do {
             _ = try await source.setIdentitySignature(request: request)
         } catch is CancellationError {
-            saveError = "The save was interrupted. Read the stored signature before saving again."
+            fail("The save was interrupted. Read the stored signature before saving again.")
             return
         } catch {
             if let failure = error as? CoreFailure, case .conflict = failure {
                 let reloaded = await load()
-                saveError = reloaded
-                    ? "The signature changed meanwhile. Save again to replace it."
-                    : "The signature changed meanwhile, and it could not be read again: "
-                        + (loadError ?? "the catalog is unavailable.")
+                fail(
+                    reloaded
+                        ? "The signature changed meanwhile. Save again to replace it."
+                        : "The signature changed meanwhile, and it could not be read again: "
+                            + (loadError ?? "the catalog is unavailable."))
             } else {
-                saveError = error.localizedDescription
+                fail(error.localizedDescription)
             }
             return
         }
-        status = request.signature == nil ? "Signature cleared." : "Signature saved."
+        succeed(request.signature == nil ? "Signature cleared." : "Signature saved.")
         if !(await load()) {
             // The command landed; only the list is stale.
-            status = "Saved, but the stored signature could not be read again: "
-                + (loadError ?? "the catalog is unavailable.")
+            succeed(
+                "Saved, but the stored signature could not be read again: "
+                    + (loadError ?? "the catalog is unavailable."))
         }
     }
 
