@@ -339,8 +339,8 @@ fn wrong_enums_field_pairs_scalars_and_native_token_absence_keep_value_spans() {
             P::InvalidOperator,
         ),
         (
-            r#"{"field":"from","op":"prefix","value":"x"}"#,
-            r#""prefix""#,
+            r#"{"field":"from","op":"suffix","value":"x"}"#,
+            r#""suffix""#,
             P::InvalidValue,
         ),
         (

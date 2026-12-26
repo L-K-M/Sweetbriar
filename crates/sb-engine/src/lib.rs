@@ -39,7 +39,7 @@ mod error;
 mod filing;
 mod flags;
 pub use flags::UndoToken;
-pub use sb_resources::SelectionFlags;
+pub use sb_resources::{SearchInput, SelectionFlags};
 mod graph;
 mod health;
 #[cfg(test)]

@@ -1099,7 +1099,7 @@ extension WindowSubscription: WindowEventSource {}
 
 extension ParseContext {
     fileprivate var generated: SweetbriarCore.ParseContext {
-        SweetbriarCore.ParseContext(tz: tz, clock: clock)
+        SweetbriarCore.ParseContext(tz: tz, clock: clock, typing: typing)
     }
 }
 

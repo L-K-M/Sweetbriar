@@ -9,22 +9,42 @@ use super::text::{TextValidator, validate};
 use super::{
     AddressOperand, DatePredicate, DateValue, DomainOperand, Field, FieldPredicate, Flag, Has,
     MAX_QUERY_DEPTH, MAX_QUERY_INPUT_BYTES, MAX_QUERY_NODES, Node, ParseCode as Code, Query,
-    QueryError, SearchParseError, SizeOp,
+    QueryError, SearchParseError, SizeOp, TextOperand,
 };
 
 type Span = (usize, usize);
+
+/// The shortest unfinished word that matches as a prefix (spec/06 "Text
+/// still being typed"): shorter ones start too many terms to help.
+const MIN_TYPED_PREFIX_CHARS: usize = 3;
+
+/// Whether the text is finished or its last word may still grow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchInput {
+    Complete,
+    Typing,
+}
 
 /// Explicit date defaults, borrowed only for the duration of a parse.
 #[derive(Debug, Clone, Copy)]
 pub struct ParseContext<'a> {
     tz: &'a str,
     clock: Timestamp,
+    input: SearchInput,
 }
 
 impl<'a> ParseContext<'a> {
     /// Unused defaults are not consulted; consumed zones use the checked leaf.
     pub const fn new(tz: &'a str, clock: Timestamp) -> Self {
-        Self { tz, clock }
+        Self {
+            tz,
+            clock,
+            input: SearchInput::Complete,
+        }
+    }
+
+    pub const fn with_input(self, input: SearchInput) -> Self {
+        Self { input, ..self }
     }
 }
 
@@ -36,6 +56,8 @@ fn error(span: Span, code: Code) -> QueryError {
 enum Kind {
     Word(String),
     Quoted(String),
+    /// Either of the above with a `*` right after it.
+    Prefix(String),
     Open,
     Close,
     Colon,
@@ -51,7 +73,7 @@ struct Token {
 impl Token {
     fn value(&self) -> &str {
         match &self.kind {
-            Kind::Word(value) | Kind::Quoted(value) => value,
+            Kind::Word(value) | Kind::Quoted(value) | Kind::Prefix(value) => value,
             _ => unreachable!("value token checked"),
         }
     }
@@ -103,7 +125,12 @@ fn lex(input: &str) -> Result<Vec<Token>, QueryError> {
                     }
                     value.push(next);
                 }
-                Kind::Quoted(value)
+                if input[at..].starts_with('*') {
+                    at += 1;
+                    Kind::Prefix(value)
+                } else {
+                    Kind::Quoted(value)
+                }
             }
             _ => {
                 while let Some(ch) = input[at..].chars().next() {
@@ -112,7 +139,10 @@ fn lex(input: &str) -> Result<Vec<Token>, QueryError> {
                     }
                     at += ch.len_utf8();
                 }
-                Kind::Word(input[start..at].to_owned())
+                match input[start..at].strip_suffix('*') {
+                    Some(value) if !value.is_empty() => Kind::Prefix(value.to_owned()),
+                    _ => Kind::Word(input[start..at].to_owned()),
+                }
             }
         };
         tokens.push(Token {
@@ -450,7 +480,10 @@ impl Parser<'_, '_> {
                     }
                     frame.need = Need::Value;
                 }
-                Kind::Word(_) | Kind::Quoted(_) => frame.push(self.atom(token)?)?,
+                Kind::Word(_) | Kind::Quoted(_) | Kind::Prefix(_) => {
+                    let negated = !frame.negations.is_empty();
+                    frame.push(self.atom(token, negated)?)?;
+                }
                 Kind::Colon => return Err(error(token.span, Code::UnexpectedToken)),
             }
         }
@@ -464,7 +497,38 @@ impl Parser<'_, '_> {
         self.finish(frames.pop().unwrap(), self.end)
     }
 
-    fn atom(&mut self, first: Token) -> Result<Built, QueryError> {
+    /// Whether `value`'s last token matches as a prefix: because of a
+    /// `*`, or because the user may still be typing the word. A word
+    /// after a minus stays whole, so nothing disappears that the
+    /// finished word would keep.
+    fn is_prefix(&self, value: &Token, text: &TextOperand, negated: bool) -> bool {
+        match value.kind {
+            Kind::Prefix(_) => true,
+            Kind::Word(_) => {
+                self.context.input == SearchInput::Typing
+                    && !negated
+                    && value.span.1 == self.end.1
+                    && text
+                        .tokens()
+                        .last()
+                        .is_some_and(|token| token.chars().count() >= MIN_TYPED_PREFIX_CHARS)
+            }
+            _ => false,
+        }
+    }
+
+    /// A full-text operand of the query.
+    fn text(&mut self, value: &Token, negated: bool) -> Result<TextOperand, QueryError> {
+        let text = validate(value.value(), &mut self.oracle)
+            .map_err(|e| super::source_text_error(e, value.span))?;
+        Ok(if self.is_prefix(value, &text, negated) {
+            text.into_prefix()
+        } else {
+            text
+        })
+    }
+
+    fn atom(&mut self, first: Token, negated: bool) -> Result<Built, QueryError> {
         let mut span = first.span;
         let keyed = self
             .tokens
@@ -488,7 +552,7 @@ impl Parser<'_, '_> {
             match &value.kind {
                 Kind::Colon => return Err(error(value.span, Code::UnexpectedToken)),
                 Kind::Word(word) if !matches!(word.as_str(), "AND" | "OR" | "NOT") => {}
-                Kind::Quoted(_) => {}
+                Kind::Quoted(_) | Kind::Prefix(_) => {}
                 _ => return Err(error(value.span, Code::MissingValue)),
             }
             self.at += 1;
@@ -499,17 +563,18 @@ impl Parser<'_, '_> {
         };
         self.bump(1, span)?;
         let invalid = || error(value.span, Code::InvalidValue);
+        if matches!(value.kind, Kind::Prefix(_))
+            && !matches!(selected, Selector::Text | Selector::Contains(_))
+        {
+            return Err(invalid());
+        }
         let text = value.value();
         let mut count = 1;
         let node = match selected {
-            Selector::Text => Node::Text(
-                validate(text, &mut self.oracle)
-                    .map_err(|e| super::source_text_error(e, value.span))?,
-            ),
+            Selector::Text => Node::Text(self.text(&value, negated)?),
             Selector::Contains(field) => Node::Field(FieldPredicate::Contains {
                 field,
-                value: validate(text, &mut self.oracle)
-                    .map_err(|e| super::source_text_error(e, value.span))?,
+                value: self.text(&value, negated)?,
             }),
             Selector::Is(field) => Node::Field(FieldPredicate::Is {
                 field,

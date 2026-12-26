@@ -51,6 +51,9 @@ pub struct ParseContext {
     pub tz: String,
     /// UTC milliseconds since the Unix epoch.
     pub clock: i64,
+    /// Whether the text's last word may still grow, so that it matches
+    /// every word it starts (spec/06 "Text still being typed").
+    pub typing: bool,
 }
 
 /// Scoped logical-message facts and global operational state from one snapshot.
@@ -226,6 +229,11 @@ impl Core {
                 text,
                 context.tz,
                 sb_engine::Timestamp::from_millis(context.clock),
+                if context.typing {
+                    sb_engine::SearchInput::Typing
+                } else {
+                    sb_engine::SearchInput::Complete
+                },
             )
             .await?)
     }

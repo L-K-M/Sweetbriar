@@ -232,7 +232,7 @@ pub use sb_store::messages::{
 };
 pub use sb_store::query::{
     AddressOperand, Kept, MAX_QUERY_INPUT_BYTES, ParseCode, ParseContext, Query, QueryCounts,
-    QueryError, SearchAnchor, SearchIndexState, SearchLimitation, SearchPage,
+    QueryError, SearchAnchor, SearchIndexState, SearchInput, SearchLimitation, SearchPage,
     SearchRebuildProgress, SearchScope, StoredSearchCoverage as Coverage, TextFormatError,
     UnknownCount, counts, read_search_date_page, read_search_relevance_page, search_date_ids,
     search_relevance_ids,
