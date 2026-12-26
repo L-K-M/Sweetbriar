@@ -18,6 +18,7 @@ struct WorkspaceDefaultMailApp: DefaultMailAppSource {
     }
 
     func setDefaultApplication(at url: URL, scheme: String) async throws {
-        try await NSWorkspace.setDefaultApplication(at: url, toOpenURLsWithScheme: scheme)
+        try await NSWorkspace.shared.setDefaultApplication(
+            at: url, toOpenURLsWithScheme: scheme)
     }
 }
