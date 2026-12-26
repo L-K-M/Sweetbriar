@@ -1664,6 +1664,11 @@ fn a_filed_message_shows_in_its_new_mailbox_at_once(kind: Kind) {
     let passes = commands(&server, "EXAMINE");
     file_to_archive(&engine, &account);
 
+    // INBOX after the move and with the look, and the one that changed.
+    // The move's own answer may already have put the message there.
+    eventually("the look has read Archive", || {
+        commands(&server, "EXAMINE") - passes == 3
+    });
     eventually("the message is in Archive", || {
         occurrences(&engine, &account)
             .iter()
@@ -1673,8 +1678,6 @@ fn a_filed_message_shows_in_its_new_mailbox_at_once(kind: Kind) {
         assert_eq!(messages(&engine, &account).0, 1, "the same message");
     }
     assert_eq!(commands(&server, "STATUS"), SYNC_ORDER.len() - 1);
-    // INBOX after the move and with the look, and the one that changed.
-    assert_eq!(commands(&server, "EXAMINE") - passes, 3);
     shutdown_promptly(engine);
 }
 
