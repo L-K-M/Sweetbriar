@@ -672,6 +672,14 @@ impl Core {
         Ok(Receipt::from_engine(&receipt))
     }
 
+    /// `retry_connections()` (spec/07 "Account management"): a lifecycle
+    /// signal, not a command, for a Mac that woke or whose network
+    /// changed. Every worker connects now instead of waiting out its
+    /// backoff; a wait the server asked for keeps its time.
+    pub fn retry_connections(&self) {
+        self.engine().retry_connections();
+    }
+
     /// `set_app_active(active)` (spec/07 "Account management"): a
     /// lifecycle signal, not a command — no key, no receipt, nothing
     /// stored. A Proton worker waits 30 s between event polls while

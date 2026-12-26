@@ -5,8 +5,9 @@ use crate::{Resources, acquire};
 
 pub use sb_graph::{Client, Error, Folder, Grant, Message, Page};
 pub use sb_store::graph::{
-    GraphAccount, GraphMailbox, GraphMessage, connect_graph, graph_accounts, graph_attention,
-    graph_checkpoint, graph_id, graph_mailbox, update_graph_message,
+    GraphAccount, GraphMailbox, GraphMessage, UnfetchedReason, connect_graph, due_unfetched,
+    forget_unfetched, graph_accounts, graph_attention, graph_checkpoint, graph_id, graph_mailbox,
+    note_unfetched, unfetched_count, update_graph_message,
 };
 
 /// Run on the engine's counted blocking pool. Publish before committing

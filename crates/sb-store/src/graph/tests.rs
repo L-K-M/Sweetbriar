@@ -27,9 +27,9 @@ fn graph_replay_moves_and_account_isolation() {
                 account: account.into(),
                 mailbox: inbox.id,
                 key: "same".into(),
-                read: false,
-                starred: false,
-                draft: false,
+                read: Some(false),
+                starred: Some(false),
+                draft: Some(false),
             };
             assert!(!update_graph_message(tx, &m, now)?);
             let summary = ImportSummary {
@@ -53,8 +53,9 @@ fn graph_replay_moves_and_account_isolation() {
                 )
                 .unwrap();
                 m.mailbox = other.id;
-                m.starred = true;
-                m.read = true;
+                m.starred = Some(true);
+                m.read = Some(true);
+                m.draft = None;
                 assert!(update_graph_message(tx, &m, now)?);
             }
             m.key = "Same".into();

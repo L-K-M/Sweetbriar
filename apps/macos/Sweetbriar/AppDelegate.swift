@@ -25,6 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// is open and stopped with the archive or at termination
     /// (spec/10 "Notifications").
     private var newMailNotifier: NewMailNotifier?
+    /// Ends the workers' backoffs after a sleep or a network change.
+    private var networkWatch: NetworkWatch?
     private var terminating = false
     /// Set once the archive closed; no new-mail notifier starts after.
     private var archiveIsClosed = false
@@ -90,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         self.session = session
         observeAppActive()
+        observeNetwork()
 
         // The notifier starts once the archive session is open, never
         // at launch: a permission request waits for the first arrival.
@@ -284,6 +287,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         Task { @MainActor in
             await self.reportAppActive(NSApplication.shared.isActive)
         }
+    }
+
+    /// spec/07 `retry_connections`: a failure is logged, never shown.
+    private func observeNetwork() {
+        let watch = NetworkWatch { [weak self] in
+            guard let session = self?.session else { return }
+            do {
+                try await session.bridge().retryConnections()
+            } catch {
+                print("retry_connections: \(error.localizedDescription)")
+            }
+        }
+        networkWatch = watch
+        watch.start()
     }
 
     @objc private func applicationDidBecomeActive() {
@@ -605,6 +622,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             await settingsWindow?.cancelAndWait()
             await composeCues?.stopAndWait()
             await prototypeController?.closeAndAwaitModel()
+            networkWatch?.stop()
             await newMailNotifier?.stop()
             await mainWindow?.retireContent()
             await appearance.reset()
