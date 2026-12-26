@@ -139,7 +139,8 @@ There is no CONDSTORE, so sync per mailbox works like this:
        equals the logical message's `provider_key`;
      - **`generic_imap`:** `OBJECTID`/`EMAILID` match where advertised
        and qualified. Otherwise the body's `Message-ID` and `Date` must
-       equal those in `message_headers`. This is weaker: it relies on
+       equal those in `message_headers`, and one missing there must be
+       missing from the body. This is weaker: it relies on
        RFC 3501's rule that a UID isn't reused within an epoch.
    - On a mismatch the body isn't attached: the mailbox gets a header
      resync and any intents on that occurrence are quarantined
