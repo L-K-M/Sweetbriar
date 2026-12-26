@@ -190,7 +190,7 @@ impl Profile {
             )));
         }
         sends.push(Reply::ok("UID FETCH completed"));
-        Step::on(Expect::command("UID FETCH"), sends)
+        Step::on(Expect::command("UID FETCH 1:* (UID FLAGS)"), sends)
     }
 
     /// `UID FETCH … BODY[HEADER.FIELDS (…)]` for the mailbox's

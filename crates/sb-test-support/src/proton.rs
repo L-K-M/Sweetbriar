@@ -523,6 +523,14 @@ pub enum Fault {
         path: String,
         fault: Box<Fault>,
     },
+    /// Holds every request for `path`, or below it if it ends in `/`,
+    /// until the test replaces the fault, then serves it as if it had
+    /// just come; other requests pass meanwhile. The request is in
+    /// [`FakeProtonServer::requests`] while it waits, so a test can
+    /// order what it does against it without a timed stall.
+    HoldAt {
+        path: String,
+    },
     /// Applies to the next send (`POST /mail/v4/messages/{id}`) only,
     /// then clears itself; a draft creation (`POST
     /// /mail/v4/messages`) passes meanwhile, so a test can fault the
@@ -1584,6 +1592,17 @@ fn header_str(headers: &hyper::HeaderMap, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// How often a held request ([`Fault::HoldAt`]) looks whether it may go.
+const HOLD_TICK: Duration = Duration::from_millis(5);
+
+fn holds(faults: &Mutex<Option<Fault>>, path: &str) -> bool {
+    matches!(
+        &*faults.lock().unwrap_or_else(|e| e.into_inner()),
+        Some(Fault::HoldAt { path: at })
+            if at == path || at.ends_with('/') && path.starts_with(at.as_str())
+    )
+}
+
 async fn dispatch(
     request: Request<Incoming>,
     state: &Arc<Mutex<State>>,
@@ -1593,6 +1612,9 @@ async fn dispatch(
     path: &str,
     query: Option<&str>,
 ) -> Result<Response<Full<Bytes>>, io::Error> {
+    while holds(faults, path) {
+        tokio::time::sleep(HOLD_TICK).await;
+    }
     // Read and clear a one-shot fault under one lock, so two concurrent
     // requests can't both take it.
     let fault = {
@@ -1694,6 +1716,8 @@ async fn dispatch(
             // One-shot faults are unwrapped into their inner fault
             // before the match.
             Fault::Once(_) | Fault::OnceAt { .. } | Fault::OnceSend(_) | Fault::Then(..) => {}
+            // Another path's hold, or one set after the check above.
+            Fault::HoldAt { .. } => {}
         }
     }
 

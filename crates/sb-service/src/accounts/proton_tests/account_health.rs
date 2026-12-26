@@ -413,15 +413,21 @@ async fn a_breaker_event_is_listed_and_its_resolution_wakes_the_subscription() {
         code: 500,
     }));
     h.core.engine().poll_proton_events();
-    tokio::time::timeout(Duration::from_secs(30), changes.next())
-        .await
-        .expect("the condition change wakes the subscription")
-        .expect("the next answer");
+    // The resolved event's own sync may answer first.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            changes.next().await.expect("the next answer");
+            if matches!(
+                fetch(&h, &id).await.condition,
+                crate::AccountCondition::NotAnswering { .. }
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the condition change wakes the subscription");
     h.server.set_fault(None);
-    assert!(matches!(
-        fetch(&h, &id).await.condition,
-        crate::AccountCondition::NotAnswering { .. }
-    ));
     h.core.shutdown().await;
 }
 
