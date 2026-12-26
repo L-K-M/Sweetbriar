@@ -19,7 +19,7 @@ pub(crate) fn html_to_plain_text(html: &str) -> String {
 }
 
 /// Bump whenever extraction semantics change; stored with every search row.
-pub const SEARCH_EXTRACTOR_VERSION: u32 = 2;
+pub const SEARCH_EXTRACTOR_VERSION: u32 = 3;
 const MAX_DOCUMENT_BYTES: usize = 1_000_000;
 const MAX_NAME_BYTES: usize = 64_000;
 const COLUMNS: [&str; 8] = [

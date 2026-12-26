@@ -49,7 +49,7 @@ fn older_binding_is_read_at_its_exact_target_then_advances_atomically() {
     assert_eq!(reader(&resources, 1).subject.as_deref(), Some("café"));
     assert_eq!(
         resources.activation_status(1).unwrap().bound_target,
-        Some(2)
+        Some(3)
     );
     assert_eq!(
         number(
@@ -74,17 +74,17 @@ fn absent_or_incomplete_candidate_keeps_a_valid_older_binding_and_checks_corrupt
     assert_eq!(activate(&resources, 1), ActivationCommit::Activated);
     // A newer build's supported metadata reconciliation can precede its publication.
     assert!(
-        block_on(resources.store.begin_activation(1, 3))
+        block_on(resources.store.begin_activation(1, 4))
             .unwrap()
             .is_none()
     );
     assert_eq!(reader(&resources, 1).subject.as_deref(), Some("café"));
     edit(
         &resources,
-        "INSERT INTO d_repair_assemblies SELECT acquisition_id,3,source_sha256,source_bytes,date_header,has_attachments,field_lengths,NULL FROM d_repair_assemblies WHERE parser_target=2",
+        "INSERT INTO d_repair_assemblies SELECT acquisition_id,4,source_sha256,source_bytes,date_header,has_attachments,field_lengths,NULL FROM d_repair_assemblies WHERE parser_target=3",
     );
     assert!(
-        block_on(resources.store.begin_activation(1, 3))
+        block_on(resources.store.begin_activation(1, 4))
             .unwrap()
             .is_none()
     );
@@ -93,7 +93,7 @@ fn absent_or_incomplete_candidate_keeps_a_valid_older_binding_and_checks_corrupt
         "UPDATE acquisitions SET byte_length=byte_length+1",
     );
     assert!(matches!(
-        block_on(resources.store.begin_activation(1, 3)),
+        block_on(resources.store.begin_activation(1, 4)),
         Err(StoreError::Corrupt { .. })
     ));
     resources.close().unwrap();
@@ -186,7 +186,7 @@ fn large_envelope_inspection_yields_after_one_legal_row_and_completes() {
     );
     assert_eq!(
         resources.activation_status(1).unwrap().bound_target,
-        Some(2)
+        Some(3)
     );
     resources.close().unwrap();
 }
@@ -247,7 +247,7 @@ fn malformed_persisted_witness_is_corrupt_instead_of_a_skip_certificate() {
     let (_scratch, resources) = published(RICH, 1);
     edit(
         &resources,
-        "INSERT INTO d_activation_deferrals VALUES(1,1,2,NULL,NULL,zeroblob(24),2000001,0)",
+        "INSERT INTO d_activation_deferrals VALUES(1,1,3,NULL,NULL,zeroblob(24),2000001,0)",
     );
     let before = state(&resources);
     assert!(matches!(
@@ -358,8 +358,8 @@ fn ordinary_import_prices_mixed_bound_and_base_sources_without_replacing_either(
 
 pub(super) fn bind_older(resources: &Resources) {
     // Model a retained older publication using the real producer's twelve-field packet.
-    edit(resources, "INSERT INTO d_repair_assemblies SELECT acquisition_id,1,source_sha256,source_bytes,date_header,has_attachments,field_lengths,NULL FROM d_repair_assemblies WHERE parser_target=2;
-        INSERT INTO d_repair_pieces SELECT acquisition_id,1,field_index,byte_offset,CASE WHEN field_index=1 THEN 'EARLY' ELSE text END FROM d_repair_pieces WHERE parser_target=2;
+    edit(resources, "INSERT INTO d_repair_assemblies SELECT acquisition_id,1,source_sha256,source_bytes,date_header,has_attachments,field_lengths,NULL FROM d_repair_assemblies WHERE parser_target=3;
+        INSERT INTO d_repair_pieces SELECT acquisition_id,1,field_index,byte_offset,CASE WHEN field_index=1 THEN 'EARLY' ELSE text END FROM d_repair_pieces WHERE parser_target=3;
         UPDATE d_repair_assemblies SET completed_at=1 WHERE parser_target=1;
         INSERT INTO d_message_bindings VALUES(1,1,1,1)");
     refresh(resources);
