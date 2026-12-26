@@ -468,3 +468,65 @@ async fn dovecot_mailbox_observations() {
     assert_eq!(again.uid_validity, selected.uid_validity);
     client.logout().await.unwrap();
 }
+
+/// STATUS answers for one mailbox without touching the selection; a NO
+/// keeps the session, and an answer without a count is no observation.
+#[tokio::test]
+async fn status_reads_a_mailbox_beside_the_selected_one() {
+    let full = |text: &str| vec![Reply::untagged(text), Reply::ok("done")];
+    let (server, mut client) = connected(vec![
+        Step::on(Expect::command("EXAMINE INBOX"), examined(4100, 1)),
+        Step::on(
+            Expect::command("STATUS \"All Mail\""),
+            vec![
+                // News of the selection, and of another mailbox.
+                Reply::untagged("2 EXISTS"),
+                Reply::untagged("STATUS Other (MESSAGES 9 UIDNEXT 9 UIDVALIDITY 9 UNSEEN 9)"),
+                Reply::untagged(
+                    "STATUS \"All Mail\" (UNSEEN 3 UIDVALIDITY 7 MESSAGES 12 UIDNEXT 40)",
+                ),
+                Reply::ok("done"),
+            ],
+        ),
+        Step::on(
+            Expect::command("STATUS Gone"),
+            vec![Reply::TaggedNo("[NONEXISTENT] no such mailbox".into())],
+        ),
+        Step::on(
+            Expect::command("STATUS Entw&APw-rfe"),
+            full("STATUS Entw&APw-rfe (MESSAGES 0 UIDVALIDITY 8 UNSEEN 0)"),
+        ),
+        Step::on(
+            Expect::command("STATUS Short"),
+            full("STATUS Short (MESSAGES 0 UIDVALIDITY 8)"),
+        ),
+    ])
+    .await;
+    client.examine("INBOX").await.unwrap();
+
+    let all = client.status("All Mail").await.unwrap();
+    let status = all.observation;
+    assert_eq!((status.messages, status.unseen), (12, 3));
+    assert_eq!(status.uid_validity.get(), 7);
+    assert_eq!(status.uid_next.unwrap().get(), 40);
+    assert!(matches!(
+        &all.notices[..],
+        [MailboxNotice::Changed { mailbox: Some(MailboxContext { name, .. }) }] if name == "INBOX"
+    ));
+    assert_eq!(client.selection().unwrap().name, "INBOX");
+
+    assert!(matches!(
+        client.status("Gone").await,
+        Err(ImapError::Refused {
+            operation: "STATUS",
+            ..
+        })
+    ));
+    let drafts = client.status("Entwürfe").await.unwrap().observation;
+    assert_eq!(drafts.uid_next, None);
+    assert!(matches!(
+        client.status("Short").await,
+        Err(ImapError::Command { .. })
+    ));
+    drop(server);
+}

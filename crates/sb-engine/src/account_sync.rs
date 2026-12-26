@@ -506,12 +506,14 @@ async fn run_account(
     let mut carried = Carried {
         refusals: pass::Refusals::default(),
         identity: pass::IdentityChecks::default(),
+        looks: pass::Looks::default(),
         queues: Queues {
             opened,
             failed: bodies::FailedBodies::default(),
             bodies: bodies::BodyQueue::default(),
             wake: poll,
             woken: false,
+            filed: false,
         },
         idle: None,
         start_idle: &start_idle,
@@ -785,10 +787,16 @@ async fn serve(
             Err(pass::PassError::Queue(error)) => {
                 return carried.queues.ended(error, completed_a_pass, acquired);
             }
+            Err(pass::PassError::Look) => return Served::Refused { completed_a_pass },
         }
         let idle = carried.idle.get_or_insert_with(carried.start_idle);
         let rested_from = Instant::now();
         loop {
+            // A message the worker filed shows in its new mailbox once
+            // that is read (spec/04 step 5).
+            if std::mem::take(&mut carried.queues.filed) {
+                schedule.look_now(Instant::now());
+            }
             let live = watching && idle.borrow().live;
             let due = rested_from + schedule.rest(rested_from, live);
             tokio::select! {
@@ -847,6 +855,8 @@ struct Queues {
     wake: watch::Receiver<()>,
     /// A wake that ended a rest, for the pass that follows it.
     woken: bool,
+    /// Whether a move or copy ran since the last look at the mailboxes.
+    filed: bool,
 }
 
 impl Queues {
@@ -880,7 +890,7 @@ async fn run_queues(
     connection: &mut Connection,
     queues: &mut Queues,
 ) -> Result<bool, ImapError> {
-    let intents = intents::drain(worker, account_id, policy, connection).await?;
+    let intents = intents::drain(worker, account_id, policy, connection, &mut queues.filed).await?;
     let bodies = bodies::drain(worker, account_id, policy, connection, queues).await?;
     Ok(intents || bodies)
 }
@@ -935,6 +945,7 @@ struct Carried<'a> {
     refusals: pass::Refusals,
     /// When each mailbox's identity re-check last ran (spec/04 step 7).
     identity: pass::IdentityChecks,
+    looks: pass::Looks,
     queues: Queues,
     idle: Option<watch::Receiver<IdleState>>,
     start_idle: &'a (dyn Fn() -> watch::Receiver<IdleState> + Sync),

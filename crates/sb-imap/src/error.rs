@@ -85,8 +85,8 @@ pub enum ImapError {
         /// The failing operation's message.
         message: String,
     },
-    /// The server answered a mutation with a tagged NO: it changed
-    /// nothing, and the session stays usable.
+    /// The server answered a mutation or STATUS with a tagged NO: it
+    /// changed nothing, and the session stays usable.
     Refused {
         /// The command that was refused.
         operation: &'static str,

@@ -1404,6 +1404,144 @@ fn move_intent_script() -> Script {
     )
 }
 
+/// What follows [`move_intent_script`]'s move: a look at the other
+/// mailboxes, where only Archive changed, and Archive's pass, which finds
+/// the message at UID 12. Spam's STATUS is refused.
+fn look_after_move_script() -> Script {
+    let profile = Profile::bridge();
+    let mut script = move_intent_script();
+    let mut steps: Vec<Step> = SYNC_ORDER[1..]
+        .iter()
+        .map(|mailbox| profile.status_step(mailbox))
+        .collect();
+    let answer = |mailbox: &str| {
+        SYNC_ORDER[1..]
+            .iter()
+            .position(|name| *name == mailbox)
+            .unwrap()
+    };
+    steps[answer("Archive")].send[0] =
+        Reply::untagged("STATUS Archive (MESSAGES 1 UIDNEXT 13 UIDVALIDITY 4100 UNSEEN 0)");
+    steps[answer("Spam")].send = vec![Reply::TaggedNo("not now".to_owned())];
+    script.steps.extend(steps);
+    // The look's own INBOX pass, then Archive's.
+    script.steps.push(Step::on(
+        Expect::command("UNSELECT"),
+        vec![Reply::ok("UNSELECT completed")],
+    ));
+    script.steps.extend(emptied_inbox());
+    let archived = format!(
+        "1 FETCH (UID 12 FLAGS (\\Seen) INTERNALDATE \"02-Nov-2026 09:15:02 +0000\" \
+         RFC822.SIZE 2048 BODY[HEADER.FIELDS ({HEADER_FIELDS})]"
+    );
+    script.steps.extend([
+        Step::on(
+            Expect::command("UNSELECT"),
+            vec![Reply::ok("UNSELECT completed")],
+        ),
+        Step::on(
+            Expect::command("EXAMINE Archive"),
+            vec![
+                Reply::untagged("FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)"),
+                Reply::untagged("1 EXISTS"),
+                Reply::untagged("0 RECENT"),
+                Reply::untagged("OK [UIDVALIDITY 4100] UIDs valid"),
+                Reply::untagged("OK [UIDNEXT 13] Predicted next UID"),
+                Reply::ok("[READ-ONLY] EXAMINE completed"),
+            ],
+        ),
+        Step::on(
+            Expect::command("UID SEARCH ALL"),
+            vec![
+                Reply::untagged("SEARCH 12"),
+                Reply::ok("UID SEARCH completed"),
+            ],
+        ),
+        Step::on(
+            Expect::command("UID FETCH"),
+            vec![
+                Reply::untagged("1 FETCH (UID 12 FLAGS (\\Seen))"),
+                Reply::ok("UID FETCH completed"),
+            ],
+        ),
+        Step::on(
+            Expect::command("UID FETCH 12"),
+            vec![
+                Reply::UntaggedLiteral {
+                    head: archived,
+                    bytes: format!(
+                        "Subject: Re: boarding pass\r\nMessage-ID: <msg-7@example.org>\r\n\
+                         X-Pm-Internal-Id: {PROVIDER_KEY}\r\n\r\n"
+                    )
+                    .into_bytes(),
+                    tail: ")".to_owned(),
+                },
+                Reply::ok("UID FETCH completed"),
+            ],
+        ),
+    ]);
+    script
+}
+
+/// The full pass is up to a quarter of an hour away; the user sees a
+/// message they filed in its new mailbox before that (spec/04 step 5).
+#[test]
+fn a_filed_message_shows_in_its_new_mailbox_at_once() {
+    let scratch = ScratchDir::new("account-worker-look-after-move");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        look_after_move_script(),
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    let idles = commands(&server, "IDLE");
+    let engine = open(&scratch, &secrets);
+    rests(&server, idles);
+    let (occurrence, archive) = {
+        let account = account.clone();
+        engine
+            .resources()
+            .read(move |tx| {
+                let one = |sql: &str| {
+                    tx.query_row(sql, [account.as_str()], |row| row.get::<_, i64>(0))
+                        .unwrap()
+                };
+                Ok((
+                    one("SELECT o.occurrence_id FROM occurrences o
+                         JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                         WHERE o.account_id = ?1 AND m.remote_name = 'INBOX'"),
+                    one("SELECT mailbox_id FROM mailboxes
+                         WHERE account_id = ?1 AND remote_name = 'Archive'"),
+                ))
+            })
+            .unwrap()
+    };
+    let passes = commands(&server, "EXAMINE");
+    block_on(engine.move_messages(
+        "look-after-move",
+        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
+        archive,
+    ))
+    .expect("the move is planned");
+
+    eventually("the message is in Archive", || {
+        occurrences(&engine, &account)
+            .iter()
+            .any(|(mailbox, uid, ..)| mailbox == "Archive" && *uid == 12)
+    });
+    assert_eq!(messages(&engine, &account).0, 1, "the same message");
+    assert_eq!(commands(&server, "STATUS"), SYNC_ORDER.len() - 1);
+    // INBOX after the move and with the look, and the one that changed.
+    assert_eq!(commands(&server, "EXAMINE") - passes, 3);
+    shutdown_promptly(engine);
+}
+
 #[test]
 fn a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone() {
     let scratch = ScratchDir::new("account-worker-move-intent");
