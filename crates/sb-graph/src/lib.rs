@@ -22,6 +22,8 @@ pub enum Error {
     Invalid,
     Network,
     Access,
+    /// Only an administrator can allow the app or this user to use it.
+    Administrator,
     Unauthorized,
     Throttle(u64),
     Missing,
@@ -46,6 +48,23 @@ pub struct Folder {
     pub display_name: Option<String>,
     #[serde(rename = "@removed")]
     pub removed: Option<serde_json::Value>,
+    #[serde(rename = "@odata.type")]
+    kind: Option<String>,
+    is_hidden: Option<bool>,
+}
+
+impl Folder {
+    /// A view of messages that live in other folders.
+    pub fn is_search(&self) -> bool {
+        self.kind
+            .as_deref()
+            .is_some_and(|kind| kind.ends_with(".mailSearchFolder"))
+    }
+
+    /// One that mail apps don't show.
+    pub fn is_hidden(&self) -> bool {
+        self.is_hidden == Some(true)
+    }
 }
 
 /// A change names the ID and, after the first listing, only the

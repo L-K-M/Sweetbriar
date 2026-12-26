@@ -5,12 +5,15 @@ import Security
 import SwiftUI
 
 enum GraphAuthError: LocalizedError, Equatable {
-    case malformedCallback, stateMismatch, denied, cancelled, unavailable
+    case malformedCallback, stateMismatch, administrator, denied, refused, busy, cancelled, unavailable
     var errorDescription: String? {
         switch self {
         case .malformedCallback: "Microsoft returned an invalid sign-in code. Try signing in again."
         case .stateMismatch: "Microsoft's reply didn't match this sign-in attempt. Start sign-in again."
-        case .denied: "Microsoft didn't grant access. An administrator may need to approve this app for the tenant."
+        case .administrator: "Only an administrator can allow this app. Ask yours to approve it, then sign in again."
+        case .denied: "Access wasn't granted. If you asked an administrator for approval, sign in again once you have it."
+        case .refused: "Microsoft refused the sign-in. Check both IDs, or ask your administrator about the app registration."
+        case .busy: "Microsoft's sign-in isn't available right now. Try again in a few minutes."
         case .cancelled: "Sign-in was cancelled. Nothing was connected."
         case .unavailable: "The sign-in window couldn't open. Try again."
         }
@@ -77,9 +80,34 @@ enum GraphAuth {
         guard let state = single("state") else { throw GraphAuthError.malformedCallback }
         guard matches(state, expectedState) else { throw GraphAuthError.stateMismatch }
         let code = single("code")
-        if items.contains(where: { $0.name == "error" }) { throw code == nil ? GraphAuthError.denied : GraphAuthError.malformedCallback }
+        if items.contains(where: { $0.name == "error" }) {
+            throw code == nil
+                ? refusal(single("error") ?? "", description: single("error_description") ?? "")
+                : GraphAuthError.malformedCallback
+        }
         guard let code, code.utf8.count <= 65536 else { throw GraphAuthError.malformedCallback }
         return code
+    }
+
+    /// The sign-in codes that only an administrator can resolve, as
+    /// `sb-graph` reads them from the token endpoint.
+    private static let administratorCodes: Set<Int> = [50105, 90093, 90094, 90095, 900_941]
+
+    /// What an error callback means. Its description starts with a code,
+    /// `AADSTS` and digits; the rest is server text and is never shown.
+    private static func refusal(_ error: String, description: String) -> GraphAuthError {
+        let prefix = "AADSTS"
+        if description.hasPrefix(prefix),
+            let code = Int(description.dropFirst(prefix.count).prefix { $0.isASCII && $0.isNumber }),
+            administratorCodes.contains(code)
+        {
+            return .administrator
+        }
+        switch error {
+        case "access_denied", "consent_required", "interaction_required": return .denied
+        case "server_error", "temporarily_unavailable": return .busy
+        default: return .refused
+        }
     }
 
     /// Compares without stopping at the first difference.

@@ -171,6 +171,9 @@ public enum AccountCondition: Sendable, Equatable {
     case notAnswering(nextRetry: Date)
     case rateLimited(until: Date)
     case healthy
+    /// Only an administrator can allow the app to read this Microsoft 365
+    /// mailbox.
+    case administratorApproval
 
     init(_ value: SweetbriarCore.AccountCondition) {
         switch value {
@@ -194,6 +197,8 @@ public enum AccountCondition: Sendable, Equatable {
             self = .rateLimited(until: Date.epochMilliseconds(untilMs))
         case .healthy:
             self = .healthy
+        case .administratorApproval:
+            self = .administratorApproval
         }
     }
 }

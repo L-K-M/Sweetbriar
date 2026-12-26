@@ -40,6 +40,9 @@ pub enum AccountCondition {
         until_ms: i64,
     },
     Healthy,
+    /// Only an administrator can allow the app to read this Microsoft 365
+    /// mailbox.
+    AdministratorApproval,
 }
 
 impl AccountCondition {
@@ -65,6 +68,7 @@ impl AccountCondition {
                 Self::RateLimited { until_ms }
             }
             sb_service::AccountCondition::Healthy => Self::Healthy,
+            sb_service::AccountCondition::AdministratorApproval => Self::AdministratorApproval,
         }
     }
 }

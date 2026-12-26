@@ -61,6 +61,10 @@ public struct ActivityPresentation: Sendable {
         case .signInAgain:
             return ActivityLine(
                 title: kind == .imap ? "The server refused the username or password" : "Sign in again")
+        case .administratorApproval:
+            return ActivityLine(
+                title: "Your administrator has to allow this app",
+                detail: "Sign in again once they have")
         case .verify:
             return ActivityLine(title: "Proton asks you to verify")
         case .versionRefused(let message):
@@ -171,7 +175,7 @@ public struct ActivityPresentation: Sendable {
     /// IMAP account changes its password, also when none is stored.
     public static func offersSignInAgain(_ condition: AccountCondition, for account: Account) -> Bool {
         switch condition {
-        case .signInAgain, .disconnected:
+        case .signInAgain, .administratorApproval, .disconnected:
             return account.kind != .imap || account.changesPassword
         case .secretStore:
             return account.changesPassword

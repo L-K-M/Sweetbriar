@@ -805,7 +805,8 @@ a receipt or file-export command; Service/FFI exposure remains M1.7e/f.
   - `account_health()` (M2.7) → per account, in `accounts()` order:
     its state and reason; its condition from 04-sync-proton's
     "Account states and health" table (a paused or `needs_attention`
-    account: paused, sign in again, verify, this version refused with
+    account: paused, sign in again, administrator approval
+    (04-sync-graph), verify, this version refused with
     Proton's message, or secret store; an active one: offline or not
     answering with the next retry, rate limited with the time, or
     healthy); its warnings (addresses whose keys didn't unlock); open

@@ -145,6 +145,7 @@ fn reauthorization_reuses_the_credential_and_reports_a_revoked_grant() {
     let id = engine.resources().new_uuid_string();
     block_on(engine.account_jobs().stop_account(&id));
     let account_id = id.clone();
+    let waiting = id.clone();
     block_on(engine.command(move |worker| async move {
         for (client, new) in [("first", true), ("second", false)] {
             let account = GraphAccount {
@@ -190,6 +191,25 @@ fn reauthorization_reuses_the_credential_and_reports_a_revoked_grant() {
     assert_eq!(
         (writes[0] == writes[1], &account.condition),
         (true, &crate::AccountCondition::SignInAgain)
+    );
+
+    block_on(engine.command(move |worker| async move {
+        worker
+            .resources()
+            .write(WritePriority::Sync, move |tx| {
+                tx.execute("UPDATE accounts SET state='active' WHERE kind='graph'", [])
+                    .unwrap();
+                graph::graph_attention(tx, &waiting, ADMINISTRATOR)
+            })
+            .await?;
+        Ok(())
+    }))
+    .unwrap();
+    let health = block_on(engine.account_health()).unwrap();
+    let account = health.iter().find(|a| a.account_id == id).unwrap();
+    assert_eq!(
+        account.condition,
+        crate::AccountCondition::AdministratorApproval
     );
     block_on(engine.shutdown()).unwrap();
 }
@@ -350,6 +370,113 @@ fn a_refused_folder_leaves_the_others_syncing() {
         ]],
     );
     assert_eq!((archived.inbox, archived.unfetched), ((0, 0), 0));
+}
+
+/// A search folder shows messages that live elsewhere, and an archived
+/// message has one place. One that an earlier version synced as a folder
+/// gives its messages back; a hidden folder is not asked about.
+#[test]
+fn a_search_folder_takes_no_messages() {
+    const LISTED: &str = r##"{"value":[
+        {"@odata.type":"#microsoft.graph.mailSearchFolder","id":"s","displayName":"Weekly","isHidden":false},
+        {"id":"h","displayName":"Clutter","isHidden":true}],
+        "@odata.deltaLink":"https://graph.microsoft.com/v1.0/folders"}"##;
+    let as_a_folder = vec![
+        (INBOX, Ok(NAME)),
+        (ROOT, Ok(TWO)),
+        ("/v1.0/me/messages/A/$value", Ok(MAIL)),
+        ("/v1.0/me/messages/B/$value", Ok(MAIL)),
+        (
+            "/v1.0/me/mailFolders/delta",
+            Ok(
+                r#"{"value":[{"id":"s","displayName":"Weekly"}],"@odata.deltaLink":"https://graph.microsoft.com/v1.0/folders"}"#,
+            ),
+        ),
+        (
+            "/v1.0/me/mailFolders/s/messages/delta?$select=id,isRead,isDraft,flag",
+            Ok(TWO),
+        ),
+    ];
+    let archived = synced("graph-search-before", vec![as_a_folder.clone()]);
+    assert_eq!(archived.inbox, (0, 0), "both were taken over");
+
+    let recognized = vec![
+        (INBOX, Ok(NAME)),
+        ("/v1.0/after", Ok(QUIET)),
+        ("/v1.0/me/mailFolders/delta", Ok(LISTED)),
+    ];
+    // The Inbox is listed from the start once, and then no more.
+    let relisted = vec![
+        (INBOX, Ok(NAME)),
+        (ROOT, Ok(TWO)),
+        ("/v1.0/me/mailFolders/delta", Ok(LISTED)),
+    ];
+    let archived = synced(
+        "graph-search-after",
+        vec![as_a_folder, recognized.clone(), relisted, recognized],
+    );
+    assert_eq!((archived.inbox, archived.unfetched), ((2, 1), 0));
+}
+
+/// A refused message a search folder listed is asked for again from the
+/// folder it lives in, not filed under the search folder.
+#[test]
+fn a_refused_message_leaves_with_its_search_folder() {
+    let refused = vec![
+        (INBOX, Ok(NAME)),
+        (ROOT, Ok(QUIET)),
+        (
+            "/v1.0/me/mailFolders/delta",
+            Ok(
+                r#"{"value":[{"id":"s","displayName":"Weekly"}],"@odata.deltaLink":"https://graph.microsoft.com/v1.0/folders"}"#,
+            ),
+        ),
+        (
+            "/v1.0/me/mailFolders/s/messages/delta?$select=id,isRead,isDraft,flag",
+            Ok(TWO),
+        ),
+        ("/v1.0/me/messages/A/$value", Err(Error::Access)),
+        ("/v1.0/me/messages/B/$value", Ok(MAIL)),
+    ];
+    // No step asks for A here: its wait is over, but not in this folder.
+    let recognized = vec![
+        (INBOX, Ok(NAME)),
+        ("/v1.0/after", Ok(QUIET)),
+        (
+            "/v1.0/me/mailFolders/delta",
+            Ok(
+                r##"{"value":[{"@odata.type":"#microsoft.graph.mailSearchFolder","id":"s","displayName":"Weekly"}],
+                "@odata.deltaLink":"https://graph.microsoft.com/v1.0/folders"}"##,
+            ),
+        ),
+    ];
+    let relisted = vec![
+        (INBOX, Ok(NAME)),
+        (ROOT, Ok(TWO)),
+        ("/v1.0/me/messages/A/$value", Ok(MAIL)),
+        FOLDERS,
+    ];
+    let archived = synced("graph-search-refused", vec![refused, recognized, relisted]);
+    assert_eq!((archived.inbox, archived.unfetched), ((2, 1), 0));
+}
+
+/// What only an administrator can resolve is told from what signing in
+/// again resolves.
+#[test]
+fn a_refused_grant_says_who_can_resolve_it() {
+    let reasons = [
+        (Failure::Keychain, Some(KEYCHAIN)),
+        (Error::Administrator.into(), Some(ADMINISTRATOR)),
+        (Error::Access.into(), Some(SIGN_IN)),
+        (Error::Unauthorized.into(), Some(SIGN_IN)),
+        (Error::Network.into(), None),
+        (Failure::Local, None),
+    ];
+    for (failure, reason) in reasons {
+        assert_eq!(attention(&failure), reason);
+    }
+    let refused = setup_error(Error::Administrator).to_string();
+    assert!(refused.contains(ADMINISTRATOR), "{refused}");
 }
 
 /// After the first listing, a change names only what changed.

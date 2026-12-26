@@ -95,4 +95,21 @@ struct GraphAccountTests {
         #expect(GraphAuthError.denied.localizedDescription.contains("administrator"))
         #expect(!GraphAuthError.denied.localizedDescription.contains("nope"))
     }
+
+    @Test func anErrorCallbackSaysWhoCanResolveIt() {
+        let expected: [(String, GraphAuthError)] = [
+            ("error=access_denied&error_description=AADSTS90094%3A+nope", .administrator),
+            ("error=consent_required&error_description=AADSTS90095%3A+nope", .administrator),
+            ("error=access_denied&error_description=AADSTS65004%3A+nope", .denied),
+            ("error=access_denied&error_description=nope+AADSTS90094", .denied),
+            ("error=unauthorized_client&error_description=AADSTS700016%3A+nope", .refused),
+            ("error=temporarily_unavailable", .busy),
+        ]
+        for (query, error) in expected {
+            #expect(throws: error) {
+                try GraphAuth.code(from: callback(query + "&state=state-1"), expectedState: Self.state)
+            }
+            #expect(!error.localizedDescription.contains("nope"))
+        }
+    }
 }
