@@ -24,6 +24,7 @@ use crate::proton_send::{
 };
 use crate::proton_verification::ProtonVerifications;
 use crate::replies;
+use crate::threads::schedule_threads;
 use sb_resources::proton_bodies::{
     BodyFailure, MAX_PENDING_BODIES, PendingBody, acquire_proton_body, bump_key_generation,
     pending_proton_bodies, record_body_failure,
@@ -972,6 +973,9 @@ impl Attempt<'_> {
                 if let Err(halt) = self.drain_bodies(&mut bodies, &poll).await {
                     return halt;
                 }
+                if !bodies.has_more() {
+                    self.thread_new_messages();
+                }
                 let held = match self.earliest_held_window().await {
                     Ok(held) => held,
                     Err(halt) => return halt,
@@ -996,6 +1000,9 @@ impl Attempt<'_> {
                 .await
                 {
                     Next::Poll => {
+                        // A long backlog gets its threads once a poll, not
+                        // once a batch: each rebuild reads every message.
+                        self.thread_new_messages();
                         owes_body = bodies.owes_body;
                         break;
                     }
@@ -1004,6 +1011,13 @@ impl Attempt<'_> {
                 }
             }
         }
+    }
+
+    /// The messages this pass stored get their threads now (spec/02
+    /// "Threads"), not at the next open. Nothing happens when it stored
+    /// none; a refusal means shutdown began.
+    fn thread_new_messages(&self) {
+        schedule_threads(self.worker, self.worker.threads());
     }
 
     /// When the account's first open undo window ends, so the wait

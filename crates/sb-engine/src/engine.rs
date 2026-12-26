@@ -16,6 +16,7 @@ use crate::EngineError;
 use crate::import::ImportJobs;
 use crate::index::IndexJobs;
 use crate::received::ReceivedJobs;
+use crate::threads::ThreadRebuilds;
 use crate::windows::{StoreGenerations, Windows};
 use sb_resources::{
     LogDetail, Resources, SEARCH_EXTRACTOR_VERSION, WritePriority, appearance_generation,
@@ -299,6 +300,7 @@ pub(crate) struct Worker {
     resources: Arc<Resources>,
     index: Arc<IndexJobs>,
     received: Arc<ReceivedJobs>,
+    threads: Arc<ThreadRebuilds>,
     /// The per-account worker statuses this task updates (plan M2.7b2).
     statuses: Arc<crate::account_health::WorkerStatuses>,
     /// The window table and subscription sources (spec/07); the
@@ -316,6 +318,11 @@ impl Worker {
 
     pub(crate) fn indexer(&self) -> &Arc<IndexJobs> {
         &self.index
+    }
+
+    /// The thread rebuilds every sync worker asks for (spec/02 "Threads").
+    pub(crate) fn threads(&self) -> &Arc<ThreadRebuilds> {
+        &self.threads
     }
 
     /// The per-account worker statuses (plan M2.7b2); the sync workers
@@ -380,6 +387,7 @@ impl Spawn for Engine {
             self.resources(),
             &self.index,
             &self.received,
+            self.imports.threads(),
             &self.worker_statuses,
             self.windows(),
             &self.blocking,
@@ -399,6 +407,7 @@ impl Spawn for Worker {
             &self.resources,
             &self.index,
             &self.received,
+            &self.threads,
             &self.statuses,
             &self.windows,
             &self.blocking,
@@ -413,6 +422,7 @@ fn spawn<F, Fut>(
     resources: &Arc<Resources>,
     index: &Arc<IndexJobs>,
     received: &Arc<ReceivedJobs>,
+    threads: &Arc<ThreadRebuilds>,
     statuses: &Arc<crate::account_health::WorkerStatuses>,
     windows: &Arc<Windows>,
     blocking: &Arc<BlockingWork>,
@@ -427,6 +437,7 @@ where
         resources: Arc::clone(resources),
         index: Arc::clone(index),
         received: Arc::clone(received),
+        threads: Arc::clone(threads),
         statuses: Arc::clone(statuses),
         windows: Arc::clone(windows),
         running: Arc::new(blocking.start()?),
