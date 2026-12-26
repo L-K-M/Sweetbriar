@@ -2,6 +2,7 @@
 // authorize URL, the S256 challenge, fresh randomness and strict
 // callback validation, checked without a window or a session.
 
+import AuthenticationServices
 import Foundation
 import Testing
 
@@ -112,6 +113,27 @@ struct GraphAccountTests {
             let url = try #require(URL(string: address))
             #expect(throws: (any Error).self) { try GraphAuth.code(from: url, expectedState: Self.state) }
         }
+    }
+
+    /// macOS calls back on a queue of its own, not on the main thread.
+    /// This doesn't compile unless the handler may be called there.
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func theAnswerMayArriveOnAnyThread() async throws {
+        func answer(_ reply: URL?, _ error: (any Error)?) async -> Result<URL, any Error> {
+            await withCheckedContinuation { continuation in
+                let handler = GraphAuthSession.completion { result in
+                    MainActor.assertIsolated()
+                    continuation.resume(returning: result)
+                }
+                DispatchQueue.global().async { handler(reply, error) }
+            }
+        }
+        let reply = callback("code=abc&state=state-1")
+        #expect(try await answer(reply, nil).get() == reply)
+        let cancelled = await answer(nil, ASWebAuthenticationSessionError(.canceledLogin))
+        #expect(throws: GraphAuthError.cancelled) { try cancelled.get() }
+        let failed = await answer(nil, ASWebAuthenticationSessionError(.presentationContextInvalid))
+        #expect(throws: GraphAuthError.unavailable) { try failed.get() }
     }
 
     @Test func anErrorCallbackIsRefusedAndNeverEchoed() {

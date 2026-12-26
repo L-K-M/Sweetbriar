@@ -137,7 +137,7 @@ enum GraphAuth {
 /// Own a single pending reply. Cancellation by the parent window can
 /// race a browser callback, including one already queued on the main actor.
 @MainActor
-private final class GraphAuthSession: NSObject, ASWebAuthenticationPresentationContextProviding {
+final class GraphAuthSession: NSObject, ASWebAuthenticationPresentationContextProviding {
     private var session: ASWebAuthenticationSession?
     private var pending: CheckedContinuation<URL, Error>?
     private let anchor: NSWindow
@@ -154,20 +154,30 @@ private final class GraphAuthSession: NSObject, ASWebAuthenticationPresentationC
         try await withCheckedThrowingContinuation { continuation in
             pending = continuation
             let session = ASWebAuthenticationSession(
-                url: url, callback: .customScheme(GraphAuth.redirectScheme)
-            ) { [weak self] reply, error in
-                let cancelled = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
-                Task { @MainActor in
-                    if let reply, error == nil {
-                        self?.finish(.success(reply))
-                    } else {
-                        self?.finish(.failure(cancelled ? GraphAuthError.cancelled : GraphAuthError.unavailable))
-                    }
-                }
-            }
+                url: url, callback: .customScheme(GraphAuth.redirectScheme),
+                completionHandler: Self.completion { [weak self] in self?.finish($0) }
+            )
             session.presentationContextProvider = self
             self.session = session
             if !session.start() { finish(.failure(GraphAuthError.unavailable)) }
+        }
+    }
+
+    /// What to hand the system session. It answers on a queue of its own,
+    /// so the handler must be `@Sendable`: one that belonged to the main
+    /// actor would stop the app there.
+    nonisolated static func completion(
+        _ finish: @escaping @MainActor @Sendable (Result<URL, any Error>) -> Void
+    ) -> @Sendable (URL?, (any Error)?) -> Void {
+        { reply, error in
+            let cancelled = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
+            Task { @MainActor in
+                if let reply, error == nil {
+                    finish(.success(reply))
+                } else {
+                    finish(.failure(cancelled ? GraphAuthError.cancelled : GraphAuthError.unavailable))
+                }
+            }
         }
     }
 
