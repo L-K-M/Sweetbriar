@@ -285,9 +285,12 @@ fn refusing_script(inbox: Inbox, refused: Option<&str>) -> Script {
         }
     }
     // The body queue fetches the shared message once, from whichever
-    // mailbox holds its lowest occurrence.
+    // mailbox holds its lowest occurrence. A generic account doesn't know
+    // that the copies are one message, so it fetches each.
     steps.extend(body_steps(&profile, "INBOX"));
-    steps.extend(body_steps(&profile, "All Mail"));
+    for (mailbox, ..) in MEMBERS.into_iter().filter(|member| member.0 != "INBOX") {
+        steps.extend(body_steps(&profile, mailbox));
+    }
     // The IDLE watcher's session, started after the pass, idles on
     // INBOX without a hint.
     steps.push(Step::on(
@@ -417,7 +420,8 @@ fn occurrences(engine: &Engine, account: &str) -> Vec<(String, i64, bool, bool, 
         .read(move |tx| {
             let mut statement = tx
                 .prepare(
-                    "SELECT m.remote_name, o.uid, o.f_seen, o.f_flagged, l.provider_key
+                    "SELECT m.remote_name, o.uid, o.f_seen, o.f_flagged,
+                            coalesce(l.provider_key, '')
                      FROM occurrences o
                      JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
                      JOIN logical_messages l ON l.message_id = o.message_id
@@ -533,6 +537,86 @@ fn add(engine: &Engine, port: u16) -> String {
         .account_id
 }
 
+/// The two kinds of IMAP account, for the cases both must pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Bridge,
+    Generic,
+}
+
+impl Kind {
+    fn open(self, scratch: &ScratchDir, secrets: &Arc<FakeSecrets>) -> Engine {
+        match self {
+            Self::Bridge => open(scratch, secrets),
+            Self::Generic => open_generic(scratch, secrets),
+        }
+    }
+
+    fn add(self, engine: &Engine, port: u16) -> String {
+        match self {
+            Self::Bridge => add(engine, port),
+            Self::Generic => add_generic(engine, port),
+        }
+    }
+
+    /// The shared message's identity, which only Bridge states.
+    fn provider_key(self) -> &'static str {
+        match self {
+            Self::Bridge => PROVIDER_KEY,
+            Self::Generic => "",
+        }
+    }
+
+    /// What a change to INBOX's message checks before it touches it: that
+    /// the UID still names the same message, or, where nothing states
+    /// that, that it is still there.
+    fn target_steps(self) -> Vec<Step> {
+        match self {
+            Self::Bridge => Profile::bridge().identity_steps("INBOX"),
+            Self::Generic => vec![Step::on(
+                Expect::command("UID FETCH 7 UID"),
+                vec![
+                    Reply::untagged("1 FETCH (UID 7)"),
+                    Reply::ok("UID FETCH completed"),
+                ],
+            )],
+        }
+    }
+
+    /// How many logical messages `copies` of one message make: only
+    /// Bridge says that they are one (spec/04 "Generic IMAP policy").
+    fn stored(self, copies: usize) -> i64 {
+        match self {
+            Self::Bridge => 1,
+            Self::Generic => i64::try_from(copies).unwrap(),
+        }
+    }
+}
+
+/// What every account proves, run for each kind of IMAP account (spec/11
+/// "Account conformance").
+macro_rules! each_kind {
+    ($($case:ident),* $(,)?) => {
+        mod bridge {
+            $(#[test] fn $case() { super::$case(super::Kind::Bridge); })*
+        }
+        mod generic {
+            $(#[test] fn $case() { super::$case(super::Kind::Generic); })*
+        }
+    };
+}
+
+each_kind!(
+    a_first_pass_stores_every_copy_once,
+    a_restarted_worker_resumes_from_its_checkpoints_without_duplicates,
+    a_later_pass_converges_the_flags_the_server_changed,
+    a_message_that_left_inbox_is_withheld_then_gone,
+    a_planned_flag_change_reaches_the_server_once_and_is_confirmed,
+    a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone,
+    a_filed_message_shows_in_its_new_mailbox_at_once,
+    a_refused_body_holds_back_no_other,
+);
+
 /// `(state, reason)` of the account.
 fn state(engine: &Engine, account_id: &str) -> (AccountState, Option<String>) {
     let accounts = block_on(engine.accounts()).unwrap();
@@ -611,15 +695,14 @@ fn a_pass_that_stores_messages_rebuilds_the_threads() {
     shutdown_promptly(engine);
 }
 
-#[test]
-fn an_added_account_s_pass_syncs_every_mailbox_into_one_logical_message() {
+fn a_first_pass_stores_every_copy_once(kind: Kind) {
     let scratch = ScratchDir::new("account-worker-pass");
     let secrets = Arc::new(FakeSecrets::new());
     let server =
         FakeImapServer::serve(vec![bridge_script(true), sync_script(Inbox::Listed)]).unwrap();
-    let engine = open(&scratch, &secrets);
+    let engine = kind.open(&scratch, &secrets);
 
-    let account = add(&engine, server.port());
+    let account = kind.add(&engine, server.port());
 
     eventually("the first pass", || all_synced(&engine, &account));
     assert!(engine.account_jobs().running(&account));
@@ -643,8 +726,8 @@ fn an_added_account_s_pass_syncs_every_mailbox_into_one_logical_message() {
     .map(|(name, state, uidnext)| (name.to_owned(), state.to_owned(), uidnext))
     .into();
     assert_eq!(mailboxes(&engine, &account), expected);
-    // Five memberships, one logical message by X-Pm-Internal-Id, its
-    // headers stored once.
+    // Five memberships: one logical message by Bridge's X-Pm-Internal-Id,
+    // its headers stored once; on another server each is its own.
     let expected: Vec<(String, i64, bool, bool, String)> = MEMBERS
         .map(|(mailbox, uid, seen, flagged)| {
             (
@@ -652,28 +735,28 @@ fn an_added_account_s_pass_syncs_every_mailbox_into_one_logical_message() {
                 uid,
                 seen,
                 flagged,
-                PROVIDER_KEY.to_owned(),
+                kind.provider_key().to_owned(),
             )
         })
         .into();
     assert_eq!(occurrences(&engine, &account), expected);
-    assert_eq!(messages(&engine, &account), (1, 1));
+    let stored = kind.stored(MEMBERS.len());
+    assert_eq!(messages(&engine, &account), (stored, stored));
     assert_eq!(server.unexpected_count(), 0);
     shutdown_promptly(engine);
 }
 
-#[test]
-fn a_restarted_worker_resumes_from_its_checkpoints_without_duplicates() {
+fn a_restarted_worker_resumes_from_its_checkpoints_without_duplicates(kind: Kind) {
     let scratch = ScratchDir::new("account-worker-resume");
     let secrets = Arc::new(FakeSecrets::new());
     let server =
         FakeImapServer::serve(vec![bridge_script(true), sync_script(Inbox::Listed)]).unwrap();
-    let engine = open(&scratch, &secrets);
-    let account = add(&engine, server.port());
+    let engine = kind.open(&scratch, &secrets);
+    let account = kind.add(&engine, server.port());
     eventually("the first pass", || all_synced(&engine, &account));
     shutdown_promptly(engine);
 
-    let engine = open(&scratch, &secrets);
+    let engine = kind.open(&scratch, &secrets);
 
     eventually("the second pass", || {
         commands(&server, "UID SEARCH") >= 2 * SYNC_ORDER.len()
@@ -682,7 +765,8 @@ fn a_restarted_worker_resumes_from_its_checkpoints_without_duplicates() {
     // worker is gone, so no later pass races the count) no header
     // fetch: the second pass only swept flags.
     assert_eq!(occurrences(&engine, &account).len(), MEMBERS.len());
-    assert_eq!(messages(&engine, &account), (1, 1));
+    let stored = kind.stored(MEMBERS.len());
+    assert_eq!(messages(&engine, &account), (stored, stored));
     assert!(all_synced(&engine, &account));
     shutdown_promptly(engine);
     assert_eq!(header_fetches(&server), MEMBERS.len());
@@ -764,8 +848,7 @@ fn flags_changed_script() -> Script {
     Script::new(steps).implicit_tls()
 }
 
-#[test]
-fn a_later_pass_converges_the_flags_the_server_changed() {
+fn a_later_pass_converges_the_flags_the_server_changed(kind: Kind) {
     let scratch = ScratchDir::new("account-worker-flags");
     let secrets = Arc::new(FakeSecrets::new());
     let server = FakeImapServer::serve(vec![
@@ -774,12 +857,12 @@ fn a_later_pass_converges_the_flags_the_server_changed() {
         flags_changed_script(),
     ])
     .unwrap();
-    let engine = open(&scratch, &secrets);
-    let account = add(&engine, server.port());
+    let engine = kind.open(&scratch, &secrets);
+    let account = kind.add(&engine, server.port());
     eventually("the first pass", || all_synced(&engine, &account));
     shutdown_promptly(engine);
 
-    let engine = open(&scratch, &secrets);
+    let engine = kind.open(&scratch, &secrets);
     eventually("the sweep applies INBOX's flags", || {
         occurrences(&engine, &account)
             .into_iter()
@@ -798,7 +881,8 @@ fn a_later_pass_converges_the_flags_the_server_changed() {
         .map(|(mailbox, _, seen, flagged)| (mailbox.to_string(), *seen, *flagged))
         .collect();
     assert_eq!(others, expected);
-    assert_eq!(messages(&engine, &account), (1, 1));
+    let stored = kind.stored(MEMBERS.len());
+    assert_eq!(messages(&engine, &account), (stored, stored));
     shutdown_promptly(engine);
 }
 
@@ -936,8 +1020,7 @@ fn breaker_events(engine: &Engine, account: &str) -> Vec<(String, String)> {
         .unwrap()
 }
 
-#[test]
-fn a_message_that_left_inbox_is_withheld_then_applied_as_a_move() {
+fn a_message_that_left_inbox_is_withheld_then_gone(kind: Kind) {
     let scratch = ScratchDir::new("account-worker-inventory");
     let secrets = Arc::new(FakeSecrets::new());
     let server = FakeImapServer::serve(vec![
@@ -947,13 +1030,13 @@ fn a_message_that_left_inbox_is_withheld_then_applied_as_a_move() {
         inbox_emptied_script(),
     ])
     .unwrap();
-    let engine = open(&scratch, &secrets);
-    let account = add(&engine, server.port());
+    let engine = kind.open(&scratch, &secrets);
+    let account = kind.add(&engine, server.port());
     eventually("the first pass", || all_synced(&engine, &account));
     shutdown_promptly(engine);
 
     // One complete inventory without the UID only withholds it.
-    let engine = open(&scratch, &secrets);
+    let engine = kind.open(&scratch, &secrets);
     eventually("INBOX's occurrence is withheld", || {
         occurrences(&engine, &account)
             .iter()
@@ -965,7 +1048,7 @@ fn a_message_that_left_inbox_is_withheld_then_applied_as_a_move() {
     // The second one decides it: the message is still present in the
     // other mailboxes, so it left INBOX rather than disappeared
     // (spec/04's single-folder move), and no event opens.
-    let engine = open(&scratch, &secrets);
+    let engine = kind.open(&scratch, &secrets);
     eventually("INBOX's occurrence is gone for good", || {
         !engine
             .resources()
@@ -986,7 +1069,8 @@ fn a_message_that_left_inbox_is_withheld_then_applied_as_a_move() {
     });
     assert!(breaker_events(&engine, &account).is_empty());
     assert_eq!(occurrences(&engine, &account).len(), MEMBERS.len() - 1);
-    assert_eq!(messages(&engine, &account), (1, 1));
+    let stored = kind.stored(MEMBERS.len());
+    assert_eq!(messages(&engine, &account), (stored, stored));
     shutdown_promptly(engine);
 }
 
@@ -1157,16 +1241,19 @@ fn synced_mail_wakes_the_parked_indexer() {
 /// A session that runs a pass and then the account's intents: the
 /// shared message is marked unread (spec/04 "Intents and the mutation
 /// matrix").
-fn flag_intent_script() -> Script {
+fn flag_intent_script(kind: Kind) -> Script {
     let profile = Profile::bridge();
-    flag_change_script(vec![
-        profile.store_flag_step("INBOX", "\\Seen", false),
-        profile.confirm_flags_step("INBOX", ""),
-    ])
+    flag_change_script(
+        kind,
+        vec![
+            profile.store_flag_step("INBOX", "\\Seen", false),
+            profile.confirm_flags_step("INBOX", ""),
+        ],
+    )
 }
 
 /// [`woken_script`] for a change to the \Seen flag of INBOX's message.
-fn flag_change_script(intent: Vec<Step>) -> Script {
+fn flag_change_script(kind: Kind, intent: Vec<Step>) -> Script {
     let profile = Profile::bridge();
     let mut inbox = vec![
         profile.examine_step("INBOX"),
@@ -1175,14 +1262,14 @@ fn flag_change_script(intent: Vec<Step>) -> Script {
     ];
     // The change stands on the server.
     inbox[2].send[0] = Reply::untagged("1 FETCH (UID 7 FLAGS ())");
-    woken_script(intent, inbox)
+    woken_script(kind, intent, inbox)
 }
 
 /// A session that runs a pass, rests under an IDLE that never hints
 /// (until the next full pass, a quarter of an hour away), and is then
 /// woken by a local change to INBOX's message: its `intent` steps, then
 /// the INBOX pass that follows a wake.
-fn woken_script(intent: Vec<Step>, inbox_pass: Vec<Step>) -> Script {
+fn woken_script(kind: Kind, intent: Vec<Step>, inbox_pass: Vec<Step>) -> Script {
     let mut script = sync_script(Inbox::Listed);
     let profile = Profile::bridge();
     let unselect = || {
@@ -1194,7 +1281,7 @@ fn woken_script(intent: Vec<Step>, inbox_pass: Vec<Step>) -> Script {
     script
         .steps
         .extend([unselect(), profile.select_step("INBOX")]);
-    script.steps.extend(profile.identity_steps("INBOX"));
+    script.steps.extend(kind.target_steps());
     script.steps.extend(intent);
     script.steps.push(unselect());
     script.steps.extend(inbox_pass);
@@ -1232,23 +1319,22 @@ fn intents(engine: &Engine, account: &str) -> Vec<(String, String, i64)> {
         .unwrap()
 }
 
-#[test]
-fn a_planned_flag_change_reaches_the_server_once_and_is_confirmed() {
+fn a_planned_flag_change_reaches_the_server_once_and_is_confirmed(kind: Kind) {
     let scratch = ScratchDir::new("account-worker-flag-intent");
     let secrets = Arc::new(FakeSecrets::new());
     let server = FakeImapServer::serve(vec![
         bridge_script(true),
         sync_script(Inbox::Listed),
-        flag_intent_script(),
+        flag_intent_script(kind),
     ])
     .unwrap();
-    let engine = open(&scratch, &secrets);
-    let account = add(&engine, server.port());
+    let engine = kind.open(&scratch, &secrets);
+    let account = kind.add(&engine, server.port());
     eventually("the first pass", || all_synced(&engine, &account));
     shutdown_promptly(engine);
 
     let idles = commands(&server, "IDLE");
-    let engine = open(&scratch, &secrets);
+    let engine = kind.open(&scratch, &secrets);
     rests(&server, idles);
     // INBOX's occurrence (UID 7) is read; mark it unread.
     let occurrence: i64 = engine
@@ -1302,7 +1388,8 @@ fn a_planned_flag_change_reaches_the_server_once_and_is_confirmed() {
 fn a_local_change_wakes_a_worker_resting_under_idle() {
     let scratch = ScratchDir::new("account-worker-wake");
     let secrets = Arc::new(FakeSecrets::new());
-    let server = FakeImapServer::serve(vec![bridge_script(true), flag_intent_script()]).unwrap();
+    let server =
+        FakeImapServer::serve(vec![bridge_script(true), flag_intent_script(Kind::Bridge)]).unwrap();
     let engine = open(&scratch, &secrets);
     let account = add(&engine, server.port());
     eventually("the first pass", || all_synced(&engine, &account));
@@ -1352,10 +1439,13 @@ fn a_local_change_wakes_a_worker_resting_under_idle() {
 fn refused_flag_change(name: &str, refusal: &str, settled: &str) -> (String, i64) {
     let scratch = ScratchDir::new(name);
     let secrets = Arc::new(FakeSecrets::new());
-    let script = flag_change_script(vec![Step::on(
-        Expect::command("UID STORE"),
-        vec![Reply::TaggedNo(refusal.to_owned())],
-    )]);
+    let script = flag_change_script(
+        Kind::Bridge,
+        vec![Step::on(
+            Expect::command("UID STORE"),
+            vec![Reply::TaggedNo(refusal.to_owned())],
+        )],
+    );
     let server = FakeImapServer::serve(vec![
         bridge_script(true),
         sync_script(Inbox::Listed),
@@ -1423,8 +1513,9 @@ fn a_refused_flag_change_waits_unless_the_refusal_lasts() {
 
 /// A session that runs a pass and then files the shared message into
 /// Archive with `UID MOVE` (spec/04 "Generic IMAP policy").
-fn move_intent_script() -> Script {
+fn move_intent_script(kind: Kind) -> Script {
     woken_script(
+        kind,
         vec![
             Step::on(
                 Expect::command("UID MOVE 7 Archive"),
@@ -1446,9 +1537,9 @@ fn move_intent_script() -> Script {
 /// What follows [`move_intent_script`]'s move: a look at the other
 /// mailboxes, where only Archive changed, and Archive's pass, which finds
 /// the message at UID 12. Spam's STATUS is refused.
-fn look_after_move_script() -> Script {
+fn look_after_move_script(kind: Kind) -> Script {
     let profile = Profile::bridge();
-    let mut script = move_intent_script();
+    let mut script = move_intent_script(kind);
     let mut steps: Vec<Step> = SYNC_ORDER[1..]
         .iter()
         .map(|mailbox| profile.status_step(mailbox))
@@ -1553,23 +1644,22 @@ fn file_to_archive(engine: &Engine, account: &str) {
 
 /// The full pass is up to a quarter of an hour away; the user sees a
 /// message they filed in its new mailbox before that (spec/04 step 5).
-#[test]
-fn a_filed_message_shows_in_its_new_mailbox_at_once() {
+fn a_filed_message_shows_in_its_new_mailbox_at_once(kind: Kind) {
     let scratch = ScratchDir::new("account-worker-look-after-move");
     let secrets = Arc::new(FakeSecrets::new());
     let server = FakeImapServer::serve(vec![
         bridge_script(true),
         sync_script(Inbox::Listed),
-        look_after_move_script(),
+        look_after_move_script(kind),
     ])
     .unwrap();
-    let engine = open(&scratch, &secrets);
-    let account = add(&engine, server.port());
+    let engine = kind.open(&scratch, &secrets);
+    let account = kind.add(&engine, server.port());
     eventually("the first pass", || all_synced(&engine, &account));
     shutdown_promptly(engine);
 
     let idles = commands(&server, "IDLE");
-    let engine = open(&scratch, &secrets);
+    let engine = kind.open(&scratch, &secrets);
     rests(&server, idles);
     let passes = commands(&server, "EXAMINE");
     file_to_archive(&engine, &account);
@@ -1579,7 +1669,9 @@ fn a_filed_message_shows_in_its_new_mailbox_at_once() {
             .iter()
             .any(|(mailbox, uid, ..)| mailbox == "Archive" && *uid == 12)
     });
-    assert_eq!(messages(&engine, &account).0, 1, "the same message");
+    if kind == Kind::Bridge {
+        assert_eq!(messages(&engine, &account).0, 1, "the same message");
+    }
     assert_eq!(commands(&server, "STATUS"), SYNC_ORDER.len() - 1);
     // INBOX after the move and with the look, and the one that changed.
     assert_eq!(commands(&server, "EXAMINE") - passes, 3);
@@ -1594,7 +1686,7 @@ fn a_look_reads_a_mailbox_again_whose_flags_were_not_all_read() {
     let scratch = ScratchDir::new("account-worker-look-partial-sweep");
     let secrets = Arc::new(FakeSecrets::new());
     let profile = Profile::bridge();
-    let mut script = look_after_move_script();
+    let mut script = look_after_move_script(Kind::Bridge);
     let drafts = SYNC_ORDER
         .iter()
         .position(|name| *name == "Drafts")
@@ -1642,23 +1734,22 @@ fn a_look_reads_a_mailbox_again_whose_flags_were_not_all_read() {
     shutdown_promptly(engine);
 }
 
-#[test]
-fn a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone() {
+fn a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone(kind: Kind) {
     let scratch = ScratchDir::new("account-worker-move-intent");
     let secrets = Arc::new(FakeSecrets::new());
     let server = FakeImapServer::serve(vec![
         bridge_script(true),
         sync_script(Inbox::Listed),
-        move_intent_script(),
+        move_intent_script(kind),
     ])
     .unwrap();
-    let engine = open(&scratch, &secrets);
-    let account = add(&engine, server.port());
+    let engine = kind.open(&scratch, &secrets);
+    let account = kind.add(&engine, server.port());
     eventually("the first pass", || all_synced(&engine, &account));
     shutdown_promptly(engine);
 
     let idles = commands(&server, "IDLE");
-    let engine = open(&scratch, &secrets);
+    let engine = kind.open(&scratch, &secrets);
     rests(&server, idles);
     let (inbox_occurrence, inbox, archive) = {
         let account = account.clone();
@@ -2673,6 +2764,12 @@ impl Backlog {
 
     fn rows_step(mailbox: &str, uids: &[u32], fields: &str) -> Step {
         let list: Vec<String> = uids.iter().map(u32::to_string).collect();
+        // Only Bridge is asked for its identities on their own.
+        let only = if fields == "X-PM-INTERNAL-ID" {
+            " RFC822.SIZE BODY.PEEK[HEADER.FIELDS (X-PM-INTERNAL-ID)])"
+        } else {
+            ""
+        };
         let mut send: Vec<Reply> = uids
             .iter()
             .map(|uid| Self::row(mailbox, *uid, fields))
@@ -2680,7 +2777,7 @@ impl Backlog {
         send.push(Reply::ok("UID FETCH completed"));
         Step::on(
             Expect::command(format!(
-                "UID FETCH {} (UID FLAGS INTERNALDATE",
+                "UID FETCH {} (UID FLAGS INTERNALDATE{only}",
                 list.join(",")
             )),
             send,
@@ -2829,8 +2926,7 @@ fn a_backlog_of_bodies_is_fetched_without_a_rest() {
 
 /// spec/04-sync-imap step 4: a body the server refuses ends the session,
 /// waits, and holds back none of the others.
-#[test]
-fn a_refused_body_holds_back_no_other() {
+fn a_refused_body_holds_back_no_other(kind: Kind) {
     let scratch = ScratchDir::new("account-worker-refused-body");
     let secrets = Arc::new(FakeSecrets::new());
     let mut refusing = Backlog::inbox(12);
@@ -2841,8 +2937,8 @@ fn a_refused_body_holds_back_no_other() {
         Backlog::inbox(12).script(),
     ])
     .unwrap();
-    let engine = open(&scratch, &secrets);
-    let account = add(&engine, server.port());
+    let engine = kind.open(&scratch, &secrets);
+    let account = kind.add(&engine, server.port());
 
     eventually("the other bodies", || acquired(&engine, &account) == 11);
 

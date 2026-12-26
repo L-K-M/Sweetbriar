@@ -23,6 +23,31 @@ Rests on research [04-data-safety](../research/04-data-safety.md)
 Every behaviour in the spec that says **must** has at least one automated
 test, except where the spec says "manual qualification".
 
+## Account conformance
+
+Whatever protocol an account speaks, the user is promised the same
+things. Each row is one promise and the tests that prove it for each kind
+of account. A new kind of account adds a column before it ships, and a
+new promise a row. A test in `xtask` fails when a cell is empty or names
+a test that doesn't exist. "Read-only" stands where the account never
+writes to its server.
+
+The IMAP cases run twice, for a Bridge account and for a generic one
+(`each_kind!` in `sb-engine`'s `account_sync` tests).
+
+| Promise | IMAP | Proton | Microsoft 365 |
+|---|---|---|---|
+| A first sync stores every message once | `a_first_pass_stores_every_copy_once` | `a_message_in_three_labels_is_fetched_once_and_its_body_opens` | `interrupted_page_resumes_without_redownloading_committed_mail` |
+| A sync cut short goes on where it stopped | `a_restarted_worker_resumes_from_its_checkpoints_without_duplicates` | `a_listing_cut_short_resumes_below_its_checkpoint_with_its_cursor` | `interrupted_page_resumes_without_redownloading_committed_mail` |
+| Changes made elsewhere arrive | `a_later_pass_converges_the_flags_the_server_changed` | `events_after_the_listing_add_change_and_delete_messages` | `a_change_that_names_only_the_read_mark_keeps_the_rest` |
+| A message deleted elsewhere goes away | `a_message_that_left_inbox_is_withheld_then_gone` | `events_after_the_listing_add_change_and_delete_messages` | `interrupted_page_resumes_without_redownloading_committed_mail` |
+| One message the server refuses holds back no other | `a_refused_body_holds_back_no_other` | `a_reread_naming_another_message_writes_nothing_and_moves_on` | `a_refused_message_waits_and_the_rest_of_the_account_goes_on` |
+| A flag change reaches the server once | `a_planned_flag_change_reaches_the_server_once_and_is_confirmed` | `a_star_runs_once_and_its_undo_unstars_on_proton` | Read-only |
+| A move reaches the server once and loses nothing | `a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone` | `move_crash_cuts_never_lose_or_duplicate_the_message` | Read-only |
+| A refused sign-in pauses the account and says why | `a_refused_login_pauses_the_account_and_ends_the_worker` | `a_refused_refresh_offers_signing_in_again` | `reauthorization_reuses_the_credential_and_reports_a_revoked_grant` |
+| Sync goes on once the server answers again | `a_network_that_came_back_ends_the_backoff` | `a_start_while_offline_retries_and_syncs_once_proton_answers` | `interrupted_page_resumes_without_redownloading_committed_mail` |
+| Quitting never waits for the server | `shutdown_interrupts_a_pass_waiting_on_the_server` | `a_stalled_revoke_holds_up_neither_the_disconnect_nor_the_sessions` | `a_stop_ends_a_request_that_never_answers` |
+
 ## Search qualification (M1.6)
 
 - Parser tests cover every 06 node/text form, canonical round-trips and
