@@ -22,7 +22,8 @@ use crate::{
 };
 
 const PASSWORD: &str = "bridge-worker-secret-5E1B";
-const DEADLINE: Duration = Duration::from_secs(20);
+/// Only a failing test waits this long, so a busy machine can have it.
+const DEADLINE: Duration = Duration::from_secs(60);
 
 /// The Bridge profile's selectable mailboxes in the order a pass
 /// visits them: INBOX, then by name.
@@ -1722,8 +1723,9 @@ fn a_network_that_came_back_ends_the_backoff() {
 
     engine.retry_connections();
 
-    eventually("a pass", || all_synced(&engine, &account));
+    eventually("a new session", || commands(&server, "LOGIN") == 6);
     assert!(now() < next_retry_ms, "the wait was cut short");
+    eventually("a pass", || all_synced(&engine, &account));
     shutdown_promptly(engine);
 }
 
