@@ -816,7 +816,8 @@ extension MainWindowController {
         guard let window else { return }
         let presentation = Self.titlePresentation(
             pane: listPane?.pane, searching: messageList?.isShowingSearch == true,
-            entry: sidebar?.chosenEntry, account: sidebar?.chosenAccountTitle, count: shownCount)
+            entry: sidebar?.chosenEntry, parent: sidebar?.chosenParent,
+            account: sidebar?.chosenAccountTitle, count: shownCount)
         if window.title != presentation.title { window.title = presentation.title }
         if window.subtitle != presentation.subtitle { window.subtitle = presentation.subtitle }
         updateDockBadge()
@@ -841,7 +842,7 @@ extension MainWindowController {
     /// window's state for tests.
     static func titlePresentation(
         pane: ListPaneController.Pane?, searching: Bool, entry: SidebarModel.Entry?,
-        account: String?, count: Int?
+        parent: SidebarModel.Entry?, account: String?, count: Int?
     ) -> (title: String, subtitle: String) {
         switch pane {
         case .drafts: return ("Drafts (local)", "")
@@ -854,6 +855,8 @@ extension MainWindowController {
         guard let entry else { return (Self.title, "") }
         var parts: [String] = []
         if let account { parts.append(account) }
+        // Folders in different places can share a name.
+        if let parent { parts.append(parent.path) }
         if let count {
             var counted = count == 1 ? "1 message" : "\(count.formatted()) messages"
             if let unread = entry.unread, unread > 0 { counted += ", \(unread.formatted()) unread" }

@@ -33,19 +33,26 @@ struct MainWindowChromeTests {
 
     @Test func theTitleNamesThePaneAndTheSubtitleCountsIt() {
         let title = MainWindowController.titlePresentation
-        #expect(title(.drafts, false, nil, nil, nil) == ("Drafts (local)", ""))
-        #expect(title(.outBox, true, Self.inbox, "Work", 9) == ("Out Box", ""))
-        #expect(title(.messages, true, Self.inbox, "Work", nil) == ("Search", ""))
-        #expect(title(.messages, true, Self.inbox, "Work", 1) == ("Search", "1 result"))
+        #expect(title(.drafts, false, nil, nil, nil, nil) == ("Drafts (local)", ""))
+        #expect(title(.outBox, true, Self.inbox, nil, "Work", 9) == ("Out Box", ""))
+        #expect(title(.messages, true, Self.inbox, nil, "Work", nil) == ("Search", ""))
+        #expect(title(.messages, true, Self.inbox, nil, "Work", 1) == ("Search", "1 result"))
         // Counts use the user's number format.
-        #expect(title(.messages, true, nil, nil, 1_234) == ("Search", "\(1_234.formatted()) results"))
-        #expect(title(.messages, false, Self.inbox, "Work", 240) == ("Inbox", "Work · 240 messages, 3 unread"))
-        #expect(title(.messages, false, Self.inbox, nil, 1) == ("Inbox", "1 message, 3 unread"))
-        #expect(title(.messages, false, Self.inbox, "Work", nil) == ("Inbox", "Work"))
+        #expect(title(.messages, true, nil, nil, nil, 1_234) == ("Search", "\(1_234.formatted()) results"))
+        #expect(title(.messages, false, Self.inbox, nil, "Work", 240) == ("Inbox", "Work · 240 messages, 3 unread"))
+        #expect(title(.messages, false, Self.inbox, nil, nil, 1) == ("Inbox", "1 message, 3 unread"))
+        #expect(title(.messages, false, Self.inbox, nil, "Work", nil) == ("Inbox", "Work"))
         var read = Self.inbox
         read.unread = 0
-        #expect(title(.messages, false, read, nil, 2) == ("Inbox", "2 messages"))
-        #expect(title(nil, false, nil, nil, nil) == ("Sweetbriar", ""))
+        #expect(title(.messages, false, read, nil, nil, 2) == ("Inbox", "2 messages"))
+        let nested = SidebarModel.Entry(
+            id: "a/9", title: "2024", path: "Projects/2024", parentID: "a/8", unread: 0,
+            target: .window(.mailbox(9)))
+        let projects = SidebarModel.Entry(
+            id: "a/8", title: "Projects", unread: 0, target: .window(.mailbox(8)))
+        #expect(
+            title(.messages, false, nested, projects, "Work", 2) == ("2024", "Work · Projects · 2 messages"))
+        #expect(title(nil, false, nil, nil, nil, nil) == ("Sweetbriar", ""))
     }
 
     @Test func theDockBadgeShowsOnlyANonZeroInboxUnreadCount() {
