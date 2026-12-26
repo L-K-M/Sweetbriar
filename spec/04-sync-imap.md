@@ -104,7 +104,7 @@ There is no CONDSTORE, so sync per mailbox works like this:
 3. **Fetch new messages.** UIDs from the stored `uidnext` upward, in
    batches of 250, fetching `(UID FLAGS INTERNALDATE RFC822.SIZE
    BODY.PEEK[HEADER.FIELDS (DATE FROM REPLY-TO TO CC SUBJECT MESSAGE-ID
-   IN-REPLY-TO REFERENCES LIST-ID DELIVERED-TO X-ORIGINAL-TO
+   IN-REPLY-TO REFERENCES LIST-ID CONTENT-TYPE DELIVERED-TO X-ORIGINAL-TO
    X-PM-INTERNAL-ID)])`.
    - The fetch also backfills UIDs below `uidnext` that the last full
      UID list reported but that have no occurrence (Bridge can

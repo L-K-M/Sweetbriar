@@ -127,7 +127,7 @@ fn requested_fields() -> String {
 
 /// The header fields the sync loop asks for, as the server echoes them.
 const HEADER_FIELDS: &str = "DATE FROM REPLY-TO TO CC SUBJECT MESSAGE-ID IN-REPLY-TO \
-     REFERENCES LIST-ID DELIVERED-TO X-ORIGINAL-TO X-PM-INTERNAL-ID";
+     REFERENCES LIST-ID CONTENT-TYPE DELIVERED-TO X-ORIGINAL-TO X-PM-INTERNAL-ID";
 
 /// INBOX's answers when it also holds the oversized message.
 fn oversized_inbox(profile: &Profile) -> Vec<Step> {
