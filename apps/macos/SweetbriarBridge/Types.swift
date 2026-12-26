@@ -298,6 +298,7 @@ public struct Account: Sendable, Equatable {
     /// IMAP account changes its password for (spec/08); `nil` for every
     /// other account, a Bridge one included.
     public var username: String?
+    public var graphCanFile: Bool
 
     public init(
         accountId: String,
@@ -306,7 +307,8 @@ public struct Account: Sendable, Equatable {
         state: AccountState,
         stateReason: String?,
         sortOrder: Int64,
-        username: String? = nil
+        username: String? = nil,
+        graphCanFile: Bool = false
     ) {
         self.accountId = accountId
         self.kind = kind
@@ -315,6 +317,7 @@ public struct Account: Sendable, Equatable {
         self.stateReason = stateReason
         self.sortOrder = sortOrder
         self.username = username
+        self.graphCanFile = graphCanFile
     }
 }
 

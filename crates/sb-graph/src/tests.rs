@@ -75,3 +75,23 @@ fn delta_page_requires_an_unambiguous_checkpoint() {
     page.delta = None;
     assert!(page.checkpoint().is_err());
 }
+
+#[test]
+fn write_access_requires_the_exact_delegated_permission() {
+    for (scope, expected) in [
+        ("Mail.Read", false),
+        ("Mail.ReadWrite.Shared", false),
+        ("https://example.org/Mail.ReadWrite", false),
+        ("User.Read Mail.ReadWrite", true),
+        ("https://graph.microsoft.com/Mail.ReadWrite", true),
+    ] {
+        let reply = serde_json::json!({"scope":scope,"access_token":"access"});
+        assert_eq!(
+            session(reply.to_string().as_bytes(), refresh())
+                .unwrap()
+                .0
+                .can_file(),
+            expected
+        );
+    }
+}

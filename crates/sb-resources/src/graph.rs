@@ -3,11 +3,12 @@ use sb_store::{ObjectStore, StoreError, WritePriority, await_write};
 
 use crate::{Resources, acquire};
 
-pub use sb_graph::{Client, Error, Folder, Grant, Message, Page};
+pub use sb_graph::{Client, Edit, Error, Folder, Grant, Location, Message, Page};
 pub use sb_store::graph::{
     GraphAccount, GraphMailbox, GraphMessage, UnfetchedReason, connect_graph, due_unfetched,
-    forget_unfetched, graph_accounts, graph_attention, graph_checkpoint, graph_id, graph_mailbox,
-    note_unfetched, unfetched_count, update_graph_message,
+    filing_account, filing_grant, forget_unfetched, graph_accounts, graph_attention,
+    graph_checkpoint, graph_id, graph_mailbox, note_unfetched, special_folder, unfetched_count,
+    update_graph_message,
 };
 
 /// Run on the engine's counted blocking pool. Publish before committing

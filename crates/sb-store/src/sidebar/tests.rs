@@ -85,6 +85,7 @@ fn accounts_list_in_sort_order() {
         vec![
             // Equal sort orders fall back to the id.
             StoredAccount {
+                graph_can_file: false,
                 account_id: "00000000-0000-4000-8000-0000000000a0".to_owned(),
                 kind: AccountKind::Imap,
                 display_name: "Home".to_owned(),
@@ -94,6 +95,7 @@ fn accounts_list_in_sort_order() {
                 username: None,
             },
             StoredAccount {
+                graph_can_file: false,
                 account_id: "00000000-0000-4000-8000-0000000000b0".to_owned(),
                 kind: AccountKind::Imap,
                 display_name: "Work".to_owned(),
@@ -103,6 +105,7 @@ fn accounts_list_in_sort_order() {
                 username: None,
             },
             StoredAccount {
+                graph_can_file: false,
                 account_id: archive,
                 kind: AccountKind::Local,
                 display_name: "Local Archive".to_owned(),

@@ -1,4 +1,4 @@
-//! Microsoft Graph v1.0, delegated and read only (spec/04-sync-graph).
+//! Microsoft Graph v1.0, delegated (spec/04-sync-graph).
 #![forbid(unsafe_code)]
 
 mod http;
@@ -119,12 +119,23 @@ fn form(tenant: &str, client: &str, grant: &Grant) -> Result<String, Error> {
 pub struct Client {
     graph: Endpoint,
     access: Secret,
+    can_file: bool,
 }
 
 #[derive(Deserialize)]
 struct Tokens {
+    #[serde(default)]
+    scope: String,
     access_token: String,
     refresh_token: Option<String>,
+}
+
+fn has_scope(scopes: &str, required: &str) -> bool {
+    scopes.split_ascii_whitespace().any(|s| {
+        s.strip_prefix("https://graph.microsoft.com/")
+            .unwrap_or(s)
+            .eq_ignore_ascii_case(required)
+    })
 }
 
 fn session(bytes: &[u8], grant: Grant) -> Result<(Client, Secret), Error> {
@@ -142,6 +153,7 @@ fn session(bytes: &[u8], grant: Grant) -> Result<(Client, Secret), Error> {
         Client {
             graph: Endpoint::new(GRAPH),
             access,
+            can_file: has_scope(&tokens.scope, "Mail.ReadWrite"),
         },
         refresh,
     ))
@@ -167,7 +179,80 @@ fn target(url: &Url) -> &str {
     &url[url::Position::BeforePath..]
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Location {
+    pub id: String,
+    pub parent_folder_id: String,
+    pub is_read: bool,
+    pub flag: Flag,
+}
+
+pub enum Edit<'a> {
+    Move(&'a str),
+    Read(bool),
+    Star(bool),
+}
+
 impl Client {
+    pub fn can_file(&self) -> bool {
+        self.can_file
+    }
+
+    #[cfg(feature = "test-seams")]
+    pub fn with_filing(mut self) -> Self {
+        self.can_file = true;
+        self
+    }
+
+    pub async fn special_folder(&mut self, name: &str) -> Result<Folder, Error> {
+        let mut url = path(&["mailFolders", name])?;
+        url.set_query(Some("$select=id,displayName"));
+        self.read(url).await
+    }
+
+    pub async fn location(&mut self, id: &str) -> Result<Location, Error> {
+        let mut url = path(&["messages", id])?;
+        url.set_query(Some("$select=id,parentFolderId,isRead,flag"));
+        self.read(url).await
+    }
+
+    pub async fn edit(&mut self, id: &str, edit: Edit<'_>) -> Result<Location, Error> {
+        use hyper::{Method, StatusCode};
+        use serde_json::json;
+        if !self.can_file {
+            return Err(Error::Access);
+        }
+        let (url, method, expected, body) = match edit {
+            Edit::Move(to) => (
+                path(&["messages", id, "move"])?,
+                Method::POST,
+                StatusCode::CREATED,
+                json!({"destinationId":to}),
+            ),
+            Edit::Read(read) => (
+                path(&["messages", id])?,
+                Method::PATCH,
+                StatusCode::OK,
+                json!({"isRead":read}),
+            ),
+            Edit::Star(star) => (
+                path(&["messages", id])?,
+                Method::PATCH,
+                StatusCode::OK,
+                json!({"flag":{"flagStatus":if star {"flagged"}else{"notFlagged"}}}),
+            ),
+        };
+        let mut request = self.request(&url)?;
+        *request.method_mut() = method;
+        request
+            .headers_mut()
+            .insert("Content-Type", HeaderValue::from_static("application/json"));
+        *request.body_mut() = Full::new(Bytes::from(body.to_string()));
+        let bytes = self.graph.send_as(request, JSON_LIMIT, expected).await?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)
+    }
+
     /// Synthetic responses for the engine's offline sync tests.
     #[cfg(feature = "test-seams")]
     pub fn scripted(steps: Vec<(&'static str, Result<&'static str, Error>)>) -> Self {
@@ -175,6 +260,7 @@ impl Client {
         graph.script = Some(steps.into());
         Self {
             graph,
+            can_file: false,
             access: Secret::new(b"test".to_vec()),
         }
     }

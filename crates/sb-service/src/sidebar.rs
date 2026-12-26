@@ -36,6 +36,7 @@ pub struct Account {
     /// IMAP account changes its password for (spec/08); `None` for every
     /// other account, a Bridge one included.
     pub username: Option<String>,
+    pub graph_can_file: bool,
 }
 
 /// What a mailbox is.
@@ -91,6 +92,7 @@ impl Core {
                 state_reason: account.state_reason,
                 sort_order: account.sort_order,
                 username: account.username,
+                graph_can_file: account.graph_can_file,
             })
             .collect())
     }

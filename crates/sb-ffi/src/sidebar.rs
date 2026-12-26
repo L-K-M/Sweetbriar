@@ -42,6 +42,7 @@ pub struct Account {
     /// IMAP account changes its password for (spec/08); `None` for every
     /// other account, a Bridge one included.
     pub username: Option<String>,
+    pub graph_can_file: bool,
 }
 
 impl Account {
@@ -65,6 +66,7 @@ impl Account {
             state_reason: account.state_reason,
             sort_order: account.sort_order,
             username: account.username,
+            graph_can_file: account.graph_can_file,
         }
     }
 }
@@ -236,6 +238,7 @@ mod tests {
                     state_reason: None,
                     sort_order: 0,
                     username: None,
+                    graph_can_file: false,
                 },
                 Account {
                     account_id: WORK.to_owned(),
@@ -245,6 +248,7 @@ mod tests {
                     state_reason: Some("Bridge is not running".to_owned()),
                     sort_order: 5,
                     username: None,
+                    graph_can_file: false,
                 },
             ]
         );

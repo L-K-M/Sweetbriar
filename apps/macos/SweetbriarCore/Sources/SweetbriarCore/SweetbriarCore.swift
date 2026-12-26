@@ -5072,6 +5072,7 @@ public struct Account: Equatable, Hashable {
      * other account, a Bridge one included.
      */
     public var username: String?
+    public var graphCanFile: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -5080,7 +5081,7 @@ public struct Account: Equatable, Hashable {
          * The username a Proton account signs in with again or a generic
          * IMAP account changes its password for (spec/08); `None` for every
          * other account, a Bridge one included.
-         */username: String?) {
+         */username: String?, graphCanFile: Bool) {
         self.accountId = accountId
         self.kind = kind
         self.displayName = displayName
@@ -5088,6 +5089,7 @@ public struct Account: Equatable, Hashable {
         self.stateReason = stateReason
         self.sortOrder = sortOrder
         self.username = username
+        self.graphCanFile = graphCanFile
     }
 
     
@@ -5112,7 +5114,8 @@ public struct FfiConverterTypeAccount: FfiConverterRustBuffer {
                 state: FfiConverterTypeAccountState.read(from: &buf), 
                 stateReason: FfiConverterOptionString.read(from: &buf), 
                 sortOrder: FfiConverterInt64.read(from: &buf), 
-                username: FfiConverterOptionString.read(from: &buf)
+                username: FfiConverterOptionString.read(from: &buf), 
+                graphCanFile: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -5124,6 +5127,7 @@ public struct FfiConverterTypeAccount: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.stateReason, into: &buf)
         FfiConverterInt64.write(value.sortOrder, into: &buf)
         FfiConverterOptionString.write(value.username, into: &buf)
+        FfiConverterBool.write(value.graphCanFile, into: &buf)
     }
 }
 
