@@ -43,10 +43,30 @@ on every mail request. Fetch MIME via the message's /$value endpoint,
 publish it through the object store, parse and index as received mail.
 Deduplicate by account and case-sensitive message ID. Reflect moves and
 read/star state from Graph. Preserve the archived copy when a remote
-message disappears. Sending and local commands that mutate the server
+message disappears.
+
+After the first listing a change may name only the properties that
+changed. Keep the stored value of every property it leaves out. For a
+message the archive lacks, read its flags by ID before the MIME fetch.
+Graph reports a lost delta link with 410 or another 4xx status whose
+error code is `syncStateNotFound`, `syncStateInvalid` or
+`resyncRequired`. All of them restart the folder's listing. Read only
+the code from an error body, and bound the read.
+
+One message or folder must not stop the account. A 403 on /me or the
+Inbox pauses the account. A 403 or a 404 on another folder leaves that
+folder as it is until the next sync. A message whose MIME fetch gets a
+403, or exceeds the download limit, is recorded in `graph_unfetched` in
+the same way that a stored one is committed: before the folder's link
+advances. Ask for a refused message again after 1 h, then 4 h, 16 h and
+every 24 h. A message over the limit is not asked for again. The record
+goes when the message is stored, moves out of the folder or is gone.
+Account health counts the records and Activity shows the count.
+
+Sending and local commands that mutate the server
 are unavailable.
 
-Schema 41 adds kind graph, provider microsoft_graph, graph_fetch provenance,
+Schema 42 adds `graph_unfetched`. Schema 41 adds kind graph, provider microsoft_graph, graph_fetch provenance,
 the account registration and per-mailbox cursors. Use the usual snapshot,
 foreign key and integrity checks when rebuilding constrained tables.
 The only new service command connects an account using an authorization

@@ -225,6 +225,9 @@ private struct ActivityView: View {
             if let proton = health.proton {
                 protonCoverage(proton)
             }
+            if let unfetched = Self.presentation.unfetched(health.unfetched) {
+                line(unfetched)
+            }
             if ActivityPresentation.offersSignInAgain(health.condition), let account {
                 Button("Sign in again") { onSignInAgain(account) }
             }

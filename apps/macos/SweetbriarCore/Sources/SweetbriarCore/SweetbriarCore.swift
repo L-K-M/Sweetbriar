@@ -5232,6 +5232,11 @@ public struct AccountHealth: Equatable, Hashable {
      * before the account's Proton row exists.
      */
     public var proton: ProtonCoverage?
+    /**
+     * Messages Microsoft 365 listed and did not deliver; 0 for another
+     * kind.
+     */
+    public var unfetched: UInt64
     public var lastSyncMs: Int64?
 
     // Default memberwise initializers are never public by default, so we
@@ -5240,7 +5245,11 @@ public struct AccountHealth: Equatable, Hashable {
         /**
          * A Proton account's sync coverage; none for another kind, or
          * before the account's Proton row exists.
-         */proton: ProtonCoverage?, lastSyncMs: Int64?) {
+         */proton: ProtonCoverage?, 
+        /**
+         * Messages Microsoft 365 listed and did not deliver; 0 for another
+         * kind.
+         */unfetched: UInt64, lastSyncMs: Int64?) {
         self.accountId = accountId
         self.state = state
         self.stateReason = stateReason
@@ -5249,6 +5258,7 @@ public struct AccountHealth: Equatable, Hashable {
         self.breakerEvents = breakerEvents
         self.coverage = coverage
         self.proton = proton
+        self.unfetched = unfetched
         self.lastSyncMs = lastSyncMs
     }
 
@@ -5276,6 +5286,7 @@ public struct FfiConverterTypeAccountHealth: FfiConverterRustBuffer {
                 breakerEvents: FfiConverterSequenceTypeAccountBreakerEvent.read(from: &buf), 
                 coverage: FfiConverterTypeCoverage.read(from: &buf), 
                 proton: FfiConverterOptionTypeProtonCoverage.read(from: &buf), 
+                unfetched: FfiConverterUInt64.read(from: &buf), 
                 lastSyncMs: FfiConverterOptionInt64.read(from: &buf)
         )
     }
@@ -5289,6 +5300,7 @@ public struct FfiConverterTypeAccountHealth: FfiConverterRustBuffer {
         FfiConverterSequenceTypeAccountBreakerEvent.write(value.breakerEvents, into: &buf)
         FfiConverterTypeCoverage.write(value.coverage, into: &buf)
         FfiConverterOptionTypeProtonCoverage.write(value.proton, into: &buf)
+        FfiConverterUInt64.write(value.unfetched, into: &buf)
         FfiConverterOptionInt64.write(value.lastSyncMs, into: &buf)
     }
 }

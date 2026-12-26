@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use sb_resources::graph::unfetched_count;
 use sb_resources::proton_sync::{ProtonCoverage, open_breaker_events, proton_coverage};
 use sb_resources::{
     APP_IDENTITY_REFUSED_REASON, AccountKind, AccountState, HUMAN_VERIFICATION_REASON,
@@ -159,6 +160,9 @@ pub struct AccountHealth {
     /// "Coverage"); none for another kind, or before the account's
     /// Proton row exists.
     pub proton: Option<ProtonCoverage>,
+    /// Messages Microsoft 365 listed and did not deliver
+    /// (spec/04-sync-graph); 0 for another kind.
+    pub unfetched: u64,
     /// The last successful sync from memory; none if never synced.
     pub last_sync_ms: Option<i64>,
 }
@@ -166,14 +170,21 @@ pub struct AccountHealth {
 impl Engine {
     /// `account_health()` (spec/07): every account, by sort order then id.
     pub async fn account_health(&self) -> Result<Vec<AccountHealth>, EngineError> {
-        let (accounts, diagnostics, events, mut proton) = self
+        let (accounts, diagnostics, events, mut proton, unfetched) = self
             .read_through(|resources| {
                 resources.read(|tx| {
                     let accounts = accounts(tx)?;
                     let mut diagnostics = HashMap::new();
                     let mut events = HashMap::new();
                     let mut proton = HashMap::new();
+                    let mut unfetched = HashMap::new();
                     for account in &accounts {
+                        if account.kind == AccountKind::Graph {
+                            unfetched.insert(
+                                account.account_id.clone(),
+                                unfetched_count(tx, &account.account_id)?,
+                            );
+                        }
                         if account.kind != AccountKind::Proton {
                             continue;
                         }
@@ -194,7 +205,7 @@ impl Engine {
                             );
                         }
                     }
-                    Ok((accounts, diagnostics, events, proton))
+                    Ok((accounts, diagnostics, events, proton, unfetched))
                 })
             })
             .await?;
@@ -236,6 +247,7 @@ impl Engine {
                     .unwrap_or_default(),
                 last_sync_ms: live.and_then(|status| status.last_sync_ms),
                 proton: proton.remove(&id),
+                unfetched: unfetched.get(&id).copied().unwrap_or(0),
                 account_id: id,
                 state: account.state,
                 condition,
