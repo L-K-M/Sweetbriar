@@ -74,7 +74,11 @@ docs (checked 2026-10-12). They must be requalified on the owner's Mac
     answer closes the connection and is retried like a drop; `BAD` is a
     protocol fault. Neither asks for another password.
 - **Mailbox state:** `EXAMINE` (read-only) unless a write is planned.
-  Leave with `UNSELECT`, never `CLOSE`.
+  Leave with `UNSELECT`, never `CLOSE`. A server without `UNSELECT`
+  (RFC 3691) is sent `EXAMINE` of the next mailbox twice: the first
+  leaves the old one without an expunge (RFC 3501), and only the answer
+  to the second is read, so an update still on its way from the old
+  mailbox can't count for the new one.
 - **Reads:** body fetches use `BODY.PEEK[]`, so reading never sets
   `\Seen` remotely. Read state changes only through an explicit
   `set_flags` intent.
