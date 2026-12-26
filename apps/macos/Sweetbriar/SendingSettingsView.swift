@@ -167,6 +167,7 @@ struct SendingSettingsView: View {
             )
             .font(.system(.body))
             .frame(minHeight: 120)
+            .border(.separator)
             .accessibilityLabel("Signature for \(identity.email)")
             .accessibilityIdentifier("signatureText")
             HStack(spacing: 8) {

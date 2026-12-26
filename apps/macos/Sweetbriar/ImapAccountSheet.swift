@@ -133,16 +133,18 @@ struct ImapAccountSetupView: View {
                         .autocorrectionDisabled()
                         .focused($focus, equals: .email)
                     inline("identities")
-                    SecureField("Password", text: $model.password)
-                        .textContentType(.password)
-                        .focused($focus, equals: .password)
-                    inline("password")
+                    // Above the password: macOS covers what is below it
+                    // with its Passwords button while the field is empty.
                     if let note = model.providerNote {
                         Text(note)
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    SecureField("Password", text: $model.password)
+                        .textContentType(.password)
+                        .focused($focus, equals: .password)
+                    inline("password")
                     TextField(
                         "Username", text: $model.username,
                         prompt: Text(model.email.isEmpty ? "Usually the email address" : model.email)
