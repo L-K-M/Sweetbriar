@@ -118,6 +118,12 @@ pub fn upsert_identity(tx: &Transaction, write: &IdentityWrite) -> Result<(), Id
     // A Proton account's identities come from Proton on every sign-in
     // and address event (M2.12), which would overwrite a local edit.
     // Bridge accounts' are the user's to enter (spec/05).
+    if kind == "graph" {
+        return Err(invalid(
+            "account_id",
+            "Microsoft 365 supplies the sending address. Sign in again to update it.",
+        ));
+    }
     if kind == "proton" {
         return Err(IdentityError::ProtonAccount {
             account_id: write.account_id.clone(),

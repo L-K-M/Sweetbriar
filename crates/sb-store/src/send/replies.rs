@@ -120,7 +120,7 @@ pub fn due_reply_watches(
     let mut statement = tx
         .prepare(&format!(
             "SELECT a.attempt_id, a.state = 'held', a.message_id_header, r.subject,
-                    COALESCE(a.send_requested_at, a.created_at),
+                    COALESCE(a.graph_requested_at, a.send_requested_at, a.created_at),
                     CASE WHEN a.state = 'held' THEN {replied_to} ELSE {sent_copy} END,
                     CASE WHEN a.state = 'held' THEN a.send_at <= ?3
                          ELSE a.unanswered_at IS NOT NULL END

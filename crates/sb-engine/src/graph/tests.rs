@@ -2,6 +2,13 @@ use super::*;
 use crate::AccountKind;
 use sb_test_support::{FakeSecrets, ScratchDir, SecretOp, block_on};
 
+fn sender() -> Sender {
+    Sender {
+        email: "sender@example.org".into(),
+        display: "Test Sender".into(),
+    }
+}
+
 const INBOX: &str = "/v1.0/me/mailFolders/inbox";
 const ROOT: &str = "/v1.0/me/mailFolders/in/messages/delta?$select=id,isRead,isDraft,flag";
 const NAME: &str = r#"{"id":"in","displayName":"Inbox"}"#;
@@ -39,6 +46,7 @@ fn interrupted_page_resumes_without_redownloading_committed_mail() {
                 object_id: a.object_id.clone(),
             },
             "Synthetic".into(),
+            sender(),
             Secret::new(b"opaque".to_vec()),
             true,
         )
@@ -150,6 +158,7 @@ fn reauthorization_reuses_the_credential_and_reports_a_revoked_grant() {
                 client.into(),
                 account,
                 "Synthetic".into(),
+                sender(),
                 Secret::new(b"opaque".to_vec()),
                 new,
             )
@@ -166,6 +175,13 @@ fn reauthorization_reuses_the_credential_and_reports_a_revoked_grant() {
     .unwrap();
     let health = block_on(engine.account_health()).unwrap();
     let account = health.iter().find(|a| a.account_id == id).unwrap();
+    let catalog = block_on(engine.compose_catalog(Some(&id))).unwrap();
+    assert_eq!(catalog.identities().len(), 1);
+    assert_eq!(
+        catalog.default_identity_id(),
+        Some(catalog.identities()[0].identity_id())
+    );
+    assert_eq!(catalog.identities()[0].email(), "sender@example.org");
     let writes: Vec<_> = secrets
         .recorded()
         .into_iter()
@@ -219,6 +235,7 @@ fn synced(name: &str, syncs: Vec<Vec<(&'static str, Result<&'static str, Error>)
             "receipt".into(),
             account(&own),
             "Synthetic".into(),
+            sender(),
             Secret::new(b"opaque".to_vec()),
             true,
         )
@@ -409,6 +426,7 @@ fn graph_filing_and_flags_reconcile_an_interrupted_move() {
             "receipt".into(),
             a,
             "Test".into(),
+            sender(),
             Secret::new(b"secret".to_vec()),
             true,
         )
@@ -534,5 +552,220 @@ fn graph_filing_and_flags_reconcile_an_interrupted_move() {
         Ok(())
     }))
     .unwrap();
+    block_on(engine.shutdown()).unwrap();
+}
+
+const PROFILE: &str = "/v1.0/me?$select=id,userPrincipalName,mail,displayName";
+const SIGNED_IN: &str =
+    r#"{"id":"object","userPrincipalName":"login","mail":"sender@example.org"}"#;
+const SUBMIT: &str = "POST /v1.0/me/sendMail";
+
+fn sending() -> (ScratchDir, Engine, GraphAccount) {
+    let root = ScratchDir::new("graph-send");
+    let engine = block_on(Engine::open_with_secrets(
+        &root.path().join("store"),
+        Arc::new(FakeSecrets::new()),
+    ))
+    .unwrap();
+    let id = engine.resources().new_uuid_string();
+    block_on(engine.account_jobs().stop_account(&id));
+    let account = GraphAccount {
+        account_id: id,
+        tenant: "tenant".into(),
+        client: "client".into(),
+        object_id: "object".into(),
+    };
+    let account = block_on(engine.command(move |worker| async move {
+        register(
+            &worker,
+            "sign-in".into(),
+            account,
+            "Mailbox".into(),
+            sender(),
+            Secret::new(b"secret".to_vec()),
+            true,
+        )
+        .await?;
+        Ok(worker
+            .resources()
+            .read(graph::graph_accounts)?
+            .pop()
+            .unwrap())
+    }))
+    .unwrap();
+    (root, engine, account)
+}
+
+fn hold(engine: &Engine, account: &GraphAccount) {
+    use crate::{ComposeFormat, DraftContent, DraftRecipient, DraftSource};
+    let catalog = block_on(engine.compose_catalog(Some(&account.account_id))).unwrap();
+    let identity_id = Some(catalog.identities()[0].identity_id().into());
+    let draft =
+        block_on(engine.create_draft(&engine.new_idempotency_key(), DraftSource::New)).unwrap();
+    let content = DraftContent {
+        identity_id,
+        format: ComposeFormat::Plain,
+        plain_flowed: true,
+        subject: "hello".into(),
+        to: vec![DraftRecipient {
+            address: "a@example.test".into(),
+            name: None,
+        }],
+        cc: vec![],
+        bcc: vec![DraftRecipient {
+            address: "hidden@example.test".into(),
+            name: None,
+        }],
+        body_source: "test body".into(),
+        attachments: vec![],
+    };
+    let saved = block_on(engine.save_draft(
+        &engine.new_idempotency_key(),
+        draft.draft_id(),
+        None,
+        content,
+    ))
+    .unwrap();
+    block_on(engine.send_draft(
+        &engine.new_idempotency_key(),
+        draft.draft_id(),
+        saved.revision_id(),
+        &[],
+    ))
+    .unwrap();
+}
+
+fn enqueue(engine: &Engine, account: &GraphAccount) {
+    hold(engine, account);
+    block_on(engine.resources().write(WritePriority::User, |tx| {
+        tx.execute(
+            "UPDATE send_attempts SET hold_until=0 WHERE state='held'",
+            [],
+        )
+        .unwrap();
+        Ok(())
+    }))
+    .unwrap();
+}
+
+#[test]
+fn graph_submission_observes_acceptance_refusal_and_lost_reply() {
+    use crate::{AttemptState, RecipientState};
+    for (response, state) in [
+        (Ok(""), AttemptState::Accepted),
+        (Err(Error::Rejected), AttemptState::Failed),
+        (Err(Error::Network), AttemptState::OutcomeUnknown),
+    ] {
+        let (_root, engine, account) = sending();
+        enqueue(&engine, &account);
+        block_on(engine.command(move |worker| async move {
+            let mut api =
+                Client::scripted(vec![(PROFILE, Ok(SIGNED_IN)), (SUBMIT, response)]).with_sending();
+            let (_send, mut stop) = watch::channel(false);
+            let result = send::drain(&worker, &account, &mut api, &mut stop, None).await;
+            assert_eq!(result.is_err(), state == AttemptState::OutcomeUnknown);
+            send::recover(&worker, &account.account_id).await.unwrap();
+            // No automatic second POST, even after a lost reply.
+            send::drain(&worker, &account, &mut api, &mut stop, None)
+                .await
+                .unwrap();
+            Ok(())
+        }))
+        .unwrap();
+        let out = block_on(engine.out_box()).unwrap();
+        let rows = out.live.into_iter().chain(out.history).collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, state);
+        assert_eq!(rows[0].sent_copy, sb_resources::SentCopy::ServerSaves);
+        assert_eq!(rows[0].recipients.len(), 2);
+        if state == AttemptState::Accepted {
+            assert!(
+                rows[0]
+                    .recipients
+                    .iter()
+                    .all(|r| r.state == RecipientState::Sent)
+            );
+        }
+        block_on(engine.shutdown()).unwrap();
+    }
+}
+
+#[test]
+fn graph_recovery_respects_the_request_boundary() {
+    let (_root, engine, account) = sending();
+    enqueue(&engine, &account);
+    block_on(engine.command(move |worker| async move {
+        let now = worker.resources().now();
+        let id = account.account_id.clone();
+        worker
+            .resources()
+            .write(WritePriority::Sync, move |tx| {
+                sb_resources::queue_due_held(tx, now)?;
+                let first = sb_resources::claim_send_attempt(tx, &id, now)?.unwrap();
+                graph::recover_submissions(tx, &id, now)?;
+                let second = sb_resources::claim_send_attempt(tx, &id, now)?.unwrap();
+                assert_eq!(first, second);
+                assert!(graph::commit_submission(tx, &first.attempt_id, now)?);
+                assert!(!graph::commit_submission(tx, &first.attempt_id, now)?);
+                Ok(())
+            })
+            .await?;
+        send::recover(&worker, &account.account_id).await.unwrap();
+        Ok(())
+    }))
+    .unwrap();
+    assert_eq!(
+        block_on(engine.out_box()).unwrap().live[0].state,
+        crate::AttemptState::OutcomeUnknown
+    );
+    block_on(engine.shutdown()).unwrap();
+}
+
+#[test]
+fn graph_refuses_a_changed_address_before_submitting() {
+    let (_root, engine, account) = sending();
+    enqueue(&engine, &account);
+    block_on(engine.command(move |worker| async move {
+        let mut api = Client::scripted(vec![(
+            PROFILE,
+            Ok(r#"{"id":"object","userPrincipalName":"login","mail":"changed@example.org"}"#),
+        )])
+        .with_sending();
+        let (_send, mut stop) = watch::channel(false);
+        assert!(matches!(
+            send::drain(&worker, &account, &mut api, &mut stop, None).await,
+            Err(Failure::Remote(Error::Access))
+        ));
+        Ok(())
+    }))
+    .unwrap();
+    assert_eq!(
+        block_on(engine.out_box()).unwrap().live[0].state,
+        crate::AttemptState::Failed
+    );
+    block_on(engine.shutdown()).unwrap();
+}
+
+#[test]
+fn undo_send_cancels_a_graph_hold_without_a_request() {
+    let (_root, engine, account) = sending();
+    hold(&engine, &account);
+    let out = block_on(engine.out_box()).unwrap();
+    let attempt = &out.live[0];
+    assert_eq!(attempt.state, crate::AttemptState::Held);
+    block_on(engine.cancel_send(&engine.new_idempotency_key(), &attempt.attempt_id)).unwrap();
+    block_on(engine.command(move |worker| async move {
+        let mut api = Client::scripted(vec![]).with_sending();
+        let (_send, mut stop) = watch::channel(false);
+        send::drain(&worker, &account, &mut api, &mut stop, None)
+            .await
+            .unwrap();
+        Ok(())
+    }))
+    .unwrap();
+    assert_eq!(
+        block_on(engine.out_box()).unwrap().history[0].state,
+        crate::AttemptState::Cancelled
+    );
     block_on(engine.shutdown()).unwrap();
 }

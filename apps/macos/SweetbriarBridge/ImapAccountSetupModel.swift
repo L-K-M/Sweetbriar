@@ -181,7 +181,7 @@ public final class ImapAccountSetupModel {
             password: Data(cleanedPassword.utf8),
             imapPort: port,
             imapSecurity: security,
-            // Sending stays with Proton accounts (spec/00), so the
+            // IMAP accounts cannot yet send (spec/00), so the
             // address is recorded for display and never offered in From.
             identities: [
                 BridgeIdentity(

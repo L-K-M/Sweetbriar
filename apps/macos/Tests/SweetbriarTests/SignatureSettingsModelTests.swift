@@ -15,9 +15,10 @@ struct SignatureSettingsModelTests {
         #expect(!model.showsEmptyState, "nothing is confirmed before the first read")
         await model.load()
 
-        #expect(model.identities.map(\.identityId) == ["a", "b"])
+        #expect(model.identities.map(\.identityId) == ["a", "b", "graph"])
         #expect(model.selectedIdentityId == "a", "the catalog's own default")
         #expect(model.text(for: "a") == "Signature A")
+        #expect(model.text(for: "graph") == "Graph")
         #expect(model.text(for: "b") == "", "an identity without a signature starts empty")
         #expect(model.loadError == nil)
         #expect(!model.showsEmptyState)
@@ -53,7 +54,7 @@ struct SignatureSettingsModelTests {
 
         #expect(!(await model.load()))
         #expect(model.loadError?.contains("the core is closed") == true)
-        #expect(model.identities.map(\.identityId) == ["a", "b"])
+        #expect(model.identities.map(\.identityId) == ["a", "b", "graph"])
     }
 
     @Test func anEditIsDirtyOnlyWhenItDiffersFromWhatIsStored() async {

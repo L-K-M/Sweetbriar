@@ -1,5 +1,6 @@
 //! Exchange Online accounts (spec/04-sync-graph).
 mod filing;
+mod send;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -65,13 +66,15 @@ impl Engine {
             let (mut api, refresh) = Client::sign_in(&tenant, &client, grant)
                 .await
                 .map_err(setup_error)?;
-            if !api.can_file() {
+            if !api.can_file() || !api.can_send() {
                 return Err(EngineError::unavailable(
-                    "Ask your administrator to allow Mail.ReadWrite, then sign in again.",
+                    "Ask your administrator to allow Mail.ReadWrite and Mail.Send, then sign in again.",
                 ));
             }
             let profile = api.profile().await.map_err(setup_error)?;
             api.inbox().await.map_err(setup_error)?;
+            let email=profile.mail.filter(|s|sb_resources::AddressOperand::parse(s).is_ok()).ok_or_else(||EngineError::unavailable("Microsoft 365 did not return a primary email address. Check your Exchange Online mailbox."))?;
+            let display=profile.display_name.filter(|v|valid(v) && v.len()<=256).unwrap_or_else(||email.clone());
             let name = profile.user_principal_name;
             let object = profile.id;
             if !valid(&object) || !valid(&name) || name.len() > 128 {
@@ -102,6 +105,7 @@ impl Engine {
                 key,
                 registration,
                 name,
+                Sender{email,display},
                 refresh,
                 previous.is_none(),
             )
@@ -119,11 +123,17 @@ impl Engine {
     }
 }
 
+struct Sender {
+    email: String,
+    display: String,
+}
+
 async fn register(
     worker: &Worker,
     key: String,
     account: GraphAccount,
     name: String,
+    sender: Sender,
     refresh: Secret,
     new: bool,
 ) -> Result<(), EngineError> {
@@ -147,11 +157,19 @@ async fn register(
         .await?
         .map_err(|_| EngineError::unavailable(KEYCHAIN))?;
     let now = worker.resources().now();
+    let identity = worker.resources().new_uuid_string();
     let write = worker
         .resources()
         .write(WritePriority::User, move |tx| {
             run_once(tx, &key, COMMAND, now, |tx| {
                 graph::connect_graph(tx, &account, &name, now)?;
+                graph::set_sender(
+                    tx,
+                    &account.account_id,
+                    &identity,
+                    &sender.email,
+                    &sender.display,
+                )?;
                 Ok(serde_json::json!({"account_id":account.account_id}).to_string())
             })
         })
@@ -233,6 +251,11 @@ async fn run(
         let cached = api.is_some();
         let began = std::time::Instant::now();
         let result = sync(worker, &account, &mut api, threads, &mut stop).await;
+        // A cancelled profile lookup can leave a claim. Let the user
+        // cancel it again without waiting for the next successful sign-in.
+        if result.is_err() {
+            let _ = send::recover(worker, id).await;
+        }
         if *stop.borrow() {
             return;
         }
@@ -241,7 +264,7 @@ async fn run(
         let (seconds, condition) = match result {
             Ok(()) => {
                 last_sync_ms = Some(now);
-                (POLL, LiveCondition::Synced)
+                (send::delay(worker, id).await, LiveCondition::Synced)
             }
             Err(Failure::Remote(Error::Unauthorized)) if cached => {
                 api = None;
@@ -329,10 +352,18 @@ async fn restore(
     )
     .await?;
     let local_id = account.account_id.clone();
-    let needs_write = worker
-        .blocking(move |r| r.read(|tx| graph::filing_grant(tx, &local_id)))
+    let (needs_write, needs_send) = worker
+        .blocking(move |r| {
+            r.read(|tx| {
+                Ok((
+                    graph::filing_grant(tx, &local_id)?,
+                    graph::has_sender(tx, &local_id)?,
+                ))
+            })
+        })
         .await??;
     if (needs_write == Some(true) && !api.can_file())
+        || (needs_send && !api.can_send())
         || request(stop, api.profile()).await?.id != account.object_id
     {
         return Err(Error::Access.into());
@@ -374,18 +405,21 @@ async fn sync(
     threads: &Arc<ThreadRebuilds>,
     stop: &mut watch::Receiver<bool>,
 ) -> Result<(), Failure> {
+    let polled = worker.resources().now();
+    send::recover(worker, &account.account_id).await?;
     if session.is_none() {
         *session = Some(restore(worker, account, stop).await?);
     }
     let api = session.as_mut().expect("restored above");
     let id = &account.account_id;
+    send::drain(worker, account, api, stop, None).await?;
     if api.can_file() {
         filing::drain(worker, id, api, stop).await?;
         filing::roles(worker, id, api, stop).await?;
     }
     let inbox = request(stop, api.inbox()).await?;
     let inbox_key = inbox.id.clone();
-    folder(worker, id, api, threads, stop, inbox, true).await?;
+    folder(worker, account, api, threads, stop, inbox, true).await?;
     let mut cursor = None;
     // A fresh folder inventory also discovers additions and renames.
     for _ in 0..1000 {
@@ -397,11 +431,12 @@ async fn sync(
         cursor = Some(next.to_owned());
         for entry in page.value {
             if entry.removed.is_none() && entry.id != inbox_key {
-                folder(worker, id, api, threads, stop, entry, false).await?;
+                folder(worker, account, api, threads, stop, entry, false).await?;
             }
         }
         if done {
-            return retry_unfetched(worker, id, api, threads, stop).await;
+            retry_unfetched(worker, id, api, threads, stop).await?;
+            return send::drain(worker, account, api, stop, Some(polled)).await;
         }
     }
     Err(Error::Invalid.into())
@@ -530,13 +565,14 @@ async fn fetch(
 
 async fn folder(
     worker: &Worker,
-    id: &str,
+    owner: &GraphAccount,
     api: &mut Client,
     threads: &Arc<ThreadRebuilds>,
     stop: &mut watch::Receiver<bool>,
     entry: graph::Folder,
     inbox: bool,
 ) -> Result<(), Failure> {
+    let id = owner.account_id.as_str();
     let name = entry
         .display_name
         .filter(|s| valid(s))
@@ -597,6 +633,7 @@ async fn folder(
         }
         applied?;
         // A large initial download must still give user commands a turn.
+        send::drain(worker, owner, api, stop, None).await?;
         filing::drain(worker, id, api, stop).await?;
         let checkpoint = cursor.clone();
         let account = id.to_owned();

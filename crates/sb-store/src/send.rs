@@ -466,7 +466,27 @@ fn hold_draft(
         .optional()
         .map_err(err)?
         .ok_or_else(|| StoreError::not_found(format!("account {}", attempt.account_id)))?;
-    let sent_copy = if provider == "proton_api" {
+    if provider == "microsoft_graph" {
+        let current: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM identities i JOIN graph_accounts g USING(account_id)
+             WHERE account_id=?1 AND identity_id=?2 AND email=?3 AND is_default=1
+               AND sendable='validated' AND g.can_file=1)",
+                params![
+                    attempt.account_id,
+                    attempt.identity_id,
+                    attempt.envelope_from
+                ],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        if !current {
+            return Err(StoreError::conflict(
+                "Sign in again to verify your Microsoft 365 address.",
+            ));
+        }
+    }
+    let sent_copy = if matches!(provider.as_str(), "proton_api" | "microsoft_graph") {
         "server_saves"
     } else {
         "pending"
@@ -1403,7 +1423,7 @@ pub fn resolve_unknown_send(
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .map_err(err)?;
-            let sent_copy = if provider == "proton_api" {
+            let sent_copy = if matches!(provider.as_str(), "proton_api" | "microsoft_graph") {
                 "server_saves"
             } else {
                 "pending"
@@ -1818,7 +1838,8 @@ pub fn out_box(tx: &Transaction, now: Timestamp) -> Result<OutBox, StoreError> {
             "WITH candidates AS (
                 SELECT s.attempt_id, s.draft_id, s.account_id, s.identity_id, r.subject,
                        s.state, s.created_at, s.updated_at, s.hold_until, s.resolved_at,
-                       s.send_requested_at, s.proton_draft_id, s.final_reply, s.resolution,
+                       COALESCE(s.graph_requested_at,s.send_requested_at) AS send_requested_at,
+                       s.proton_draft_id, s.final_reply, s.resolution,
                        s.sent_copy, s.config_generation, a.config_generation AS account_generation,
                        s.envelope_from, s.send_at, s.cancel_if_answered, s.remind_at,
                        s.answered_at,

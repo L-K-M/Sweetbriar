@@ -117,7 +117,7 @@ struct ImapAccountSetupView: View {
 
     private var form: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Sweetbriar reads and files mail on this account. Sending stays with your Proton accounts.")
+            Text("Sweetbriar reads and files mail on this account. To send mail, choose a Proton or Microsoft 365 account.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

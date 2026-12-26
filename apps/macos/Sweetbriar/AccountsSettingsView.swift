@@ -113,7 +113,7 @@ struct AccountsSettingsView: View {
             if account.kind == .graph {
                 Text(account.graphCanFile
                      ? "Microsoft 365 · Login keychain"
-                     : "Microsoft 365 · Read-only · Login keychain. Sign in again to enable filing.")
+                     : "Microsoft 365 · Read-only · Login keychain. Sign in again to enable filing and sending.")
                     .foregroundStyle(.secondary)
             }
             Text(stateText(account))

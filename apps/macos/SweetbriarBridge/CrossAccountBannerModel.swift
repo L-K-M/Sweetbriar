@@ -100,8 +100,7 @@ public final class CrossAccountBannerModel {
     ) -> ComposeIdentity? {
         let account = identities.filter { $0.accountId == accountId }
         func sendable(_ identity: ComposeIdentity) -> Bool {
-            (identity.accountKind == .imap || identity.accountKind == .proton)
-                && identity.sendable != .unavailable
+            ComposeIdentityModel.isSelectable(identity)
         }
         return account.first { $0.isDefault && sendable($0) }
             ?? account.first(where: sendable)

@@ -108,6 +108,106 @@ pub fn connect_graph(
     Ok(())
 }
 
+/// Graph owns the one sending identity. Retain old rows for draft
+/// history and preserve the signature on reauthorization.
+pub fn set_sender(
+    tx: &Transaction,
+    id: &str,
+    identity: &str,
+    email: &str,
+    name: &str,
+) -> Result<(), StoreError> {
+    if crate::query::AddressOperand::parse(email).is_err()
+        || name.trim().is_empty()
+        || name.contains(char::is_control)
+        || !filing_account(tx, id)?
+    {
+        return Err(StoreError::InvalidInput {
+            message: "Microsoft 365 returned an invalid sender.".into(),
+        });
+    }
+    tx.execute(
+        "UPDATE identities SET is_default=0, sendable='unavailable',revision=revision+1
+                WHERE account_id=?1 AND email<>?2 AND (is_default=1 OR sendable<>'unavailable')",
+        params![id, email],
+    )
+    .map_err(sql)?;
+    tx.execute(
+        "INSERT INTO identities(identity_id,account_id,email,display_name,is_default,sendable)
+        VALUES(?1,?2,?3,?4,1,'validated')
+        ON CONFLICT(account_id,email) DO UPDATE SET display_name=excluded.display_name,
+        reply_to=NULL,is_default=1,sendable='validated',revision=identities.revision+1",
+        params![identity, id, email, name],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
+/// Existing read-only connections have no verified sending identity.
+pub fn has_sender(tx: &Transaction, account: &str) -> Result<bool, StoreError> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM identities WHERE account_id=?1
+         AND is_default=1 AND sendable='validated')",
+        [account],
+        |r| r.get(0),
+    )
+    .map_err(sql)
+}
+
+/// The account worker is the sole submitter. Only an attempt that never
+/// crossed the durable request boundary is safe to return to the queue.
+pub fn recover_submissions(
+    tx: &Transaction,
+    account: &str,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    let mut statement = tx
+        .prepare(
+            "SELECT attempt_id,graph_requested_at IS NOT NULL FROM send_attempts
+         JOIN accounts USING(account_id) WHERE account_id=?1 AND kind='graph'
+         AND provider='microsoft_graph' AND send_attempts.state='submitting'",
+        )
+        .map_err(sql)?;
+    let interrupted = statement
+        .query_map([account], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+        })
+        .map_err(sql)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql)?;
+    for (id, requested) in interrupted {
+        if requested {
+            crate::send::mark_outcome_unknown(tx, &id, now)?;
+        } else {
+            crate::send::requeue_before_request(tx, &id, now)?;
+        }
+    }
+    Ok(())
+}
+
+/// Recheck the route in the last transaction before POST. A confirmed
+/// configuration change cannot silently substitute a new From address.
+pub fn commit_submission(
+    tx: &Transaction,
+    attempt: &str,
+    now: Timestamp,
+) -> Result<bool, StoreError> {
+    let updated = tx
+        .execute(
+            "UPDATE send_attempts AS s SET graph_requested_at=?2, updated_at=?2
+         WHERE attempt_id=?1 AND state='submitting' AND graph_requested_at IS NULL
+           AND EXISTS(SELECT 1 FROM accounts a JOIN graph_accounts g USING(account_id)
+                JOIN identities i USING(account_id)
+                WHERE a.account_id=s.account_id AND a.kind='graph' AND a.provider='microsoft_graph'
+                AND a.state='active' AND g.can_file=1 AND a.config_generation=s.config_generation
+                AND i.identity_id=s.identity_id AND i.email=s.envelope_from
+                AND i.sendable='validated' AND i.is_default=1)",
+            params![attempt, now.as_millis()],
+        )
+        .map_err(sql)?;
+    Ok(updated == 1)
+}
+
 pub(crate) fn clear_restored_cursors(tx: &Transaction, id: &str) -> Result<(), StoreError> {
     tx.execute(
         "UPDATE mailboxes SET graph_cursor=NULL, sync_state='backfilling'

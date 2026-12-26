@@ -95,3 +95,32 @@ fn write_access_requires_the_exact_delegated_permission() {
         );
     }
 }
+
+#[test]
+fn submit_requires_its_own_grant_and_encodes_the_entire_message() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use http_body_util::BodyExt;
+    let mime = b"From: test@example.org\r\n\r\nbody\r\n\0\xff";
+    for scope in [
+        "Mail.ReadWrite",
+        "Mail.Send.Shared",
+        "https://example.org/Mail.Send",
+    ] {
+        let tokens = serde_json::json!({"access_token":"test","scope":scope});
+        let (client, _) = session(tokens.to_string().as_bytes(), refresh()).unwrap();
+        assert!(matches!(client.submission(mime), Err(Error::Access)));
+    }
+    let (client,_)=session(br#"{"access_token":"test","scope":"Mail.ReadWrite https://graph.microsoft.com/Mail.Send"}"#,refresh()).unwrap();
+    let request = client.submission(mime).unwrap().0;
+    assert_eq!(request.method(), hyper::Method::POST);
+    assert_eq!(request.uri(), "/v1.0/me/sendMail");
+    assert_eq!(request.headers()["content-type"], "text/plain");
+    assert!(request.headers()["authorization"].is_sensitive());
+    let encoded = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(request.into_body().collect())
+        .unwrap()
+        .to_bytes();
+    assert_eq!(STANDARD.decode(encoded).unwrap(), mime);
+}

@@ -1436,6 +1436,7 @@ CREATE TABLE send_attempts (
   updated_at        INTEGER NOT NULL,
   proton_draft_id   TEXT,                          -- the draft Proton created, which becomes the sent message (migration 34, 05)
   proton_uploads_json TEXT,                        -- the attachments uploaded so far, in the frozen MIME's order (migration 34, 05)
+  graph_requested_at INTEGER CHECK (graph_requested_at IS NULL OR proton_draft_id IS NULL), -- Graph request boundary (migration 47, 05)
   send_requested_at INTEGER CHECK (send_requested_at IS NULL OR proton_draft_id IS NOT NULL), -- Proton only, committed just before the send request (migration 34, 05)
   send_at           INTEGER,                       -- the time the user chose for a scheduled send (migration 44, 05)
   cancel_if_answered INTEGER NOT NULL DEFAULT 0 CHECK (cancel_if_answered IN (0,1)), -- a scheduled reply nobody may answer first (migration 45, 05)
@@ -1997,6 +1998,10 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
   05 "Answers".
 - **Migration 46** adds `graph_accounts.can_file`. Existing connections
   keep their read access until the owner signs in and grants write access.
+- **Migration 47** adds `send_attempts.graph_requested_at`. Only the Graph
+  worker stamps this column. An interrupted submission with that stamp
+  requires explicit resolution. The Out Box shows the request time
+  from the column for the sending provider.
 - **Before any migration that rewrites or drops data,** the engine takes a
   `VACUUM INTO` snapshot, keeping the last two. Migration 28 is the first;
   migration 1 has none. A new store migrating from version 0 holds

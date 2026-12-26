@@ -40,7 +40,7 @@ struct GraphAccountTests {
         #expect(query["client_id"] == Self.client)
         #expect(query["response_type"] == "code")
         #expect(query["redirect_uri"] == "ch.lkmc.sweetbriar://auth")
-        #expect(query["scope"] == "offline_access https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite")
+        #expect(query["scope"] == "offline_access https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send")
         #expect(query["state"] == Self.state)
         #expect(query["code_challenge"] == Self.challenge)
         #expect(query["code_challenge_method"] == "S256")
