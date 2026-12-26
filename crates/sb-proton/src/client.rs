@@ -342,10 +342,7 @@ impl Client {
     /// Wait out a network or server-error backoff, unless
     /// [`Client::retry_now`] ends it.
     async fn back_off(&self, delay: Duration) {
-        tokio::select! {
-            () = tokio::time::sleep(delay) => {}
-            () = self.retry_now.notified() => {}
-        }
+        let _ = tokio::time::timeout(delay, self.retry_now.notified()).await;
     }
 
     /// What the last send waited for, or `None` when it never waited
