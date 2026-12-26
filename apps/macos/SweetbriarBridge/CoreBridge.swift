@@ -1752,6 +1752,7 @@ extension Mailbox {
             delimiter: generated.delimiter,
             role: generated.role.map(MailboxRole.init),
             roleChosen: generated.roleChosen,
+            takesArchived: generated.takesArchived,
             kind: kind,
             selectable: generated.selectable,
             total: generated.total,

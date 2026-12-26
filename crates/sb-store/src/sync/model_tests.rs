@@ -175,6 +175,7 @@ fn scratch() -> (sb_test_support::ScratchDir, Store) {
             kind: MailboxKind::Folder,
             role: Some(MailboxRole::Inbox),
             selectable: true,
+            takes_archived: false,
         },
         ObservedMailbox {
             remote_name: "Archive".to_owned(),
@@ -182,6 +183,7 @@ fn scratch() -> (sb_test_support::ScratchDir, Store) {
             kind: MailboxKind::Folder,
             role: Some(MailboxRole::Archive),
             selectable: true,
+            takes_archived: false,
         },
     ];
     writing(&store, move |tx| reconcile_mailboxes(tx, "a", &listing));

@@ -95,6 +95,23 @@ pub(super) fn roles_from_names(listing: &[ListedMailbox<'_>], mappings: &mut [Ma
     }
 }
 
+/// What Gmail's servers advertise, and `UID MOVE`, without which nothing
+/// files into All Mail safely.
+const GMAIL_ARCHIVING: &[&str] = &["X-GM-EXT-1", "MOVE"];
+
+/// Gmail has no Archive folder: a message is archived by moving it from
+/// the Inbox to All Mail, which holds every message (spec/04 "Gmail").
+/// Another server's `\All` mailbox is a search that takes no messages.
+pub(super) fn takes_archived(mapping: &MailboxMapping, capabilities: &[String]) -> bool {
+    mapping.role == Some(MailboxRole::All)
+        && mapping.selectable
+        && GMAIL_ARCHIVING.iter().all(|&needed| {
+            capabilities
+                .iter()
+                .any(|capability| capability.eq_ignore_ascii_case(needed))
+        })
+}
+
 /// The name of a folder at the top level or directly below INBOX, where
 /// servers that nest everything under INBOX keep theirs.
 fn system_name<'a>(row: &ListedMailbox<'a>) -> Option<&'a str> {
@@ -292,5 +309,25 @@ mod tests {
     fn no_grouping_evidence_in_the_pilot() {
         let literal = b"X-Pm-Internal-Id: pm-1\r\nMessage-ID: <a@b>\r\n";
         assert_eq!(Policy::GenericImap.grouping_key(literal), None);
+    }
+
+    /// spec/04 "Gmail": only Gmail files a moved message into its `\\All`
+    /// mailbox, and only `UID MOVE` takes it out of the Inbox safely.
+    #[test]
+    fn only_gmails_all_mail_takes_archived_messages() {
+        let map = |name: &str, attributes: &[&str]| {
+            let attributes = attribute_list(attributes);
+            Policy::GenericImap.map_mailbox(&listed(name, &attributes))
+        };
+        let takes = |policy: Policy, mapping: &MailboxMapping, capabilities: &[&str]| {
+            policy.takes_archived(mapping, &attribute_list(capabilities))
+        };
+        let all_mail = map("[Gmail]/All Mail", &["\\All"]);
+        let gmail = &["IMAP4REV1", "X-GM-EXT-1", "UIDPLUS", "MOVE"];
+        assert!(takes(Policy::GenericImap, &all_mail, gmail));
+        assert!(!takes(Policy::GenericImap, &all_mail, &["X-GM-EXT-1"]));
+        assert!(!takes(Policy::GenericImap, &all_mail, &["MOVE", "UIDPLUS"]));
+        assert!(!takes(Policy::GenericImap, &map("INBOX", &[]), gmail));
+        assert!(!takes(Policy::ProtonBridge, &all_mail, gmail));
     }
 }

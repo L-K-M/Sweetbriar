@@ -34,9 +34,10 @@ public enum RecentMailboxes {
 }
 
 public enum FilingDestinations {
-    /// The account's Archive folder.
+    /// The account's Archive folder, or Gmail's All Mail (spec/04).
     public static func archive(in mailboxes: [Mailbox]) -> Mailbox? {
         mailboxes.first { $0.kind == .folder && $0.role == .archive }
+            ?? mailboxes.first { $0.takesArchived }
     }
 
     /// The folders a selection shown in `shownMailboxId` may move to.

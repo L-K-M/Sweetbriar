@@ -1620,29 +1620,6 @@ fn look_after_move_script(kind: Kind) -> Script {
             ],
         ),
     ]);
-    if kind == Kind::Generic {
-        // A generic account can't tell that it has the message, so it
-        // fetches the body. Unanswered, that ends the session, and the next
-        // one plays this script from its start, where Archive is empty.
-        script.steps.extend([
-            Step::on(
-                Expect::command("UNSELECT"),
-                vec![Reply::ok("UNSELECT completed")],
-            ),
-            examine_archive(),
-            Step::on(
-                Expect::command("UID FETCH 12 (UID BODY.PEEK[])"),
-                vec![
-                    Reply::UntaggedLiteral {
-                        head: "1 FETCH (UID 12 BODY[]".to_owned(),
-                        bytes: b"Subject: Re: boarding pass\r\n\r\nSee you there.\r\n".to_vec(),
-                        tail: ")".to_owned(),
-                    },
-                    Reply::ok("UID FETCH completed"),
-                ],
-            ),
-        ]);
-    }
     script
 }
 
@@ -1708,12 +1685,26 @@ fn a_filed_message_shows_in_its_new_mailbox_at_once(kind: Kind) {
             .iter()
             .any(|(mailbox, uid, ..)| mailbox == "Archive" && *uid == 12)
     });
-    if kind == Kind::Bridge {
-        assert_eq!(messages(&engine, &account).0, 1, "the same message");
-    }
+    // Bridge names the message; elsewhere the move's receipt says that it
+    // is the same one, so its body is here already.
+    let id = account.clone();
+    let filed_as_one: bool = engine
+        .resources()
+        .read(move |tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT COUNT(DISTINCT o.message_id) = 1 FROM occurrences o
+                     JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                     WHERE o.account_id = ?1 AND (m.remote_name, o.uid) IN
+                       (VALUES ('INBOX', 7), ('Archive', 12))",
+                    [id.as_str()],
+                    |row| row.get(0),
+                )
+                .unwrap())
+        })
+        .unwrap();
+    assert!(filed_as_one, "the same message");
     // INBOX after the move and with the look, and the one that changed.
-    // What follows the look isn't its own: a generic account then fetches
-    // the body.
     let received = server.received();
     let since: Vec<&str> = received[before..]
         .iter()
@@ -1725,13 +1716,46 @@ fn a_filed_message_shows_in_its_new_mailbox_at_once(kind: Kind) {
         .filter_map(|line| line.strip_prefix("EXAMINE "))
         .collect();
     assert_eq!(read, ["INBOX", "INBOX", "Archive"]);
-    if kind == Kind::Generic {
-        eventually("the body is fetched", || {
-            commands(&server, "UID FETCH 12 (UID BODY.PEEK[])") == 1
-        });
-    }
     assert_eq!(server.unexpected_count(), 0);
     shutdown_promptly(engine);
+}
+
+/// What Gmail advertises makes its All Mail the place to archive into; on
+/// another server it is a view that takes no messages (spec/04 "Gmail").
+#[test]
+fn gmails_all_mail_is_where_it_archives() {
+    for (extension, archives) in [("", false), (" X-GM-EXT-1", true)] {
+        let scratch = ScratchDir::new("account-worker-gmail");
+        let secrets = Arc::new(FakeSecrets::new());
+        let mut script = sync_script(Inbox::Listed);
+        for reply in script.steps.iter_mut().flat_map(|step| &mut step.send) {
+            if let Reply::Untagged(line) = reply
+                && line.starts_with("CAPABILITY ")
+            {
+                line.push_str(extension);
+            }
+        }
+        let server = FakeImapServer::serve(vec![bridge_script(true), script]).unwrap();
+        let engine = Kind::Generic.open(&scratch, &secrets);
+        let account = Kind::Generic.add(&engine, server.port());
+        eventually("the first pass", || all_synced(&engine, &account));
+        let taking: Vec<String> = block_on(engine.mailboxes(&account))
+            .unwrap()
+            .mailboxes
+            .into_iter()
+            .filter(|mailbox| mailbox.takes_archived)
+            .map(|mailbox| mailbox.name)
+            .collect();
+        assert_eq!(
+            taking,
+            if archives {
+                vec!["All Mail"]
+            } else {
+                Vec::new()
+            }
+        );
+        shutdown_promptly(engine);
+    }
 }
 
 /// A sweep that couldn't read every flag counts too few unread messages,
@@ -1881,9 +1905,8 @@ fn a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone(kind: Kind)
         "{early:?}"
     );
 
-    // The next sync finds UID 12. A generic server's copy has no
-    // provider key, so it is filed under a new logical message; the
-    // undo still finds it through the move's recorded receipt.
+    // The next sync finds UID 12. The undo finds it through the move's
+    // recorded receipt, whatever logical message it was filed under.
     let id = account.clone();
     let copy = block_on(engine.resources().write(WritePriority::User, move |tx| {
         tx.execute(

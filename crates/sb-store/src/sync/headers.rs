@@ -7,10 +7,11 @@
 //! refreshes the occurrence; a locator still bound to another
 //! provider key is superseded (UID reuse).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::{OptionalExtension, Transaction, params};
 
+use super::intents::filed_messages;
 use crate::schema::classify;
 use crate::{StoreError, Timestamp, list_rows};
 
@@ -156,8 +157,9 @@ pub fn commit_header_batch(
 
     let mut stats = HeaderBatchStats::default();
     let mut changed = BTreeSet::new();
+    let filed = filed_messages(tx, batch.account_id, batch.mailbox_id, batch.uidvalidity)?;
     for header in batch.headers {
-        store_header(tx, batch, header, now, &mut stats, &mut changed)?;
+        store_header(tx, batch, header, &filed, now, &mut stats, &mut changed)?;
     }
 
     // One generation per batch that changed what lists show (spec/02).
@@ -265,6 +267,7 @@ fn store_header(
     tx: &Transaction,
     batch: &HeaderBatch<'_>,
     header: &SyncedHeader,
+    filed: &HashMap<u32, i64>,
     now: Timestamp,
     stats: &mut HeaderBatchStats,
     changed: &mut BTreeSet<i64>,
@@ -311,7 +314,12 @@ fn store_header(
         stats.superseded += 1;
     }
 
-    let message_id = find_or_create_message(tx, batch.account_id, header, now, stats)?;
+    let message_id = match filed.get(&header.uid) {
+        // The user's own move put it here: still the same message, with
+        // its body, tags and note.
+        Some(&message_id) if header.provider_key.is_none() => message_id,
+        _ => find_or_create_message(tx, batch.account_id, header, now, stats)?,
+    };
     let occurrence_id = insert_occurrence(tx, batch, header, message_id, now)?;
     changed.insert(occurrence_id);
     stats.inserted += 1;

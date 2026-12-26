@@ -65,6 +65,7 @@ fn mailbox(name: &str, kind: MailboxKind, role: Option<MailboxRole>) -> Observed
         kind,
         role,
         selectable: true,
+        takes_archived: false,
     }
 }
 
@@ -76,6 +77,7 @@ fn bridge_listing() -> Vec<ObservedMailbox> {
         mailbox("Labels/Work", MailboxKind::Label, None),
         ObservedMailbox {
             selectable: false,
+            takes_archived: false,
             ..mailbox("Labels", MailboxKind::Label, None)
         },
     ]
@@ -3080,4 +3082,229 @@ fn a_mixed_selection_files_what_can_move() {
             if message == "the messages are already in Archive"),
         "{nothing:?}"
     );
+}
+
+/// Tag and annotate the message of an occurrence.
+fn organize(store: &Store, occurrence: i64) {
+    writing(store, move |tx| {
+        tx.execute_batch(&format!(
+            "INSERT INTO tags (tag_id, name) VALUES ('tag-1', 'Tax');
+             INSERT INTO message_tags (message_id, tag_id, added_at)
+               SELECT message_id, 'tag-1', 0 FROM occurrences WHERE occurrence_id = {occurrence};
+             INSERT INTO notes (note_id, message_id, body_source, created_at, updated_at)
+               SELECT 'note-1', message_id, 'Ask Mira', 0, 0 FROM occurrences
+               WHERE occurrence_id = {occurrence};"
+        ))
+        .unwrap();
+        Ok(())
+    });
+}
+
+/// Whether the occurrence's message carries the tag, and the note.
+fn organized(store: &Store, occurrence: i64) -> (bool, bool) {
+    writing(store, move |tx| {
+        Ok(tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM message_tags t WHERE t.message_id = o.message_id),
+                        EXISTS(SELECT 1 FROM notes n WHERE n.message_id = o.message_id)
+                 FROM occurrences o WHERE o.occurrence_id = ?1",
+                [occurrence],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap())
+    })
+}
+
+/// Finish a filing intent as the worker does.
+fn finish_filing(store: &Store, intent_id: &str) {
+    set_intent_state(store, intent_id, "in_flight");
+    let intent_id = intent_id.to_owned();
+    writing(store, move |tx| finish_imap_filing(tx, &intent_id, NOW_MS));
+}
+
+/// A generic server's copy says nothing about which message it is. The
+/// receipt of the user's own move does, so tags, the note and the fetched
+/// body stay with the message.
+#[test]
+fn a_filed_message_stays_the_same_message() {
+    let (_scratch, store) = scratch();
+    let (inbox, archive) = filing_account(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, None, "A"), header(2, None, "B")],
+    )
+    .unwrap();
+    let source = occurrence_id(&store, inbox, 1);
+    let message = message_id_of(&store, inbox, 1);
+    commit_body(&store, message, "1/7/1", b"body bytes").unwrap();
+    organize(&store, source);
+
+    plan_filing(&store, vec![source], Some(archive), ImapFilingOp::Move).unwrap();
+    set_copy_receipt(&store, "filing-0", 12);
+    finish_filing(&store, "filing-0");
+    // UID 12 is the move's copy, UID 13 another client's.
+    let stats = commit(
+        &store,
+        archive,
+        None,
+        14,
+        vec![header(12, None, "A"), header(13, None, "A")],
+    )
+    .unwrap();
+
+    assert_eq!(stats.new_messages, 1, "only UID 13 is a message of its own");
+    assert_eq!(message_id_of(&store, archive, 12), message);
+    assert_eq!(
+        organized(&store, occurrence_id(&store, archive, 12)),
+        (true, true)
+    );
+    assert_eq!(
+        organized(&store, occurrence_id(&store, archive, 13)),
+        (false, false)
+    );
+    assert!(
+        !pending(&store, &[], 10)
+            .iter()
+            .any(|body| body.message_id == message),
+        "its body is here already"
+    );
+}
+
+/// A Gmail account as its listing shows it: the archive is All Mail, and
+/// what the user made is folders to IMAP.
+fn gmail(store: &Store) -> (i64, i64, i64) {
+    let listing = vec![
+        mailbox("INBOX", MailboxKind::Folder, Some(MailboxRole::Inbox)),
+        mailbox("Work", MailboxKind::Folder, None),
+        ObservedMailbox {
+            takes_archived: true,
+            ..mailbox(
+                "[Gmail]/All Mail",
+                MailboxKind::Virtual,
+                Some(MailboxRole::All),
+            )
+        },
+    ];
+    reconcile(store, "a", listing);
+    let [inbox, work, all] =
+        ["INBOX", "Work", "[Gmail]/All Mail"].map(|name| mailbox_id(store, "a", name));
+    for mailbox in [inbox, work, all] {
+        writing(store, move |tx| check_epoch(tx, "a", mailbox, EPOCH));
+    }
+    (inbox, work, all)
+}
+
+#[test]
+fn archiving_on_gmail_moves_out_of_the_inbox_into_all_mail() {
+    let (_scratch, store) = scratch();
+    let (inbox, work, all) = gmail(&store);
+    commit(&store, inbox, None, 2, vec![header(1, None, "A")]).unwrap();
+    commit(&store, work, None, 5, vec![header(4, None, "B")]).unwrap();
+    commit(
+        &store,
+        all,
+        None,
+        10,
+        vec![header(8, None, "A"), header(9, None, "B")],
+    )
+    .unwrap();
+    let received = occurrence_id(&store, inbox, 1);
+    let labelled = occurrence_id(&store, work, 4);
+    let archived = occurrence_id(&store, all, 8);
+    organize(&store, received);
+
+    // Leaving a label is not archiving: that message is in All Mail and
+    // not in the Inbox, so there is nothing to do.
+    for already in [labelled, occurrence_id(&store, all, 9)] {
+        let refused = plan_filing(&store, vec![already], Some(all), ImapFilingOp::Move);
+        assert!(
+            matches!(&refused, Err(StoreError::InvalidInput { message })
+                if message.contains("already in [Gmail]/All Mail")),
+            "{refused:?}"
+        );
+    }
+    let copy = plan_filing(&store, vec![received], Some(all), ImapFilingOp::Copy);
+    assert!(
+        matches!(copy, Err(StoreError::InvalidInput { .. })),
+        "{copy:?}"
+    );
+    plan_filing(
+        &store,
+        vec![received, labelled],
+        Some(all),
+        ImapFilingOp::Move,
+    )
+    .unwrap();
+    assert_eq!(intent(&store, "filing-0").0, "move");
+
+    // All Mail knew the message as another one: the tag and the note go
+    // there with it.
+    set_copy_receipt(&store, "filing-0", 8);
+    finish_filing(&store, "filing-0");
+    assert_eq!(organized(&store, archived), (true, true));
+    assert_eq!(organized(&store, received), (false, false));
+
+    // All Mail keeps every message, so undoing copies it back.
+    plan_undo(&store, "filing-0").unwrap().unwrap();
+    let (op, target, args, ..) = intent(&store, "undo-filing-0");
+    assert_eq!(op, "copy");
+    assert!(target.contains(&archived.to_string()), "{target}");
+    assert!(
+        args.contains(&format!("\"destination_mailbox_id\":{inbox}")),
+        "{args}"
+    );
+    set_copy_receipt(&store, "undo-filing-0", 3);
+    finish_filing(&store, "undo-filing-0");
+    commit(&store, inbox, Some(2), 4, vec![header(3, None, "A")]).unwrap();
+    assert_eq!(
+        message_id_of(&store, inbox, 3),
+        message_id_of(&store, all, 8),
+        "one message in the Inbox and in All Mail"
+    );
+    let back = occurrence_id(&store, inbox, 3);
+    assert_eq!(organized(&store, back), (true, true));
+
+    // Archived again, it is the same copy in All Mail as before. Undoing
+    // that is not the undo that was already done.
+    writing(&store, |tx| {
+        tx.execute(
+            "UPDATE intents SET intent_id = 'first-' || intent_id,
+                                idempotency_key = 'first-' || idempotency_key",
+            [],
+        )
+        .unwrap();
+        Ok(())
+    });
+    plan_filing(&store, vec![back], Some(all), ImapFilingOp::Move).unwrap();
+    set_copy_receipt(&store, "filing-0", 8);
+    finish_filing(&store, "filing-0");
+    plan_undo(&store, "filing-0").unwrap().unwrap();
+    assert_conflict(&plan_undo(&store, "filing-0"), "already undone");
+    assert_conflict(&plan_undo(&store, "first-filing-0"), "already undone");
+}
+
+/// Emptied Spam and Trash go to All Mail too, and a move takes them back.
+#[test]
+fn archiving_out_of_gmails_trash_is_undone_by_a_move() {
+    let (_scratch, store) = scratch();
+    let (inbox, _, all) = gmail(&store);
+    commit(&store, inbox, None, 2, vec![header(1, None, "A")]).unwrap();
+    writing(&store, move |tx| {
+        tx.execute(
+            "UPDATE mailboxes SET role = 'trash' WHERE mailbox_id = ?1",
+            [inbox],
+        )
+        .unwrap();
+        Ok(())
+    });
+    let source = occurrence_id(&store, inbox, 1);
+    plan_filing(&store, vec![source], Some(all), ImapFilingOp::Move).unwrap();
+    set_copy_receipt(&store, "filing-0", 8);
+    finish_filing(&store, "filing-0");
+    commit(&store, all, None, 9, vec![header(8, None, "A")]).unwrap();
+    plan_undo(&store, "filing-0").unwrap().unwrap();
+    assert_eq!(intent(&store, "undo-filing-0").0, "move");
 }

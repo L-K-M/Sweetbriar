@@ -40,9 +40,9 @@ pub use headers::{
 };
 pub use intents::{
     ClaimedImapIntent, ImapFilingOp, ImapIntentAction, ImapIntentTarget, claim_next_imap_intent,
-    imap_account, imap_account_generation, imap_destination, imap_intent_evidence,
-    imap_intent_target, plan_imap_filing, plan_imap_flag_intents, plan_imap_move_undo,
-    quarantine_imap_occurrence, record_imap_evidence,
+    finish_imap_filing, imap_account, imap_account_generation, imap_destination,
+    imap_intent_evidence, imap_intent_target, plan_imap_filing, plan_imap_flag_intents,
+    plan_imap_move_undo, quarantine_imap_occurrence, record_imap_evidence,
 };
 pub use inventory::{InventoryStats, record_inventory, resolve_imap_breaker_event};
 pub use roles::{FolderRole, choose_folder};
@@ -65,6 +65,9 @@ pub struct ObservedMailbox {
     pub kind: MailboxKind,
     pub role: Option<MailboxRole>,
     pub selectable: bool,
+    /// Whether a message moved here is archived though this is no folder:
+    /// Gmail's All Mail (spec/04 "Gmail").
+    pub takes_archived: bool,
 }
 
 /// What one reconciliation changed, by `mailbox_id`, each in ascending
@@ -151,6 +154,7 @@ struct StoredMailbox {
     selectable: bool,
     sync_state: String,
     uidvalidity: Option<i64>,
+    takes_archived: bool,
 }
 
 /// Reconcile one complete LIST of an IMAP account with its `mailboxes`
@@ -194,7 +198,8 @@ pub fn reconcile_mailboxes(
         let differs = row.delimiter != mailbox.delimiter.map(String::from)
             || row.listed_role.as_deref() != mailbox.role.map(MailboxRole::as_str)
             || row.kind != mailbox.kind.as_str()
-            || row.selectable != mailbox.selectable;
+            || row.selectable != mailbox.selectable
+            || row.takes_archived != mailbox.takes_archived;
         if !returning && !differs {
             continue;
         }
@@ -208,7 +213,7 @@ pub fn reconcile_mailboxes(
         tx.execute(
             "UPDATE mailboxes
              SET delimiter = ?2, listed_role = ?3, kind = ?4, selectable = ?5, sync_state = ?6,
-                 revision = revision + 1
+                 takes_archived = ?7, revision = revision + 1
              WHERE mailbox_id = ?1",
             params![
                 row.mailbox_id,
@@ -217,6 +222,7 @@ pub fn reconcile_mailboxes(
                 mailbox.kind.as_str(),
                 mailbox.selectable,
                 state,
+                mailbox.takes_archived,
             ],
         )
         .map_err(|e| classify(e, "update a listed mailbox"))?;
@@ -474,7 +480,7 @@ fn stored_mailboxes(
     let mut statement = tx
         .prepare(
             "SELECT mailbox_id, remote_name, delimiter, listed_role, kind, selectable, sync_state,
-                    uidvalidity
+                    uidvalidity, takes_archived
              FROM mailboxes WHERE account_id = ?1",
         )
         .map_err(read)?;
@@ -490,6 +496,7 @@ fn stored_mailboxes(
                     selectable: row.get(5)?,
                     sync_state: row.get(6)?,
                     uidvalidity: row.get(7)?,
+                    takes_archived: row.get(8)?,
                 },
             ))
         })
@@ -504,8 +511,9 @@ fn insert_mailbox(
 ) -> Result<i64, StoreError> {
     tx.execute(
         "INSERT INTO mailboxes
-         (account_id, remote_name, delimiter, role, listed_role, kind, selectable, sync_state)
-         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7)",
+         (account_id, remote_name, delimiter, role, listed_role, kind, selectable, sync_state,
+          takes_archived)
+         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8)",
         params![
             account_id,
             mailbox.remote_name,
@@ -514,6 +522,7 @@ fn insert_mailbox(
             mailbox.kind.as_str(),
             mailbox.selectable,
             STATE_NEW,
+            mailbox.takes_archived,
         ],
     )
     .map_err(|e| classify(e, "insert a listed mailbox"))?;

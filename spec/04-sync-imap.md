@@ -389,6 +389,26 @@ choice back restores that folder at once.
     drop it resumes from the last proven phase, under the live target
     check, and is `done` only when the source UID is gone.
 - Never a bare `EXPUNGE`, and never `CLOSE` after flagging.
+- **A moved message stays the same logical message.** The server says
+  nothing about which message a copy is, but the `COPYUID` receipt of the
+  account's own move does. The UID it names is filed under the logical
+  message that was moved, so its tags, note and fetched body stay with it.
+  A `copy`'s receipt isn't used so: the two are separate messages with
+  their own flags on a generic server.
+
+**Gmail** is a generic IMAP account whose server advertises `X-GM-EXT-1`.
+It has no Archive folder: every message is in All Mail (`\All`), and one
+is archived by leaving the Inbox.
+- Archive is `UID MOVE` from the Inbox, Spam or Trash to All Mail, which
+  `mailboxes.takes_archived` marks while the server also advertises
+  `MOVE`. A message anywhere else, such as under a label, counts as
+  already there and is left alone. Any other server's `\All` mailbox takes
+  no messages.
+- All Mail usually listed the message before, as a logical message of its
+  own. Its tags and note go there once the move is done.
+- Undo out of the Inbox is a `UID COPY` from All Mail back to it, since
+  the message never leaves All Mail. There the two are one message, so the
+  copy is filed under All Mail's.
 
 **Flag conflicts:** with no CONDSTORE, a flag intent is a delta (add or
 remove one flag). While a local flag intent is pending or in flight, the
