@@ -58,8 +58,11 @@ struct ListOpenRetryTests {
             try #require(await eventually { controller.model?.hasExactIndex == true })
             controller.model?.select([2])
             controller.searchModelForBenchmark.updateText("subject:hello")
+            // `shownSpec` names the search while the mailbox still
+            // answers as `model`; the opened stamp clears with the choice.
             try #require(await eventually {
-                isSearch(controller.shownSpec) && controller.model?.hasExactIndex == true
+                isSearch(controller.shownSpec) && controller.openedAtForBenchmark != nil
+                    && controller.model?.hasExactIndex == true
             })
             await source.failNextOpens(1)
             controller.searchModelForBenchmark.updateText("")

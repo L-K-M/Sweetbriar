@@ -20,8 +20,8 @@ struct SearchSelectionRestoreTests {
             controller.model?.select([Self.deepID])
             try await search(controller)
             controller.searchModelForBenchmark.updateText("")
-            try #require(await restoreEventually { controller.model?.selection == [Self.deepID] })
-            #expect(controller.shownSpec == .mailbox(1))
+            try await opened(controller) { $0 == .mailbox(1) }
+            #expect(controller.model?.selection == [Self.deepID])
             #expect(reported.last == [Self.deepID])
             let list = try #require(controller.list)
             #expect(list.visibleRanks.contains(Self.deepRank), "\(list.visibleRanks)")
@@ -36,9 +36,7 @@ struct SearchSelectionRestoreTests {
             try await search(controller)
             await source.drop(Self.deepID)
             controller.searchModelForBenchmark.updateText("")
-            try #require(await restoreEventually {
-                controller.shownSpec == .mailbox(1) && controller.model?.hasExactIndex == true
-            })
+            try await opened(controller) { $0 == .mailbox(1) }
             #expect(controller.model?.selection.isEmpty == true)
         }
     }
@@ -49,24 +47,33 @@ struct SearchSelectionRestoreTests {
             controller.model?.select([Self.deepID])
             try await search(controller)
             controller.show(.mailbox(2))
-            try #require(await restoreEventually { controller.model?.hasExactIndex == true })
+            try await opened(controller) { $0 == .mailbox(2) }
             controller.show(.mailbox(1))
-            try #require(await restoreEventually {
-                controller.shownSpec == .mailbox(1) && controller.model?.hasExactIndex == true
-            })
+            try await opened(controller) { $0 == .mailbox(1) }
             #expect(controller.model?.selection.isEmpty == true)
         }
     }
 
     private func openMailbox(_ controller: MessageListViewController) async throws {
         controller.show(.mailbox(1))
-        try #require(await restoreEventually { controller.model?.hasExactIndex == true })
+        try await opened(controller) { $0 == .mailbox(1) }
     }
 
     private func search(_ controller: MessageListViewController) async throws {
         controller.searchModelForBenchmark.updateText("subject:hello")
+        try await opened(controller, isSearch)
+    }
+
+    /// Wait until the chosen list is open. `shownSpec` names a choice
+    /// at once, while the list it replaces still answers as `model`;
+    /// the opened stamp clears with the choice and is set again after
+    /// the new list had its chance to restore the selection.
+    private func opened(
+        _ controller: MessageListViewController, _ isChosen: (WindowSpec?) -> Bool
+    ) async throws {
         try #require(await restoreEventually {
-            isSearch(controller.shownSpec) && controller.model?.hasExactIndex == true
+            isChosen(controller.shownSpec) && controller.openedAtForBenchmark != nil
+                && controller.model?.hasExactIndex == true
         })
     }
 }
