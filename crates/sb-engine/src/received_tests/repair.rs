@@ -5,6 +5,9 @@ use std::sync::atomic::AtomicU64;
 const SIMPLE: &[u8] = b"From: new@x.test\r\nSubject: new\r\n\r\nbody";
 const BINDINGS: &str = "SELECT count(*) FROM d_message_bindings";
 const MESSAGES: i64 = 100_000;
+/// The parser's version. With an older target the worker raises it itself,
+/// maybe during a pass, and then repairs twice.
+const TARGET: u32 = 3;
 const PARTIAL: &[u8] = b"Content-Type: multipart/mixed; boundary=missing\r\n\r\nbody";
 
 fn image(resources: &Resources) -> String {
@@ -59,6 +62,7 @@ fn seed_at(
 ) -> (Engine, Arc<crate::index_tests::TestClock>) {
     let (engine, clock) = clocked(root, real_fs(), 10_000);
     settled(&engine);
+    assert_eq!(engine.resources().catchup_status().unwrap().target, TARGET);
     write(&engine, |tx| {
         sb_resources::set_user_pause(tx, UserPause::Pause)?;
         tx.execute_batch("UPDATE store_meta SET value='2' WHERE key='seen_address_target'; UPDATE store_meta SET value='4' WHERE key='mime_repair_target'").unwrap();
@@ -90,7 +94,7 @@ fn seed_at(
 
 fn start(engine: &Engine) {
     write(engine, |tx| {
-        tx.execute_batch("UPDATE store_meta SET value='1' WHERE key='seen_address_target'; UPDATE store_meta SET value='2' WHERE key='mime_repair_target'").unwrap();
+        tx.execute_batch(&format!("UPDATE store_meta SET value='1' WHERE key='seen_address_target'; UPDATE store_meta SET value='{TARGET}' WHERE key='mime_repair_target'")).unwrap();
         Ok(())
     });
 }
