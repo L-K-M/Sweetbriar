@@ -1,0 +1,28 @@
+From: Review Bot <reviews@forge.example.invalid>
+To: Mira Lindqvist <mira@example.invalid>
+Subject: Review requested: PR #482 "Bound the walk cache"
+Date: Mon, 12 Jan 2026 15:47:00 +0100
+Message-ID: <pr-482@forge.example.invalid>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="pr-boundary"
+
+--pr-boundary
+Content-Type: text/plain; charset=utf-8
+
+PR #482 needs a review. The change caps the walk cache at 200_000 nodes.
+
+--pr-boundary
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<p>Review requested for <strong>PR #482</strong>, "Bound the walk cache".</p>
+<pre>fn charge(&amp;self) -&gt; bool {
+    self.nodes.set(self.nodes.get() + 1);
+    self.nodes.get() &lt;= MAX_NODES
+}</pre>
+<p>The change caps the cache at 200_000 nodes and drops deeper frames.
+Please leave comments by <strong>2026-01-15</strong>.</p>
+<p><a href="https://forge.example.invalid/pr/482">Open PR #482</a></p>
+</body></html>
+
+--pr-boundary--

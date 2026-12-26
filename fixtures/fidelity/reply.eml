@@ -1,0 +1,29 @@
+From: Mira Lindqvist <mira@example.invalid>
+To: Jonas Weber <jonas@weber.example.invalid>
+Subject: Re: Winter walk on 2026-01-25
+Date: Wed, 14 Jan 2026 08:15:00 +0100
+Message-ID: <re-walk-2026@example.invalid>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="reply-boundary"
+
+--reply-boundary
+Content-Type: text/plain; charset=utf-8
+
+Yes, I am in. Boots are packed already.
+
+--reply-boundary
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<p>Yes, I am in for 2026-01-25. Boots are packed already.</p>
+<blockquote>
+  <p>On 2026-01-11 Jonas wrote:</p>
+  <blockquote>
+    <p>Winter walk on 2026-01-25 at 10:00, north gate of the park.
+    Bring boots.</p>
+  </blockquote>
+  <p>See you there, Mira</p>
+</blockquote>
+</body></html>
+
+--reply-boundary--

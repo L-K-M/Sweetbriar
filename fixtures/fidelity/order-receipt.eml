@@ -1,0 +1,36 @@
+From: Parcel Desk <orders@shop.example.org>
+To: Mira Lindqvist <mira@example.invalid>
+Subject: Your order SB-2026-1042 is confirmed
+Date: Mon, 05 Jan 2026 09:14:00 +0100
+Message-ID: <receipt-1042@shop.example.org>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="receipt-boundary"
+
+--receipt-boundary
+Content-Type: text/plain; charset=utf-8
+
+Your order SB-2026-1042 is confirmed. Total: 55.89 EUR.
+
+--receipt-boundary
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<div style="display:none">Order SB-2026-1042 confirmed, total 55.89 EUR</div>
+<h1>Thanks for your order</h1>
+<p>Order number <strong>SB-2026-1042</strong>, placed on 2026-01-05.</p>
+<table>
+  <tr><td>
+    <table>
+      <tr><th>Item</th><th>Qty</th><th>Price</th></tr>
+      <tr><td>Wool notebook</td><td>2</td><td>12.50</td></tr>
+      <tr><td>Brass pen</td><td>1</td><td>18.49</td></tr>
+      <tr><td>Shipping</td><td>1</td><td>5.90</td></tr>
+    </table>
+  </td></tr>
+  <tr><td>Total: <strong>55.89 EUR</strong>, charged on 2026-01-05.</td></tr>
+</table>
+<p>Questions? Write to <a href="mailto:orders@shop.example.org">orders@shop.example.org</a>
+or see <a href="https://shop.example.org/orders/SB-2026-1042">your order online</a>.</p>
+</body></html>
+
+--receipt-boundary--
