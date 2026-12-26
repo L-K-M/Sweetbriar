@@ -45,6 +45,19 @@ struct GraphAccountTests {
         #expect(query["code_challenge"] == Self.challenge)
         #expect(query["code_challenge_method"] == "S256")
         #expect(query["client_secret"] == nil)
+        #expect(query["login_hint"] == nil)
+    }
+
+    /// An imported account's address reaches Microsoft whole: a plus
+    /// sign left as it is would arrive as a space.
+    @Test func theAuthorizeURLNamesAnImportedAddress() throws {
+        let url = try #require(GraphAuth.authorizeURL(
+            tenant: Self.tenant, client: Self.client, state: Self.state,
+            challenge: GraphAuth.challenge(for: Self.verifier), loginHint: "alex+mail&x=1@example.org"
+        ))
+        let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery)
+        #expect(query.split(separator: "&").contains("login_hint=alex%2Bmail%26x%3D1@example.org"))
+        #expect(!query.contains("+"))
     }
 
     @Test func theChallengeIsTheS256HashOfTheVerifier() {

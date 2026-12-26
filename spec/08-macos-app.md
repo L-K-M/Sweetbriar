@@ -314,13 +314,28 @@ IMAP settings, separate from importing messages. No discovery on launch.
   Never request passwords, tokens, messages or keychain items. Never
   run code from a source or print source data in errors.
 - Preview the accounts, flag addresses already in the archive and
-  report skipped entries. Only IMAP settings are eligible. Exclude
-  loopback endpoints such as Proton Bridge. Allow recovery from unreadable
-  files, missing permissions, and empty or partially usable sources.
+  report skipped entries. IMAP settings are eligible, and MailMaven's
+  Exchange accounts (below). Exclude loopback endpoints such as Proton
+  Bridge. Allow recovery from unreadable files, missing permissions, and
+  empty or partially usable sources.
   Thunderbird's POP, news and local folder accounts are skipped, as is
   an account whose server, username or address is unusable. An account
   that signs in with OAuth is offered like any other, and the review
   form asks for its password.
+- MailMaven saves an Exchange account as `type` 8 (Microsoft Graph) or
+  as 4 or 9 (Exchange Web Services), with the service addresses in
+  `ews_service_url`, one per line, and a server name or username only
+  where it has one. One on Microsoft's public cloud, or with no server at
+  all, which MailMaven takes for Microsoft 365, opens the Microsoft 365
+  sign-in in the same sheet. The address is shown there and passed to
+  Microsoft's page as the account to offer. That page can sign in another
+  mailbox, so mark an account as added by the address that was connected,
+  and name that address where it differs. MailMaven saves no directory or
+  application ID, so the user enters both; the next account of the same
+  import starts with what was entered last. A personal Outlook.com
+  account, told by its address, and one on an organization's own Exchange
+  server are listed, with the reason they can't be added. MailMaven's
+  local store (`type` 3 or 10) is no account and isn't counted as skipped.
 - Review one account at a time in a fresh, editable IMAP form. Show the
   destination before asking for a password. Use the first address and
   optional sender name. Require TLS, using STARTTLS for port 143 or

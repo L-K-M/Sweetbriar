@@ -69,13 +69,18 @@ mailbox again. Its local mail and account stay in place.
 ## Import account settings
 
 Choose **File → Import Accounts…** to bring over IMAP settings from
-MailMaven or Apple Mail. Sweetbriar can look for MailMaven’s backup on
-this Mac, or you can choose `SettingsBackup/MailAccounts.plist` from
+MailMaven, Apple Mail or Thunderbird, and Microsoft 365 accounts from
+MailMaven. Sweetbriar can look for MailMaven’s backup on this Mac, or
+you can choose `SettingsBackup/MailAccounts.plist` from
 another copy of your MailMaven library. For Apple Mail, open Mail first
 and allow access when macOS asks.
 
 Review the server, username and primary address for each account.
 Enter a password or app password and choose **Add Account** to connect.
+For an Exchange account in Microsoft 365 choose **Sign In…** and enter the
+two IDs described under [Microsoft 365 mail](#microsoft-365-mail).
+Sweetbriar can’t connect to an organization’s own Exchange server or to
+personal Outlook.com accounts.
 Sweetbriar skips unsupported accounts and marks addresses already set up.
 It doesn’t copy passwords, sign-in tokens or messages from the other app.
 Use **File → Import…** for message archives.
