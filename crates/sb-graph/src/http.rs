@@ -86,6 +86,14 @@ impl Endpoint {
                 let (parts, body) = request.into_parts();
                 let data = body.collect().await.unwrap().to_bytes();
                 assert_eq!(parts.headers["prefer"], r#"IdType="ImmutableId""#);
+                if parts.uri == "/v1.0/me/sendMail" {
+                    assert_eq!(parts.method, hyper::Method::POST);
+                    assert_eq!(parts.headers["content-type"], "text/plain");
+                    assert!(!data.is_empty());
+                    assert_eq!(expected, "POST /v1.0/me/sendMail");
+                    assert_eq!(expected_status, StatusCode::ACCEPTED);
+                    return response.map(|s| Zeroizing::new(s.as_bytes().to_vec()));
+                }
                 assert_eq!(
                     format!(
                         "{} {} {}",
@@ -110,6 +118,18 @@ impl Endpoint {
                 .send_request(request)
                 .await
                 .map_err(|_| Error::Network)?;
+            // A 202 is the entire acknowledgement. Never undo it because
+            // the connection closed or an unexpected body followed.
+            if expected_status == StatusCode::ACCEPTED {
+                match response.status() {
+                    StatusCode::ACCEPTED => return Ok(Zeroizing::new(Vec::new())),
+                    StatusCode::BAD_REQUEST
+                    | StatusCode::PAYLOAD_TOO_LARGE
+                    | StatusCode::UNPROCESSABLE_ENTITY => return Err(Error::Rejected),
+                    StatusCode::SERVICE_UNAVAILABLE => return Err(Error::Network),
+                    _ => {}
+                }
+            }
             match response.status() {
                 status if status == expected_status => (),
                 StatusCode::GONE => return Err(Error::Expired),
@@ -214,6 +234,54 @@ pub(super) fn graph_url(raw: &str) -> Result<Url, Error> {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn send_mail_accepts_only_202_and_does_not_retry_ambiguous_errors() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                for (status, expected) in [
+                    ("202 Accepted", Ok(())),
+                    ("200 OK", Err(Error::Invalid)),
+                    ("302 Found", Err(Error::Invalid)),
+                    ("400 Bad Request", Err(Error::Rejected)),
+                    ("401 Unauthorized", Err(Error::Unauthorized)),
+                    ("403 Forbidden", Err(Error::Access)),
+                    ("413 Payload Too Large", Err(Error::Rejected)),
+                    ("429 Too Many Requests", Err(Error::Throttle(31))),
+                    ("503 Unavailable", Err(Error::Network)),
+                ] {
+                    let (socket, mut server) = tokio::io::duplex(4096);
+                    let (sender, driver) = handshake(TokioIo::new(socket)).await.unwrap();
+                    tokio::spawn(driver);
+                    let responder = tokio::spawn(async move {
+                        let mut request = [0; 1024];
+                        assert_ne!(server.read(&mut request).await.unwrap(), 0);
+                        let reply = format!(
+                            "HTTP/1.1 {status}\r\nRetry-After: 31\r\nContent-Length: 0\r\n\r\n"
+                        );
+                        server.write_all(reply.as_bytes()).await.unwrap();
+                    });
+                    let mut endpoint = Endpoint {
+                        connection: Some(sender),
+                        ..Endpoint::new(GRAPH)
+                    };
+                    let request = Request::post("/v1.0/me/sendMail")
+                        .body(Full::default())
+                        .unwrap();
+                    assert_eq!(
+                        endpoint
+                            .send_as(request, 0, StatusCode::ACCEPTED)
+                            .await
+                            .map(|_| ()),
+                        expected
+                    );
+                    responder.await.unwrap();
+                }
+            });
+    }
 
     #[test]
     fn response_limits_and_failures_do_not_leak_server_text_or_follow_redirects() {

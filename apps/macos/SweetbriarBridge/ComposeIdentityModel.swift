@@ -274,11 +274,11 @@ public final class ComposeIdentityModel {
         problem = message
         return .refused
     }
-    /// IMAP and Proton identities that can send (spec/05, M4.4b); a
+    /// IMAP, Proton and Microsoft 365 identities that can send (spec/05, M4.4b); a
     /// local account never does. Settings → Sending's signature editor
     /// lists the same identities.
     public static func isSelectable(_ identity: ComposeIdentity) -> Bool {
-        (identity.accountKind == .imap || identity.accountKind == .proton)
+        (identity.accountKind == .imap || identity.accountKind == .proton || identity.accountKind == .graph)
             && identity.sendable != .unavailable
     }
     private static func appending(_ signature: String?, to body: String) -> String {

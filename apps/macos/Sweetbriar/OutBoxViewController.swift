@@ -234,7 +234,7 @@ final class OutBoxViewController: NSViewController, NSTableViewDataSource, NSTab
         renderDetails(selected)
     }
 
-    /// The selected row's recipients, Proton's reply and evidence, the
+    /// The selected row's recipients, server reply and evidence, the
     /// Sent-copy warning, the last action's failure, and the actions its
     /// state admits.
     private func renderDetails(_ id: String?) {
@@ -248,7 +248,7 @@ final class OutBoxViewController: NSViewController, NSTableViewDataSource, NSTab
             addDetail(Self.recipientLine(recipient))
         }
         if let reply = attempt.finalReply, !reply.isEmpty {
-            addDetail("Proton's reply: \(reply)")
+            addDetail("Server reply: \(reply)")
         }
         for line in attempt.evidence { addDetail(line) }
         if attempt.protonDraftId != nil,

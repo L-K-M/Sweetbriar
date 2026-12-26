@@ -202,6 +202,20 @@ struct ComposeIdentityModelTests {
         }
     }
 
+    @Test func graphMailboxIsAvailableForNewMailAndReplySwitches() async throws {
+        let mailbox = identity("work", kind: .graph)
+        let catalog = ComposeCatalog(
+            identities: [mailbox, identity("retired", sendable: .unavailable, kind: .graph)],
+            defaultIdentityId: "work")
+        try await withIdentityFixture(catalog: catalog) { draft, model, _ in
+            await model.reload()
+            #expect(model.choices == [mailbox])
+            #expect(draft.content?.identityId == "work")
+            #expect(CrossAccountBannerModel.useIdentity(
+                forAccount: mailbox.accountId, in: catalog.identities) == mailbox)
+        }
+    }
+
     @Test func missingDefaultNeverChoosesAnArbitrarySender() async throws {
         try await withIdentityFixture(catalog: identityCatalog(defaultId: nil)) { draft, model, _ in
             await model.reload()

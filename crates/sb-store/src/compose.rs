@@ -82,8 +82,10 @@ impl ComposeIdentity {
     /// identity isn't unavailable. The composer's From popup offers the
     /// same set.
     fn selectable(&self) -> bool {
-        matches!(self.account_kind, AccountKind::Imap | AccountKind::Proton)
-            && self.sendable != IdentitySendable::Unavailable
+        matches!(
+            self.account_kind,
+            AccountKind::Imap | AccountKind::Proton | AccountKind::Graph
+        ) && self.sendable != IdentitySendable::Unavailable
     }
 }
 
@@ -123,7 +125,8 @@ pub fn compose_catalog(
     let mut statement = tx
         .prepare_cached(
             "SELECT i.identity_id,i.account_id,a.display_name,a.kind,i.email,i.display_name,
-         i.reply_to,i.signature_source,i.is_default,i.sendable,i.revision
+         i.reply_to,i.signature_source,i.is_default,
+         CASE WHEN a.kind='graph' AND i.sendable<>'validated' THEN 'unavailable' ELSE i.sendable END,i.revision
          FROM identities i LEFT JOIN accounts a USING(account_id)
          ORDER BY a.sort_order,a.account_id,i.identity_id LIMIT ?1",
         )

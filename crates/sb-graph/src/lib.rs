@@ -27,6 +27,7 @@ pub enum Error {
     Missing,
     Expired,
     TooLarge,
+    Rejected,
 }
 
 #[derive(Deserialize)]
@@ -34,6 +35,8 @@ pub enum Error {
 pub struct Profile {
     pub id: String,
     pub user_principal_name: String,
+    pub mail: Option<String>,
+    pub display_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -116,10 +119,14 @@ fn form(tenant: &str, client: &str, grant: &Grant) -> Result<String, Error> {
     Ok(body.finish())
 }
 
+/// Single-use delegated submission. Never log the headers or body.
+pub struct Submission(Request<Full<Bytes>>);
+
 pub struct Client {
     graph: Endpoint,
     access: Secret,
     can_file: bool,
+    can_send: bool,
 }
 
 #[derive(Deserialize)]
@@ -153,6 +160,7 @@ fn session(bytes: &[u8], grant: Grant) -> Result<(Client, Secret), Error> {
         Client {
             graph: Endpoint::new(GRAPH),
             access,
+            can_send: has_scope(&tokens.scope, "Mail.Send"),
             can_file: has_scope(&tokens.scope, "Mail.ReadWrite"),
         },
         refresh,
@@ -195,6 +203,40 @@ pub enum Edit<'a> {
 }
 
 impl Client {
+    pub fn can_send(&self) -> bool {
+        self.can_send
+    }
+
+    #[cfg(feature = "test-seams")]
+    pub fn with_sending(mut self) -> Self {
+        self.can_send = true;
+        self
+    }
+
+    /// Prepare the exact request before the Out Box commits the send boundary.
+    pub fn submission(&self, mime: &[u8]) -> Result<Submission, Error> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        if !self.can_send || mime.is_empty() {
+            return Err(Error::Access);
+        }
+        let mut request = self.request(&path(&["sendMail"])?)?;
+        *request.method_mut() = hyper::Method::POST;
+        request
+            .headers_mut()
+            .insert("Content-Type", HeaderValue::from_static("text/plain"));
+        *request.body_mut() = Full::new(Bytes::from_owner(Zeroizing::new(
+            STANDARD.encode(mime).into_bytes(),
+        )));
+        Ok(Submission(request))
+    }
+
+    pub async fn submit(&mut self, submission: Submission) -> Result<(), Error> {
+        self.graph
+            .send_as(submission.0, 0, hyper::StatusCode::ACCEPTED)
+            .await
+            .map(|_| ())
+    }
+
     pub fn can_file(&self) -> bool {
         self.can_file
     }
@@ -261,6 +303,7 @@ impl Client {
         Self {
             graph,
             can_file: false,
+            can_send: false,
             access: Secret::new(b"test".to_vec()),
         }
     }
@@ -302,7 +345,7 @@ impl Client {
 
     pub async fn profile(&mut self) -> Result<Profile, Error> {
         let mut url = path(&[])?;
-        url.set_query(Some("$select=id,userPrincipalName"));
+        url.set_query(Some("$select=id,userPrincipalName,mail,displayName"));
         self.read(url).await
     }
 

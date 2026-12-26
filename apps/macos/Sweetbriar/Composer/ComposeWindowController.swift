@@ -1385,9 +1385,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             model.draft?.state == .editing,
             let identity = identityControls.model.selectedIdentity,
             identity.sendable != .unavailable,
-            // Only Proton sends in the pilot: SMTP is later (spec/05), so an
-            // IMAP attempt would wait in the queue with nothing to send it.
-            identity.accountKind == .proton
+            // IMAP accounts still need an SMTP worker (spec/05).
+            identity.accountKind == .proton || identity.accountKind == .graph
         else { return false }
         // A blocked recipient keeps Send disabled; the core refuses it
         // anyway (spec/05 "Recipient check").
@@ -1511,7 +1510,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             sendButton.toolTip =
                 sendModel == nil
                 ? "Sending needs an archive that can write and a sending identity."
-                : "Send this draft from a Proton identity."
+                : "Send from your Proton or Microsoft 365 address."
             sendButton.setAccessibilityHelp(nil)
         }
         guard let sendModel else {

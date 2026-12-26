@@ -21,7 +21,10 @@ enum GraphAuthError: LocalizedError, Equatable {
 enum GraphAuth {
     static let redirectScheme = "ch.lkmc.sweetbriar"
     static let redirectURI = "ch.lkmc.sweetbriar://auth"
-    static let scopes = ["offline_access", "https://graph.microsoft.com/User.Read", "https://graph.microsoft.com/Mail.ReadWrite"]
+    static let scopes = [
+        "offline_access", "https://graph.microsoft.com/User.Read",
+        "https://graph.microsoft.com/Mail.ReadWrite", "https://graph.microsoft.com/Mail.Send",
+    ]
 
     static func canonicalUUID(_ text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -150,7 +153,7 @@ struct GraphAccountSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Add Microsoft 365 Account").font(.headline)
-            Text("Use a work or school account. Sweetbriar reads your profile and downloads mail for offline use. Moves, read status and stars also change in Microsoft 365. Your sign-in token is saved in this Mac’s login keychain.")
+            Text("Use a work or school account. Sweetbriar reads your profile, downloads mail for offline use and sends mail from your Microsoft 365 address. Moves, read status and stars also change in Microsoft 365. Your sign-in token is saved in this Mac’s login keychain.")
                 .fixedSize(horizontal: false, vertical: true)
             Text("Ask your administrator for these IDs from the app registration in Microsoft Entra.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

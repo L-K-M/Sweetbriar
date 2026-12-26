@@ -21,7 +21,7 @@ crates/
   sb-resources/            L4  one narrow, typed façade over the L5 crates
   sb-store/                L5  SQLite, migrations, object store, backups, FTS5, query AST + SQL
   sb-mime/                 L5  parsing, extraction, sanitizing, rendering, composing MIME, Markdown
-  sb-graph/                L5  Microsoft 365 OAuth exchange and read-only Graph calls (04-sync-graph)
+  sb-graph/                L5  Microsoft 365 OAuth exchange and Graph mail calls (04-sync-graph)
   sb-imap/                 L5  generic IMAP transport; knows no provider dialects
   sb-smtp/                 L5  SMTP submission
   sb-proton/               L5  Proton API client: sessions, SRP, events, messages, OpenPGP (04-sync-proton)
@@ -243,7 +243,7 @@ is committed, and updates are their own PRs.
 | CSS and URL parsing | `cssparser`, `url` | 0.38.0, 2.5.9 | The renderer's resource and link policy (10) |
 | Microsoft Graph | Same HTTP and TLS pins as Proton, `url` | 2.5.9 | HTTPS, form encoding and URL validation |
 | IMAP | `io-imap` | 0.7.1 | Decided in M2.1b on spike evidence: sans-IO — the caller owns the socket, the pinned TLS and the timeouts. It handles Bridge's quirks (synchronizing literals, LIST attributes, UIDPLUS receipts) but `ImapSend` silently skips an undecodable untagged response, so the transport must run a strict gate — imap-codec's `Fragmentizer` + `ResponseCodec` over the bytes read, closing at the first undecodable message (04). LOGOUT is best effort: `ImapLogout` stops at BYE (`MissingTagged`). Direct `nom` `alloc` pin covers imap-codec's missing feature |
-| IMAP mailbox encoding | `base64` | 0.23.1 | Reuses io-imap's pinned dependency for strict RFC 3501 modified UTF-7 names (02 decoded UTF-8 names); the upstream private decoder is lossy |
+| IMAP mailbox encoding and Graph MIME submission | `base64` | 0.23.1 | Reuses io-imap's pinned dependency for strict RFC 3501 modified UTF-7 names (02 decoded UTF-8 names); the upstream private decoder is lossy |
 | SMTP | `lettre` (tokio + rustls features, no native-tls) | 0.11.23 | Raw-message submission of `mail-builder` output. Must expose enough to detect "connection lost after DATA" (05) |
 | TLS | `rustls` / `tokio-rustls` / `rustls-platform-verifier` | 0.23.46 / 0.26.6 / 0.7.1 | Pinned-certificate verifier for Bridge; platform verifier for others (10). `rustls` 0.23.46 for the RUSTSEC-2026-0346 to 0349 fixes (M2.1a) |
 | HTTP (Proton API) | `hyper` 1 client (`http1`), `hyper-util`, `http-body-util` | pin at first use (M2.11) | Over the workspace's `tokio-rustls` with the platform verifier (10). Chosen over `reqwest` to keep TLS, timeouts and pacing in Sweetbriar's hands, as for IMAP |

@@ -1442,6 +1442,7 @@ CREATE TABLE send_attempts (
   remind_at         INTEGER,                       -- when to say that nobody answered (migration 45, 05)
   unanswered_at     INTEGER,                       -- when the due reminder found no answer (migration 45, 05)
   answered_at       INTEGER,                       -- when the answer that cancelled the send or ended the reminder was found (migration 45, 05)
+  graph_requested_at INTEGER CHECK (graph_requested_at IS NULL OR proton_draft_id IS NULL), -- Graph request boundary (migration 47, 05)
   CHECK (resolution IS NULL OR state = 'outcome_unknown'),
   CHECK ((resolution IS NULL) = (resolved_at IS NULL)),
   FOREIGN KEY (revision_id, draft_id, account_id, identity_id)
@@ -1997,6 +1998,10 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
   05 "Answers".
 - **Migration 46** adds `graph_accounts.can_file`. Existing connections
   keep their read access until the owner signs in and grants write access.
+- **Migration 47** adds `send_attempts.graph_requested_at`. Only the Graph
+  worker stamps this column. An interrupted submission with that stamp
+  requires explicit resolution. The Out Box shows the request time
+  from the column for the sending provider.
 - **Before any migration that rewrites or drops data,** the engine takes a
   `VACUUM INTO` snapshot, keeping the last two. Migration 28 is the first;
   migration 1 has none. A new store migrating from version 0 holds
