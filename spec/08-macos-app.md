@@ -75,7 +75,9 @@ The main window is laid out as Mail's on macOS 26:
 Settings → Sending has a Signature section that writes one sending
 identity's signature source (`identities.signature_source`, 02)
 through `set_identity_signature` (07 "Identities"). The composer adds
-that source to the identity's drafts; this section only stores it.
+that source to the identity's drafts, two line breaks below the text, or
+below an empty first line with the caret in it; this section only stores
+it.
 
 - It lists the identities that can send, as the composer's From
   control does, and offers an address picker only when there is more
