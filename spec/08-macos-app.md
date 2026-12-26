@@ -385,7 +385,9 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
 - **Rows** are `out_box()` (07): the live attempts, then a History
   group, each in the core's order. A row shows the frozen subject or
   "No Subject", the To then Cc addresses (Bcc is not shown; the frozen
-  recipients carry no names), the state ("Sending in N s" while `held`, "Queued",
+  recipients carry no names), the state ("Sending in N s" while `held`,
+  "Sends <time>" for a scheduled one, "Not sent: Sweetbriar wasn't open at
+  <time>" for a missed one (05 step 2), "Queued",
   "Account changed; confirm sending with the new settings" (05),
   "Sending", "Outcome unknown", "Failed",
   "Sent", "Cancelled", and for a resolved unknown "Marked as sent",
@@ -406,7 +408,9 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
 - **Actions** act on the selected row and are buttons in the details
   and items in the row's context menu; each is offered only in the
   state that admits it:
-  - `held` or `queued`: **Cancel Send** (`cancel_send`, 05 step 2);
+  - `held` or `queued`: **Cancel Send** (`cancel_send`, 05 step 2), and
+    before it, for a scheduled one still `held`, **Send Now**
+    (`send_scheduled_now`);
   - `queued` waiting for confirmation: **Confirm and Send**
     (`confirm_send_route`);
   - unresolved `outcome_unknown`: **Mark as Sent**, **Send Again…** and
@@ -903,6 +907,13 @@ A message window is the reader for one message on its own, with its own
     crash are deleted at the next launch, unread.
 - **Sending** shows the Out Box entry. During the undo window (default
   7 s, set in settings) **Undo Send** cancels it.
+- **Send Later** sits beside Send, with Send's admission. Its menu
+  offers this morning (8:00) or this evening (18:00) while they are at
+  least an hour away, tomorrow morning and Monday morning, and
+  "Choose a Time…", which asks in a sheet; Message → Send Later… opens
+  the same sheet. The menu and the sheet say that Sweetbriar must be open
+  then (05 step 2). The window then closes without a countdown: the Out
+  Box shows the message and cancels it.
 - **Composer probes (M0):** CJK marked text, right-to-left text, and undo
   across formatting. Pasted HTML, inline images and the external editor
   came in M4.4e.
@@ -1288,8 +1299,8 @@ another sheet.
     Screen;
   - **Mailbox:** Inbox, Flagged, Drafts (local) and Out Box (⌘1–⌘4),
     chosen as a sidebar click chooses them;
-  - **Message:** Send (⇧⌘D), Open in New Window (⌘O), Reply (⌘R), Reply
-    All (⇧⌘R), Forward (⇧⌘F), then the flag and filing commands;
+  - **Message:** Send (⇧⌘D), Send Later…, Open in New Window (⌘O),
+    Reply (⌘R), Reply All (⇧⌘R), Forward (⇧⌘F), then the flag and filing commands;
   - **Format:** Make Plain Text or Make Markdown (⇧⌘T), Bold, Italic;
   - **Window:** Minimize, Zoom, Message Viewer (⌘0, the main window
     again once it was closed, as Mail's), Activity (⌥⌘0), Bring All to
