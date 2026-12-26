@@ -968,7 +968,7 @@ struct ComposeIdentityNativeTests {
             c, source in
             let ready = await identityEventually { c.model.content?.identityId == "a" }
             try #require(ready)
-            #expect(c.textView.string == "**Signature a**")
+            #expect(c.textView.string == "\n\n**Signature a**")
             #expect(c.model.content?.format == .plain)
             #expect(c.textView.mode == .plain)
             #expect(c.identityControls.popup.selectedItem?.title.contains("a@EXAMPLE.test") == true)
@@ -976,7 +976,7 @@ struct ComposeIdentityNativeTests {
             try chooseNative("b", on: c)
             let changed = await identityEventually { c.model.content?.identityId == "b" }
             try #require(changed)
-            #expect(c.textView.string == "**Signature b**")
+            #expect(c.textView.string == "\n\n**Signature b**")
             #expect(c.window?.title.contains("b@EXAMPLE.test") == true)
             #expect(c.identityControls.popup.selectedItem?.title.contains("provisional") == true)
             #expect(await c.saveAndWait())
@@ -985,13 +985,13 @@ struct ComposeIdentityNativeTests {
             #expect(undo.canUndo)
             undo.undo()
             #expect(c.model.content?.identityId == "a")
-            #expect(c.textView.string == "**Signature a**")
+            #expect(c.textView.string == "\n\n**Signature a**")
             #expect(await c.saveAndWait())
             #expect(try await source.draft(id: c.model.draftId).revision?.revisionId != before)
             #expect(undo.canRedo)
             undo.redo()
             #expect(c.model.content?.identityId == "b")
-            #expect(c.textView.string == "**Signature b**")
+            #expect(c.textView.string == "\n\n**Signature b**")
             #expect(c.textView.isOnTextKit2)
         }
     }

@@ -62,7 +62,7 @@ async fn Core::shutdown(self);   // flush writer, release the lease
 | Area | Commands |
 |---|---|
 | Accounts | `begin_proton_sign_in(params)`, `continue_proton_sign_in(sign_in_id, step)`, `cancel_proton_sign_in(sign_in_id)` (M2.13), `add_bridge_account(params)` (merged; the app no longer offers it), `add_imap_account(params)` (M2.18), `update_imap_password(id, password)`, `update_account(id, params)`, `pause_account(id)`, `resume_account(id)`, `verify_proton_account(id, answer)`, `disconnect_account(id)`, `set_account_appearance(id, expected_revision, appearance)`, `set_account_logo(id, expected_revision, png)` (`png` none clears; 02 "Account logos", M6.6b) |
-| Identities | `upsert_identity(params)`, `set_default_identity(id)`, `set_identity_appearance(id, expected_revision, appearance)` |
+| Identities | `upsert_identity(params)`, `set_identity_signature(id, expected_revision, signature)`, `set_default_identity(id)`, `set_identity_appearance(id, expected_revision, appearance)` |
 | Import/export | `start_import(paths, target)` → job id, `confirm_import(job_id, variants)` (09), `cancel_job(id)`, `start_export(scope, format, destination)` |
 | Search index | `start_search_rebuild()` → job id, `resume_search_rebuild(job_id)`, `retry_search_index()`; `cancel_job(id)` also routes to rebuild jobs |
 | Messages | `set_flags(selection, add, remove)`, `move_messages(selection, to_mailbox)`, `delete_to_trash(selection)`, `add_label(selection, label_mailbox)` and `remove_label(selection, label_mailbox)` (server label, 04), `add_tag(selection, tag)` and `remove_tag(selection, tag)` (local only), `set_note(message_id, text)` (one note per message; empty text removes it), `undo(token)` |
@@ -449,7 +449,7 @@ async fn Core::shutdown(self);   // flush writer, release the lease
     either end saying so. A pass under way finishes first. Proton and
     Microsoft 365 workers poll at once. A wait the server asked for
     (`Retry-After`) keeps its time.
-- **Identities (M4.1):** both commands take an idempotency key and
+- **Identities (M4.1):** the commands take an idempotency key and
   return a receipt naming the identity.
   - `upsert_identity(params)` inserts or updates the identity its id
     names, with its address, display name, reply-to, signature source
@@ -461,6 +461,13 @@ async fn Core::shutdown(self);   // flush writer, release the lease
     the same address: only a send the server accepts validates (05).
     A change of address, name, reply-to or sendable state bumps the
     account's `config_generation` (02); a signature edit doesn't.
+  - `set_identity_signature(id, expected_revision, signature)` sets
+    only the text the composer adds to this identity's drafts (08), on
+    a Proton account too: Sweetbriar neither reads nor writes Proton's
+    own signature, so no sign-in overwrites it. Blank text clears it.
+    More than 16 KiB, or a control character other than a line feed or a
+    tab, is `InvalidInput` on `signature`; another revision is
+    `Conflict`.
   - `set_default_identity(id)` makes the identity its account's only
     default, in one transaction; one that can't send (05) is
     `InvalidInput` on `identity_id`.

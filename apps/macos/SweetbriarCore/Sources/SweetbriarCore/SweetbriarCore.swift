@@ -1499,6 +1499,13 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func recipientCompletions(token: CancelToken, prefix: String, limit: UInt32) async throws  -> [DraftRecipient]
     
     /**
+     * `set_identity_signature` (spec/07) under an idempotency key the
+     * shell made: `expected_revision` is the catalog's, and blank or
+     * absent text clears the signature. A command.
+     */
+    func setIdentitySignature(token: CancelToken, idempotencyKey: String, identityId: String, expectedRevision: Int64, signature: String?) async throws  -> Receipt
+    
+    /**
      * `diagnostics_package()` (spec/07 "Queries"): the one UTF-8 JSON
      * document. The app and OS versions come from the shell, since the
      * core knows only its own. A query: the token races the core's
@@ -2818,6 +2825,27 @@ open func recipientCompletions(token: CancelToken, prefix: String, limit: UInt32
             completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterSequenceTypeDraftRecipient.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `set_identity_signature` (spec/07) under an idempotency key the
+     * shell made: `expected_revision` is the catalog's, and blank or
+     * absent text clears the signature. A command.
+     */
+open func setIdentitySignature(token: CancelToken, idempotencyKey: String, identityId: String, expectedRevision: Int64, signature: String?)async throws  -> Receipt  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_set_identity_signature(
+                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterString.lower(identityId),FfiConverterInt64.lower(expectedRevision),FfiConverterOptionString.lower(signature)
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeReceipt_lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -19698,6 +19726,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_recipient_completions() != 3862) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_sb_ffi_checksum_method_core_set_identity_signature() != 37526) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_diagnostics_package() != 23541) {

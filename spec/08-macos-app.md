@@ -68,6 +68,33 @@ The main window is laid out as Mail's on macOS 26:
   takes no height while there is nothing to report, and never sets the
   window's width.
 
+## Settings
+
+### Signatures
+
+Settings → Sending has a Signature section that writes one sending
+identity's signature source (`identities.signature_source`, 02)
+through `set_identity_signature` (07 "Identities"). The composer adds
+that source to the identity's drafts, two line breaks below the text, or
+below an empty first line with the caret in it; this section only stores
+it.
+
+- It lists the identities that can send, as the composer's From
+  control does, and offers an address picker only when there is more
+  than one. The text editor is plain and multi-line, in the system
+  font the composer's source uses.
+- Save is enabled only when the text differs from the stored
+  signature. Blank text clears it (a nil signature). CRLF and CR
+  become LF before the call; the core's refusal of more than 16 KiB
+  or of another control character is shown as it is.
+- A failed save keeps the typed text and says why. A `Conflict`
+  reads the catalog again, keeps the typed text and says the
+  signature changed meanwhile, so a second Save replaces it
+  knowingly.
+- Each identity keeps its edit while the Settings window is open, so
+  switching the address loses nothing. A read-only archive cannot
+  save.
+
 ## Backups settings (M1.8j)
 
 Settings → Backups uses only the Service API through the hand-written
@@ -615,6 +642,17 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
     layout; remote ones stay blocked in both.
   - Per-category defaults wait for the fidelity corpus (D16).
   - "Sender layout" and "View source" are always one click away.
+- **Preparing the next message:** once the main window's reader shows a
+  message, it opens the body of the one the user is likely to select
+  next, so that selection shows it at once: the row below, or the row
+  above when the shown message was reached from below.
+  - One body is prepared at a time, and only when its message is
+    already on this Mac: preparing never asks a server for anything,
+    marks nothing read and leaves a failure to the selection itself.
+  - The lease is an ordinary one (07). The selection takes it with the
+    message's current metadata; one that isn't used is released when
+    another is prepared, any message is selected or the pane closes. After five minutes,
+    or once the message's headers changed, the body is opened again.
 - **Marking read (M3.2):** when the reader shows one unread message of
   a Proton account, it marks that occurrence read through `set_flags`
   as `reader.mark_read` (02) says: at once, after that many seconds

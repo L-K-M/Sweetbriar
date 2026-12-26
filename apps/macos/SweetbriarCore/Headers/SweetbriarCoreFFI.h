@@ -438,6 +438,11 @@ uint64_t uniffi_sb_ffi_fn_method_core_parse_draft_recipients(uint64_t ptr, uint6
 uint64_t uniffi_sb_ffi_fn_method_core_recipient_completions(uint64_t ptr, uint64_t token, RustBuffer prefix, uint32_t limit
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SET_IDENTITY_SIGNATURE
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SET_IDENTITY_SIGNATURE
+uint64_t uniffi_sb_ffi_fn_method_core_set_identity_signature(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer identity_id, int64_t expected_revision, RustBuffer signature
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_DIAGNOSTICS_PACKAGE
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_DIAGNOSTICS_PACKAGE
 uint64_t uniffi_sb_ffi_fn_method_core_diagnostics_package(uint64_t ptr, uint64_t token, RustBuffer app_version, RustBuffer os_version
@@ -1402,6 +1407,12 @@ uint16_t uniffi_sb_ffi_checksum_method_core_parse_draft_recipients(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_RECIPIENT_COMPLETIONS
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_RECIPIENT_COMPLETIONS
 uint16_t uniffi_sb_ffi_checksum_method_core_recipient_completions(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SET_IDENTITY_SIGNATURE
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SET_IDENTITY_SIGNATURE
+uint16_t uniffi_sb_ffi_checksum_method_core_set_identity_signature(void
     
 );
 #endif

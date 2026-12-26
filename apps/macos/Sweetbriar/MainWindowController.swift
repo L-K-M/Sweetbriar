@@ -458,6 +458,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             appearance: appearanceModel,
             mailComposer: { [weak self] url in self?.onOpenMailto?(url) ?? false }
         )
+        reader.neighbour = { [weak messageList] shown, previous in
+            messageList?.model?.neighbour(of: shown, comingFrom: previous)
+        }
         self.reader = reader
         let drafts = DraftsListViewController(
             model: DraftListModel(source: bridge, catalog: bridge), appearance: appearanceModel)

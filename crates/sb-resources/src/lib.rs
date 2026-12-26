@@ -197,7 +197,8 @@ pub use sb_store::exports::{
 };
 pub use sb_store::identities::{
     IdentityError, IdentityResolutionInputs, IdentityRoute, IdentityWrite, SourceIdentityInputs,
-    SourceMessageHeaders, identity_resolution_inputs, set_default_identity, upsert_identity,
+    SourceMessageHeaders, identity_resolution_inputs, set_default_identity, set_identity_signature,
+    upsert_identity,
 };
 pub use sb_store::imports::{
     ImportJobState, ImportMessage, ImportParseState, ImportSummary, MAX_IMPORT_BATCH,

@@ -238,6 +238,54 @@ pub fn upsert_identity(tx: &Transaction, write: &IdentityWrite) -> Result<(), Id
     Ok(())
 }
 
+/// The longest signature an identity keeps, in UTF-8 bytes.
+pub const MAX_SIGNATURE_BYTES: usize = 16 * 1024;
+
+/// `set_identity_signature` (spec/07): the Markdown or plain text the
+/// composer adds to this identity's drafts, on any account that has
+/// identities, a Proton one included: the signature is the user's own and
+/// no sign-in overwrites it. Blank text clears it. A revision other than
+/// `expected_revision` is `Conflict`; the account's `config_generation`
+/// stays, as a signature is no part of the route.
+pub fn set_identity_signature(
+    tx: &Transaction,
+    identity_id: &str,
+    expected_revision: i64,
+    signature: Option<&str>,
+) -> Result<(), IdentityError> {
+    let signature = signature.filter(|text| !text.trim().is_empty());
+    if let Some(text) = signature {
+        if text.len() > MAX_SIGNATURE_BYTES {
+            return Err(invalid("signature", "a signature is at most 16 KiB"));
+        }
+        if text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        {
+            return Err(invalid("signature", "use text without control characters"));
+        }
+    }
+    let revision: i64 = tx
+        .query_row(
+            "SELECT revision FROM identities WHERE identity_id = ?1",
+            params![identity_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(store_error)?
+        .ok_or_else(|| StoreError::not_found(format!("identity {identity_id}")))?;
+    if revision != expected_revision {
+        return Err(StoreError::conflict("the identity changed since it was read").into());
+    }
+    tx.execute(
+        "UPDATE identities SET signature_source = ?2, revision = revision + 1
+         WHERE identity_id = ?1",
+        params![identity_id, signature],
+    )
+    .map_err(|e| IdentityError::Store(classify(e, "set an identity's signature")))?;
+    Ok(())
+}
+
 /// `set_default_identity(identity_id)` (spec/07, spec/05): make the
 /// identity its account's one default in one transaction — every other
 /// default of that account clears first, so the partial unique index and
