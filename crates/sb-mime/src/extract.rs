@@ -15,6 +15,7 @@ use mail_parser::{
 use sb_types::time::Timestamp;
 
 use crate::limits::SNIPPET_BYTES;
+use crate::search_document::{HiddenText, html_to_plain_text};
 use crate::summary::{MailboxAddress, MessageSummary};
 use crate::walk::{Cte, Region, TextExtent};
 
@@ -143,7 +144,7 @@ fn plain_preview(text: &str) -> Option<String> {
 }
 
 fn html_preview(html: &str) -> Option<String> {
-    plain_preview(&crate::search_document::html_to_plain_text(html))
+    plain_preview(&html_to_plain_text(html, HiddenText::Kept))
 }
 
 /// Preview the body part upstream `Message::body_preview` would choose,

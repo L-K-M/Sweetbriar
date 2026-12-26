@@ -11,12 +11,7 @@ itinerary.eml: reading document: not offered
 newsletter.eml: withheld 1 remote or linked image
 newsletter.eml: sender layout: complete
 newsletter.eml: reading document: not offered
-order-receipt.eml: sender layout: added number "55.89"
-order-receipt.eml: sender layout: added word "EUR"
-order-receipt.eml: sender layout: added word "Order"
-order-receipt.eml: sender layout: added number "SB-2026-1042"
-order-receipt.eml: sender layout: added word "confirmed,"
-order-receipt.eml: sender layout: added word "total"
+order-receipt.eml: sender layout: complete
 order-receipt.eml: reading document: not offered
 password-reset.eml: sender layout: complete
 password-reset.eml: reading document: complete

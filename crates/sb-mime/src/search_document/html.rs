@@ -1,6 +1,7 @@
 //! Minimal HTML5 tree sink. An arena holds every node, so neither traversal nor
 //! destruction recurses through hostile nesting. Attributes cannot contribute
-//! search text; only the parser's foreign-content integration flag is retained.
+//! search text; only the parser's foreign-content integration flag is retained,
+//! and whether they hide the element, which only the plain text for reading asks.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -14,7 +15,8 @@ use html5ever::tree_builder::{
 };
 use html5ever::{Attribute, ExpandedName, QualName, TokenizerResult, local_name, ns};
 
-use super::{Kind, Line, append_html_text, boundary, is_block};
+use super::{HiddenText, Kind, Line, append_html_text, boundary, is_block};
+use crate::render_css::{Showing, showing};
 
 type Handle = Rc<Node>;
 
@@ -45,6 +47,7 @@ struct Node {
     children: RefCell<Vec<usize>>,
     template: Cell<Option<usize>>,
     integration: bool,
+    showing: Cell<Showing>,
 }
 
 #[derive(Default)]
@@ -91,6 +94,7 @@ impl Tree {
             children: RefCell::new(Vec::new()),
             template: Cell::new(None),
             integration,
+            showing: Cell::new(Showing::Inherited),
         });
         nodes.push(node.clone());
         node
@@ -154,6 +158,7 @@ impl TreeSink for Tree {
         // The tokenizer checks each attribute against earlier attributes.
         self.charge(attrs.len().saturating_mul(attrs.len()));
         let node = self.create(name, None, flags.mathml_annotation_xml_integration_point);
+        node.showing.set(attributes_showing(&attrs));
         if flags.template {
             node.template.set(Some(self.anonymous(None).id));
         }
@@ -481,16 +486,37 @@ impl PlainText {
     }
 }
 
-pub(super) fn html_plain_text(html: &str) -> Result<String, HtmlLimit> {
+fn attributes_showing(attrs: &[Attribute]) -> Showing {
+    let own = |name: &str| {
+        attrs
+            .iter()
+            .find(|attr| attr.name.ns == ns!() && &*attr.name.local == name)
+    };
+    if own("hidden").is_some() {
+        return Showing::Absent;
+    }
+    own("style").map_or(Showing::Inherited, |style| showing(&style.value))
+}
+
+pub(super) fn html_plain_text(html: &str, hidden: HiddenText) -> Result<String, HtmlLimit> {
     let tree = parse_tree(html)?;
     let mut text = PlainText::default();
-    let mut stack = vec![(0, false, false)];
-    while let Some((id, preformatted, exiting)) = stack.pop() {
+    let mut stack = vec![(0, false, true, false)];
+    while let Some((id, preformatted, visible, exiting)) = stack.pop() {
         let node = tree.node(id);
         if let Some(contents) = &node.text {
-            text.text(&contents.borrow(), preformatted);
+            if visible {
+                text.text(&contents.borrow(), preformatted);
+            }
             continue;
         }
+        let visible = match (hidden, node.showing.get()) {
+            (HiddenText::Kept, _) => true,
+            (HiddenText::LeftOut, Showing::Inherited) => visible,
+            (HiddenText::LeftOut, Showing::Visible) => true,
+            (HiddenText::LeftOut, Showing::Hidden) => false,
+            (HiddenText::LeftOut, Showing::Absent) => continue,
+        };
         let tag = node.name.local.as_ref();
         let html_element = node.name.ns == ns!(html);
         if !exiting
@@ -505,18 +531,18 @@ pub(super) fn html_plain_text(html: &str) -> Result<String, HtmlLimit> {
         if exiting {
             continue;
         }
-        if html_element && tag == "br" {
+        if html_element && tag == "br" && visible {
             text.line_break();
         }
         let preformatted = preformatted
             || (html_element && matches!(tag, "listing" | "plaintext" | "pre" | "xmp"));
-        stack.push((id, preformatted, true));
+        stack.push((id, preformatted, visible, true));
         stack.extend(
             node.children
                 .borrow()
                 .iter()
                 .rev()
-                .map(|id| (*id, preformatted, false)),
+                .map(|id| (*id, preformatted, visible, false)),
         );
     }
     Ok(text.finish())
