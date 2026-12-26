@@ -374,7 +374,7 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
         report(entry)
     }
 
-    private static func isChoosable(_ entry: SidebarModel.Entry) -> Bool {
+    static func isChoosable(_ entry: SidebarModel.Entry) -> Bool {
         switch entry.target {
         case .window, .drafts, .outBox: return true
         case .unavailable: return false
