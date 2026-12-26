@@ -360,6 +360,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     private static let bannerInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
     /// Send's widest title before a long account name truncates.
     private static let sendMaximumWidth: CGFloat = 260
+    /// The arrow alone; an untitled pull-down is twice as wide by itself.
+    private static let sendLaterWidth: CGFloat = 28
     /// Every header row's label column, wide enough for "Subject:" at
     /// the system font. All five rows share it, so the controls they
     /// introduce start at one x instead of jogging by each label's width.
@@ -460,7 +462,13 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         sendButton.cell?.lineBreakMode = .byTruncatingMiddle
         sendButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sendButton.widthAnchor.constraint(lessThanOrEqualToConstant: Self.sendMaximumWidth).isActive = true
-        sendLaterButton.addItem(withTitle: "Send Later")
+        // Only the arrow at Send's edge, so that Send keeps room for the
+        // account's name. The menu says itself what can be chosen.
+        sendLaterButton.addItem(withTitle: "")
+        sendLaterButton.widthAnchor.constraint(equalToConstant: Self.sendLaterWidth).isActive = true
+        sendLaterButton.autoenablesItems = false
+        sendLaterButton.toolTip = "Send Later"
+        sendLaterButton.setAccessibilityLabel("Send Later")
         sendLaterButton.menu?.delegate = self
         sendLaterButton.setAccessibilityIdentifier("composeSendLater")
         undoSendButton.target = self
@@ -473,6 +481,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             sendLaterButton, keepBothButton, abandonButton,
         ])
         controls.spacing = 8
+        controls.setCustomSpacing(2, after: sendButton)
         let scroll = editorScroll
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -1764,7 +1773,7 @@ extension ComposeWindowController: ComposeCommands {
 // MARK: Send Later (spec/08 "Sending")
 
 extension ComposeWindowController: NSMenuDelegate {
-    /// The first item is the button's own title.
+    /// The first item is the button's own face.
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === sendLaterButton.menu else { return }
         while menu.items.count > 1 { menu.removeItem(at: 1) }

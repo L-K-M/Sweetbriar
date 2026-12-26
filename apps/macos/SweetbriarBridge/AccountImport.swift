@@ -128,7 +128,7 @@ public struct AccountImportPreview: Sendable {
                 "Couldn’t read Thunderbird’s profile. Check that ~/Library/Thunderbird "
                     + "holds a profile folder with a prefs.js file."
             case .profileTooLarge:
-                "Thunderbird’s profile is too large to read. Its prefs.js must be 16 MB or less."
+                "Thunderbird’s profile is too large. Sweetbriar reads a prefs.js under 16 MB with up to 256 accounts."
             }
         }
     }
