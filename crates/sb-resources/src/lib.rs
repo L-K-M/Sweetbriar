@@ -47,7 +47,7 @@ pub use sb_store::accounts::{
     syncable_accounts, update_account,
 };
 pub use sb_store::breaker::resolve_account_breaker_event;
-pub use sb_store::sync::ImapFilingOp;
+pub use sb_store::sync::{FolderRole, ImapFilingOp, choose_folder};
 mod bodies;
 pub use bodies::{
     AttachmentLease, BodyKind, BodyLease, ForwardSource, PublishedAttachment, PublishedBody,

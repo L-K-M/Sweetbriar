@@ -70,6 +70,14 @@ The main window is laid out as Mail's on macOS 26:
 
 ## Settings
 
+**Accounts: folders.** An IMAP account's row carries an Archive folder and
+a Trash folder menu once its folders are listed: where Archive and Move
+to Trash file its messages. "Automatic" follows the server's marks and
+the usual names and says which folder that is; below it are the
+account's folders that play no other role. The choice applies at once and
+moves nothing (07 `choose_folder`). Accounts whose provider fixes its
+folders don't show the menus.
+
 ### Signatures
 
 Settings → Sending has a Signature section that writes one sending

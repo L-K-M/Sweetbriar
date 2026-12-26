@@ -100,8 +100,7 @@ event log, a sender warning, Send Later with reply reminders, signatures,
 a command palette, `mailto:` links, whole forwards, provider hints during
 setup and a password change for IMAP accounts. PRs #749 to #754 and the
 `stack-20261226` ones carry them, so the entries they settle have left
-this file. Its remaining findings are the choice of an Archive folder and
-the macOS 27 UI tests below.
+this file. Its remaining finding is the macOS 27 UI tests below.
 
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
@@ -511,17 +510,6 @@ after recovery.
 ---
 
 ## Nice-to-have
-
-### A generic account's Archive folder can't be chosen
-
-Missing features — nice-to-have
-
-Archive and Move to Trash use the folder the server marks, or one with a
-usual name (04). A folder named anything else can't be
-chosen, and filing answers that there is none.
-
-Fix: A folder choice per role in Settings → Accounts, stored with the
-mailbox.
 
 ### Snippets stored before block-aware HTML text still join blocks
 

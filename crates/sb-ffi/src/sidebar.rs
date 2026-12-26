@@ -87,6 +87,9 @@ pub struct Mailbox {
     pub name: String,
     pub delimiter: Option<String>,
     pub role: Option<MailboxRole>,
+    /// Whether the user chose this folder for its role (spec/04 "Generic
+    /// IMAP roles").
+    pub role_chosen: bool,
     pub kind: MailboxKind,
     pub selectable: bool,
     pub total: u64,
@@ -102,6 +105,7 @@ impl Mailbox {
             name: mailbox.name,
             delimiter: mailbox.delimiter,
             role: mailbox.role.map(MailboxRole::from_service),
+            role_chosen: mailbox.role_chosen,
             kind: match mailbox.kind {
                 sb_service::MailboxKind::Folder => MailboxKind::Folder,
                 sb_service::MailboxKind::Label => MailboxKind::Label,
@@ -334,6 +338,7 @@ mod tests {
                 name: "Inbox".to_owned(),
                 delimiter: None,
                 role: None,
+                role_chosen: false,
                 kind: MailboxKind::Folder,
                 selectable: true,
                 total: 2,

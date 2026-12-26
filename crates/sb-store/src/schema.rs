@@ -78,7 +78,9 @@ const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35, 41];
 /// Version 46 records a Microsoft 365 filing grant.
 /// Version 47 records the Graph send request boundary.
 /// Version 48 drops the list rows IMAP inventories left behind;
-/// version 49 tells automatic messages apart (05 "Answers").
+/// version 49 tells automatic messages apart (05 "Answers");
+/// version 50 keeps the user's Archive and Trash folders (04 "Generic
+/// IMAP roles").
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -275,6 +277,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 49,
         run: migration_49,
+    },
+    Migration {
+        version: 50,
+        run: migration_50,
     },
 ];
 
@@ -1406,6 +1412,23 @@ fn migration_49(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
            CHECK (automatic IS NULL OR automatic IN (0,1));
          ALTER TABLE d_message_summary ADD COLUMN automatic INTEGER
            CHECK (automatic IS NULL OR automatic IN (0,1));",
+    )
+    .map_err(bug)
+}
+
+/// Version 50 (spec/02, spec/04 "Generic IMAP roles"): what an IMAP
+/// listing said about a mailbox's role, apart from the Archive or Trash
+/// folder the user chose.
+fn migration_50(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "ALTER TABLE mailboxes ADD COLUMN listed_role TEXT
+           CHECK (listed_role IN ('inbox','sent','drafts','trash','junk','archive','all','flagged'));
+         ALTER TABLE mailboxes ADD COLUMN chosen_role TEXT
+           CHECK (chosen_role IN ('archive','trash'));
+         CREATE UNIQUE INDEX mailboxes_chosen_role ON mailboxes(account_id, chosen_role)
+           WHERE chosen_role IS NOT NULL;
+         UPDATE mailboxes SET listed_role = role
+         WHERE account_id IN (SELECT account_id FROM accounts WHERE kind = 'imap');",
     )
     .map_err(bug)
 }

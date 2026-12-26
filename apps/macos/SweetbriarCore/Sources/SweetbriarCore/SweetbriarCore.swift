@@ -1296,6 +1296,14 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func cancelProtonSignIn(token: CancelToken, signInId: String) async throws 
     
     /**
+     * `choose_folder(account_id, role, mailbox_id)` (spec/07 "Account
+     * management") under an idempotency key the shell made: a generic
+     * IMAP account's Archive or Trash folder, or none to follow the
+     * server and the folder names. A command.
+     */
+    func chooseFolder(token: CancelToken, idempotencyKey: String, accountId: String, role: FolderRole, mailboxId: Int64?) async throws  -> Receipt
+    
+    /**
      * Only the one-time code and verifier enter the core. Tokens stay there.
      */
     func connectGraph(token: CancelToken, key: String, tenant: String, client: String, code: Data, verifier: Data) async throws  -> String
@@ -2275,6 +2283,28 @@ open func cancelProtonSignIn(token: CancelToken, signInId: String)async throws  
             completeFunc: ffi_sb_ffi_rust_future_complete_void,
             freeFunc: ffi_sb_ffi_rust_future_free_void,
             liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `choose_folder(account_id, role, mailbox_id)` (spec/07 "Account
+     * management") under an idempotency key the shell made: a generic
+     * IMAP account's Archive or Trash folder, or none to follow the
+     * server and the folder names. A command.
+     */
+open func chooseFolder(token: CancelToken, idempotencyKey: String, accountId: String, role: FolderRole, mailboxId: Int64?)async throws  -> Receipt  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_choose_folder(
+                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterString.lower(accountId),FfiConverterTypeFolderRole_lower(role),FfiConverterOptionInt64.lower(mailboxId)
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeReceipt_lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -8730,6 +8760,11 @@ public struct Mailbox: Equatable, Hashable {
     public var name: String
     public var delimiter: String?
     public var role: MailboxRole?
+    /**
+     * Whether the user chose this folder for its role (spec/04 "Generic
+     * IMAP roles").
+     */
+    public var roleChosen: Bool
     public var kind: MailboxKind
     public var selectable: Bool
     public var total: UInt64
@@ -8737,12 +8772,17 @@ public struct Mailbox: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(mailboxId: Int64, accountId: String, name: String, delimiter: String?, role: MailboxRole?, kind: MailboxKind, selectable: Bool, total: UInt64, unread: UInt64) {
+    public init(mailboxId: Int64, accountId: String, name: String, delimiter: String?, role: MailboxRole?, 
+        /**
+         * Whether the user chose this folder for its role (spec/04 "Generic
+         * IMAP roles").
+         */roleChosen: Bool, kind: MailboxKind, selectable: Bool, total: UInt64, unread: UInt64) {
         self.mailboxId = mailboxId
         self.accountId = accountId
         self.name = name
         self.delimiter = delimiter
         self.role = role
+        self.roleChosen = roleChosen
         self.kind = kind
         self.selectable = selectable
         self.total = total
@@ -8770,6 +8810,7 @@ public struct FfiConverterTypeMailbox: FfiConverterRustBuffer {
                 name: FfiConverterString.read(from: &buf), 
                 delimiter: FfiConverterOptionString.read(from: &buf), 
                 role: FfiConverterOptionTypeMailboxRole.read(from: &buf), 
+                roleChosen: FfiConverterBool.read(from: &buf), 
                 kind: FfiConverterTypeMailboxKind.read(from: &buf), 
                 selectable: FfiConverterBool.read(from: &buf), 
                 total: FfiConverterUInt64.read(from: &buf), 
@@ -8783,6 +8824,7 @@ public struct FfiConverterTypeMailbox: FfiConverterRustBuffer {
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterOptionString.write(value.delimiter, into: &buf)
         FfiConverterOptionTypeMailboxRole.write(value.role, into: &buf)
+        FfiConverterBool.write(value.roleChosen, into: &buf)
         FfiConverterTypeMailboxKind.write(value.kind, into: &buf)
         FfiConverterBool.write(value.selectable, into: &buf)
         FfiConverterUInt64.write(value.total, into: &buf)
@@ -14422,6 +14464,76 @@ public func FfiConverterTypeEndpointSecurity_lower(_ value: EndpointSecurity) ->
 
 
 /**
+ * A role the user can give a folder of their choice (spec/04 "Generic
+ * IMAP roles").
+ */
+
+public enum FolderRole: Equatable, Hashable {
+    
+    case archive
+    case trash
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FolderRole: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFolderRole: FfiConverterRustBuffer {
+    typealias SwiftType = FolderRole
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FolderRole {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .archive
+        
+        case 2: return .trash
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FolderRole, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .archive:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .trash:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFolderRole_lift(_ buf: RustBuffer) throws -> FolderRole {
+    return try FfiConverterTypeFolderRole.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFolderRole_lower(_ value: FolderRole) -> RustBuffer {
+    return FfiConverterTypeFolderRole.lower(value)
+}
+
+
+
+/**
  * What the From list may offer for an identity (spec/02).
  */
 
@@ -19924,6 +20036,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_cancel_proton_sign_in() != 9704) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_sb_ffi_checksum_method_core_choose_folder() != 23463) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_connect_graph() != 16615) {

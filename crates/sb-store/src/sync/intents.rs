@@ -574,7 +574,7 @@ pub fn record_imap_evidence(
 
 /// The account's Trash mailbox, or `InvalidInput` when the server names
 /// none (`delete_to_trash` has nowhere to file).
-fn trash_mailbox(tx: &Transaction, account_id: &str) -> Result<i64, StoreError> {
+pub(super) fn trash_mailbox(tx: &Transaction, account_id: &str) -> Result<i64, StoreError> {
     tx.query_row(
         "SELECT mailbox_id FROM mailboxes
          WHERE account_id = ?1 AND role = 'trash' AND selectable = 1 AND sync_state <> 'gone'
@@ -585,7 +585,8 @@ fn trash_mailbox(tx: &Transaction, account_id: &str) -> Result<i64, StoreError> 
     .optional()
     .map_err(|e| classify(e, "find the account's Trash mailbox"))?
     .ok_or_else(|| StoreError::InvalidInput {
-        message: "the account names no Trash mailbox to file into".to_owned(),
+        message: "this account has no known Trash folder. Choose one in Settings → Accounts."
+            .to_owned(),
     })
 }
 

@@ -86,6 +86,39 @@ struct AccountsSettingsTests {
               disconnect: false, signIn: true)
     }
 
+    @Test func aGenericAccountsArchiveAndTrashFoldersCanBeChosen() async throws {
+        let account = Self.account(id: "imap", kind: .imap, state: .active, username: "owner")
+        let bridge = Self.account(id: "bridge", kind: .imap, state: .active)
+        let source = FakeAccountSettingsSource(accounts: [account, bridge])
+        let model = AccountsSettingsModel(source: source)
+        #expect(!model.offersFolders(account), "nothing is known before the first read")
+        await source.list([
+            Self.folder(1, "INBOX", .inbox), Self.folder(2, "Archive", .archive),
+            Self.folder(3, "Old mail"), Self.folder(4, "Trash", .trash),
+            Self.folder(5, "Projects", selectable: false),
+        ])
+        await model.load()
+        #expect(model.offersFolders(account) && !model.offersFolders(bridge))
+
+        var listed = try #require(model.mailboxes["imap"])
+        #expect(
+            AccountsSettingsModel.folderChoices(for: .archive, in: listed).map(\.name)
+                == ["Archive", "Old mail"])
+        #expect(AccountsSettingsModel.automaticTitle(for: .archive, in: listed) == "Automatic (Archive)")
+        #expect(AccountsSettingsModel.chosenFolder(for: .archive, in: listed) == nil)
+
+        await model.chooseFolder(accountId: "imap", role: .archive, mailboxId: 3)
+        #expect(
+            await source.calls == [.chooseFolder(accountId: "imap", role: .archive, mailboxId: 3)])
+        #expect(model.commandStatus == "Archive folder changed")
+        listed = try #require(model.mailboxes["imap"])
+        #expect(AccountsSettingsModel.chosenFolder(for: .archive, in: listed)?.name == "Old mail")
+        #expect(AccountsSettingsModel.automaticTitle(for: .archive, in: listed) == "Automatic")
+
+        let bare = [Self.folder(1, "INBOX", .inbox), Self.folder(3, "Old mail")]
+        #expect(AccountsSettingsModel.automaticTitle(for: .trash, in: bare) == "Automatic (none found)")
+    }
+
     @Test func aCommandReReadsAccounts() async {
         let account = Self.account(state: .active)
         let source = FakeAccountSettingsSource(accounts: [account])
@@ -289,6 +322,14 @@ struct AccountsSettingsTests {
         #expect(await source.reads == 2)
     }
 
+    private static func folder(
+        _ id: Int64, _ name: String, _ role: MailboxRole? = nil, selectable: Bool = true
+    ) -> Mailbox {
+        Mailbox(
+            mailboxId: id, accountId: "imap", name: name, delimiter: "/", role: role, kind: .folder,
+            selectable: selectable, total: 0, unread: 0)
+    }
+
     private static func account(
         id: String = "proton-1", kind: AccountKind = .proton,
         state: AccountState, name: String = "Owner", username: String? = nil
@@ -314,6 +355,7 @@ private func heldLists(_ count: Int, in source: FakeAccountSettingsSource) async
 private actor FakeAccountSettingsSource: AccountSettingsSource {
     enum Call: Equatable {
         case update(accountId: String, displayName: String)
+        case chooseFolder(accountId: String, role: FolderRole, mailboxId: Int64?)
         case pause(accountId: String)
         case resume(accountId: String)
         case disconnect(accountId: String)
@@ -373,6 +415,25 @@ private actor FakeAccountSettingsSource: AccountSettingsSource {
             )
         }
         return Self.receipt("update_account")
+    }
+
+    private var mailboxList: [Mailbox] = []
+    func list(_ mailboxes: [Mailbox]) { mailboxList = mailboxes }
+    func mailboxes(accountId: String) async throws -> Mailboxes {
+        Mailboxes(generation: 1, mailboxes: mailboxList)
+    }
+
+    func chooseFolder(accountId: String, role: FolderRole, mailboxId: Int64?) async throws -> Receipt {
+        calls.append(.chooseFolder(accountId: accountId, role: role, mailboxId: mailboxId))
+        if let failure { throw failure }
+        for index in mailboxList.indices {
+            let isChosen = mailboxList[index].mailboxId == mailboxId
+            if isChosen || mailboxList[index].role == role.mailboxRole {
+                mailboxList[index].role = isChosen ? role.mailboxRole : nil
+                mailboxList[index].roleChosen = isChosen
+            }
+        }
+        return Self.receipt("choose_folder")
     }
 
     func pauseAccount(accountId: String) async throws -> Receipt {

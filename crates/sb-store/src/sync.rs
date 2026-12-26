@@ -22,6 +22,7 @@ mod flags;
 mod headers;
 mod intents;
 mod inventory;
+mod roles;
 pub use bodies::{
     ImapBody, ImapBodyCommit, ImapCoverage, ImapMailboxCoverage, MAX_PENDING_BODIES,
     PendingImapBody, commit_imap_body, imap_coverage, imap_open_state, pending_imap_bodies,
@@ -44,6 +45,7 @@ pub use intents::{
     quarantine_imap_occurrence, record_imap_evidence,
 };
 pub use inventory::{InventoryStats, record_inventory, resolve_imap_breaker_event};
+pub use roles::{FolderRole, choose_folder};
 
 use std::collections::BTreeMap;
 
@@ -144,7 +146,7 @@ const STATE_GONE: &str = "gone";
 struct StoredMailbox {
     mailbox_id: i64,
     delimiter: Option<String>,
-    role: Option<String>,
+    listed_role: Option<String>,
     kind: String,
     selectable: bool,
     sync_state: String,
@@ -153,7 +155,8 @@ struct StoredMailbox {
 
 /// Reconcile one complete LIST of an IMAP account with its `mailboxes`
 /// rows (spec/04 step 1): new names are inserted `new`, listed rows
-/// take the observed kind, role, delimiter and selectability, rows
+/// take the observed kind, delimiter and selectability, and the role
+/// unless the user chose another folder for it, rows
 /// missing from the LIST become `gone` with their occurrences kept,
 /// and `gone` rows listed again resume (`backfilling` when they keep an
 /// epoch, else `new`). Any change advances the list generation, so the
@@ -189,7 +192,7 @@ pub fn reconcile_mailboxes(
         };
         let returning = row.sync_state == STATE_GONE;
         let differs = row.delimiter != mailbox.delimiter.map(String::from)
-            || row.role.as_deref() != mailbox.role.map(MailboxRole::as_str)
+            || row.listed_role.as_deref() != mailbox.role.map(MailboxRole::as_str)
             || row.kind != mailbox.kind.as_str()
             || row.selectable != mailbox.selectable;
         if !returning && !differs {
@@ -204,7 +207,7 @@ pub fn reconcile_mailboxes(
         };
         tx.execute(
             "UPDATE mailboxes
-             SET delimiter = ?2, role = ?3, kind = ?4, selectable = ?5, sync_state = ?6,
+             SET delimiter = ?2, listed_role = ?3, kind = ?4, selectable = ?5, sync_state = ?6,
                  revision = revision + 1
              WHERE mailbox_id = ?1",
             params![
@@ -236,6 +239,12 @@ pub fn reconcile_mailboxes(
         )
         .map_err(|e| classify(e, "mark a mailbox gone"))?;
         reconciled.gone.push(row.mailbox_id);
+    }
+
+    for mailbox_id in roles::settle_roles(tx, account_id)? {
+        if !reconciled.added.contains(&mailbox_id) && !reconciled.changed.contains(&mailbox_id) {
+            reconciled.changed.push(mailbox_id);
+        }
     }
 
     for ids in [
@@ -464,7 +473,7 @@ fn stored_mailboxes(
     let read = |e| classify(e, "read the account's mailboxes");
     let mut statement = tx
         .prepare(
-            "SELECT mailbox_id, remote_name, delimiter, role, kind, selectable, sync_state,
+            "SELECT mailbox_id, remote_name, delimiter, listed_role, kind, selectable, sync_state,
                     uidvalidity
              FROM mailboxes WHERE account_id = ?1",
         )
@@ -476,7 +485,7 @@ fn stored_mailboxes(
                 StoredMailbox {
                     mailbox_id: row.get(0)?,
                     delimiter: row.get(2)?,
-                    role: row.get(3)?,
+                    listed_role: row.get(3)?,
                     kind: row.get(4)?,
                     selectable: row.get(5)?,
                     sync_state: row.get(6)?,
@@ -495,8 +504,8 @@ fn insert_mailbox(
 ) -> Result<i64, StoreError> {
     tx.execute(
         "INSERT INTO mailboxes
-         (account_id, remote_name, delimiter, role, kind, selectable, sync_state)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+         (account_id, remote_name, delimiter, role, listed_role, kind, selectable, sync_state)
+         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7)",
         params![
             account_id,
             mailbox.remote_name,

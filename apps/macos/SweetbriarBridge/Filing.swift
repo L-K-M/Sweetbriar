@@ -155,7 +155,10 @@ public enum FilingRefusal: Error, Sendable, Equatable, LocalizedError {
         case .anotherAccount(let mailbox):
             "\(mailbox) belongs to another account. Messages can't move between accounts."
         case .noArchive:
-            "This account has no Archive folder. Use Move to… to choose a folder."
+            """
+            This account has no Archive folder. Choose one in Settings → \
+            Accounts, or use Move to… for these messages.
+            """
         case .mailboxesUnread:
             "This account's mailboxes haven't loaded yet. Try again in a moment."
         case .alreadyThere(let mailbox):

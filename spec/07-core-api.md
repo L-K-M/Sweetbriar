@@ -61,7 +61,7 @@ async fn Core::shutdown(self);   // flush writer, release the lease
 
 | Area | Commands |
 |---|---|
-| Accounts | `begin_proton_sign_in(params)`, `continue_proton_sign_in(sign_in_id, step)`, `cancel_proton_sign_in(sign_in_id)` (M2.13), `add_bridge_account(params)` (merged; the app no longer offers it), `add_imap_account(params)` (M2.18), `update_imap_password(id, password)`, `update_account(id, params)`, `pause_account(id)`, `resume_account(id)`, `verify_proton_account(id, answer)`, `disconnect_account(id)`, `set_account_appearance(id, expected_revision, appearance)`, `set_account_logo(id, expected_revision, png)` (`png` none clears; 02 "Account logos", M6.6b) |
+| Accounts | `begin_proton_sign_in(params)`, `continue_proton_sign_in(sign_in_id, step)`, `cancel_proton_sign_in(sign_in_id)` (M2.13), `add_bridge_account(params)` (merged; the app no longer offers it), `add_imap_account(params)` (M2.18), `update_imap_password(id, password)`, `update_account(id, params)`, `choose_folder(id, role, mailbox_id)`, `pause_account(id)`, `resume_account(id)`, `verify_proton_account(id, answer)`, `disconnect_account(id)`, `set_account_appearance(id, expected_revision, appearance)`, `set_account_logo(id, expected_revision, png)` (`png` none clears; 02 "Account logos", M6.6b) |
 | Identities | `upsert_identity(params)`, `set_identity_signature(id, expected_revision, signature)`, `set_default_identity(id)`, `set_identity_appearance(id, expected_revision, appearance)` |
 | Import/export | `start_import(paths, target)` → job id, `confirm_import(job_id, variants)` (09), `cancel_job(id)`, `start_export(scope, format, destination)` |
 | Search index | `start_search_rebuild()` → job id, `resume_search_rebuild(job_id)`, `retry_search_index()`; `cancel_job(id)` also routes to rebuild jobs |
@@ -401,6 +401,13 @@ async fn Core::shutdown(self);   // flush writer, release the lease
     `display_name`. It bumps `revision`, not
     `config_generation`. Proton credentials change only by signing in
     again (above).
+  - `choose_folder(id, role, mailbox_id)` sets the folder a generic IMAP
+    account archives into or moves deleted messages to (`role` is
+    `Archive` or `Trash`), or with no `mailbox_id` follows the server and
+    the folder names again (04 "Generic IMAP roles"). It moves no
+    messages and changes nothing on the server. Another kind of account,
+    and a mailbox that isn't a selectable folder or already plays another
+    role, is `InvalidInput`.
   - The local archive account has no server: pausing, resuming or
     disconnecting it is `InvalidInput` on field `account`, as for
     disconnecting any account that isn't Proton's (M2.12).

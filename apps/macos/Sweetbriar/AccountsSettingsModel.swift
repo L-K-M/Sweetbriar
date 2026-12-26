@@ -12,6 +12,9 @@ import SweetbriarBridge
 final class AccountsSettingsModel {
     /// The stored accounts, by sort order then id.
     private(set) var accounts: [Account] = []
+    /// The mailboxes of each account whose Archive and Trash folders the
+    /// user can choose, by account id.
+    private(set) var mailboxes: [String: [Mailbox]] = [:]
     /// True while a list read runs; the view shows a spinner only
     /// until the first list lands.
     private(set) var isLoading = false
@@ -97,6 +100,32 @@ final class AccountsSettingsModel {
         account.kind == .proton || account.kind == .graph || account.changesPassword
     }
 
+    /// Only a generic IMAP account's folders can be chosen (spec/07
+    /// `choose_folder`), once a sync has listed them.
+    func offersFolders(_ account: Account) -> Bool {
+        account.changesPassword && mailboxes[account.accountId]?.isEmpty == false
+    }
+
+    /// The folders that can play `role`: the ones that play no other.
+    static func folderChoices(for role: FolderRole, in mailboxes: [Mailbox]) -> [Mailbox] {
+        mailboxes.filter {
+            $0.kind == .folder && $0.selectable && ($0.role == nil || $0.role == role.mailboxRole)
+        }
+    }
+
+    /// The folder the user chose for `role`, or nil for the automatic one.
+    static func chosenFolder(for role: FolderRole, in mailboxes: [Mailbox]) -> Mailbox? {
+        mailboxes.first { $0.role == role.mailboxRole && $0.roleChosen }
+    }
+
+    /// The choice that follows the server, naming the folder it means.
+    /// While another is chosen, that folder isn't known.
+    static func automaticTitle(for role: FolderRole, in mailboxes: [Mailbox]) -> String {
+        if chosenFolder(for: role, in: mailboxes) != nil { return "Automatic" }
+        let found = mailboxes.first { $0.kind == .folder && $0.role == role.mailboxRole }
+        return "Automatic (\(found?.name ?? "none found"))"
+    }
+
     /// Read the account list and the previews setting.
     func load() async {
         loadGeneration &+= 1
@@ -108,6 +137,9 @@ final class AccountsSettingsModel {
             let listed = try await source.accounts()
             guard generation == loadGeneration else { return }
             accounts = listed
+            let read = try await readMailboxes(of: listed)
+            guard generation == loadGeneration else { return }
+            mailboxes = read
         } catch {
             guard generation == loadGeneration else { return }
             // A cancelled read (the tab went away) is no failure to show.
@@ -116,6 +148,15 @@ final class AccountsSettingsModel {
         // The previews toggle reads its own setting, so a failed list
         // read doesn't leave it showing a default.
         await loadPreviews(for: generation)
+    }
+
+    private func readMailboxes(of accounts: [Account]) async throws -> [String: [Mailbox]] {
+        var read: [String: [Mailbox]] = [:]
+        for account in accounts where account.changesPassword {
+            read[account.accountId] = try await source.mailboxes(accountId: account.accountId)
+                .mailboxes
+        }
+        return read
     }
 
     /// Re-read the previews setting; a failure keeps the last value.
@@ -165,6 +206,16 @@ final class AccountsSettingsModel {
         }
         await run(accountId: accountId, status: "Renamed") {
             _ = try await self.source.updateAccount(accountId: accountId, displayName: name)
+        }
+    }
+
+    /// File `role`'s messages into the folder `mailboxId` names, or into
+    /// the one the server or its name suggests.
+    func chooseFolder(accountId: String, role: FolderRole, mailboxId: Int64?) async {
+        let status = role == .archive ? "Archive folder changed" : "Trash folder changed"
+        await run(accountId: accountId, status: status) {
+            _ = try await self.source.chooseFolder(
+                accountId: accountId, role: role, mailboxId: mailboxId)
         }
     }
 
@@ -225,7 +276,9 @@ final class AccountsSettingsModel {
         // list's re-read below fails.
         onAccountsChanged()
         do {
-            accounts = try await source.accounts()
+            let listed = try await source.accounts()
+            mailboxes = try await readMailboxes(of: listed)
+            accounts = listed
         } catch {
             // The command landed; only the list is stale.
             commandError = "\(status), but the account list didn't refresh: "
