@@ -162,7 +162,7 @@ struct AccountsSettingsView: View {
                     .accessibilityIdentifier("account-disconnect-\(account.accountId)")
                 }
                 if AccountsSettingsModel.offersSignInAgain(account) {
-                    Button("Sign in again") { onSignInAgain(account) }
+                    Button(account.signInTitle) { onSignInAgain(account) }
                         .accessibilityIdentifier("account-signin-\(account.accountId)")
                 }
             }

@@ -46,7 +46,8 @@ struct AccountsSettingsTests {
             Self.account(id: "proton-paused", state: .paused),
             Self.account(id: "proton-attention", state: .needsAttention),
             Self.account(id: "proton-disconnected", state: .disconnected),
-            Self.account(id: "imap", kind: .imap, state: .active),
+            Self.account(id: "bridge", kind: .imap, state: .active),
+            Self.account(id: "imap", kind: .imap, state: .active, username: "owner@example.org"),
         ]
         var found: [String: Account] = [:]
         for account in cases { found[account.accountId] = account }
@@ -78,8 +79,11 @@ struct AccountsSettingsTests {
               disconnect: true, signIn: true)
         check("proton-disconnected", offersPause: true, title: "Pause", canToggle: false,
               disconnect: false, signIn: true)
-        check("imap", offersPause: true, title: "Pause", canToggle: true,
+        check("bridge", offersPause: true, title: "Pause", canToggle: true,
               disconnect: false, signIn: false)
+        // Its password can be changed here; Bridge's comes from Bridge.
+        check("imap", offersPause: true, title: "Pause", canToggle: true,
+              disconnect: false, signIn: true)
     }
 
     @Test func aCommandReReadsAccounts() async {
@@ -287,12 +291,12 @@ struct AccountsSettingsTests {
 
     private static func account(
         id: String = "proton-1", kind: AccountKind = .proton,
-        state: AccountState, name: String = "Owner"
+        state: AccountState, name: String = "Owner", username: String? = nil
     ) -> Account {
         Account(
             accountId: id, kind: kind, displayName: name, state: state,
             stateReason: nil, sortOrder: 1,
-            username: kind == .proton ? "owner@example.org" : nil
+            username: username ?? (kind == .proton ? "owner@example.org" : nil)
         )
     }
 }

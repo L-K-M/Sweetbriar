@@ -336,9 +336,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func signInAgain(_ account: Account) {
-        if account.kind == .graph {
+        switch account.kind {
+        case .graph:
             addGraphAccount()
-        } else {
+        case .imap:
+            mainWindow?.showWindow(nil)
+            mainWindow?.beginImapPasswordChange(for: account)
+        default:
             mainWindow?.beginProtonSignIn(signingInAgain: account)
         }
     }

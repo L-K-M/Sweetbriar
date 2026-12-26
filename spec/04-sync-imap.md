@@ -380,8 +380,8 @@ move the worker has not started is cancelled instead.
 
 | Condition | Account state | User sees |
 |---|---|---|
-| Connection refused | `needs_attention` | "Bridge isn't running" (retries continue) |
-| Login rejected | `needs_attention` | "Bridge password changed or account signed out in Bridge" |
+| Connection refused | `needs_attention` | "Bridge isn't running"; for a generic server "The server refused the connection" (retries continue) |
+| Login rejected | `needs_attention` | "Bridge password changed or account signed out in Bridge"; for a generic server "The server refused the username or password", with a way to enter a new one (`update_imap_password`, 07) |
 | Certificate pin mismatch | `needs_attention` | "Bridge's certificate changed", with the re-trust flow (10) |
 | Generic server's certificate rejected by the platform verifier | `needs_attention` | "The server's certificate isn't trusted" (no re-trust flow; resume once the server is fixed, 10) |
 | Epoch change or breaker event | `active` with an open event | "Bridge rebuilt mailboxes; reconciling" or "Review N disappeared messages" |

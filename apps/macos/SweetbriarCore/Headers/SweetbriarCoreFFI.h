@@ -353,6 +353,11 @@ uint64_t uniffi_sb_ffi_fn_method_core_set_app_active(uint64_t ptr, int8_t active
 uint64_t uniffi_sb_ffi_fn_method_core_update_account(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer account_id, RustBuffer display_name
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_UPDATE_IMAP_PASSWORD
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_UPDATE_IMAP_PASSWORD
+uint64_t uniffi_sb_ffi_fn_method_core_update_imap_password(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer account_id, RustBuffer password
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_VERIFY_PROTON_ACCOUNT
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_VERIFY_PROTON_ACCOUNT
 uint64_t uniffi_sb_ffi_fn_method_core_verify_proton_account(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer account_id, RustBuffer answer
@@ -1295,6 +1300,12 @@ uint16_t uniffi_sb_ffi_checksum_method_core_set_app_active(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_UPDATE_ACCOUNT
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_UPDATE_ACCOUNT
 uint16_t uniffi_sb_ffi_checksum_method_core_update_account(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_UPDATE_IMAP_PASSWORD
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_UPDATE_IMAP_PASSWORD
+uint16_t uniffi_sb_ffi_checksum_method_core_update_imap_password(void
     
 );
 #endif

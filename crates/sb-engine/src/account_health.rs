@@ -13,7 +13,8 @@ use sb_resources::graph::unfetched_count;
 use sb_resources::proton_sync::{ProtonCoverage, open_breaker_events, proton_coverage};
 use sb_resources::{
     APP_IDENTITY_REFUSED_REASON, AccountKind, AccountState, HUMAN_VERIFICATION_REASON,
-    SESSION_REFUSED_REASON, StoredAccount, accounts, diagnostics_message, proton_account,
+    IMAP_PASSWORD_REFUSED, SESSION_REFUSED_REASON, StoredAccount, accounts, diagnostics_message,
+    proton_account,
 };
 
 use crate::windows::{AccountHealthSubscription, Windows};
@@ -273,7 +274,7 @@ fn locked_addresses(keys: &dyn sb_resources::KeyStore) -> Vec<String> {
 }
 
 /// The condition for one account (spec/04's table): the three Proton
-/// reasons match frozen constants; any other stored reason is a pause.
+/// reasons and a refused IMAP password match frozen constants; any other stored reason is a pause.
 fn condition(
     account: &StoredAccount,
     refusal_message: Option<&str>,
@@ -287,7 +288,7 @@ fn condition(
             Some(crate::graph::SIGN_IN) if account.kind == AccountKind::Graph => {
                 AccountCondition::SignInAgain
             }
-            Some(SESSION_REFUSED_REASON) => AccountCondition::SignInAgain,
+            Some(SESSION_REFUSED_REASON | IMAP_PASSWORD_REFUSED) => AccountCondition::SignInAgain,
             Some(HUMAN_VERIFICATION_REASON) => AccountCondition::Verify { challenge_held },
             Some(APP_IDENTITY_REFUSED_REASON) => AccountCondition::VersionRefused {
                 message: refusal_message.unwrap_or_default().to_owned(),

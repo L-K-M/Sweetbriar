@@ -1587,6 +1587,185 @@ fn an_untrusted_certificate_stores_no_generic_account() {
     shutdown_promptly(engine);
 }
 
+/// The engine for a generic IMAP account on this test's own server,
+/// whose certificate stands for one the platform trusts.
+fn open_generic(scratch: &ScratchDir, secrets: &Arc<FakeSecrets>) -> Engine {
+    let store: Arc<dyn SecretStore> = secrets.clone();
+    let pin = CertificatePin::of_der(&cert_der());
+    block_on(Engine::open_with_generic_imap(
+        &scratch.path().join("store"),
+        store,
+        pin,
+    ))
+    .expect("the engine opens")
+}
+
+fn add_generic(engine: &Engine, port: u16) -> String {
+    block_on(engine.add_imap_account(
+        "setup-imap",
+        sb_resources::ImapAccountParams {
+            display_name: "Work".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            username: "owner@example.org".to_owned(),
+            password: Secret::new(PASSWORD.as_bytes().to_vec()),
+            imap_port: port,
+            imap_security: EndpointSecurity::Tls,
+            identities: vec![BridgeIdentity {
+                email: "owner@example.org".to_owned(),
+                display_name: "Owner".to_owned(),
+                is_default: true,
+                sendable: IdentitySendable::Provisional,
+            }],
+        },
+    ))
+    .expect("setup")
+    .account_id
+}
+
+const PASSWORD_REFUSED: &str = "The server refused the username or password";
+
+fn condition(engine: &Engine, account: &str) -> crate::AccountCondition {
+    block_on(engine.account_health())
+        .unwrap()
+        .into_iter()
+        .find(|health| health.account_id == account)
+        .expect("the account has a health row")
+        .condition
+}
+
+#[test]
+fn a_new_imap_password_brings_a_refused_account_back() {
+    let scratch = ScratchDir::new("account-imap-password");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        // The provider ended the password: the worker's session and the
+        // first new one are refused.
+        bridge_script(false),
+        bridge_script(false),
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+    ])
+    .unwrap();
+    let engine = open_generic(&scratch, &secrets);
+    let account = add_generic(&engine, server.port());
+    eventually("the refusal names the password", || {
+        state(&engine, &account).1.as_deref() == Some(PASSWORD_REFUSED)
+    });
+    assert_eq!(
+        condition(&engine, &account),
+        crate::AccountCondition::SignInAgain
+    );
+    eventually("the worker ends", || {
+        !engine.account_jobs().running(&account)
+    });
+    let reference = format!("account/{account}/imap-password");
+    let update = |key: &str, password: &str| {
+        block_on(engine.update_imap_password(
+            key,
+            &account,
+            Secret::new(password.as_bytes().to_vec()),
+        ))
+    };
+
+    let refused = update("password-1", "still-wrong-71C0");
+    assert!(
+        matches!(&refused, Err(EngineError::InvalidInput { .. })),
+        "{refused:?}"
+    );
+    let stored = |engine: &Engine| {
+        engine
+            .resources()
+            .get_secret(&reference)
+            .expect("the password is stored")
+            .expose()
+            .to_vec()
+    };
+    assert_eq!(
+        stored(&engine),
+        PASSWORD.as_bytes(),
+        "a refusal stores nothing"
+    );
+    assert_eq!(
+        state(&engine, &account).1.as_deref(),
+        Some(PASSWORD_REFUSED)
+    );
+
+    let receipt = update("password-2", "renewed-94AE").expect("the server accepts it");
+    assert_eq!(stored(&engine), b"renewed-94AE");
+    eventually("the account syncs again", || all_synced(&engine, &account));
+    assert_eq!(state(&engine, &account), (AccountState::Active, None));
+
+    let logins = commands(&server, "LOGIN");
+    let again = update("password-2", "never-sent-0000").expect("a replay");
+    assert_eq!(again, receipt);
+    assert_eq!(commands(&server, "LOGIN"), logins, "a replay asks nothing");
+    assert_eq!(stored(&engine), b"renewed-94AE");
+    shutdown_promptly(engine);
+}
+
+#[test]
+fn a_new_imap_password_leaves_a_paused_account_paused() {
+    let scratch = ScratchDir::new("account-imap-password-paused");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        bridge_script(true),
+    ])
+    .unwrap();
+    let engine = open_generic(&scratch, &secrets);
+    let account = add_generic(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    block_on(engine.pause_account("pause", &account)).unwrap();
+
+    block_on(engine.update_imap_password(
+        "password",
+        &account,
+        Secret::new(b"renewed-94AE".to_vec()),
+    ))
+    .expect("the server accepts it");
+
+    assert_eq!(state(&engine, &account).0, AccountState::Paused);
+    assert!(!engine.account_jobs().running(&account));
+    shutdown_promptly(engine);
+}
+
+#[test]
+fn only_a_generic_account_takes_an_imap_password() {
+    let scratch = ScratchDir::new("account-imap-password-bridge");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server =
+        FakeImapServer::serve(vec![bridge_script(true), sync_script(Inbox::Listed)]).unwrap();
+    let engine = open(&scratch, &secrets);
+    let bridge = add(&engine, server.port());
+    let accounts = block_on(engine.accounts()).unwrap();
+    assert_eq!(accounts.len(), 2, "Bridge's and the local archive");
+
+    for account in accounts {
+        let refused = block_on(engine.update_imap_password(
+            "password",
+            &account.account_id,
+            Secret::new(b"renewed-94AE".to_vec()),
+        ));
+        assert!(
+            matches!(&refused, Err(EngineError::InvalidInput { field, .. })
+                if field.as_str() == "account"),
+            "{refused:?}, Bridge's account is {bridge}"
+        );
+    }
+    let unknown = block_on(engine.update_imap_password(
+        "password",
+        "no-such-account",
+        Secret::new(b"renewed-94AE".to_vec()),
+    ));
+    assert!(
+        matches!(&unknown, Err(EngineError::NotFound { .. })),
+        "{unknown:?}"
+    );
+    shutdown_promptly(engine);
+}
+
 #[test]
 fn a_rebuilt_server_resyncs_every_mailbox_and_opens_one_epoch_event() {
     let scratch = ScratchDir::new("account-worker-epoch");

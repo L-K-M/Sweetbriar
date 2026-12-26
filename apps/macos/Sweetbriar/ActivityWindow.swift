@@ -228,8 +228,8 @@ private struct ActivityView: View {
             if let unfetched = Self.presentation.unfetched(health.unfetched) {
                 line(unfetched)
             }
-            if ActivityPresentation.offersSignInAgain(health.condition), let account {
-                Button("Sign in again") { onSignInAgain(account) }
+            if let account, ActivityPresentation.offersSignInAgain(health.condition, for: account) {
+                Button(account.signInTitle) { onSignInAgain(account) }
             }
             if let action = ActivityPresentation.verifyAction(health.condition) {
                 Button(action.title) { onVerify(health.accountId, action) }
