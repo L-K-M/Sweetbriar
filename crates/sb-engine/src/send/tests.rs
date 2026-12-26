@@ -1063,20 +1063,7 @@ fn cross_account_notice_is_none_without_a_warning() {
     );
 
     seed_other_account(&engine);
-    // A forward needs its original's body.
-    let original = engine
-        .resources()
-        .publish_object(b"Subject: hello\n\noriginal\n".to_vec())
-        .unwrap();
-    sql(
-        &engine,
-        &format!(
-            "INSERT INTO acquisitions (acquisition_id, content_sha256, byte_length, object_state, first_acquired_at) VALUES (1, '{}', {}, 'published', 0);
-         UPDATE logical_messages SET acquisition_id = 1 WHERE message_id = 21;",
-            original.id().sha256_hex(),
-            original.id().byte_length()
-        ),
-    );
+    engine.give_body(21);
     let forward = block_on(engine.create_draft(
         &engine.new_idempotency_key(),
         DraftSource::Forward { occurrence_id: 22 },

@@ -237,4 +237,32 @@ impl Engine {
 mod tests;
 
 #[cfg(test)]
+impl Engine {
+    /// Store a small original for a message a test planted: a forward
+    /// needs one (spec/05).
+    pub(crate) fn give_body(&self, message_id: i64) {
+        let original = self
+            .resources()
+            .publish_object(b"Subject: hello\n\noriginal\n".to_vec())
+            .unwrap();
+        let statement = format!(
+            "INSERT INTO acquisitions (acquisition_id, content_sha256, byte_length, object_state,
+                first_acquired_at)
+             VALUES (1, '{}', {}, 'published', 0);
+             UPDATE logical_messages SET acquisition_id = 1 WHERE message_id = {message_id};",
+            original.id().sha256_hex(),
+            original.id().byte_length()
+        );
+        sb_test_support::block_on(self.resources().write(
+            sb_resources::WritePriority::User,
+            move |tx| {
+                tx.execute_batch(&statement).unwrap();
+                Ok(())
+            },
+        ))
+        .unwrap();
+    }
+}
+
+#[cfg(test)]
 mod attachment_tests;
