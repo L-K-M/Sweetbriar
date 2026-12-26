@@ -509,6 +509,7 @@ async fn run_account(
         queues: Queues {
             opened,
             failed: bodies::FailedBodies::default(),
+            bodies: bodies::BodyQueue::default(),
             wake: poll,
             woken: false,
         },
@@ -736,6 +737,7 @@ async fn serve(
         // brings them back.
         let mut more = false;
         if passed.is_ok() {
+            carried.queues.bodies = bodies::BodyQueue::default();
             let ran = tokio::select! {
                 result = run_queues(worker, account_id, policy, connection, &mut carried.queues) => result,
                 () = stopped(stop.clone()) => return Served::Stopped,
@@ -833,6 +835,7 @@ struct Queues {
     /// step 4), most recent first.
     opened: Arc<ImapOpened>,
     failed: bodies::FailedBodies,
+    bodies: bodies::BodyQueue,
     /// The engine's wake after a local change or an opened body
     /// ([`AccountJobs::wake`]).
     wake: watch::Receiver<()>,
@@ -872,17 +875,7 @@ async fn run_queues(
     queues: &mut Queues,
 ) -> Result<bool, ImapError> {
     let intents = intents::drain(worker, account_id, policy, connection).await?;
-    let opened = queues.opened.ids(account_id);
-    let bodies = bodies::drain(
-        worker,
-        account_id,
-        policy,
-        connection,
-        &opened,
-        &mut queues.failed,
-        &queues.wake,
-    )
-    .await?;
+    let bodies = bodies::drain(worker, account_id, policy, connection, queues).await?;
     Ok(intents || bodies)
 }
 

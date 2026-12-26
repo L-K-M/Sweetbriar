@@ -36,6 +36,7 @@ use sb_resources::{
     StoreError, Timestamp, UidFlags, WritePriority,
 };
 
+use super::bodies::BodyQueue;
 use super::idle::{Scope, is_inbox};
 use super::{Carried, Queues, run_queues};
 use crate::engine::Worker;
@@ -248,6 +249,7 @@ async fn interrupted(
     if !queues.take_wake() {
         return Ok(false);
     }
+    queues.bodies = BodyQueue::default();
     run_queues(worker, account_id, policy, connection, queues)
         .await
         .map_err(PassError::Queue)?;

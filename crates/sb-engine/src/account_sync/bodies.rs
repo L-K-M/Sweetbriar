@@ -8,7 +8,7 @@
 //! re-check resyncs the mailbox. A body that couldn't be fetched waits
 //! ([`FailedBodies`]) while the queue goes on with the others.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
@@ -18,19 +18,38 @@ use sb_resources::imap_bodies::{
 };
 use sb_resources::sync::quarantine_occurrence_intents;
 use sb_resources::{BodyValue, Connection, ImapError, QuarantineReason, WritePriority};
-use tokio::sync::watch;
 
-use super::{MAX_PENDING_BODIES, Worker};
+use super::{MAX_PENDING_BODIES, Queues, Worker};
 use crate::policy::Policy;
 
 /// How many bodies one drain fetches before the worker looks for other
 /// work: a batch small enough that a long backlog never starves sync.
 const BODY_BATCH: usize = 8;
 
+/// Bodies read from the store's queue at once. The read sorts every
+/// message without a body, so a long backlog doesn't pay for it each
+/// drain.
+const BODY_READ: usize = 16 * BODY_BATCH;
+
 /// How long a body waits after its first failure that counts; each
 /// further one doubles it, up to [`MAX_BODY_WAIT`].
 const FIRST_BODY_WAIT: Duration = Duration::from_secs(30);
 const MAX_BODY_WAIT: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// The bodies to fetch, as the store's queue stood when they were read.
+/// A pass and a wake start it over, since either may put a message first.
+#[derive(Debug, Default)]
+pub(super) struct BodyQueue {
+    pending: VecDeque<PendingImapBody>,
+    /// The store had no more than was last read from it.
+    exhausted: bool,
+}
+
+impl BodyQueue {
+    fn has_more(&self) -> bool {
+        !(self.exhausted && self.pending.is_empty())
+    }
+}
 
 /// Bodies whose fetch failed, each left out of the queue until its wait
 /// ends, so one the server refuses never holds back the ones behind it.
@@ -79,36 +98,52 @@ impl FailedBodies {
 }
 
 /// Fetch and commit up to [`BODY_BATCH`] of the account's pending
-/// bodies, or only the `opened` ones, and answer whether more are left.
-/// A wake stops the batch early, since it may be a message the user just
+/// bodies, the `opened` ones first, and answer whether more are left. A
+/// wake stops the batch early, since it may be a message the user just
 /// opened. A transport failure ends the session, as any pass's does.
 pub(super) async fn drain(
     worker: &Worker,
     account_id: &str,
     policy: Policy,
     connection: &mut Connection,
-    opened: &[i64],
-    failed: &mut FailedBodies,
-    wake: &watch::Receiver<()>,
+    queues: &mut Queues,
 ) -> Result<bool, ImapError> {
-    let waiting = failed.waiting(Instant::now());
-    // Waiting messages stay in the store's queue, so ask for that many
-    // more: a run of them ahead can't fill every batch.
-    let limit = (BODY_BATCH + waiting.len()).min(MAX_PENDING_BODIES);
-    let id = account_id.to_owned();
-    let first = opened.to_vec();
-    let pending = worker
-        .blocking(move |resources| resources.read(|tx| pending_imap_bodies(tx, &id, &first, limit)))
-        .await;
-    let Ok(Ok(mut pending)) = pending else {
-        return Ok(false);
-    };
-    pending.retain(|body| !waiting.contains(&body.message_id));
-    pending.truncate(BODY_BATCH);
-    let more = pending.len() == BODY_BATCH;
+    let Queues {
+        opened,
+        failed,
+        bodies: queue,
+        wake,
+        ..
+    } = queues;
+    if queue.pending.is_empty() && !queue.exhausted {
+        let waiting = failed.waiting(Instant::now());
+        // Waiting messages stay in the store's queue, so ask for that many
+        // more: a run of them ahead can't fill every batch.
+        let limit = (BODY_READ + waiting.len()).min(MAX_PENDING_BODIES);
+        let id = account_id.to_owned();
+        let first = opened.ids(account_id);
+        let pending = worker
+            .blocking(move |resources| {
+                resources.read(|tx| pending_imap_bodies(tx, &id, &first, limit))
+            })
+            .await;
+        let Ok(Ok(pending)) = pending else {
+            return Ok(false);
+        };
+        queue.exhausted = pending.len() < limit;
+        queue.pending = pending
+            .into_iter()
+            .filter(|body| !waiting.contains(&body.message_id))
+            .collect();
+        // Nothing but waiting ones: another read says the same.
+        queue.exhausted |= queue.pending.is_empty();
+    }
 
     let mut selected = None;
-    for body in pending {
+    for _ in 0..BODY_BATCH {
+        let Some(body) = queue.pending.pop_front() else {
+            break;
+        };
         match acquire(worker, account_id, policy, connection, &body, &mut selected).await {
             Ok(true) => failed.acquired(body.message_id),
             Ok(false) => failed.failed(body.message_id, false, Instant::now()),
@@ -122,7 +157,7 @@ pub(super) async fn drain(
             return Ok(true);
         }
     }
-    Ok(more)
+    Ok(queue.has_more())
 }
 
 /// Fetch one body: the epoch check, the peek, the identity check, the
