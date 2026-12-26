@@ -16,7 +16,7 @@ use sb_resources::{
     SourceMessageHeaders, StoreError, StoredDraft, StoredRevision, Timestamp, Transaction,
     UnknownResolution, WritePriority, cancel_send, compose, compose_catalog, confirm_send_route,
     draft, out_box as stored_out_box, replay, resolve_unknown_send, retry_rejected_recipients,
-    run_once, send_draft,
+    run_once, schedule_send, send_draft, send_scheduled_now,
 };
 
 use crate::drafts::{encode_receipt_id, receipt_id};
@@ -28,6 +28,8 @@ use crate::{Engine, EngineError};
 
 /// The commands' names in `command_receipts` (spec/07).
 const SEND_DRAFT: &str = "send_draft";
+const SCHEDULE_SEND: &str = "schedule_send";
+const SEND_SCHEDULED_NOW: &str = "send_scheduled_now";
 const CANCEL_SEND: &str = "cancel_send";
 const RESOLVE_UNKNOWN_SEND: &str = "resolve_unknown_send";
 const CONFIRM_SEND_ROUTE: &str = "confirm_send_route";
@@ -109,6 +111,57 @@ impl Engine {
         revision_id: &str,
         acks: &[String],
     ) -> Result<SendQueued, EngineError> {
+        self.queue_draft(idempotency_key, draft_id, revision_id, acks, None)
+            .await
+    }
+
+    /// `schedule_send(draft_id, revision_id, acks, send_at)` (spec/05 step
+    /// 1, 07): [`Engine::send_draft`] for a time the user chose.
+    pub async fn schedule_send(
+        &self,
+        idempotency_key: &str,
+        draft_id: &str,
+        revision_id: &str,
+        acks: &[String],
+        send_at: Timestamp,
+    ) -> Result<SendQueued, EngineError> {
+        self.queue_draft(idempotency_key, draft_id, revision_id, acks, Some(send_at))
+            .await
+    }
+
+    /// `send_scheduled_now(attempt_id)` (spec/05 step 2, 07): queue a
+    /// scheduled attempt without waiting for its time, or after it was
+    /// missed.
+    pub async fn send_scheduled_now(
+        &self,
+        idempotency_key: &str,
+        attempt_id: &str,
+    ) -> Result<Receipt, EngineError> {
+        let id = attempt_id.to_owned();
+        let receipt = self
+            .attempt_command(
+                idempotency_key,
+                attempt_id,
+                SEND_SCHEDULED_NOW,
+                move |tx, now| send_scheduled_now(tx, &id, now),
+            )
+            .await?;
+        self.account_jobs().wake();
+        Ok(receipt)
+    }
+
+    async fn queue_draft(
+        &self,
+        idempotency_key: &str,
+        draft_id: &str,
+        revision_id: &str,
+        acks: &[String],
+        send_at: Option<Timestamp>,
+    ) -> Result<SendQueued, EngineError> {
+        let command = match send_at {
+            Some(_) => SCHEDULE_SEND,
+            None => SEND_DRAFT,
+        };
         validate_idempotency_key(idempotency_key)?;
         if draft_id.is_empty() {
             return Err(EngineError::invalid_input(
@@ -127,7 +180,7 @@ impl Engine {
         // and before composing bytes nothing would reference (07).
         let replay_key = idempotency_key.to_owned();
         let replayed = self
-            .read_through(move |resources| resources.read(|tx| replay(tx, &replay_key, SEND_DRAFT)))
+            .read_through(move |resources| resources.read(|tx| replay(tx, &replay_key, command)))
             .await?;
         if let Some(receipt) = replayed {
             return Ok(SendQueued {
@@ -236,7 +289,7 @@ impl Engine {
                     &compose_identity,
                     in_reply_to,
                     references,
-                    now,
+                    send_at.unwrap_or(now),
                 )
             })
             .await?;
@@ -258,9 +311,14 @@ impl Engine {
         let receipt = self
             .resources()
             .write(WritePriority::User, move |tx| {
-                let receipt = run_once(tx, &key, SEND_DRAFT, now, |tx| {
+                let receipt = run_once(tx, &key, command, now, |tx| {
                     refuse_blocked(tx, &fenced)?;
-                    send_draft(tx, &attempt, &object, undo_seconds, now)?;
+                    match send_at {
+                        Some(at) => {
+                            schedule_send(tx, &attempt, &object, at, undo_seconds, now)?;
+                        }
+                        None => send_draft(tx, &attempt, &object, undo_seconds, now)?,
+                    }
                     Ok(encode_receipt_id("attempt_id", &attempt.attempt_id))
                 })?;
                 Ok(receipt)
@@ -603,6 +661,11 @@ pub struct OutBoxRow {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub hold_until: Option<Timestamp>,
+    /// The time the user chose for a scheduled send (spec/05 step 1).
+    pub send_at: Option<Timestamp>,
+    /// A scheduled attempt still `held` too long after its time: nothing
+    /// sends it until the user says so (spec/05 step 2).
+    pub missed: bool,
     pub resolved_at: Option<Timestamp>,
     pub send_requested_at: Option<Timestamp>,
     /// The Proton draft the attempt created, which becomes the sent
@@ -644,6 +707,8 @@ impl OutBoxRow {
             created_at: row.created_at,
             updated_at: row.updated_at,
             hold_until: row.hold_until,
+            send_at: row.send_at,
+            missed: row.missed,
             resolved_at: row.resolved_at,
             send_requested_at: row.send_requested_at,
             proton_draft_id: row.proton_draft_id,

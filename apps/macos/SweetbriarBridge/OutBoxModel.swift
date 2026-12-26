@@ -53,6 +53,7 @@ public final class OutBoxModel {
 
     /// What the user can do to one row (spec/08 "Out Box").
     public enum Action: Equatable, Sendable {
+        case sendNow
         case cancelSend
         case confirmAndSend
         case markAsSent
@@ -111,6 +112,7 @@ public final class OutBoxModel {
         var actions: [Action] = []
         switch attempt.state {
         case .held, .queued:
+            if attempt.state == .held && attempt.sendAtMs != nil { actions.append(.sendNow) }
             actions.append(.cancelSend)
             if attempt.state == .queued && attempt.waitsForConfirmation {
                 actions.append(.confirmAndSend)
@@ -135,7 +137,7 @@ public final class OutBoxModel {
     public static func needsConfirmation(_ action: Action) -> Bool {
         switch action {
         case .sendAgain, .keepAsDraft: return true
-        case .cancelSend, .confirmAndSend, .markAsSent, .retryRejectedRecipients: return false
+        case .sendNow, .cancelSend, .confirmAndSend, .markAsSent, .retryRejectedRecipients: return false
         }
     }
 
@@ -149,6 +151,8 @@ public final class OutBoxModel {
         let key = UUID().uuidString
         do {
             switch action {
+            case .sendNow:
+                _ = try await source.sendScheduledNow(idempotencyKey: key, attemptId: id)
             case .cancelSend:
                 _ = try await source.cancelSend(idempotencyKey: key, attemptId: id)
             case .confirmAndSend:
@@ -239,6 +243,10 @@ public final class OutBoxModel {
     nonisolated private static func status(of row: OutBoxRow, now: Date) -> String {
         switch row.state {
         case .held:
+            if let sendAtMs = row.sendAtMs {
+                let time = SendLater.formatted(Date(timeIntervalSince1970: TimeInterval(sendAtMs) / 1000))
+                return row.missed ? "Not sent: Sweetbriar wasn't open at \(time)" : "Sends \(time)"
+            }
             let left = Double(row.holdUntilMs ?? 0) / 1000 - now.timeIntervalSince1970
             return "Sending in \(max(Int(left.rounded(.up)), 0)) s"
         case .queued:

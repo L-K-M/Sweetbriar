@@ -161,6 +161,14 @@ private actor HoldingSendSource: SendSource {
             receipt: Receipt(command: "send_draft", resultJson: "{}", createdAtMs: 0),
             attemptId: "attempt-1")
     }
+    func scheduleSend(
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String], sendAtMs: Int64
+    ) async throws -> SendQueued {
+        fatalError("not part of this test")
+    }
+    func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        fatalError("not part of this test")
+    }
     func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt {
         Receipt(command: "cancel_send", resultJson: "{}", createdAtMs: 0)
     }

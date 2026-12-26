@@ -1436,6 +1436,7 @@ CREATE TABLE send_attempts (
   proton_draft_id   TEXT,                          -- the draft Proton created, which becomes the sent message (migration 34, 05)
   proton_uploads_json TEXT,                        -- the attachments uploaded so far, in the frozen MIME's order (migration 34, 05)
   send_requested_at INTEGER CHECK (send_requested_at IS NULL OR proton_draft_id IS NOT NULL), -- Proton only, committed just before the send request (migration 34, 05)
+  send_at           INTEGER,                       -- the time the user chose for a scheduled send (migration 44, 05)
   CHECK (resolution IS NULL OR state = 'outcome_unknown'),
   CHECK ((resolution IS NULL) = (resolved_at IS NULL)),
   FOREIGN KEY (revision_id, draft_id, account_id, identity_id)
@@ -1984,6 +1985,8 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
   accounts from Bridge's wording to their own (04-sync-imap "Account
   states and health"). It changes one text column, so it takes no
   snapshot.
+- **Migration 44** adds `send_attempts.send_at`, null for every attempt
+  so far (05 step 1).
 - **Before any migration that rewrites or drops data,** the engine takes a
   `VACUUM INTO` snapshot, keeping the last two. Migration 28 is the first;
   migration 1 has none. A new store migrating from version 0 holds

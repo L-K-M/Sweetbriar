@@ -721,6 +721,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         revealPendingAccountInbox()
     }
 
+    /// Show the Out Box, for a notification about a missed send.
+    func showOutBox() {
+        sidebar?.choose(entryID: SidebarModel.unifiedOutBoxID)
+    }
+
     /// What the window shows of the accounts' Inboxes, as the new-mail
     /// notifier's withdrawal rule needs it (spec/10 "Notifications").
     func inboxState(isActive: Bool) -> NewMailInboxState {

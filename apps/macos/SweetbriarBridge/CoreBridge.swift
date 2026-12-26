@@ -1372,6 +1372,32 @@ extension CoreBridge: SendSource {
         return SendQueued(queued)
     }
 
+    /// `schedule_send(draft_id, revision_id, acks, send_at)` under a
+    /// shell-made key, like `sendDraft`.
+    public func scheduleSend(
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String], sendAtMs: Int64
+    ) async throws -> SendQueued {
+        let token = SweetbriarCore.CancelToken()
+        let queued = try await Self.withCancellation(token: token) {
+            try await self.core.scheduleSend(
+                token: token, idempotencyKey: idempotencyKey, draftId: draftId,
+                revisionId: revisionId, acks: acks, sendAtMs: sendAtMs
+            )
+        }
+        return SendQueued(queued)
+    }
+
+    /// `send_scheduled_now(attempt_id)` under a shell-made key.
+    public func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        let token = SweetbriarCore.CancelToken()
+        let receipt = try await Self.withCancellation(token: token) {
+            try await self.core.sendScheduledNow(
+                token: token, idempotencyKey: idempotencyKey, attemptId: attemptId
+            )
+        }
+        return Receipt(receipt)
+    }
+
     /// `cancel_send(attempt_id)` under a shell-made key.
     public func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt {
         let token = SweetbriarCore.CancelToken()

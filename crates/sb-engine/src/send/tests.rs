@@ -1126,3 +1126,44 @@ fn cross_account_notice_conflicts_on_a_stale_revision() {
     }
     block_on(engine.shutdown()).unwrap();
 }
+
+#[test]
+fn a_scheduled_send_keeps_its_time_and_can_go_out_early() {
+    let (_scratch, engine) = scratch_engine("engine-schedule-send");
+    seed(&engine);
+    // No worker may claim what this test queues.
+    sql(
+        &engine,
+        "UPDATE accounts SET state = 'paused' WHERE account_id = 'acct-1';",
+    );
+    let draft = create(&engine);
+    let saved = save(&engine, draft.draft_id(), None);
+    let send_at = Timestamp::from_millis(engine.resources().now().as_millis() + 86_400_000);
+    let key = engine.new_idempotency_key();
+    let schedule = |at: Timestamp| {
+        block_on(engine.schedule_send(&key, draft.draft_id(), saved.revision_id(), &[], at))
+    };
+
+    let refused = schedule(Timestamp::from_millis(1)).unwrap_err();
+    assert!(
+        matches!(refused, EngineError::InvalidInput { .. }),
+        "{refused:?}"
+    );
+    let queued = schedule(send_at).unwrap();
+    assert_eq!(queued.receipt().command(), "schedule_send");
+    // A repeated key answers the first attempt, whatever its time.
+    let replayed = schedule(Timestamp::from_millis(send_at.as_millis() + 1)).unwrap();
+    assert_eq!(replayed.attempt_id(), queued.attempt_id());
+
+    let row = block_on(engine.out_box()).unwrap().live.remove(0);
+    assert_eq!(row.state, AttemptState::Held);
+    assert_eq!(row.send_at, Some(send_at));
+    assert!(!row.missed);
+
+    block_on(engine.send_scheduled_now(&engine.new_idempotency_key(), queued.attempt_id()))
+        .unwrap();
+    let row = block_on(engine.out_box()).unwrap().live.remove(0);
+    assert_eq!(row.state, AttemptState::Queued);
+    assert_eq!(row.send_at, Some(send_at), "the choice stays on record");
+    block_on(engine.shutdown()).unwrap();
+}

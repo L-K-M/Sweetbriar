@@ -204,6 +204,11 @@ Otherwise the draft keeps its state.
      - set the draft to `queued`.
      - If this transaction fails, the published object is an orphan, and
        GC handles it.
+   - **`schedule_send(draft_id, revision_id, acks, send_at)`** is the same
+     command for a later time: `send_at` is stored on the attempt (02), and
+     `hold_until` is `send_at`, or the end of the undo window if that is
+     later. `send_at` must lie ahead, by a year at most; anything else is
+     `InvalidInput`. The frozen MIME's `Date` is `send_at`.
    - The frozen bytes, identity, envelope and recipients never change
      afterwards. Editing the draft again creates a new revision and,
      if sent, a new attempt.
@@ -217,6 +222,13 @@ Otherwise the draft keeps its state.
      that committed first wins. At startup a `held` attempt whose window
      passed while the app was closed is queued the same way; one whose
      window is still open stays `held` until it ends.
+   - **A scheduled attempt** is sent by this Mac, so only while Sweetbriar
+     is open; neither Proton nor another server knows of it before. Up to
+     4 hours after `send_at` it is queued as above, as soon as the worker
+     runs. **Later than that it is missed:** it stays `held`, nothing sends
+     it, and the Out Box asks. The user sends it now or cancels it.
+   - `send_scheduled_now(attempt_id)` queues a scheduled `held` attempt at
+     once, due, missed or not. Any other attempt is `Conflict`.
 3. **`queued` → `submitting`** commits before any network I/O.
    - **Before claiming,** the engine checks that the attempt's
      `config_generation` equals the account's current one. If the account

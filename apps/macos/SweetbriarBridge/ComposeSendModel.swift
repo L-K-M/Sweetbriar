@@ -49,10 +49,12 @@ public final class ComposeSendModel {
     private let isCrossAccountAcknowledged: CrossAccountAcknowledged
     private let sleep: @Sendable (Duration) async throws -> Void
 
-    /// The action's key and revision: a retry of the same action replays
-    /// the key, a new saved revision starts a new action (spec/07).
+    /// The action's key, revision and time: a retry of the same action
+    /// replays the key, a new saved revision or another time starts a new
+    /// action (spec/07).
     private var sendKey: String?
     private var sendRevision: String?
+    private var sendTime: Date?
     private var cancelKey: String?
     private var cancelAttemptId: String?
     private var holdTask: Task<Void, Never>?
@@ -89,7 +91,14 @@ public final class ComposeSendModel {
     /// Settle, queue and hold the current saved revision. A failure
     /// keeps the draft editable and carries its message.
     @discardableResult
-    public func send() async -> Bool {
+    public func send() async -> Bool { await send(at: nil) }
+
+    /// Settle the current saved revision and queue it for `time`. The
+    /// window then closes: the Out Box holds the message and cancels it.
+    @discardableResult
+    public func schedule(at time: Date) async -> Bool { await send(at: time) }
+
+    private func send(at time: Date?) async -> Bool {
         guard !isBusy else { return false }
         state = .sending
         let revision: String
@@ -102,8 +111,9 @@ public final class ComposeSendModel {
             fail(with: error)
             return false
         }
-        if sendRevision != revision {
+        if sendRevision != revision || sendTime != time {
             sendRevision = revision
+            sendTime = time
             sendKey = UUID().uuidString
         }
         guard let key = sendKey else {
@@ -113,6 +123,15 @@ public final class ComposeSendModel {
         do {
             guard let acks = try await crossAccountAcks(for: revision) else {
                 return false
+            }
+            if let time {
+                _ = try await source.scheduleSend(
+                    idempotencyKey: key, draftId: draftId, revisionId: revision, acks: acks,
+                    sendAtMs: Int64((time.timeIntervalSince1970 * 1000).rounded()))
+                state = .idle
+                clearAction()
+                closeAfterHold()
+                return true
             }
             let queued = try await source.sendDraft(
                 idempotencyKey: key, draftId: draftId, revisionId: revision, acks: acks)
@@ -225,6 +244,7 @@ public final class ComposeSendModel {
         undoError = nil
         sendKey = nil
         sendRevision = nil
+        sendTime = nil
         cancelKey = nil
         cancelAttemptId = nil
     }

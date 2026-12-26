@@ -128,6 +128,11 @@ pub struct OutBoxRow {
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub hold_until_ms: Option<i64>,
+    /// The time the user chose for a scheduled send (spec/05 step 1).
+    pub send_at_ms: Option<i64>,
+    /// A scheduled attempt still `held` too long after its time: nothing
+    /// sends it until the user says so (spec/05 step 2).
+    pub missed: bool,
     pub resolved_at_ms: Option<i64>,
     pub send_requested_at_ms: Option<i64>,
     /// The Proton draft the attempt created, which becomes the sent
@@ -172,6 +177,8 @@ impl OutBoxRow {
             created_at_ms: row.created_at.as_millis(),
             updated_at_ms: row.updated_at.as_millis(),
             hold_until_ms: row.hold_until.map(|time| time.as_millis()),
+            send_at_ms: row.send_at.map(|time| time.as_millis()),
+            missed: row.missed,
             resolved_at_ms: row.resolved_at.map(|time| time.as_millis()),
             send_requested_at_ms: row.send_requested_at.map(|time| time.as_millis()),
             proton_draft_id: row.proton_draft_id,
@@ -314,6 +321,44 @@ impl Core {
             receipt: Receipt::from_engine(queued.receipt()),
             attempt_id: queued.attempt_id().to_owned(),
         })
+    }
+
+    /// `schedule_send(draft_id, revision_id, acks, send_at)` (spec/07):
+    /// [`Core::send_draft`] for a time the user chose, in UTC
+    /// milliseconds. A time that isn't ahead, or is more than a year
+    /// ahead, is `InvalidInput`.
+    pub async fn schedule_send(
+        &self,
+        idempotency_key: &str,
+        draft_id: &str,
+        revision_id: &str,
+        acks: Vec<String>,
+        send_at_ms: i64,
+    ) -> Result<SendQueued, CoreError> {
+        let send_at = sb_engine::Timestamp::from_millis(send_at_ms);
+        let queued = self
+            .engine()
+            .schedule_send(idempotency_key, draft_id, revision_id, &acks, send_at)
+            .await?;
+        Ok(SendQueued {
+            receipt: Receipt::from_engine(queued.receipt()),
+            attempt_id: queued.attempt_id().to_owned(),
+        })
+    }
+
+    /// `send_scheduled_now(attempt_id)` (spec/07): a scheduled attempt
+    /// still `held`, missed or not, becomes `queued`. Any other attempt
+    /// is `Conflict`; an unknown one is `NotFound`.
+    pub async fn send_scheduled_now(
+        &self,
+        idempotency_key: &str,
+        attempt_id: &str,
+    ) -> Result<Receipt, CoreError> {
+        let receipt = self
+            .engine()
+            .send_scheduled_now(idempotency_key, attempt_id)
+            .await?;
+        Ok(Receipt::from_engine(&receipt))
     }
 
     /// `cross_account_notice(draft_id, revision_id)` (spec/07): the

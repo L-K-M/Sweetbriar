@@ -25,6 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// is open and stopped with the archive or at termination
     /// (spec/10 "Notifications").
     private var newMailNotifier: NewMailNotifier?
+    /// Announces scheduled messages Sweetbriar wasn't open to send.
+    private var outBoxNotifier: OutBoxNotifier?
     /// Ends the workers' backoffs after a sleep or a network change.
     private var networkWatch: NetworkWatch?
     private var hangWatch: HangWatch?
@@ -117,6 +119,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 source: bridge, poster: UNUserNotificationCenterPoster())
             self.newMailNotifier = notifier
             notifier.start()
+            let outBoxNotifier = OutBoxNotifier(
+                source: bridge, poster: UNUserNotificationCenterPoster())
+            self.outBoxNotifier = outBoxNotifier
+            outBoxNotifier.start()
             // The window may already show an Inbox: start from what
             // it shows now, not from an empty state.
             self.reconcileNewMailNotifications(isActive: NSApplication.shared.isActive)
@@ -622,6 +628,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         await newMailNotifier?.stop()
         newMailNotifier = nil
+        await outBoxNotifier?.stop()
+        outBoxNotifier = nil
         settingsWindow?.retireEditor()
         retireActivityWindow()
         await composeCues?.stopAndWait()
@@ -703,6 +711,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             networkWatch?.stop()
             hangWatch?.stop()
             await newMailNotifier?.stop()
+            await outBoxNotifier?.stop()
             await mainWindow?.retireContent()
             await appearance.reset()
             await session.shutdown()
@@ -733,10 +742,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-              let accountId = NewMailNotificationTarget.accountID(
-                from: response.notification.request.content.userInfo)
-        else {
+        let userInfo = response.notification.request.content.userInfo
+        let tapped = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+        if tapped, userInfo[OutBoxNotifier.outBoxKey] != nil {
+            Task { @MainActor in
+                NSApp.activate(ignoringOtherApps: true)
+                self.mainWindow?.showWindow(nil)
+                self.mainWindow?.showOutBox()
+            }
+            completionHandler()
+            return
+        }
+        guard tapped, let accountId = NewMailNotificationTarget.accountID(from: userInfo) else {
             completionHandler()
             return
         }

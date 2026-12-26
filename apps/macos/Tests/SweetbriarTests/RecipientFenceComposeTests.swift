@@ -109,6 +109,14 @@ private actor FenceSource: DraftStore, ComposeCatalogSource, RecipientSource, Re
         return SendQueued(
             receipt: Receipt(command: "send_draft", resultJson: "{}", createdAtMs: 0), attemptId: "attempt-1")
     }
+    func scheduleSend(
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String], sendAtMs: Int64
+    ) async throws -> SendQueued {
+        throw CoreFailure.internalError(detail: "not part of the compose send flow")
+    }
+    func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        throw CoreFailure.internalError(detail: "not part of the compose send flow")
+    }
     func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt {
         Receipt(command: "cancel_send", resultJson: "{}", createdAtMs: 0)
     }

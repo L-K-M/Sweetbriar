@@ -264,7 +264,7 @@ pub use sb_store::send::{
     mark_send_accepted, mark_send_failed, out_box, queue_due_held, record_proton_draft,
     record_proton_upload, record_recipient_schemes, recover_proton_submitting, reply_headers,
     reply_source_account, requeue_before_request, resolve_unknown_send, retry_rejected_recipients,
-    send_draft, unknown_proton_attempts,
+    schedule_send, send_draft, send_scheduled_now, unknown_proton_attempts,
 };
 pub use sb_store::settings::{StoredSetting, read_all, upsert};
 pub use sb_store::sidebar::{

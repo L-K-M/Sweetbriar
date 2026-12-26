@@ -140,6 +140,8 @@ fn service_row() -> sb_service::OutBoxRow {
         created_at_ms: -100,
         updated_at_ms: 7,
         hold_until_ms: Some(9),
+        send_at_ms: Some(12),
+        missed: true,
         resolved_at_ms: Some(11),
         send_requested_at_ms: Some(13),
         proton_draft_id: Some("proton-draft".into()),
@@ -191,6 +193,8 @@ fn out_box_maps_every_state_and_field() {
     assert_eq!(row.created_at_ms, -100);
     assert_eq!(row.updated_at_ms, 7);
     assert_eq!(row.hold_until_ms, Some(9));
+    assert_eq!(row.send_at_ms, Some(12));
+    assert!(row.missed);
     assert_eq!(row.resolved_at_ms, Some(11));
     assert_eq!(row.send_requested_at_ms, Some(13));
     assert_eq!(row.proton_draft_id.as_deref(), Some("proton-draft"));

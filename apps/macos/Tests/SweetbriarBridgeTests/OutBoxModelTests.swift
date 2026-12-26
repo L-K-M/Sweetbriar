@@ -48,6 +48,17 @@ actor FakeOutBoxSource: SendSource {
         fatalError("the Out Box never queues a draft")
     }
 
+    func scheduleSend(
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String], sendAtMs: Int64
+    ) async throws -> SendQueued {
+        fatalError("the Out Box never queues a draft")
+    }
+
+    func sendScheduledNow(idempotencyKey key: String, attemptId: String) async throws -> Receipt {
+        try await record("send_scheduled_now", key: key, attemptId: attemptId)
+        return Self.receipt("send_scheduled_now")
+    }
+
     func cancelSend(idempotencyKey key: String, attemptId: String) async throws -> Receipt {
         try await record("cancel_send", key: key, attemptId: attemptId)
         return Self.receipt("cancel_send")
@@ -110,6 +121,8 @@ private func outBoxRow(
     subject: String = "Hello",
     recipients: [OutBoxRecipient] = [],
     holdUntilMs: Int64? = nil,
+    sendAtMs: Int64? = nil,
+    missed: Bool = false,
     resolution: UnknownResolution? = nil,
     waitsForConfirmation: Bool = false,
     updatedAtMs: Int64 = 1_700_000_000_000
@@ -118,7 +131,7 @@ private func outBoxRow(
         attemptId: attemptId, draftId: "draft-\(attemptId)", accountId: "a1",
         identityId: "i1", envelopeFrom: "me@example.test", subject: subject, recipients: recipients, state: state,
         createdAtMs: 1_699_999_999_000, updatedAtMs: updatedAtMs,
-        holdUntilMs: holdUntilMs, resolvedAtMs: nil, sendRequestedAtMs: nil,
+        holdUntilMs: holdUntilMs, sendAtMs: sendAtMs, missed: missed, resolvedAtMs: nil, sendRequestedAtMs: nil,
         protonDraftId: nil, finalReply: nil, resolution: resolution,
         sentCopy: .serverSaves, waitsForConfirmation: waitsForConfirmation,
         sentCopyAppeared: true, sentCopyWarning: false, evidence: [])
@@ -242,6 +255,38 @@ func outBoxActionsFollowTheStateAndHistoryOffersNone() async throws {
 
     model.retire()
     #expect(model.actions(for: "held").isEmpty)
+}
+
+/// A scheduled send says when it goes, or that it was missed, and can go
+/// at once either way (spec/08 "Out Box").
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func aScheduledRowSaysItsTimeAndCanGoNow() async throws {
+    let at: Int64 = 1_700_000_100_000
+    let time = SendLater.formatted(Date(timeIntervalSince1970: 1_700_000_100))
+    let fake = FakeOutBoxSource()
+    await fake.set(
+        OutBox(
+            live: [
+                outBoxRow("ahead", state: .held, holdUntilMs: at, sendAtMs: at),
+                outBoxRow("missed", state: .held, holdUntilMs: at, sendAtMs: at, missed: true),
+                outBoxRow("queued", state: .queued, sendAtMs: at),
+            ],
+            history: []))
+    let model = OutBoxModel(source: fake)
+    await model.reload()
+
+    #expect(model.rows.map(\.status) == [
+        "Sends \(time)", "Not sent: Sweetbriar wasn't open at \(time)", "Queued",
+    ])
+    #expect(model.actions(for: "ahead") == [.sendNow, .cancelSend])
+    #expect(model.actions(for: "missed") == [.sendNow, .cancelSend])
+    #expect(model.actions(for: "queued") == [.cancelSend])
+    #expect(!OutBoxModel.needsConfirmation(.sendNow))
+
+    await model.perform(.sendNow, on: "missed")
+    let call = try #require(await fake.calls.first)
+    #expect(call.method == "send_scheduled_now" && call.attemptId == "missed" && !call.key.isEmpty)
 }
 
 /// Each action runs its own command once, under a fresh non-empty key,

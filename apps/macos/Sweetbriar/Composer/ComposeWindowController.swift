@@ -27,6 +27,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     private let saveButton = NSButton(title: "Save", target: nil, action: nil)
     private let retryDraftButton = NSButton(title: "Retry Draft", target: nil, action: nil)
     let sendButton = NSButton(title: "Send", target: nil, action: nil)
+    /// The times Send Later offers, built as its menu opens.
+    let sendLaterButton = NSPopUpButton(frame: .zero, pullsDown: true)
+    /// The sheet that asks for a time, while it is up.
+    private(set) var sendLaterAlert: NSAlert?
     private let undoSendButton = NSButton(title: "Undo Send", target: nil, action: nil)
     private let sendStatusLabel = NSTextField(wrappingLabelWithString: "")
     private lazy var sendBar: NSStackView = {
@@ -356,6 +360,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     private static let bannerInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
     /// Send's widest title before a long account name truncates.
     private static let sendMaximumWidth: CGFloat = 260
+    /// The arrow alone; an untitled pull-down is twice as wide by itself.
+    private static let sendLaterWidth: CGFloat = 28
     /// Every header row's label column, wide enough for "Subject:" at
     /// the system font. All five rows share it, so the controls they
     /// introduce start at one x instead of jogging by each label's width.
@@ -456,6 +462,15 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         sendButton.cell?.lineBreakMode = .byTruncatingMiddle
         sendButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sendButton.widthAnchor.constraint(lessThanOrEqualToConstant: Self.sendMaximumWidth).isActive = true
+        // Only the arrow at Send's edge, so that Send keeps room for the
+        // account's name. The menu says itself what can be chosen.
+        sendLaterButton.addItem(withTitle: "")
+        sendLaterButton.widthAnchor.constraint(equalToConstant: Self.sendLaterWidth).isActive = true
+        sendLaterButton.autoenablesItems = false
+        sendLaterButton.toolTip = "Send Later"
+        sendLaterButton.setAccessibilityLabel("Send Later")
+        sendLaterButton.menu?.delegate = self
+        sendLaterButton.setAccessibilityIdentifier("composeSendLater")
         undoSendButton.target = self
         undoSendButton.action = #selector(undoSend)
         undoSendButton.setAccessibilityIdentifier("composeUndoSend")
@@ -463,9 +478,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         sendStatusLabel.textColor = .secondaryLabelColor
         let controls = NSStackView(views: [
             modeControl, attachmentControls.attachButton, saveButton, retryDraftButton, sendButton,
-            keepBothButton, abandonButton,
+            sendLaterButton, keepBothButton, abandonButton,
         ])
         controls.spacing = 8
+        controls.setCustomSpacing(2, after: sendButton)
         let scroll = editorScroll
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -717,6 +733,16 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         // button's enabled state admits.
         guard canSendNow else { return }
         Task { [self] in _ = await sendModel?.send() }
+    }
+
+    @objc private func scheduleSend(_ sender: NSMenuItem) {
+        guard let time = sender.representedObject as? Date else { return }
+        schedule(at: time)
+    }
+
+    private func schedule(at time: Date) {
+        guard canSendNow else { return }
+        Task { [self] in _ = await sendModel?.schedule(at: time) }
     }
 
     @objc private func undoSend() {
@@ -1473,6 +1499,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
 
     private func renderSendChrome() {
         sendButton.isEnabled = canSendNow
+        sendLaterButton.isEnabled = canSendNow
         if recipientFence.isBlocking, identityControls.model.selectedIdentity != nil {
             let help = RecipientFencePresentation.sendHelp(
                 addresses: recipientFence.blocked.map(\.address), sendingName: fenceSendingName())
@@ -1699,12 +1726,73 @@ extension ComposeWindowController: ComposeCommands {
         send()
     }
 
+    /// Message → Send Later…: ask for a time, with Send's admission.
+    @objc func sendMessageLater(_ sender: Any?) {
+        guard canSendNow, let window, window.attachedSheet == nil else { return }
+        let range = SendLater.range(now: Date())
+        let picker = NSDatePicker()
+        picker.datePickerStyle = .textFieldAndStepper
+        picker.datePickerElements = [.yearMonthDay, .hourMinute]
+        picker.minDate = range.lowerBound
+        picker.maxDate = range.upperBound
+        picker.dateValue = SendLater.choices(now: Date()).first?.time ?? range.lowerBound
+        picker.setAccessibilityLabel("Send at")
+        picker.setAccessibilityIdentifier("sendLaterTime")
+        picker.sizeToFit()
+
+        let alert = NSAlert()
+        alert.messageText = "When should this message be sent?"
+        alert.informativeText = Self.sendLaterNote
+        alert.accessoryView = picker
+        alert.addButton(withTitle: "Schedule")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = picker
+        sendLaterAlert = alert
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            sendLaterAlert = nil
+            guard response == .alertFirstButtonReturn else { return }
+            schedule(at: picker.dateValue)
+        }
+    }
+
+    /// What scheduling depends on: this Mac sends it (spec/05 step 2).
+    static let sendLaterNote =
+        "Sweetbriar must be open then. If it opens up to 4 hours late, it sends the message at once. "
+        + "Later than that, it asks you first."
+
     /// Format → Make Plain Text or Make Markdown (⇧⌘T): the format
     /// control's other segment, as one edit of the draft.
     @objc func toggleComposeFormat(_ sender: Any?) {
         guard modeControl.isEnabled else { return }
         modeControl.selectedSegment = modeControl.selectedSegment == 0 ? 1 : 0
         modeChanged()
+    }
+}
+
+// MARK: Send Later (spec/08 "Sending")
+
+extension ComposeWindowController: NSMenuDelegate {
+    /// The first item is the button's own face.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === sendLaterButton.menu else { return }
+        while menu.items.count > 1 { menu.removeItem(at: 1) }
+        for choice in SendLater.choices(now: Date()) {
+            let item = NSMenuItem(title: choice.title, action: #selector(scheduleSend(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = choice.time
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let other = NSMenuItem(
+            title: "Choose a Time…", action: #selector(sendMessageLater(_:)), keyEquivalent: "")
+        other.target = self
+        menu.addItem(other)
+        // A menu can't carry a sheet's explanation, so it says the one
+        // thing a preset depends on.
+        let note = NSMenuItem(title: "Sweetbriar must be open then", action: nil, keyEquivalent: "")
+        note.isEnabled = false
+        menu.addItem(note)
     }
 }
 
@@ -1727,7 +1815,8 @@ extension ComposeWindowController: NSMenuItemValidation {
         case #selector(editInExternalEditor(_:)): return canEditExternally
         // The menu admits exactly what the window's own controls admit.
         case #selector(saveDraft(_:)): return saveButton.isEnabled && window?.attachedSheet == nil
-        case #selector(sendMessage(_:)): return sendButton.isEnabled && window?.attachedSheet == nil
+        case #selector(sendMessage(_:)), #selector(sendMessageLater(_:)):
+            return sendButton.isEnabled && window?.attachedSheet == nil
         case #selector(attachFiles(_:)):
             return attachmentControls.attachButton.isEnabled && window?.attachedSheet == nil
         case #selector(toggleComposeFormat(_:)):

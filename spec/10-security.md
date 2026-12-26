@@ -264,6 +264,9 @@ and D24, D29.
     showing while active posts nothing.
   - The counts live in memory for the session. Nothing is written to
     disk and no notification text is logged.
+  - A scheduled send that was missed (05 step 2) posts one notification
+    per session, with its time and never its subject. A tap opens the Out
+    Box.
 
 ## Supply chain
 

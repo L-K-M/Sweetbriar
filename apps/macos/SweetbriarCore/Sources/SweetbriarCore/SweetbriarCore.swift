@@ -1948,6 +1948,14 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func retryRejectedRecipients(token: CancelToken, idempotencyKey: String, attemptId: String) async throws  -> Receipt
     
     /**
+     * `schedule_send(draft_id, revision_id, acks, send_at_ms)` (spec/07
+     * "Commands"): `send_draft` for a time the user chose, in UTC
+     * milliseconds. A time that isn't ahead, or is more than a year
+     * ahead, is `InvalidInput`.
+     */
+    func scheduleSend(token: CancelToken, idempotencyKey: String, draftId: String, revisionId: String, acks: [String], sendAtMs: Int64) async throws  -> SendQueued
+    
+    /**
      * `send_draft(draft_id, revision_id, acks)` (spec/07 "Commands"):
      * queue the draft's current revision as a `held` attempt under an
      * idempotency key the shell made (`UUID()` in Swift); a repeated
@@ -1958,6 +1966,14 @@ public protocol CoreProtocol: AnyObject, Sendable {
      * until it holds the core; once begun it runs to completion.
      */
     func sendDraft(token: CancelToken, idempotencyKey: String, draftId: String, revisionId: String, acks: [String]) async throws  -> SendQueued
+    
+    /**
+     * `send_scheduled_now(attempt_id)` (spec/07 "Commands"): a scheduled
+     * attempt still `held`, missed or not, becomes `queued`; any other
+     * attempt is `Conflict`, an unknown one `NotFound`. A repeated key
+     * replays its receipt, which answers `{"attempt_id": ...}`.
+     */
+    func sendScheduledNow(token: CancelToken, idempotencyKey: String, attemptId: String) async throws  -> Receipt
     
     /**
      * `accounts()` (spec/07): every account, by sort order then id.
@@ -4062,6 +4078,28 @@ open func retryRejectedRecipients(token: CancelToken, idempotencyKey: String, at
 }
     
     /**
+     * `schedule_send(draft_id, revision_id, acks, send_at_ms)` (spec/07
+     * "Commands"): `send_draft` for a time the user chose, in UTC
+     * milliseconds. A time that isn't ahead, or is more than a year
+     * ahead, is `InvalidInput`.
+     */
+open func scheduleSend(token: CancelToken, idempotencyKey: String, draftId: String, revisionId: String, acks: [String], sendAtMs: Int64)async throws  -> SendQueued  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_schedule_send(
+                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterString.lower(draftId),FfiConverterString.lower(revisionId),FfiConverterSequenceString.lower(acks),FfiConverterInt64.lower(sendAtMs)
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeSendQueued_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
      * `send_draft(draft_id, revision_id, acks)` (spec/07 "Commands"):
      * queue the draft's current revision as a `held` attempt under an
      * idempotency key the shell made (`UUID()` in Swift); a repeated
@@ -4083,6 +4121,28 @@ open func sendDraft(token: CancelToken, idempotencyKey: String, draftId: String,
             completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeSendQueued_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `send_scheduled_now(attempt_id)` (spec/07 "Commands"): a scheduled
+     * attempt still `held`, missed or not, becomes `queued`; any other
+     * attempt is `Conflict`, an unknown one `NotFound`. A repeated key
+     * replays its receipt, which answers `{"attempt_id": ...}`.
+     */
+open func sendScheduledNow(token: CancelToken, idempotencyKey: String, attemptId: String)async throws  -> Receipt  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_send_scheduled_now(
+                        self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(idempotencyKey),FfiConverterString.lower(attemptId)
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_sb_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_sb_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeReceipt_lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -9031,6 +9091,15 @@ public struct OutBoxRow: Equatable, Hashable {
     public var createdAtMs: Int64
     public var updatedAtMs: Int64
     public var holdUntilMs: Int64?
+    /**
+     * The time the user chose for a scheduled send (spec/05 step 1).
+     */
+    public var sendAtMs: Int64?
+    /**
+     * A scheduled attempt still `held` too long after its time: nothing
+     * sends it until the user says so (spec/05 step 2).
+     */
+    public var missed: Bool
     public var resolvedAtMs: Int64?
     public var sendRequestedAtMs: Int64?
     /**
@@ -9073,7 +9142,14 @@ public struct OutBoxRow: Equatable, Hashable {
     public init(attemptId: String, draftId: String, accountId: String, identityId: String, 
         /**
          * The sending address the attempt froze (`envelope_from`, spec/07).
-         */envelopeFrom: String, subject: String, recipients: [OutBoxRecipient], state: AttemptState, createdAtMs: Int64, updatedAtMs: Int64, holdUntilMs: Int64?, resolvedAtMs: Int64?, sendRequestedAtMs: Int64?, 
+         */envelopeFrom: String, subject: String, recipients: [OutBoxRecipient], state: AttemptState, createdAtMs: Int64, updatedAtMs: Int64, holdUntilMs: Int64?, 
+        /**
+         * The time the user chose for a scheduled send (spec/05 step 1).
+         */sendAtMs: Int64?, 
+        /**
+         * A scheduled attempt still `held` too long after its time: nothing
+         * sends it until the user says so (spec/05 step 2).
+         */missed: Bool, resolvedAtMs: Int64?, sendRequestedAtMs: Int64?, 
         /**
          * The Proton draft the attempt created, which becomes the sent
          * message (spec/02, 05 "Drafts on the server").
@@ -9111,6 +9187,8 @@ public struct OutBoxRow: Equatable, Hashable {
         self.createdAtMs = createdAtMs
         self.updatedAtMs = updatedAtMs
         self.holdUntilMs = holdUntilMs
+        self.sendAtMs = sendAtMs
+        self.missed = missed
         self.resolvedAtMs = resolvedAtMs
         self.sendRequestedAtMs = sendRequestedAtMs
         self.protonDraftId = protonDraftId
@@ -9150,6 +9228,8 @@ public struct FfiConverterTypeOutBoxRow: FfiConverterRustBuffer {
                 createdAtMs: FfiConverterInt64.read(from: &buf), 
                 updatedAtMs: FfiConverterInt64.read(from: &buf), 
                 holdUntilMs: FfiConverterOptionInt64.read(from: &buf), 
+                sendAtMs: FfiConverterOptionInt64.read(from: &buf), 
+                missed: FfiConverterBool.read(from: &buf), 
                 resolvedAtMs: FfiConverterOptionInt64.read(from: &buf), 
                 sendRequestedAtMs: FfiConverterOptionInt64.read(from: &buf), 
                 protonDraftId: FfiConverterOptionString.read(from: &buf), 
@@ -9175,6 +9255,8 @@ public struct FfiConverterTypeOutBoxRow: FfiConverterRustBuffer {
         FfiConverterInt64.write(value.createdAtMs, into: &buf)
         FfiConverterInt64.write(value.updatedAtMs, into: &buf)
         FfiConverterOptionInt64.write(value.holdUntilMs, into: &buf)
+        FfiConverterOptionInt64.write(value.sendAtMs, into: &buf)
+        FfiConverterBool.write(value.missed, into: &buf)
         FfiConverterOptionInt64.write(value.resolvedAtMs, into: &buf)
         FfiConverterOptionInt64.write(value.sendRequestedAtMs, into: &buf)
         FfiConverterOptionString.write(value.protonDraftId, into: &buf)
@@ -19936,7 +20018,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_sb_ffi_checksum_method_core_retry_rejected_recipients() != 65200) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_sb_ffi_checksum_method_core_schedule_send() != 11909) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_sb_ffi_checksum_method_core_send_draft() != 30998) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_sb_ffi_checksum_method_core_send_scheduled_now() != 62220) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_accounts() != 35560) {

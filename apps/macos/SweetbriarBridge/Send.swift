@@ -127,6 +127,11 @@ public struct OutBoxRow: Sendable, Equatable {
     public var createdAtMs: Int64
     public var updatedAtMs: Int64
     public var holdUntilMs: Int64?
+    /// The time the user chose for a scheduled send (spec/05 step 1).
+    public var sendAtMs: Int64?
+    /// A scheduled attempt nothing sends any more until the user says so:
+    /// Sweetbriar wasn't open in time (spec/05 step 2).
+    public var missed: Bool
     public var resolvedAtMs: Int64?
     public var sendRequestedAtMs: Int64?
     /// The Proton draft the attempt created (spec/02, 05).
@@ -148,6 +153,7 @@ public struct OutBoxRow: Sendable, Equatable {
         attemptId: String, draftId: String, accountId: String, identityId: String,
         envelopeFrom: String, subject: String, recipients: [OutBoxRecipient], state: AttemptState,
         createdAtMs: Int64, updatedAtMs: Int64, holdUntilMs: Int64?,
+        sendAtMs: Int64? = nil, missed: Bool = false,
         resolvedAtMs: Int64?, sendRequestedAtMs: Int64?, protonDraftId: String?,
         finalReply: String?, resolution: UnknownResolution?, sentCopy: SentCopy,
         waitsForConfirmation: Bool, sentCopyAppeared: Bool, sentCopyWarning: Bool,
@@ -164,6 +170,8 @@ public struct OutBoxRow: Sendable, Equatable {
         self.createdAtMs = createdAtMs
         self.updatedAtMs = updatedAtMs
         self.holdUntilMs = holdUntilMs
+        self.sendAtMs = sendAtMs
+        self.missed = missed
         self.resolvedAtMs = resolvedAtMs
         self.sendRequestedAtMs = sendRequestedAtMs
         self.protonDraftId = protonDraftId
@@ -190,6 +198,8 @@ public struct OutBoxRow: Sendable, Equatable {
             createdAtMs: g.createdAtMs,
             updatedAtMs: g.updatedAtMs,
             holdUntilMs: g.holdUntilMs,
+            sendAtMs: g.sendAtMs,
+            missed: g.missed,
             resolvedAtMs: g.resolvedAtMs,
             sendRequestedAtMs: g.sendRequestedAtMs,
             protonDraftId: g.protonDraftId,
@@ -319,6 +329,13 @@ public protocol SendSource: Sendable {
     func sendDraft(
         idempotencyKey: String, draftId: String, revisionId: String, acks: [String]
     ) async throws -> SendQueued
+    /// `schedule_send(draft_id, revision_id, acks, send_at)` under a
+    /// shell-made key.
+    func scheduleSend(
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String], sendAtMs: Int64
+    ) async throws -> SendQueued
+    /// `send_scheduled_now(attempt_id)` under a shell-made key.
+    func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt
     /// `cancel_send(attempt_id)` under a shell-made key.
     func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt
     /// `resolve_unknown_send(attempt_id, resolution)` under a shell-made key.
