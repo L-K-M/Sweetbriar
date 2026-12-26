@@ -223,7 +223,9 @@ impl Engine {
                                     message: "a flag change needs at least one message".to_owned(),
                                 });
                             };
-                            if proton_account(tx, &account)?.is_some() {
+                            if proton_account(tx, &account)?.is_some()
+                                || sb_resources::graph::filing_account(tx, &account)?
+                            {
                                 let mut planned = Vec::new();
                                 for &change in &changes {
                                     planned.extend(plan_flag_intents(

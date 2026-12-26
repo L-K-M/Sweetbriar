@@ -1666,7 +1666,8 @@ extension Account {
             state: state,
             stateReason: generated.stateReason,
             sortOrder: generated.sortOrder,
-            username: generated.username
+            username: generated.username,
+            graphCanFile: generated.graphCanFile
         )
     }
 }

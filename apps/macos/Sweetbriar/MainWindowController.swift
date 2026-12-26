@@ -923,7 +923,7 @@ extension MainWindowController: MessageFlagCommands {
 
     /// The list's selected rows as the flag commands see them: nil
     /// unless the list shows messages and every selected row is loaded
-    /// and belongs to a Proton account. The local archive's flags are
+    /// and belongs to an account that supports flags. The local archive's flags are
     /// later (spec/07 "Flags"), so a selection with one of its rows
     /// disables the commands.
     var flagTargets: [FlagTarget]? {
@@ -952,7 +952,7 @@ extension MainWindowController: MessageFlagCommands {
         var targets: [FlagTarget] = []
         for id in ids.sorted() {
             guard let index = model.index(of: id), let row = model.row(at: index),
-                isProton(row.accountId)
+                supportsFlags(row.accountId)
             else { return nil }
             targets.append(FlagTarget(row))
         }
@@ -977,9 +977,9 @@ extension MainWindowController: MessageFlagCommands {
         // A mailbox has one account, so its rows need not be cached to
         // admit the command; a mixed window still reads its first row.
         if let accountId = mailboxAccountId() {
-            return isProton(accountId) ? selection : nil
+            return supportsFlags(accountId) ? selection : nil
         }
-        guard let row = model.row(at: 0), isProton(row.accountId) else { return nil }
+        guard let row = model.row(at: 0), supportsFlags(row.accountId) else { return nil }
         return selection
     }
 
@@ -987,11 +987,11 @@ extension MainWindowController: MessageFlagCommands {
     /// occurrence-id call, whose direction the core reads when it runs.
     /// A mailbox has one account, so a shift-click across pages or
     /// Select All with evicted pages is admitted without cached rows;
-    /// the account still has to be Proton (spec/08 "Message list").
+    /// the account must support flags (spec/08 "Message list").
     private func mailboxFlagSelection(for ids: Set<Int64>) -> MessageSelection? {
         guard listPane?.pane == .messages, let model = messageList?.model,
             model.mailboxId != nil, !ids.isEmpty, ids.count <= Self.maxFlagSelection,
-            let accountId = mailboxAccountId(), isProton(accountId)
+            let accountId = mailboxAccountId(), supportsFlags(accountId)
         else { return nil }
         return .occurrenceIds(ids.sorted())
     }
@@ -1045,8 +1045,9 @@ extension MainWindowController: MessageFlagCommands {
         }
     }
 
-    private func isProton(_ accountId: String) -> Bool {
-        sidebarModel?.sections.first { $0.id == accountId }?.account?.kind == .proton
+    private func supportsFlags(_ accountId: String) -> Bool {
+        guard let account = sidebarModel?.sections.first(where: { $0.id == accountId })?.account else { return false }
+        return account.kind == .proton || (account.kind == .graph && account.graphCanFile)
     }
 
     /// Message → Mark as Read or Unread (⇧⌘U).
@@ -1057,7 +1058,7 @@ extension MainWindowController: MessageFlagCommands {
 
     /// Message → Mark All as Read: every message in the shown list.
     ///
-    /// The command needs a list that holds one Proton account's mail
+    /// The command needs a list that holds one supported account's mail
     /// (spec/07 "Flags"), and the shown list's own token, so rows the
     /// list never loaded count too.
     @objc func markAllRead(_ sender: Any?) {
@@ -1080,7 +1081,7 @@ extension MainWindowController: MessageFlagCommands {
         }
     }
 
-    /// The Proton account "Mark All as Read" acts on, or nil when the
+    /// The account "Mark All as Read" acts on, or nil when the
     /// shown list holds more than one account's mail.
     private var markAllReadAccount: String? {
         guard backups.canWrite, listPane?.pane == .messages,
@@ -1095,7 +1096,7 @@ extension MainWindowController: MessageFlagCommands {
         default:
             return nil
         }
-        return MarkAllRead.account(shown: shown, isProton: isProton)
+        return MarkAllRead.account(shown: shown, isProton: supportsFlags)
     }
 
     /// The accounts whose Inbox the Unified Inbox gathers.

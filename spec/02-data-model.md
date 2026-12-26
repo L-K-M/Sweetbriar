@@ -94,6 +94,7 @@ CREATE TABLE graph_accounts (
   tenant TEXT NOT NULL,
   client TEXT NOT NULL,
   object_id TEXT NOT NULL,
+  can_file INTEGER NOT NULL DEFAULT 0 CHECK (can_file IN (0,1)),
   UNIQUE(tenant, object_id)
 ) STRICT;
 
@@ -1994,6 +1995,8 @@ CREATE INDEX d_message_bindings_by_assembly ON d_message_bindings(acquisition_id
 - **Migration 45** adds `send_attempts.cancel_if_answered` (0 for every
   attempt so far), `remind_at`, `unanswered_at` and `answered_at` (null),
   05 "Answers".
+- **Migration 46** adds `graph_accounts.can_file`. Existing connections
+  keep their read access until the owner signs in and grants write access.
 - **Before any migration that rewrites or drops data,** the engine takes a
   `VACUUM INTO` snapshot, keeping the last two. Migration 28 is the first;
   migration 1 has none. A new store migrating from version 0 holds

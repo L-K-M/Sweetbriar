@@ -75,6 +75,7 @@ const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35, 41];
 /// version 43 rewords the generic IMAP pauses that spoke of Bridge;
 /// version 44 adds `send_attempts.send_at`, a scheduled send's time (05);
 /// version 45 adds the four columns that watch for an answer (05).
+/// Version 46 records a Microsoft 365 filing grant.
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -255,6 +256,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 45,
         run: migration_45,
+    },
+    Migration {
+        version: 46,
+        run: migration_46,
     },
 ];
 
@@ -1329,6 +1334,10 @@ fn migration_45(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
          ALTER TABLE send_attempts ADD COLUMN answered_at INTEGER;",
     )
     .map_err(bug)
+}
+
+fn migration_46(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch("ALTER TABLE graph_accounts ADD COLUMN can_file INTEGER NOT NULL DEFAULT 0 CHECK (can_file IN (0,1));").map_err(bug)
 }
 
 /// One version-4 UUID from the randomness seam. A seam that can't

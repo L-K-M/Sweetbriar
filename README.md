@@ -44,7 +44,7 @@ directly through Microsoft Graph, including when IMAP is disabled.
    (client) ID of an approved Microsoft Entra public client. To register
    one, choose [Mobile and desktop applications](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-redirect-uri)
    and set the custom redirect URI to `ch.lkmc.sweetbriar://auth`.
-2. Allow delegated Microsoft Graph permissions `User.Read`, `Mail.Read`
+2. Allow delegated Microsoft Graph permissions `User.Read`, `Mail.ReadWrite`
    and `offline_access`. Sweetbriar needs no client secret.
 3. Enter the two IDs and sign in with Microsoft. This pilot saves the
    refresh token in the Mac’s login keychain under a separate Microsoft
@@ -53,7 +53,9 @@ directly through Microsoft Graph, including when IMAP is disabled.
 Sweetbriar downloads mail for offline reading and search. It checks for
 changes every five minutes while running. It picks up moves, read status and
 stars from Microsoft. The archive retains downloaded originals after
-remote removal. Sending and editing Microsoft 365 mail are unavailable.
+remote removal. To enable filing on an existing account, add the same
+mailbox again and grant the new permission. Archive, Move to Trash, Move
+to Folder, read status, stars and Undo sync back to Microsoft 365.
 Pause or resume in **Settings → Accounts**. To renew access, add the same
 mailbox again. Its local mail and account stay in place.
 

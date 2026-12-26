@@ -75,7 +75,7 @@ pub fn connect_graph(
         }
         clear_restored_cursors(tx, &a.account_id)?;
         tx.execute(
-            "UPDATE graph_accounts SET client=?2 WHERE account_id=?1",
+            "UPDATE graph_accounts SET client=?2,can_file=1 WHERE account_id=?1",
             params![a.account_id, a.client],
         )
         .map_err(sql)?;
@@ -100,7 +100,7 @@ pub fn connect_graph(
     )
     .map_err(sql)?;
     tx.execute(
-        "INSERT INTO graph_accounts(account_id,tenant,client,object_id) VALUES(?1,?2,?3,?4)",
+        "INSERT INTO graph_accounts(account_id,tenant,client,object_id,can_file) VALUES(?1,?2,?3,?4,1)",
         params![a.account_id, a.tenant, a.client, a.object_id],
     )
     .map_err(sql)?;
@@ -126,6 +126,47 @@ pub fn graph_attention(tx: &Transaction, id: &str, reason: &str) -> Result<(), S
         params![id, reason],
     )
     .map_err(sql)?;
+    Ok(())
+}
+
+/// Non-Graph accounts use their own planner. Legacy registrations
+/// require explicit consent before accepting even a local intent.
+pub fn filing_account(tx: &Transaction, id: &str) -> Result<bool, StoreError> {
+    match filing_grant(tx, id)? {
+        None => Ok(false),
+        Some(true) => Ok(true),
+        Some(false) => Err(StoreError::InvalidInput {
+            message:
+                "Sign in again using Add Microsoft 365 Account to allow changes to your mailbox."
+                    .into(),
+        }),
+    }
+}
+
+pub fn filing_grant(tx: &Transaction, id: &str) -> Result<Option<bool>, StoreError> {
+    tx.query_row(
+        "SELECT can_file FROM graph_accounts JOIN accounts USING(account_id)
+     WHERE account_id=?1 AND kind='graph' AND provider='microsoft_graph'",
+        [id],
+        |r| r.get::<_, bool>(0),
+    )
+    .optional()
+    .map_err(sql)
+}
+
+pub fn special_folder(
+    tx: &Transaction,
+    id: &str,
+    key: &str,
+    name: &str,
+    role: &str,
+) -> Result<(), StoreError> {
+    let mailbox = graph_mailbox(tx, id, key, name, false)?;
+    let cleared=tx.execute("UPDATE mailboxes SET role=NULL,revision=revision+1 WHERE account_id=?1 AND role=?2 AND mailbox_id<>?3",params![id,role,mailbox.id]).map_err(sql)?;
+    let assigned=tx.execute("UPDATE mailboxes SET role=?2,revision=revision+1 WHERE mailbox_id=?1 AND role IS NOT ?2",params![mailbox.id,role]).map_err(sql)?;
+    if cleared + assigned > 0 {
+        list_rows::advance_generation(tx)?;
+    }
     Ok(())
 }
 
@@ -348,6 +389,8 @@ pub fn update_graph_message(
         .optional()
         .map_err(sql)?;
     let Some(id) = current else { return Ok(false) };
+    let mut m = m.clone();
+    crate::intents::hold_graph_changes(tx, &mut m)?;
     if tx
         .execute(
             "UPDATE occurrences SET state='present',mailbox_id=?2,f_seen=ifnull(?3,f_seen),

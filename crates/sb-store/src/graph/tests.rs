@@ -136,3 +136,113 @@ fn restored_accounts_start_fresh_on_resume_or_sign_in() {
         Ok(())
     });
 }
+
+#[test]
+fn graph_filing_keeps_one_occurrence_through_delta_and_undo() {
+    use crate::intents::*;
+    let (_scratch, paths) = scratch_paths("graph-filing");
+    let store = crate::open(&paths, &test_seams(real_fs())).unwrap();
+    let now = Timestamp::from_millis(1000);
+    let object = store
+        .objects()
+        .publish(&b"Subject: Move\r\n\r\nHello"[..])
+        .unwrap();
+    writing(&store, move |tx| {
+        let account = GraphAccount {
+            account_id: "a".into(),
+            tenant: "t".into(),
+            client: "c".into(),
+            object_id: "o".into(),
+        };
+        connect_graph(tx, &account, "Example", now)?;
+        let inbox = graph_mailbox(tx, "a", "in", "Inbox", true)?.id;
+        let archive = graph_mailbox(tx, "a", "arch", "Archiv", false)?.id;
+        let m = GraphMessage {
+            account: "a".into(),
+            mailbox: inbox,
+            key: "opaque".into(),
+            read: Some(false),
+            starred: Some(false),
+            draft: Some(false),
+        };
+        insert_graph_message(
+            tx,
+            &m,
+            &object,
+            &ImportSummary {
+                parser_version: 2,
+                ..Default::default()
+            },
+            now,
+        )?;
+        let (oid, mid): (i64, i64) = tx
+            .query_row(
+                "SELECT occurrence_id,message_id FROM occurrences",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let filing = Filing::Move {
+            to_mailbox_id: archive,
+        };
+        tx.execute("UPDATE graph_accounts SET can_file=0", [])
+            .unwrap();
+        assert!(matches!(
+            filing_target(tx, "a", filing),
+            Err(StoreError::InvalidInput { .. })
+        ));
+        connect_graph(tx, &account, "Example", now)?;
+        assert!(super::filing_account(tx, "a")?);
+        plan_filing(
+            tx,
+            "a",
+            &[mid],
+            filing,
+            IntentOrigin::User,
+            1000,
+            &mut || "one".into(),
+        )?;
+        let change = FlagChange {
+            flag: IntentFlag::Seen,
+            set: true,
+        };
+        plan_flag_intents(
+            tx,
+            "a",
+            &[mid],
+            change,
+            IntentOrigin::User,
+            1001,
+            &mut || "two".into(),
+        )?;
+        let snapshot = || {
+            tx.query_row(
+                "SELECT count(*),occurrence_id,mailbox_id,f_seen FROM occurrences",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, bool>(3)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        update_graph_message(tx, &m, now)?;
+        assert_eq!(snapshot(), (1, oid, archive, true));
+        let claimed = claim_next_intent(tx, "a", 1002)?.unwrap();
+        assert!(
+            matches!(claimed.action,IntentAction::Move {to,from:Some(from),..} if to=="arch" && from=="in")
+        );
+        finish_intent_done(tx, "one", 1003)?;
+        plan_move_undo(tx, &move_for_undo(tx, "one")?.unwrap(), 1004, &mut || {
+            "three".into()
+        })?;
+        assert_eq!(snapshot(), (1, oid, inbox, true));
+        cancel_intents(tx, &["three".into(), "two".into()], 1005)?;
+        assert_eq!(snapshot(), (1, oid, archive, false));
+        Ok(())
+    });
+}

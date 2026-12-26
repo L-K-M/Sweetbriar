@@ -1,4 +1,5 @@
-//! Read-only Exchange Online accounts (spec/04-sync-graph).
+//! Exchange Online accounts (spec/04-sync-graph).
+mod filing;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -64,6 +65,11 @@ impl Engine {
             let (mut api, refresh) = Client::sign_in(&tenant, &client, grant)
                 .await
                 .map_err(setup_error)?;
+            if !api.can_file() {
+                return Err(EngineError::unavailable(
+                    "Ask your administrator to allow Mail.ReadWrite, then sign in again.",
+                ));
+            }
             let profile = api.profile().await.map_err(setup_error)?;
             api.inbox().await.map_err(setup_error)?;
             let name = profile.user_principal_name;
@@ -322,7 +328,13 @@ async fn restore(
         Client::sign_in(&account.tenant, &account.client, Grant::Refresh(refresh)),
     )
     .await?;
-    if request(stop, api.profile()).await?.id != account.object_id {
+    let local_id = account.account_id.clone();
+    let needs_write = worker
+        .blocking(move |r| r.read(|tx| graph::filing_grant(tx, &local_id)))
+        .await??;
+    if (needs_write == Some(true) && !api.can_file())
+        || request(stop, api.profile()).await?.id != account.object_id
+    {
         return Err(Error::Access.into());
     }
     worker
@@ -367,6 +379,10 @@ async fn sync(
     }
     let api = session.as_mut().expect("restored above");
     let id = &account.account_id;
+    if api.can_file() {
+        filing::drain(worker, id, api, stop).await?;
+        filing::roles(worker, id, api, stop).await?;
+    }
     let inbox = request(stop, api.inbox()).await?;
     let inbox_key = inbox.id.clone();
     folder(worker, id, api, threads, stop, inbox, true).await?;
@@ -580,6 +596,8 @@ async fn folder(
             announce(worker, threads);
         }
         applied?;
+        // A large initial download must still give user commands a turn.
+        filing::drain(worker, id, api, stop).await?;
         let checkpoint = cursor.clone();
         let account = id.to_owned();
         worker

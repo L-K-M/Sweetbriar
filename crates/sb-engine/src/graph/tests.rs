@@ -375,3 +375,164 @@ fn a_stop_ends_a_request_that_never_answers() {
     });
     assert!(matches!(answer, Err(Error::Network)));
 }
+
+#[test]
+fn graph_filing_and_flags_reconcile_an_interrupted_move() {
+    use crate::MessageSelection;
+    const LIVE: &str = "/v1.0/me/messages/A?$select=id,parentFolderId,isRead,flag";
+    const BEFORE: &str =
+        r#"{"id":"A","parentFolderId":"in","isRead":false,"flag":{"flagStatus":"notFlagged"}}"#;
+    const MOVED: &str =
+        r#"{"id":"A","parentFolderId":"bin","isRead":false,"flag":{"flagStatus":"notFlagged"}}"#;
+    const READ: &str =
+        r#"{"id":"A","parentFolderId":"bin","isRead":true,"flag":{"flagStatus":"notFlagged"}}"#;
+    const STAR: &str =
+        r#"{"id":"A","parentFolderId":"bin","isRead":true,"flag":{"flagStatus":"flagged"}}"#;
+    let root = ScratchDir::new("graph-write");
+    let engine = block_on(Engine::open_with_secrets(
+        &root.path().join("store"),
+        Arc::new(FakeSecrets::new()),
+    ))
+    .unwrap();
+    let id = engine.resources().new_uuid_string();
+    block_on(engine.account_jobs().stop_account(&id));
+    let own = id.clone();
+    let oid = block_on(engine.command(move |worker| async move {
+        let a = GraphAccount {
+            account_id: own.clone(),
+            tenant: "tenant".into(),
+            client: "client".into(),
+            object_id: "object".into(),
+        };
+        register(
+            &worker,
+            "receipt".into(),
+            a,
+            "Test".into(),
+            Secret::new(b"secret".to_vec()),
+            true,
+        )
+        .await?;
+        let (_send, mut stop) = watch::channel(false);
+        let mut api = Client::scripted(vec![
+            (
+                "/v1.0/me/mailFolders/archive?$select=id,displayName",
+                Ok(r#"{"id":"arch","displayName":"Archiv"}"#),
+            ),
+            (
+                "/v1.0/me/mailFolders/deleteditems?$select=id,displayName",
+                Ok(r#"{"id":"bin","displayName":"Papierkorb"}"#),
+            ),
+            (
+                "/v1.0/me/mailFolders/sentitems?$select=id,displayName",
+                Err(Error::Missing),
+            ),
+            (
+                "/v1.0/me/mailFolders/drafts?$select=id,displayName",
+                Err(Error::Access),
+            ),
+        ])
+        .with_filing();
+        filing::roles(&worker, &own, &mut api, &mut stop)
+            .await
+            .unwrap();
+        let account = own.clone();
+        let inbox = worker
+            .resources()
+            .write(WritePriority::Sync, move |tx| {
+                graph::graph_mailbox(tx, &account, "in", "Inbox", true)
+            })
+            .await?;
+        worker
+            .blocking(move |r| {
+                graph::acquire(
+                    r,
+                    GraphMessage {
+                        account: own,
+                        mailbox: inbox.id,
+                        key: "A".into(),
+                        read: Some(false),
+                        starred: Some(false),
+                        draft: Some(false),
+                    },
+                    MAIL.as_bytes(),
+                )?;
+                r.read(|tx| {
+                    Ok(tx
+                        .query_row("SELECT occurrence_id FROM occurrences", [], |r| {
+                            r.get::<_, i64>(0)
+                        })
+                        .unwrap())
+                })
+            })
+            .await?
+            .map_err(EngineError::from)
+    }))
+    .unwrap();
+    let selected = MessageSelection::OccurrenceIds(vec![oid]);
+    let undo = block_on(engine.delete_to_trash("trash", selected.clone()))
+        .unwrap()
+        .unwrap();
+    block_on(engine.set_flags("read", selected.clone(), vec!["\\Seen".to_owned()], vec![]))
+        .unwrap();
+    block_on(engine.set_flags("star", selected, vec!["\\Flagged".to_owned()], vec![])).unwrap();
+    let account = id.clone();
+    block_on(engine.command(move |worker| async move {
+        let mut api = Client::scripted(vec![
+            (LIVE, Ok(BEFORE)),
+            (
+                r#"POST /v1.0/me/messages/A/move {"destinationId":"bin"}"#,
+                Err(Error::Network),
+            ),
+            (LIVE, Ok(MOVED)),
+            (LIVE, Ok(MOVED)),
+            (r#"PATCH /v1.0/me/messages/A {"isRead":true}"#, Ok(READ)),
+            (LIVE, Ok(READ)),
+            (
+                r#"PATCH /v1.0/me/messages/A {"flag":{"flagStatus":"flagged"}}"#,
+                Ok(STAR),
+            ),
+        ])
+        .with_filing();
+        let (_send, mut stop) = watch::channel(false);
+        assert!(matches!(
+            filing::drain(&worker, &account, &mut api, &mut stop).await,
+            Err(Failure::Remote(Error::Network))
+        ));
+        filing::drain(&worker, &account, &mut api, &mut stop)
+            .await
+            .unwrap();
+        Ok(())
+    }))
+    .unwrap();
+    block_on(engine.undo("undo", &undo)).unwrap();
+    block_on(engine.command(move |worker| async move {
+        let (_send, mut stop) = watch::channel(false);
+        let mut api = Client::scripted(vec![
+            (LIVE, Ok(STAR)),
+            (
+                r#"POST /v1.0/me/messages/A/move {"destinationId":"in"}"#,
+                Ok(BEFORE),
+            ),
+        ])
+        .with_filing();
+        filing::drain(&worker, &id, &mut api, &mut stop)
+            .await
+            .unwrap();
+        let count = worker
+            .blocking(|r| {
+                r.read(|tx| {
+                    Ok(tx
+                        .query_row("SELECT count(*) FROM intents WHERE state='done'", [], |r| {
+                            r.get::<_, i64>(0)
+                        })
+                        .unwrap())
+                })
+            })
+            .await??;
+        assert_eq!(count, 4);
+        Ok(())
+    }))
+    .unwrap();
+    block_on(engine.shutdown()).unwrap();
+}

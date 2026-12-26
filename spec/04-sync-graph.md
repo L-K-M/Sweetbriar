@@ -2,9 +2,8 @@
 
 Exchange Online tenants can disable IMAP. Sweetbriar connects directly to
 Microsoft Graph v1.0 in the public cloud for a work or school account.
-This is a read-only source for the archive. The initial release includes
-sign-in, background retrieval, folders, offline reading and local search.
-It never sends, edits or deletes mail on Microsoft 365.
+The archive supports offline reading, search, filing, flags and sending.
+It never permanently deletes mail.
 
 ## Sign-in and credentials
 
@@ -12,7 +11,7 @@ The owner supplies the tenant and application (client) UUIDs of an Entra
 public client registered for `ch.lkmc.sweetbriar://auth`. Use the system
 authentication session and authorization code flow with fresh random
 state and S256 PKCE. Reject malformed or mismatched callbacks. Request
-only delegated User.Read, Mail.Read and offline_access. No client secret.
+delegated User.Read, Mail.ReadWrite, Mail.Send and offline_access. No client secret.
 Check /me and Inbox access before connecting. Bind the account to the
 tenant and directory object ID, including after refresh. Signing in again
 to the same mailbox resumes it without duplicating the account.
@@ -63,8 +62,46 @@ every 24 h. A message over the limit is not asked for again. The record
 goes when the message is stored, moves out of the folder or is gone.
 Account health counts the records and Activity shows the count.
 
-Sending and local commands that mutate the server
-are unavailable.
+## Filing and flags (G3)
+
+Request Mail.ReadWrite for filing. Existing read-only accounts retain
+retrieval and must sign in again to enable writes. Check the actual
+token scopes and store the grant at sign-in (migration 46). Discover
+Archive, Deleted Items, Sent Items and Drafts by well-known ID.
+
+Use the existing durable intents and Undo for read, star, archive, move
+and move to Trash. Never rely on a display name or a cross-account ID.
+Keep the one occurrence, its original and pending changes during sync.
+Recheck the generation and live immutable ID before applying an intent.
+Patch only the requested flag. Move only from the expected folder.
+Already applied means success. A conflicting location, a missing target
+or denied permission must surface for review. Reconcile interrupted
+operations by reading first. Respect throttling and account pause.
+No label operations, expunge or permanent deletion.
+
+## Sending (G4)
+
+Add Mail.Send to the sign-in request. Use only the signed-in mailbox's
+verified primary address from /me. Keep the Out Box, recipient checks,
+Undo Send, scheduling, explicit reauthorization after a route change and
+the unknown-outcome rules of spec/05. Submit frozen MIME through
+/me/sendMail with Bcc recipients restored only on the wire. Microsoft
+saves the Sent copy. Commit the request boundary before submission.
+202 means accepted for processing. A crash after that boundary or an
+ambiguous response must never cause automatic resubmission.
+A definite refusal is visible in the Out Box. Never log mail or tokens.
+
+The two steps cover independent durable workers and their synthetic
+tests (estimated 900 lines for filing and 950 for submission, over
+1,450 together). Check retries, undo, context changes and interruption
+with synthetic data. Live writes require the owner's separate approval
+of a test mailbox, messages, destinations and recipients.
+
+[Update](https://learn.microsoft.com/en-us/graph/api/message-update)
+· [Move](https://learn.microsoft.com/en-us/graph/api/message-move)
+· [Send](https://learn.microsoft.com/en-us/graph/api/user-sendmail)
+
+## Account registration
 
 Schema 42 adds `graph_unfetched`. Schema 41 adds kind graph, provider microsoft_graph, graph_fetch provenance,
 the account registration and per-mailbox cursors. Use the usual snapshot,
@@ -72,7 +109,7 @@ foreign key and integrity checks when rebuilding constrained tables.
 The only new service command connects an account using an authorization
 code and verifier. It returns the local account ID and supports receipt
 replay. In the Mac app offer Microsoft 365 in account setup and explain
-the read-only scope before opening sign-in.
+the requested permissions before opening sign-in.
 
 ## Implementation and qualification
 

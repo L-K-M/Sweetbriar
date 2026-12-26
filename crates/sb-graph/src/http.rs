@@ -68,11 +68,34 @@ impl Endpoint {
         request: Request<Full<Bytes>>,
         limit: usize,
     ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        self.send_as(request, limit, StatusCode::OK).await
+    }
+
+    pub(super) async fn send_as(
+        &mut self,
+        request: Request<Full<Bytes>>,
+        limit: usize,
+        expected_status: StatusCode,
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
         #[cfg(feature = "test-seams")]
         if let Some(script) = self.script.as_mut() {
             let (expected, response) = script.pop_front().expect("unexpected Graph request");
-            assert_eq!(request.method(), hyper::Method::GET);
-            assert_eq!(request.uri(), expected);
+            if request.method() == hyper::Method::GET {
+                assert_eq!(request.uri(), expected);
+            } else {
+                let (parts, body) = request.into_parts();
+                let data = body.collect().await.unwrap().to_bytes();
+                assert_eq!(parts.headers["prefer"], r#"IdType="ImmutableId""#);
+                assert_eq!(
+                    format!(
+                        "{} {} {}",
+                        parts.method,
+                        parts.uri,
+                        String::from_utf8_lossy(&data)
+                    ),
+                    expected
+                );
+            }
             return response.map(|s| Zeroizing::new(s.as_bytes().to_vec()));
         }
         tokio::time::timeout(Duration::from_secs(90), async {
@@ -88,7 +111,7 @@ impl Endpoint {
                 .await
                 .map_err(|_| Error::Network)?;
             match response.status() {
-                StatusCode::OK => (),
+                status if status == expected_status => (),
                 StatusCode::GONE => return Err(Error::Expired),
                 StatusCode::NOT_FOUND => {
                     return Err(match error_code(response.into_body()).await.as_deref() {

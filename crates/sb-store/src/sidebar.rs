@@ -61,6 +61,7 @@ pub struct StoredAccount {
     /// IMAP account changes its password for (spec/08); `None` for every
     /// other account, a Bridge one included.
     pub username: Option<String>,
+    pub graph_can_file: bool,
 }
 
 /// One mailbox, with its present occurrences and the unread ones.
@@ -89,8 +90,9 @@ pub fn accounts(tx: &Transaction) -> Result<Vec<StoredAccount>, StoreError> {
     let mut statement = tx
         .prepare_cached(
             "SELECT a.account_id, a.kind, a.display_name, a.state, a.state_reason,
-                    a.sort_order, coalesce(p.username, e.username)
+                    a.sort_order, coalesce(p.username, e.username), coalesce(g.can_file,0)
              FROM accounts a LEFT JOIN proton_accounts p ON p.account_id = a.account_id
+             LEFT JOIN graph_accounts g ON g.account_id=a.account_id
              LEFT JOIN imap_endpoints e
                ON e.account_id = a.account_id AND a.provider = 'generic_imap'
              ORDER BY a.sort_order, a.account_id",
@@ -106,13 +108,22 @@ pub fn accounts(tx: &Transaction) -> Result<Vec<StoredAccount>, StoreError> {
                 row.get::<_, Option<String>>(4)?,
                 row.get::<_, i64>(5)?,
                 row.get::<_, Option<String>>(6)?,
+                row.get::<_, bool>(7)?,
             ))
         })
         .map_err(sql_error)?;
     let mut accounts = Vec::new();
     for row in rows {
-        let (account_id, kind, display_name, state, state_reason, sort_order, username) =
-            row.map_err(sql_error)?;
+        let (
+            account_id,
+            kind,
+            display_name,
+            state,
+            state_reason,
+            sort_order,
+            username,
+            graph_can_file,
+        ) = row.map_err(sql_error)?;
         accounts.push(StoredAccount {
             kind: match kind.as_str() {
                 "local" => AccountKind::Local,
@@ -133,6 +144,7 @@ pub fn accounts(tx: &Transaction) -> Result<Vec<StoredAccount>, StoreError> {
             state_reason,
             sort_order,
             username,
+            graph_can_file,
         });
     }
     Ok(accounts)
