@@ -65,7 +65,7 @@ final class ReaderViewController: NSViewController {
         icon.contentTintColor = .systemOrange
         icon.setContentHuggingPriority(.required, for: .horizontal)
         let row = NSStackView(views: [icon, senderWarning])
-        row.alignment = .top
+        row.alignment = .firstBaseline
         row.spacing = 6
         row.isHidden = true
         return row
