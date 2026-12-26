@@ -1,7 +1,7 @@
 //! `Connection`: the IMAP setup (spec/04 "Connections") and the
 //! decoded setup exchanges over the strict gate. Setup order: greeting over
-//! implicit TLS, CAPABILITY;
-//! refuse LOGIN when `LOGINDISABLED`; LOGIN; CAPABILITY unless the
+//! implicit TLS, CAPABILITY; LOGIN, or `AUTHENTICATE PLAIN` when the
+//! server disables LOGIN and offers that; CAPABILITY unless the
 //! tagged OK carried it; ID. No credential is sent before TLS. LOGOUT
 //! is best effort.
 
@@ -14,8 +14,9 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
+use io_imap::types::auth::AuthMechanism;
 use io_imap::types::command::CommandBody;
-use io_imap::types::response::{Capability, Code};
+use io_imap::types::response::{Capability, Code, StatusKind};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -175,9 +176,10 @@ impl Connection {
     }
 
     /// The setup after the greeting (implicit TLS) or after the
-    /// upgrade (STARTTLS): refresh capabilities, refuse a server that
-    /// still disables LOGIN, LOGIN, refresh again unless the tagged OK
-    /// carried capabilities, then ID. No second greeting is read.
+    /// upgrade (STARTTLS): refresh capabilities, sign in, refresh again
+    /// unless the tagged OK carried capabilities, then ID. A server that
+    /// still disables LOGIN is refused unless it offers `AUTH=PLAIN`. No
+    /// second greeting is read.
     async fn setup_authenticated(
         &mut self,
         options: &ConnectOptions,
@@ -185,15 +187,22 @@ impl Connection {
     ) -> Result<(), ImapError> {
         self.capabilities = self.capability().await?;
         if authentication == Authentication::Required {
-            if advertises(&self.capabilities, |cap| {
+            let reply = if !advertises(&self.capabilities, |cap| {
                 matches!(cap, Capability::LoginDisabled)
             }) {
+                self.login(&options.user, &options.password).await?
+            } else if advertises(&self.capabilities, |cap| {
+                matches!(cap, Capability::Auth(AuthMechanism::Plain))
+            }) {
+                self.authenticate_plain(&options.user, &options.password)
+                    .await?
+            } else {
                 return Err(ImapError::LoginDisabled);
-            }
+            };
 
-            // The login's tagged OK may carry the capabilities; only a
+            // The sign-in's tagged OK may carry the capabilities; only a
             // round-trip is skipped when it did (spec/04).
-            let login_capabilities = self.login(&options.user, &options.password).await?;
+            let login_capabilities = signed_in(reply)?;
             self.capabilities = if login_capabilities.is_empty() {
                 self.capability().await?
             } else {
@@ -233,33 +242,27 @@ impl Connection {
         Ok(capabilities)
     }
 
-    async fn login(
+    async fn login(&mut self, user: &str, password: &Password) -> Result<Reply, ImapError> {
+        let body = CommandBody::login(user.to_string(), password.as_str().to_string())
+            .map_err(|_| ImapError::command("LOGIN", "invalid credentials"))?;
+        self.run_setup(body, "LOGIN").await
+    }
+
+    /// The sign-in for a server that disables `LOGIN` though the wire is
+    /// encrypted, and offers `AUTH=PLAIN` instead.
+    async fn authenticate_plain(
         &mut self,
         user: &str,
         password: &Password,
-    ) -> Result<Vec<Capability<'static>>, ImapError> {
-        let body = CommandBody::login(user.to_string(), password.as_str().to_string())
-            .map_err(|_| ImapError::command("LOGIN", "invalid credentials"))?;
-        match self.run_setup(body, "LOGIN").await? {
-            Reply::Tagged(reply) if reply.body.kind == io_imap::types::response::StatusKind::Ok => {
-                match reply.body.code {
-                    Some(Code::Capability(values)) => Ok(values.into_inner()),
-                    _ => Ok(Vec::new()),
-                }
-            }
-            // Only a tagged NO refuses the credentials. A BYE ends the
-            // session before LOGIN is answered (a busy or closing server)
-            // and BAD is a protocol fault: neither says the password is
-            // wrong, so neither may ask the user for another one.
-            Reply::Tagged(reply) if reply.body.kind == io_imap::types::response::StatusKind::No => {
-                Err(ImapError::LoginRefused)
-            }
-            Reply::Bye => Err(ImapError::Closed),
-            _ => Err(ImapError::command(
-                "LOGIN",
-                "the server did not accept the command",
-            )),
+    ) -> Result<Reply, ImapError> {
+        let mut wire = self.wire.take().ok_or(ImapError::Closed)?;
+        let outcome =
+            exchange::authenticate_plain(&mut self.gate, &mut wire, user, password.as_str())
+                .await?;
+        if outcome.reusable && outcome.result.succeeded() {
+            self.wire = Some(wire);
         }
+        Ok(outcome.result)
     }
 
     /// `ID` (RFC 2971, spec/04), sent only to a server that advertises
@@ -438,6 +441,26 @@ async fn request_starttls(
         return Err(ImapError::StartTlsInjection);
     }
     Ok(())
+}
+
+/// The capabilities a sign-in's tagged OK carried, if any.
+fn signed_in(reply: Reply) -> Result<Vec<Capability<'static>>, ImapError> {
+    match reply {
+        Reply::Tagged(reply) if reply.body.kind == StatusKind::Ok => match reply.body.code {
+            Some(Code::Capability(values)) => Ok(values.into_inner()),
+            _ => Ok(Vec::new()),
+        },
+        // Only a tagged NO refuses the credentials. A BYE ends the
+        // session before the sign-in is answered (a busy or closing
+        // server) and BAD is a protocol fault: neither says the password
+        // is wrong, so neither may ask the user for another one.
+        Reply::Tagged(reply) if reply.body.kind == StatusKind::No => Err(ImapError::LoginRefused),
+        Reply::Bye => Err(ImapError::Closed),
+        _ => Err(ImapError::command(
+            "LOGIN",
+            "the server did not accept the command",
+        )),
+    }
 }
 
 fn advertises(

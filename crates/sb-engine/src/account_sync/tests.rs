@@ -143,7 +143,7 @@ fn oversized_inbox(profile: &Profile) -> Vec<Step> {
     );
     let mut rows = profile.header_rows_step("INBOX");
     rows.expect = Expect::command(format!(
-        "UID FETCH 7,8 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({})])",
+        "UID FETCH 7:8 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({})])",
         requested_fields()
     ));
     let ok = rows.send.pop().expect("the tagged OK");
@@ -185,7 +185,7 @@ fn oversized_inbox(profile: &Profile) -> Vec<Step> {
         ),
         Step::on(
             Expect::command(
-                "UID FETCH 7,8 (UID FLAGS INTERNALDATE RFC822.SIZE \
+                "UID FETCH 7:8 (UID FLAGS INTERNALDATE RFC822.SIZE \
                  BODY.PEEK[HEADER.FIELDS (X-PM-INTERNAL-ID)])",
             ),
             vec![
@@ -2365,6 +2365,54 @@ fn an_idle_hint_wakes_an_inbox_pass() {
     shutdown_promptly(engine);
 }
 
+/// A server with NOTIFY says on the watcher's session that another mailbox
+/// changed; the look at the others then doesn't wait for its interval,
+/// which is longer than `eventually` waits.
+#[test]
+fn a_hint_about_another_mailbox_brings_the_look_at_them() {
+    let scratch = ScratchDir::new("account-worker-notify");
+    let secrets = Arc::new(FakeSecrets::new());
+    let profile = Profile::bridge();
+    let mut script = sync_script(Inbox::Listed);
+    for reply in script.steps.iter_mut().flat_map(|step| &mut step.send) {
+        if let Reply::Untagged(line) = reply
+            && line.starts_with("CAPABILITY ")
+        {
+            line.push_str(" NOTIFY");
+        }
+    }
+    let idle = script.steps.last_mut().expect("the quiet IDLE");
+    idle.send.extend([
+        Reply::Delay(HINT_DELAY),
+        Reply::untagged("STATUS Archive (MESSAGES 1 UIDNEXT 13 UIDVALIDITY 4100)"),
+    ]);
+    script.steps.extend([
+        Step::on(Expect::command("NOTIFY SET"), vec![Reply::ok("notifying")]),
+        Step::on(
+            Expect::command("UNSELECT"),
+            vec![Reply::ok("UNSELECT completed")],
+        ),
+        profile.examine_step("INBOX"),
+        profile.uid_search_step("INBOX"),
+        profile.fetch_flags_step("INBOX"),
+    ]);
+    script.steps.extend(
+        SYNC_ORDER[1..]
+            .iter()
+            .map(|mailbox| profile.status_step(mailbox)),
+    );
+    let server = FakeImapServer::serve(vec![bridge_script(true), script]).unwrap();
+    let engine = open(&scratch, &secrets);
+    let _account = add(&engine, server.port());
+
+    eventually("the look at the other mailboxes", || {
+        commands(&server, "STATUS") == SYNC_ORDER.len() - 1
+    });
+    assert_eq!(commands(&server, "NOTIFY SET"), 1);
+    assert_eq!(commands(&server, "LIST"), 2, "the probe's and the pass's");
+    shutdown_promptly(engine);
+}
+
 #[test]
 fn shutdown_interrupts_a_pass_waiting_on_the_server() {
     let scratch = ScratchDir::new("account-worker-stall");
@@ -2842,7 +2890,14 @@ impl Backlog {
     }
 
     fn rows_step(mailbox: &str, uids: &[u32], fields: &str) -> Step {
-        let list: Vec<String> = uids.iter().map(u32::to_string).collect();
+        // As the client spells them: neighbours as a range.
+        let list: Vec<String> = uids
+            .chunk_by(|uid, next| uid + 1 == *next)
+            .map(|run| match run {
+                [first, .., last] => format!("{first}:{last}"),
+                _ => run[0].to_string(),
+            })
+            .collect();
         // Only Bridge is asked for its identities on their own.
         let only = if fields == "X-PM-INTERNAL-ID" {
             " RFC822.SIZE BODY.PEEK[HEADER.FIELDS (X-PM-INTERNAL-ID)])"
@@ -3048,7 +3103,7 @@ fn a_first_sync_fetches_the_newest_headers_first() {
         .received()
         .iter()
         .filter(|command| command.line.contains("IN-REPLY-TO"))
-        .map(|command| command.line.contains("UID FETCH 11,12,"))
+        .map(|command| command.line.contains("UID FETCH 11:260 "))
         .collect();
     assert_eq!(batches, [true, false], "UIDs 11 to 260, then 1 to 10");
     assert_eq!(occurrences(&engine, &account).len(), 260);

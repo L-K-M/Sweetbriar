@@ -70,7 +70,11 @@ docs (checked 2026-10-12). They must be requalified on the owner's Mac
     identifying the client, to a server that advertises `ID` (RFC 2971).
     It only identifies the client: a server without it is not sent one,
     and a refusal doesn't end the session.
-  - Only a tagged `NO` to `LOGIN` rejects the login. A `BYE` before the
+  - A server that still advertises `LOGINDISABLED` after TLS is sent
+    `AUTHENTICATE PLAIN` (RFC 4616) if it advertises `AUTH=PLAIN`, and is
+    refused otherwise. The credentials follow the server's continuation;
+    a refusal before that isn't about them.
+  - Only a tagged `NO` to the credentials rejects the login. A `BYE` before the
     answer closes the connection and is retried like a drop; `BAD` is a
     protocol fault. Neither asks for another password.
 - **Mailbox state:** `EXAMINE` (read-only) unless a write is planned.
@@ -112,7 +116,7 @@ There is no CONDSTORE, so sync per mailbox works like this:
    INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (DATE FROM REPLY-TO TO
    CC SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES LIST-ID CONTENT-TYPE
    DELIVERED-TO X-ORIGINAL-TO AUTO-SUBMITTED X-AUTOREPLY X-AUTORESPOND
-   PRECEDENCE X-PM-INTERNAL-ID)])`.
+   PRECEDENCE X-PM-INTERNAL-ID)])`. Neighbouring UIDs go out as a range.
    - The first batch moves `uidnext` past every listed UID. A pass that
      ends early leaves the older ones out, and the next pass finds them
      in its UID list, as it does one that Bridge materialized late.
@@ -160,7 +164,8 @@ There is no CONDSTORE, so sync per mailbox works like this:
      differs from its last pass is synced (steps 2 to 7). So new mail a
      server rule filed, a message read or moved elsewhere, and a deletion
      show within minutes; a change of other flags waits for the full pass.
-     The look also runs right after a move or copy the worker made, so the
+     The look also runs on a hint about another mailbox (step 8), at most
+     every 15 s, and right after a move or copy the worker made, so the
      message shows in its new mailbox. A mailbox a message was gone from is
      read with the next look too, for step 6's second inventory.
    - A mailbox whose `STATUS` is refused with `NO` waits for the full
@@ -186,6 +191,11 @@ There is no CONDSTORE, so sync per mailbox works like this:
    check still guards every mutation in between.
 8. **Use IDLE notifications** (`EXISTS`, `EXPUNGE`, `FETCH`) as triggers
    to run steps 3–6 for that mailbox. They are not a journal.
+   - A server with `NOTIFY` (RFC 5465) is asked on the IDLE connection to
+     report the other mailboxes too. A `STATUS` of one is a hint that
+     brings step 5's look forward; its numbers aren't used. A refusal
+     leaves the look to its interval, as does a session that fails with
+     `NOTIFY`, which isn't asked for again while Sweetbriar runs.
 
 **Pace:** the inbox is polled every 60 s when IDLE is unavailable;
 everything else follows the intervals above. Interactive fetches (opening

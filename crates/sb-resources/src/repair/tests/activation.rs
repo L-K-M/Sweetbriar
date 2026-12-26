@@ -395,7 +395,7 @@ fn repaired_null_empty_and_header_precedence_keep_the_five_distinct_rules() {
     let (_scratch, resources) = published(b"Subject:\r\n\r\n", 1);
     edit(
         &resources,
-        "INSERT INTO message_headers(message_id,raw_fields,subject,from_json,header_message_id,references_json,date_header,fetched_at) VALUES(1,x'','','[{\"name\":\"HEADER SENDER\",\"address\":\"header@x.test\"}]','<header@x.test>','[]',17,0)",
+        "INSERT INTO message_headers(message_id,raw_fields,subject,from_json,header_message_id,references_json,date_header,fetched_at) VALUES(1,x'','','[{\"name\":\"HEADER SENDER\",\"address\":\"header@x.test\"}]','<header@x.test>','[]',7,0)",
     );
     refresh(&resources);
     let before = generations(&resources);
@@ -412,7 +412,7 @@ fn repaired_null_empty_and_header_precedence_keep_the_five_distinct_rules() {
     assert_eq!(
         number(
             &resources,
-            "SELECT count(*) FROM d_list_rows WHERE subject='' AND sender='HEADER SENDER' AND sort_date=17 AND has_attachments=0"
+            "SELECT count(*) FROM d_list_rows WHERE subject='' AND sender='HEADER SENDER' AND sort_date=7 AND has_attachments=0"
         ),
         1
     );

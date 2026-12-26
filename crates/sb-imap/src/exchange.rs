@@ -1,6 +1,7 @@
 //! Setup uses the gate's validated message boundaries directly. Encoding
 //! still supplies the literal fragments: only a real continuation permits
 //! a synchronizing payload, and the first tagged reply ends the exchange.
+use base64::{Engine, engine::general_purpose::STANDARD};
 use io_imap::codec::{
     CommandCodec, GreetingCodec, ResponseCodec,
     decode::Decoder,
@@ -8,10 +9,12 @@ use io_imap::codec::{
 };
 use io_imap::types::{
     ToStatic,
+    auth::AuthMechanism,
     command::{Command, CommandBody},
     core::{LiteralMode, Tag, TagGenerator},
     response::{Capability, Data, GreetingKind, Response, Status, StatusKind, Tagged},
 };
+use secrecy::zeroize::Zeroizing;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::connection::write_command;
@@ -123,7 +126,45 @@ where
     W: AsyncRead + AsyncWrite + Unpin,
     F: FnMut(&Response<'_>) -> Result<(), ImapError>,
 {
-    crate::timeout::command(operation, run_inner(gate, wire, body, operation, observe)).await
+    let exchange = run_inner(gate, wire, body, operation, None, observe);
+    crate::timeout::command(operation, exchange).await
+}
+
+/// `AUTHENTICATE PLAIN` (RFC 4616): the credentials follow the server's
+/// continuation and nothing else, so a server that refuses the mechanism
+/// never sees them.
+pub(crate) async fn authenticate_plain<W>(
+    gate: &mut Gate,
+    wire: &mut W,
+    user: &str,
+    password: &str,
+) -> Result<Outcome<Reply>, ImapError>
+where
+    W: AsyncRead + AsyncWrite + Unpin,
+{
+    const OPERATION: &str = "AUTHENTICATE";
+    // NUL separates the message's parts and is allowed in none of them.
+    if [user, password].iter().any(|part| part.contains('\0')) {
+        return Err(ImapError::command(OPERATION, "invalid credentials"));
+    }
+    let answer = plain_answer(user, password);
+    let body = CommandBody::authenticate(AuthMechanism::Plain);
+    let exchange = run_inner(gate, wire, body, OPERATION, Some(answer), |_| Ok(()));
+    crate::timeout::command(OPERATION, exchange).await
+}
+
+/// The credentials as the answer to `AUTHENTICATE PLAIN`. Neither copy
+/// grows once it holds them, and both are zeroized on drop.
+fn plain_answer(user: &str, password: &str) -> Zeroizing<String> {
+    let mut message = Zeroizing::new(String::with_capacity(user.len() + password.len() + 2));
+    for part in ["\0", user, "\0", password] {
+        message.push_str(part);
+    }
+    // Four characters for every three bytes begun, and the line's end.
+    let mut answer = Zeroizing::new(String::with_capacity(message.len().div_ceil(3) * 4 + 2));
+    STANDARD.encode_string(message.as_bytes(), &mut answer);
+    answer.push_str("\r\n");
+    answer
 }
 
 async fn run_inner<W, F>(
@@ -131,6 +172,7 @@ async fn run_inner<W, F>(
     wire: &mut W,
     body: CommandBody<'static>,
     operation: &'static str,
+    mut answer: Option<Zeroizing<String>>,
     mut observe: F,
 ) -> Result<Outcome<Reply>, ImapError>
 where
@@ -184,34 +226,52 @@ where
                 data
             }
         };
-        // Check even after a valid continuation: fill may already know a
-        // following fault or terminal reply. No credential crosses it.
-        if gate.poisoned() {
-            return Err(ImapError::Malformed);
-        }
-        if !gate.reusable() {
-            return Err(ImapError::UnexpectedCompletion);
-        }
-        write_command(wire, &bytes)
-            .await
-            .map_err(ImapError::from_io)?;
+        send(gate, wire, &bytes).await?;
     }
-    let result = receive(
-        gate,
-        wire,
-        &command.tag,
-        operation,
-        &mut remaining,
-        &mut observe,
-    )
-    .await?;
-    if matches!(result, Reply::Continuation) {
+    loop {
+        let result = receive(
+            gate,
+            wire,
+            &command.tag,
+            operation,
+            &mut remaining,
+            &mut observe,
+        )
+        .await?;
+        if !matches!(result, Reply::Continuation) {
+            // Refused before it asked: that says nothing about them.
+            if answer.is_some() && !matches!(result, Reply::Bye) {
+                return Err(ImapError::command(
+                    operation,
+                    "the server did not accept the command",
+                ));
+            }
+            return Ok(Outcome {
+                result,
+                reusable: gate.reusable(),
+            });
+        }
+        // One continuation asks for the answer; a second has none.
+        let answer = answer.take().ok_or(ImapError::UnexpectedCompletion)?;
+        send(gate, wire, answer.as_bytes()).await?;
+    }
+}
+
+/// Write part of a command. Checked even after a valid continuation: fill
+/// may already know a following fault or terminal reply. No credential
+/// crosses it.
+async fn send<W: AsyncWrite + Unpin>(
+    gate: &Gate,
+    wire: &mut W,
+    bytes: &[u8],
+) -> Result<(), ImapError> {
+    if gate.poisoned() {
+        return Err(ImapError::Malformed);
+    }
+    if !gate.reusable() {
         return Err(ImapError::UnexpectedCompletion);
     }
-    Ok(Outcome {
-        result,
-        reusable: gate.reusable(),
-    })
+    write_command(wire, bytes).await.map_err(ImapError::from_io)
 }
 
 async fn receive<W, F>(

@@ -64,11 +64,7 @@ pub(crate) fn status_row(
     let Data::Status { items, mailbox } = data else {
         return Ok(None);
     };
-    let named = match mailbox {
-        Mailbox::Inbox => encoded.eq_ignore_ascii_case("INBOX"),
-        Mailbox::Other(name) => name.as_ref() == encoded.as_bytes(),
-    };
-    if !named {
+    if !names_encoded(mailbox, encoded) {
         return Ok(None);
     }
     let (mut uid_validity, mut uid_next, mut messages, mut unseen) = (None, None, None, None);
@@ -88,6 +84,18 @@ pub(crate) fn status_row(
         messages: messages.ok_or_else(missing)?,
         unseen: unseen.ok_or_else(missing)?,
     }))
+}
+
+/// Whether the wire name is `name`, a decoded one.
+pub(crate) fn names(mailbox: &Mailbox<'_>, name: &str) -> bool {
+    names_encoded(mailbox, &crate::mailbox_codec::encode(name))
+}
+
+fn names_encoded(mailbox: &Mailbox<'_>, encoded: &str) -> bool {
+    match mailbox {
+        Mailbox::Inbox => encoded.eq_ignore_ascii_case("INBOX"),
+        Mailbox::Other(name) => name.as_ref() == encoded.as_bytes(),
+    }
 }
 
 pub(crate) fn list_row(data: &Data<'_>) -> Result<Option<MailboxSummary>, ImapError> {
