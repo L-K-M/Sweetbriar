@@ -81,6 +81,9 @@ actor FakeListWindowSource: ListWindowSource {
     /// a page that lands as a failure.
     private var readFailure: (any Error)?
 
+    /// When set, the next `windowIDs` throws it instead of answering.
+    private var indexFailure: (any Error)?
+
     /// Reads `Around` these ids also wait on their gate — one page
     /// held while others land.
     private var aroundGates: [Int64: ThrowingGate] = [:]
@@ -167,6 +170,11 @@ actor FakeListWindowSource: ListWindowSource {
     /// Make the next read throw `error` instead of answering.
     func failNextRead(_ error: any Error) {
         readFailure = error
+    }
+
+    /// Make the next `windowIDs` throw `error` instead of answering.
+    func failNextIndexRead(_ error: any Error) {
+        indexFailure = error
     }
 
     /// Hold reads `Around(id)` on `gate` until it opens.
@@ -285,6 +293,10 @@ actor FakeListWindowSource: ListWindowSource {
         defer { indexInFlight -= 1 }
         guard open.contains(id) else {
             throw CoreFailure.notFound(what: "window \(id)")
+        }
+        if let failure = indexFailure {
+            indexFailure = nil
+            throw failure
         }
         if let refill = refillBeforeIndex {
             refillBeforeIndex = nil

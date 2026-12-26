@@ -486,6 +486,15 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
     since the cache holds whole pages only. An
     invalidation during a refresh schedules another. One id fetch and
     one pending `next` run beside the two page reads.
+  - **Changes that arrive in a burst,** as a sync's do, share a refresh:
+    the first after a quiet spell runs at once, and each further one
+    waits until 200 ms after the last ended, or four times as long as it
+    took. A page read answered `ResetRequired` meanwhile is one more such
+    change, and page reads wait for the refresh.
+  - **What a refresh redraws:** rows that stay keep their cells, and a
+    re-read page redraws only the rows whose content changed. Rows that
+    come or go above the viewport don't move what it shows; at the
+    list's top, new rows push the others down.
   - **In logical-message windows** a selected id the new index lacks is
     looked up with `Around(old_id)` and limit 1 before it is dropped,
     so the selection follows its message (07); only `NotFound` removes
@@ -1200,6 +1209,11 @@ and the undo toast offers **Undo** for 10 s.
   token the action got. It is offered for 10 s or until the next
   filing action replaces it. Adding or removing a label offers no
   Undo.
+- **The rows leave the list** as the command starts, in the windows it
+  takes them out of: the Unified Inbox, and a folder other than the
+  destination. A refusal puts them back, selected if nothing else is.
+  Afterwards the window's next index decides. In every other window
+  (All Mail, Starred, a label, a search) the rows wait for it.
 - **Refusals** the core gives, and the shell's own above, are shown as
   an explanation in a sheet. An action is never reported done when it
   was refused.
