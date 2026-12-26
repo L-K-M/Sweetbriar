@@ -72,8 +72,9 @@ the Sent copy. There is no Proton draft or upload state on this path.
     `Fwd: ` (forward), unless it already starts with that prefix,
     compared without case; an empty one becomes `Re:` or `Fwd:`;
   - **format:** `plain`, flowed, as a new message's;
-  - **body:** two empty lines, then, when the original's body is
-    acquired locally, its plain-text rendition:
+  - **body:** two empty lines, the identity's signature and two more
+    empty lines if it has one (02 `signature_source`), then, when the
+    original's body is acquired locally, its plain-text rendition:
     - a reply quotes it under `On <Date>, <From> wrote:`, each line
       prefixed `> ` (an empty line becomes `>`);
     - a forward puts it, unquoted, under a

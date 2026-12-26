@@ -79,6 +79,13 @@ that source to the identity's drafts, two line breaks below the text, or
 below an empty first line with the caret in it; this section only stores
 it.
 
+A reply or forward has it above the quote, where the core writes it (05
+"Reply and forward drafts"). The window opens with the caret on the empty
+line above, in the body for a reply and in To for a forward. As long as
+nothing was typed, changing From replaces that signature in place. After
+that the choice is asked as below, and Append puts the new signature above
+the quote while the quote is still as it was written.
+
 - It lists the identities that can send, as the composer's From
   control does, and offers an address picker only when there is more
   than one. The text editor is plain and multi-line, in the system

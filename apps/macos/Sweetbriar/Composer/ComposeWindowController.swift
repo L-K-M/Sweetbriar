@@ -2,6 +2,29 @@ import AppKit
 import Observation
 import SweetbriarBridge
 
+/// What a compose window opens on, which decides where typing starts.
+enum ComposeOpening: Equatable {
+    /// A draft written before.
+    case stored
+    /// An empty message, or one a mailto link fills in.
+    case newMessage
+    /// A reply or reply-all the core just wrote the quote for.
+    case reply
+    /// A forward the core just wrote; it has no recipients yet.
+    case forward
+
+    init(_ source: DraftSource) {
+        switch source {
+        case .new: self = .newMessage
+        case .reply, .replyAll: self = .reply
+        case .forward: self = .forward
+        }
+    }
+
+    var startsInRecipients: Bool { self == .newMessage || self == .forward }
+    var quotesOriginal: Bool { self == .reply || self == .forward }
+}
+
 /// One draft's text editor. Other revision fields remain owned by DraftModel;
 /// text edits never reconstruct recipients, routing or attachment references.
 @MainActor
@@ -110,7 +133,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     }
     private var displayOptionsObserver: (any NSObjectProtocol)?
     private let preferredAccountId: String?
-    private let focusNewMessageRecipients: Bool
+    private let opening: ComposeOpening
     private let sendSource: (any SendSource)?
     private let sendSettingsSource: (any SendSafetySettingsSource)?
     private let pasteSource: (any PasteConversionSource)?
@@ -142,7 +165,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         guard let window else { preconditionFailure("the compose window is installed before its controls") }
         return ComposeIdentityControls(
             draft: model, source: catalogSource, preferredAccountId: preferredAccountId,
-            textView: textView, window: window,
+            quotesOriginal: opening.quotesOriginal, textView: textView, window: window,
             editable: { [weak self] in self?.canChangeIdentity == true },
             inputReady: { [weak self] in self?.identityInputReady == true },
             prepareInput: { [weak self] in await self?.prepareIdentityInput() ?? false },
@@ -258,7 +281,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         externalEditor: ExternalEditor? = nil,
         replyAccountSource: (any ReplyAccountSource)? = nil,
         fenceSource: (any RecipientFenceSource)? = nil,
-        focusNewMessageRecipients: Bool = false,
+        opening: ComposeOpening = .stored,
         announceRoute: @escaping @MainActor (String) -> Void = { message in
             NSAccessibility.post(
                 element: NSApp!, notification: .announcementRequested,
@@ -279,7 +302,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         self.fenceSource = fenceSource
         catalogSource = source
         self.preferredAccountId = preferredAccountId
-        self.focusNewMessageRecipients = focusNewMessageRecipients
+        self.opening = opening
         let policy = ComposeSavePolicy(source: source, canWrite: canWrite)
         model = DraftModel(source: policy, draftId: draftId)
         publications = DraftAttachmentPublications(model: model, source: policy)
@@ -307,7 +330,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             }
         }
         buildContent(window)
-        if focusNewMessageRecipients { window.initialFirstResponder = toRecipients.control }
+        if opening.startsInRecipients { window.initialFirstResponder = toRecipients.control }
         displayOptionsObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -324,16 +347,27 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         observeSend()
         observeAppearance()
         observeCue()
-        startLoad(focusingRecipients: focusNewMessageRecipients)
+        startLoad()
         startFenceRereads()
     }
 
     /// Read the draft again without replacing the window. A failed first
     /// read has no editable content, so Save cannot recover it.
-    private func startLoad(focusingRecipients: Bool, movingFocusAfterRetry: Bool = false) {
+    private func startLoad(movingFocusAfterRetry: Bool = false) {
+        let focusingRecipients = opening.startsInRecipients
         loadTask = Task { [self] in
             await model.load()
             render()
+            // AppKit leaves the caret behind text it was given: here
+            // below the quote. The answer goes above it.
+            if opening.quotesOriginal, model.content != nil {
+                textView.setSelectedRange(NSRange(location: 0, length: 0))
+            }
+            if opening == .reply, window?.isKeyWindow == true, textView.isEditable,
+                window?.firstResponder === window
+            {
+                window?.makeFirstResponder(textView)
+            }
             // The window can still own focus when the To field becomes
             // editable. A control that already has focus keeps it.
             if focusingRecipients, window?.isKeyWindow == true, toRecipients.control.isEditable,
@@ -1654,7 +1688,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         guard model.content == nil, model.failure != nil, !model.isLoading,
               retryDraftButton.isEnabled, !isClosing, !finished else { return }
         retryDraftButton.isEnabled = false
-        startLoad(focusingRecipients: focusNewMessageRecipients, movingFocusAfterRetry: true)
+        startLoad(movingFocusAfterRetry: true)
     }
 }
 

@@ -1553,6 +1553,51 @@ fn a_reply_draft_writes_its_first_revision_and_quotes_the_body() {
     block_on(engine.shutdown()).unwrap();
 }
 
+/// The identity's signature stands above the quote, below the empty line
+/// the reply is written on (spec/05).
+#[test]
+fn replies_and_forwards_are_signed_above_the_quote() {
+    let (_scratch, engine) = scratch_engine("engine-draft-signed");
+    seed(&engine);
+    seed_source(
+        &engine,
+        Some(b"From: sender@example.test\nSubject: hello\nContent-Type: text/plain\n\noriginal\n"),
+    );
+    let sign = |signature: &'static str| {
+        block_on(engine.resources().write(WritePriority::User, move |tx| {
+            tx.execute(
+                "UPDATE identities SET signature_source = ?1 WHERE identity_id = 'ident-1'",
+                [signature],
+            )
+            .unwrap();
+            Ok(())
+        }))
+        .unwrap();
+    };
+    let body = |source| {
+        let created = create(&engine, source);
+        block_on(engine.draft(created.draft_id()))
+            .unwrap()
+            .revision
+            .unwrap()
+            .body_source
+    };
+
+    sign("Mira\nParcel Desk");
+    assert_eq!(
+        body(DraftSource::Reply { occurrence_id: 11 }),
+        "\n\nMira\nParcel Desk\n\nOn Tue, 14 Nov 2023 22:13:20 +0000, \
+         Sender <sender@example.test> wrote:\n> original"
+    );
+    assert!(
+        body(DraftSource::Forward { occurrence_id: 11 })
+            .starts_with("\n\nMira\nParcel Desk\n\n---------- Forwarded message ----------\n")
+    );
+    sign("");
+    assert!(body(DraftSource::Reply { occurrence_id: 11 }).starts_with("\n\nOn Tue, 14 Nov"));
+    block_on(engine.shutdown()).unwrap();
+}
+
 /// Reply All puts the reply list and the original's To in To, the
 /// original's Cc in Cc, minus the identity's address and repeats
 /// (spec/05).

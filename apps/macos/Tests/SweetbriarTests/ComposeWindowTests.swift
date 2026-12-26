@@ -385,7 +385,7 @@ struct ComposeWindowTests {
             let gate = ComposeGate()
             await fixture.source.holdDraft(gate)
             let controller = ComposeWindowController(
-                source: fixture.source, draftId: draft.draftId, focusNewMessageRecipients: true)
+                source: fixture.source, draftId: draft.draftId, opening: .newMessage)
             fixture.controllers.append(controller)
             let window = try #require(controller.window)
             NSApp.activate()
@@ -398,6 +398,33 @@ struct ComposeWindowTests {
             await controller.waitForLoad()
             #expect(controller.textView.isEditable)
             #expect(window.firstResponder === controller.textView)
+        }
+    }
+
+    /// AppKit leaves the caret behind text a view is given, which is below
+    /// the quote. The answer goes above it.
+    @Test(arguments: [ComposeOpening.reply, .forward, .stored])
+    func aFreshQuoteOpensWithTheCaretAboveIt(_ opening: ComposeOpening) async throws {
+        try await withComposeFixture { fixture in
+            let created = try await fixture.source.createDraft(
+                idempotencyKey: UUID().uuidString, source: .new)
+            let content = DraftContent(
+                identityId: nil, format: .plain, plainFlowed: true, subject: "Re: Hello", to: [],
+                cc: [], bcc: [], bodySource: "\n\nOn Monday, Mira wrote:\n> Hello", attachments: [])
+            _ = try await fixture.source.saveDraft(
+                idempotencyKey: UUID().uuidString, draftId: created.draftId, baseRevisionId: nil,
+                content: content)
+            let controller = ComposeWindowController(
+                source: fixture.source, draftId: created.draftId, opening: opening)
+            fixture.controllers.append(controller)
+            await controller.waitForLoad()
+
+            #expect(controller.textView.string == content.bodySource)
+            let caret = controller.textView.selectedRange()
+            #expect(caret.length == 0)
+            #expect((caret.location == 0) == opening.quotesOriginal)
+            let startsInTo = controller.window?.initialFirstResponder is NSTokenField
+            #expect(startsInTo == opening.startsInRecipients)
         }
     }
 
