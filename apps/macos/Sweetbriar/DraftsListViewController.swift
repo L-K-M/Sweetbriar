@@ -275,6 +275,8 @@ final class ListPaneController: NSViewController {
     let drafts: DraftsListViewController
     let outBox: OutBoxViewController
     private(set) var pane: Pane = .messages
+    /// Another pane is about to show.
+    var onShow: (@MainActor (Pane) -> Void)?
 
     init(messages: NSViewController, drafts: DraftsListViewController, outBox: OutBoxViewController) {
         self.messages = messages
@@ -303,6 +305,7 @@ final class ListPaneController: NSViewController {
     }
 
     func show(_ pane: Pane) {
+        if pane != self.pane { onShow?(pane) }
         self.pane = pane
         guard isViewLoaded else { return }
         messages.view.isHidden = pane != .messages
