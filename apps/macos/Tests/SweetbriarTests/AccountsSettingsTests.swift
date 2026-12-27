@@ -254,6 +254,56 @@ struct AccountsSettingsTests {
         #expect(!model.isLoading)
     }
 
+    @Test func aCommandInvalidatesAnOlderListLoad() async throws {
+        let account = Self.account(state: .active)
+        let source = FakeAccountSettingsSource(accounts: [account])
+        let model = AccountsSettingsModel(source: source)
+        await model.load()
+
+        await source.holdLists(1)
+        let stale = Task { await model.load() }
+        try #require(await heldLists(1, in: source))
+        await model.togglePause(accountId: account.accountId)
+        #expect(model.accounts.first?.state == .paused)
+
+        await source.releaseFirstList()
+        await stale.value
+        #expect(model.accounts.first?.state == .paused, "the older Active snapshot landed")
+        #expect(!model.isLoading)
+        #expect(model.commandStatus == "Paused")
+    }
+
+    @Test func aPreviewsWriteInvalidatesAnOlderRead() async throws {
+        let source = FakeAccountSettingsSource(accounts: [])
+        let model = AccountsSettingsModel(source: source)
+        await model.load()
+
+        await source.holdSettings(1)
+        let stale = Task { await model.loadPreviews() }
+        try #require(await heldSettings(1, in: source))
+        await model.setPreviews(true)
+        #expect(model.previewsEnabled)
+
+        await source.releaseFirstSetting()
+        await stale.value
+        #expect(model.previewsEnabled, "the older Off read landed")
+    }
+
+    @Test func aSuccessfulCommandClearsAStaleLoadError() async {
+        let account = Self.account(state: .active)
+        let source = FakeAccountSettingsSource(accounts: [account])
+        let model = AccountsSettingsModel(source: source)
+        await model.load()
+        await source.setListFailure(CoreFailure.internalError(detail: "temporarily unreadable"))
+        await model.load()
+        #expect(model.loadError != nil)
+
+        await source.setListFailure(nil)
+        await model.rename(accountId: account.accountId, displayName: "Renamed")
+        #expect(model.loadError == nil)
+        #expect(model.commandStatus == "Renamed")
+    }
+
     /// A previews read the core answers `CancellationError` (the load was
     /// replaced or the tab went away) shows no error under the toggle.
     @Test func aCancelledPreviewsReadShowsNoError() async {
@@ -414,6 +464,15 @@ private func heldLists(_ count: Int, in source: FakeAccountSettingsSource) async
     return true
 }
 
+private func heldSettings(_ count: Int, in source: FakeAccountSettingsSource) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while await source.heldSettingCount < count {
+        if ContinuousClock.now >= deadline { return false }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return true
+}
+
 private actor FakeAccountSettingsSource: AccountSettingsSource {
     enum Call: Equatable {
         case update(accountId: String, displayName: String)
@@ -445,6 +504,11 @@ private actor FakeAccountSettingsSource: AccountSettingsSource {
     func holdLists(_ count: Int) { listsToHold = count }
     func releaseFirstList() { if !heldLists.isEmpty { heldLists.removeFirst().resume() } }
     func releaseLastList() { heldLists.popLast()?.resume() }
+    private var settingsToHold = 0
+    private var heldSettings: [CheckedContinuation<Void, Never>] = []
+    var heldSettingCount: Int { heldSettings.count }
+    func holdSettings(_ count: Int) { settingsToHold = count }
+    func releaseFirstSetting() { if !heldSettings.isEmpty { heldSettings.removeFirst().resume() } }
     func setSettingsFailure(_ failure: (any Error)?) { settingsFailure = failure }
 
     func setFailure(_ failure: (any Error)?) { self.failure = failure }
@@ -533,7 +597,12 @@ private actor FakeAccountSettingsSource: AccountSettingsSource {
 
     func settings() async throws -> [Setting] {
         if let settingsFailure { throw settingsFailure }
-        return settingsList
+        let listed = settingsList
+        if settingsToHold > 0 {
+            settingsToHold -= 1
+            await withCheckedContinuation { heldSettings.append($0) }
+        }
+        return listed
     }
 
     func setSetting(key: String, value: String) async throws -> Receipt {

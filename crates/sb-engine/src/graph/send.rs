@@ -2,7 +2,7 @@
 use sb_resources::{
     AddressOperand, ClaimedRecipient, RecipientKind, SendFailure, Timestamp, claim_send_attempt,
     earliest_hold_until, mark_outcome_unknown, mark_send_accepted, mark_send_failed,
-    queue_due_held,
+    queue_due_held, ready_send_attempt_exists,
 };
 
 use super::{
@@ -10,14 +10,22 @@ use super::{
     watch,
 };
 
-pub(super) async fn delay(worker: &Worker, id: &str) -> u64 {
+pub(super) async fn delay(worker: &Worker, id: &str, can_send: bool) -> u64 {
     let id = id.to_owned();
     let now = worker.resources().now();
     match worker
-        .blocking(move |r| r.read(|tx| earliest_hold_until(tx, &id, now)))
+        .blocking(move |r| {
+            r.read(|tx| {
+                Ok((
+                    can_send && ready_send_attempt_exists(tx, &id)?,
+                    earliest_hold_until(tx, &id, now)?,
+                ))
+            })
+        })
         .await
     {
-        Ok(Ok(Some(at))) => {
+        Ok(Ok((true, _))) => 0,
+        Ok(Ok((_, Some(at)))) => {
             let ms = at.as_millis().saturating_sub(now.as_millis()).max(1) as u64;
             POLL.min(ms.div_ceil(1000))
         }

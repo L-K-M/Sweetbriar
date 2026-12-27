@@ -848,6 +848,95 @@ fn graph_recovery_respects_the_request_boundary() {
 }
 
 #[test]
+fn graph_schedules_an_immediate_pass_when_a_send_backlog_remains() {
+    let (_root, engine, account) = sending();
+    // One sync drains at most 32 attempts: two batches of 16. Leave a
+    // thirty-third ready attempt behind, as a long Out Box would.
+    block_on(engine.command(move |worker| async move {
+        let id = account.account_id.clone();
+        let queued_account = id.clone();
+        let now = worker.resources().now();
+        let route_account = id.clone();
+        let route = worker
+            .blocking(move |r| {
+                r.read(|tx| {
+                    tx.query_row(
+                        "SELECT i.identity_id, i.email
+                         FROM accounts a JOIN identities i ON i.account_id = a.account_id
+                         WHERE a.account_id = ?1 AND i.is_default = 1",
+                        [&route_account],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                    )
+                    .map_err(|e| StoreError::internal(e.to_string()))
+                })
+            })
+            .await??;
+        let write_id = id.clone();
+        let write_route = route.clone();
+        worker
+            .resources()
+            .write(WritePriority::Sync, move |tx| {
+                tx.execute(
+                    "WITH RECURSIVE n(i) AS (
+                       VALUES (0) UNION ALL SELECT i + 1 FROM n WHERE i < 32
+                     )
+                     INSERT INTO drafts
+                       (draft_id, state, current_revision_id, created_at, updated_at)
+                     SELECT 'd' || i, 'queued', 'r' || i, 0, 0 FROM n",
+                    [],
+                )
+                .map_err(|e| sb_resources::StoreError::internal(e.to_string()))?;
+                tx.execute(
+                    "WITH RECURSIVE n(i) AS (
+                       VALUES (0) UNION ALL SELECT i + 1 FROM n WHERE i < 32
+                     )
+                     INSERT INTO draft_revisions
+                       (revision_id, draft_id, seq, account_id, identity_id, compose_format,
+                        plain_flowed, subject, to_json, cc_json, bcc_json, body_source,
+                        attachments_json, created_at)
+                     SELECT 'r' || i, 'd' || i, 1, ?1, ?2, 'plain', 1, 's',
+                            '[]', '[]', '[]', 'b', '[]', 0 FROM n",
+                    [write_id.as_str(), write_route.0.as_str()],
+                )
+                .map_err(|e| sb_resources::StoreError::internal(e.to_string()))?;
+                tx.execute(
+                    "WITH RECURSIVE n(i) AS (
+                       VALUES (0) UNION ALL SELECT i + 1 FROM n WHERE i < 32
+                     )
+                     INSERT INTO send_attempts
+                       (attempt_id, draft_id, revision_id, account_id, config_generation,
+                        identity_id, mime_sha256, message_id_header, envelope_from, state,
+                        sent_copy, created_at, updated_at)
+                     SELECT 'a' || i, 'd' || i, 'r' || i, ?1,
+                            (SELECT config_generation FROM accounts WHERE account_id = ?1),
+                            ?2, 'sha', 'm', ?3,
+                            'queued', 'server_saves', i, i FROM n",
+                    [
+                        write_id.as_str(),
+                        write_route.0.as_str(),
+                        write_route.1.as_str(),
+                    ],
+                )
+                .map_err(|e| sb_resources::StoreError::internal(e.to_string()))?;
+                for _ in 0..32 {
+                    assert!(sb_resources::claim_send_attempt(tx, &queued_account, now)?.is_some());
+                }
+                Ok(())
+            })
+            .await?;
+        assert_eq!(send::delay(&worker, &id, true).await, 0);
+        assert_eq!(
+            send::delay(&worker, &id, false).await,
+            POLL,
+            "a read-only grant must not turn ready mail into a busy loop"
+        );
+        Ok(())
+    }))
+    .unwrap();
+    block_on(engine.shutdown()).unwrap();
+}
+
+#[test]
 fn graph_refuses_a_changed_address_before_submitting() {
     let (_root, engine, account) = sending();
     enqueue(&engine, &account);

@@ -37,6 +37,10 @@ final class AccountsSettingsModel {
     /// added, and a replaced load's late list, error or end must not land
     /// over the newer one's.
     private var loadGeneration: UInt64 = 0
+    /// A previews write invalidates reads already under way, while a
+    /// newer write supersedes an older one's answer.
+    private var previewsReadGeneration: UInt64 = 0
+    private var previewsWriteGeneration: UInt64 = 0
 
     /// Called after a command lands, so the main window re-reads what
     /// names and shows the accounts (the sidebar, the window subtitle
@@ -154,21 +158,21 @@ final class AccountsSettingsModel {
         }
         // The previews toggle reads its own setting, so a failed list
         // read doesn't leave it showing a default.
-        await loadPreviews(for: generation)
+        await loadPreviews()
     }
 
     /// Read each account's folders independently. A failed account keeps
     /// its last good list and records its own error; the others still land.
-    private func readMailboxes(of accounts: [Account], generation: UInt64?) async {
+    private func readMailboxes(of accounts: [Account], generation: UInt64) async {
         var read: [String: [Mailbox]] = [:]
         var errors: [String: String] = [:]
         for account in accounts where account.changesPassword {
             do {
                 let listed = try await source.mailboxes(accountId: account.accountId).mailboxes
-                guard generation == nil || generation == loadGeneration else { return }
+                guard generation == loadGeneration else { return }
                 read[account.accountId] = listed
             } catch {
-                guard generation == nil || generation == loadGeneration else { return }
+                guard generation == loadGeneration else { return }
                 if error is CancellationError { return }
                 errors[account.accountId] = error.localizedDescription
                 if let previous = mailboxes[account.accountId] {
@@ -176,15 +180,16 @@ final class AccountsSettingsModel {
                 }
             }
         }
-        guard generation == nil || generation == loadGeneration else { return }
+        guard generation == loadGeneration else { return }
         mailboxes = read
         mailboxErrors = errors
     }
 
     /// Re-read the previews setting; a failure keeps the last value.
-    /// For a `load`, nothing lands once a newer load has replaced it.
-    func loadPreviews(for generation: UInt64? = nil) async {
-        let current = { generation == nil || generation == self.loadGeneration }
+    func loadPreviews() async {
+        previewsReadGeneration &+= 1
+        let readGeneration = previewsReadGeneration
+        let current = { readGeneration == self.previewsReadGeneration }
         previewsError = nil
         do {
             let settings = try await source.settings()
@@ -208,12 +213,19 @@ final class AccountsSettingsModel {
 
     /// Write the previews setting. The toggle snaps back on failure.
     func setPreviews(_ enabled: Bool) async {
+        // A read that began before this write must not put the old
+        // value back after the write lands.
+        previewsReadGeneration &+= 1
+        previewsWriteGeneration &+= 1
+        let writeGeneration = previewsWriteGeneration
         previewsError = nil
         let value = enabled ? Self.previewsOn : Self.previewsOff
         do {
             _ = try await source.setSetting(key: Self.previewsSettingKey, value: value)
+            guard writeGeneration == previewsWriteGeneration else { return }
             previewsEnabled = enabled
         } catch {
+            guard writeGeneration == previewsWriteGeneration else { return }
             previewsError = error.localizedDescription
         }
     }
@@ -281,6 +293,10 @@ final class AccountsSettingsModel {
             commandStatus = nil
             return
         }
+        // An older list load must not land an Active snapshot after this
+        // command has changed the account.
+        loadGeneration &+= 1
+        isLoading = false
         busyAccountId = accountId
         commandError = nil
         commandStatus = nil
@@ -296,12 +312,20 @@ final class AccountsSettingsModel {
         }
         // The command landed: the main window follows even when this
         // list's re-read below fails.
+        // A read started during the command may still see the old state.
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        isLoading = false
         onAccountsChanged()
         do {
             let listed = try await source.accounts()
+            guard generation == loadGeneration else { return }
             accounts = listed
-            await readMailboxes(of: listed, generation: nil)
+            loadError = nil
+            await readMailboxes(of: listed, generation: generation)
+            guard generation == loadGeneration else { return }
         } catch {
+            guard generation == loadGeneration else { return }
             // The command landed; only the list is stale.
             commandError = "\(status), but the account list didn't refresh: "
                 + error.localizedDescription
