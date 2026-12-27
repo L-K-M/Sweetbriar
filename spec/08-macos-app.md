@@ -702,7 +702,9 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
 - **Saving an attachment:** "Save As…" in the row's context menu asks for
   a place and copies the lease's file there, then releases the lease. The
   copy keeps the quarantine mark (10). It appears whole or not at all, and
-  replaces a file only after the save panel asked.
+  replaces a file only after the save panel asked. A quit or a restore
+  waits for a copy that has begun, also a message window's, not for the
+  save panel.
 - **Plain text** renders natively in an `NSTextView` (TextKit 2):
   literal, no Markdown interpretation, with quotes styled by depth.
 - **Reading view:** a toggle, off by default. It renders the semantic

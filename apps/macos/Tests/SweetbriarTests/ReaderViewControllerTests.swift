@@ -10,6 +10,7 @@ private final class PresentationSource: ReaderSource, @unchecked Sendable {
     let plainOnly: Bool
     var remoteContentBlocked: UInt32 = 3
     var failedSender: String?
+    var openAttachmentHandler: (@MainActor () async -> Void)?
     /// Test hooks for the metadata writes; a handler may update `message`.
     var addTagHandler: (@MainActor (String) async throws -> Void)?
     var setNoteHandler: (@MainActor (String) async throws -> Void)?
@@ -45,7 +46,8 @@ private final class PresentationSource: ReaderSource, @unchecked Sendable {
                          manifestPath: kind == .source ? nil : directory.appendingPathComponent("manifest.json").path)
     }
     func openAttachment(messageID: Int64, partID: String) async throws -> AttachmentLease {
-        AttachmentLease(leaseId: "attachment", filePath: directory.appendingPathComponent("attachment.txt").path,
+        await openAttachmentHandler?()
+        return AttachmentLease(leaseId: "attachment", filePath: directory.appendingPathComponent("attachment.txt").path,
                         byteLength: 10, partId: partID, displayName: "hello.txt", mediaType: "text/plain")
     }
     func releaseLease(_ leaseID: String) {}
@@ -338,6 +340,74 @@ func saveAsCopiesTheAttachmentToTheChosenPlace() async throws {
     await controller.saveAttachment("1.2", named: "saved.txt")
     #expect(!controller.status.isHidden, "a refused place is said")
     controller.close()
+}
+
+/// Holds what waits for it until it opens.
+@MainActor
+private final class SaveGate {
+    private(set) var isWaiting = false
+    var isOpen = false
+    func wait() async {
+        isWaiting = true
+        while !isOpen { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+    func reached() async throws {
+        for _ in 0..<1_000 where !isWaiting { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(isWaiting)
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func anOpenSavePanelHoldsNoQuitBack() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    let controller = ReaderViewController(model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    await controller.show(selection: [42])
+    let panel = SaveGate()
+    let destination = source.directory.appendingPathComponent("late.txt")
+    controller.chooseDestination = { _ in
+        await panel.wait()
+        return destination
+    }
+    let save = Task { await controller.saveAttachment("1.2", named: "late.txt") }
+    try await panel.reached()
+    await controller.closeAndWait()
+    panel.isOpen = true
+    await save.value
+    #expect(!FileManager.default.fileExists(atPath: destination.path))
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func aClosedMessageWindowFinishesItsSave() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    let copy = SaveGate()
+    source.openAttachmentHandler = { await copy.wait() }
+    let destination = source.directory.appendingPathComponent("saved.txt")
+    let reader = ReaderViewController(model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    reader.chooseDestination = { _ in destination }
+    let windows = MessageWindows()
+    windows.open(42) {
+        MessageWindowController(occurrenceId: 42, reader: reader, markRead: nil, target: nil)
+    }
+    for _ in 0..<1_000 where reader.model.manifest == nil {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    let save = Task { await reader.saveAttachment("1.2", named: "saved.txt") }
+    try await copy.reached()
+
+    windows.closeAll()
+    var finished = false
+    let closing = Task {
+        await windows.waitUntilClosed()
+        finished = true
+    }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(!finished)
+    copy.isOpen = true
+    await closing.value
+    await save.value
+    #expect(FileManager.default.fileExists(atPath: destination.path))
 }
 
 @Test @MainActor

@@ -983,7 +983,7 @@ final class ReaderViewController: NSViewController {
             let name = attachment.displayName
             row.onSave = { [weak self] in
                 guard let self else { return }
-                self.reads.run { await self.saveAttachment(partID, named: name) }
+                Task { await self.saveAttachment(partID, named: name) }
             }
         }
         attachments.isHidden = attachments.arrangedSubviews.isEmpty
@@ -1000,18 +1000,21 @@ final class ReaderViewController: NSViewController {
         }
     }
 
-    /// Save As…: ask where, then copy the attachment there.
+    /// Save As…: ask where, then copy the attachment there. Only the
+    /// copy belongs to `reads`: a quit waits for it, never for the panel.
     func saveAttachment(_ partID: String, named name: String) async {
         let ticket = model.navigationTicket
         guard let destination = await chooseDestination(Self.fileName(name)),
             ticket == model.navigationTicket
         else { return }
-        do {
-            try await model.saveAttachment(partID: partID, to: destination)
-        } catch {
-            // Said even when another message is shown by now.
-            showError(error)
-        }
+        await reads.run { [self] in
+            do {
+                try await model.saveAttachment(partID: partID, to: destination)
+            } catch {
+                // Said even when another message is shown by now.
+                showError(error)
+            }
+        }.value
     }
 
     /// The sender's name for a file, as the save panel can offer it: no

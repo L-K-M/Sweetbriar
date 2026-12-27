@@ -279,12 +279,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         showArchiveStatus("Updating the archive…")
         let tasks = contentTasks
         let writes = self.writes
+        let messageWindows = self.messageWindows
         let task = Task {
             await writes.waitForRetirement()
             await list?.close()
             await drafts?.waitForRetirement()
             await outBox?.waitForRetirement()
             await reader?.closeAndWait()
+            await messageWindows.waitUntilClosed()
             await tasks.waitForRetirement()
         }
         retirement = task
