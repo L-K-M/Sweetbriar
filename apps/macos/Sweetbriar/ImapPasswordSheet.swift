@@ -28,10 +28,12 @@ final class ImapPasswordSheet {
     }
 
     /// Show the sheet for `account`, unless another sheet is up.
-    func begin(for account: Account) {
+    /// `address` is its primary identity address, when the caller
+    /// already resolved one.
+    func begin(for account: Account, address: String? = nil) {
         guard canWrite(), let window, window.attachedSheet == nil else { return }
         let view = ImapPasswordView(
-            model: ImapPasswordModel(source: source, account: account),
+            model: ImapPasswordModel(source: source, account: account, address: address),
             finish: { [weak self] in self?.end() },
             changed: { [weak self] in self?.onChanged() },
             writes: writes, revision: writes.revision, canWrite: canWrite
@@ -73,6 +75,14 @@ struct ImapPasswordView: View {
             Text("New password for \(model.account.displayName)").font(.headline)
             if let username = model.account.username {
                 Text(username).foregroundStyle(.secondary)
+            }
+            // Above the password: macOS covers what is below it with
+            // its Passwords button while the field is empty.
+            if let note = model.providerNote {
+                Text(note)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             SecureField("New password", text: $model.password)
                 .textContentType(.password)
