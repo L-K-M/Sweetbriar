@@ -253,6 +253,21 @@ findings are below, including detailed IMAP/Proton robustness work,
 Graph/IMAP notifications, settings refresh failures and composer
 polish.
 
+The independent SWE-1 pass of `fdcbd569` (2026-12-27) read the macOS
+shell, Swift bridge, Rust lease/search/sync paths and current backlog. It
+did not use real account data or visually inspect a rendered window. Its
+attachment lease filename fix is open as PR #880, the missing-placeholder
+copy as #881, settings Return as #882, search coverage wrapping as #883
+and import-sheet actions as #884, so those entries have left this file.
+The Rust gate passed for #880 and the unchanged UI workspace; a composite
+macOS test build compiled the Sweetbriar, SweetbriarSmoke and
+SweetbriarBackups schemes and passed all 766 app-hosted tests. Its
+remaining fresh findings are the Microsoft 365 sheet completion surface,
+collapsed-sidebar growth and blank-draft close decision below; the rest
+duplicated entries already here or work already open. A duplicate
+attachment mouse-up branch was not opened because #805 already carries
+that behavior.
+
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
 
@@ -1046,6 +1061,22 @@ read fails.
 Fix: Compare the mailbox that answered with the account that asked. If
 they differ, change nothing and name both in the sheet, with "Try Again".
 
+### A Microsoft 365 connection can finish after its sheet disappears
+
+Bugs — nice-to-have; needs a product decision
+
+Once the browser reply reaches `GraphAccountSheet`, Cancel is disabled
+while `connect` runs (`apps/macos/Sweetbriar/GraphAccountSheet.swift:322-329`).
+Closing the sheet still runs `onDisappear`, but that cancels only the
+browser session; the already-started connection can finish and add the
+account, or fail, with no visible completion surface (`:339-344`,
+`:381-390`).
+
+Fix: Decide first whether closing means detach or cancel. Either keep
+the sheet up until the connection settles, or route the settled result
+to Settings or Activity with a clear success/failure note. Do not
+silently add an account.
+
 ### Imported Graph sign-in's Cancel label changes meaning after connecting
 
 Usability — nice-to-have
@@ -1381,6 +1412,22 @@ appear to propagate while nothing hears it.
 Fix: Wire the batcher to the appearance and reading settings models, or
 remove the dead path and read settings directly, with a test at the
 chosen boundary.
+
+### Collapsed sidebar state grows without bound
+
+General issues — nice-to-have
+
+`recordDisclosure` inserts every collapsed section or mailbox id into
+the persistent `SidebarCollapsedSections` array
+(`apps/macos/Sweetbriar/SidebarViewController.swift:438-458`), but ids
+for removed accounts and deleted mailboxes are never pruned. Years of
+account churn make the preference and every reload's set grow with dead
+entries.
+
+Fix: After a successful model reload, prune ids absent from the current
+outline, while preserving user-collapsed rows that temporarily disappear
+during a failed reload. Alternatively store the state per account and
+cap it. Test removal and a failed reload.
 
 ### Spec and code disagree in two places
 
@@ -2343,6 +2390,23 @@ per-account or per-mailbox mute, and no quiet hours.
 Fix: Add a per-account mute in Settings → Accounts, read by
 `NewMailNotifier`.
 
+### Closing an untouched blank compose window still leaves its durable draft
+
+Missing features — nice-to-have; needs a product decision
+
+A new compose window creates its draft before the window installs
+(`apps/macos/Sweetbriar/Composer/ComposeWindows.swift:94-117`). The
+normal close path then settles and saves it even when no recipient,
+subject, body or attachment was ever entered
+(`ComposeWindowController.swift:898-929`). Manual draft deletion is a
+separate interaction; this entry is only the product decision about
+automatic blank-draft retention.
+
+Fix: Specify the behavior first. Either discard a still-empty untouched
+draft on close, after the final save settlement, or explicitly keep it
+and surface it as intentionally saved in Drafts. Cover close failure,
+read-only admission, an in-flight autosave or send, and a crashed close.
+
 ### Compose windows don't remember their position
 
 Missing features — nice-to-have
@@ -2687,17 +2751,6 @@ deletion of the provider credential. Specify the resulting mailbox,
 search, undo and backup behavior first. Test both choices and a failed
 credential deletion.
 
-### The coverage summary is cut off in the list pane
-
-Visual and layout — nice-to-have
-
-At the default list width the coverage line reads "30 messages not yet
-searchable · 30 messages coul…" with no tooltip, and the details list
-the counts but never repeat the sentence (seen live).
-
-Fix: Let the summary wrap to two lines in a narrow pane, or set it as
-the tooltip and accessibility value.
-
 ### The reader's body has no maximum measure
 
 Visual and layout — nice-to-have
@@ -2989,21 +3042,6 @@ Fix: Use a short stable suffix (the id's first 6 characters, or the
 account's domain when present) in both places, and update
 `duplicateNamesHaveStableDistinctLabels` and friends.
 
-### The import sheet's actions sit at the left edge
-
-Visual and layout — nice-to-have
-
-Seen on `7d381104`, and still visible on `fdcbd569`: the import sheet's
-"Cancel Import", "Close" and "Import" buttons sit at the leading edge,
-and the finished sheet's "Show Report" and "Done" do too. A macOS sheet
-puts its actions in the trailing corner with the primary one as the
-default (Return). On `fdcbd569`, Import and Done already take the blue
-default-button treatment; the alignment remains wrong.
-
-Fix: Move both sheets' actions to the trailing edge, keep Import (then
-Done) as the default button and Close/Cancel Import on Escape. Recheck
-after the import-sheet changes.
-
 ### Reply attributions quote the time in UTC
 
 Usability — nice-to-have
@@ -3142,20 +3180,6 @@ Seen side by side in the running app:
 
 Fix: One pull request for all four.
 
-### "No Subject" is spelled three ways
-
-Usability — nice-to-have
-
-Rows show `(no subject)` and `(no sender)`
-(`apps/macos/Sweetbriar/MessageRowPresentation.swift:197`-`:198`), the
-reader header `(No Subject)`
-(`apps/macos/Sweetbriar/Reader/ReaderViewController.swift:758`), and the
-Drafts and Out Box rows `No Subject`.
-
-Fix: use "No Subject" and "No Sender" everywhere, with the VoiceOver
-label reading the same. `MessageRowPresentationTests` pins the current
-strings.
-
 ### Numeric prose can look like a link's host
 
 Usability — nice-to-have
@@ -3268,18 +3292,6 @@ stays enabled when the archive can't be written, and then does nothing
 Fix: Show the account, the target and the date on each row and in its
 buttons' accessibility labels, and disable "Sign in again" with the
 reason while the archive is read-only.
-
-### Return doesn't commit an account rename or a backup destination
-
-Usability — nice-to-have
-
-A second helper confirmed: the account name field in Settings →
-Accounts (`apps/macos/Sweetbriar/AccountsSettingsView.swift:99`) and the
-backup destination fields (`BackupsSettingsView.swift:100`) commit only
-through their buttons; Return does nothing.
-
-Fix: Commit on Return through the same path as the button, keeping its
-validation and error display.
 
 ### A failed rename of a saved view says nothing
 
@@ -4762,6 +4774,15 @@ stays within budget; a preference disables them.
 - A mailbox window shows no account marker, Source mode centres the
   reader's measure, and the import sheet closes on Escape (seen live on
   `fdcbd569`, 2026-12-27 GLM 5.4 pass).
+
+- Attachment leases live in unguessable lease directories, are
+  quarantined before being returned, are revoked independently of the
+  asynchronous open's lifecycle and are swept on close; generated lease
+  filenames are a presentation problem, not a path traversal opening
+  (2026-12-27 SWE-1 pass).
+- Gmail Archive treats All Mail as archival only when Gmail's extension
+  and MOVE are both advertised, so a generic IMAP server is not misfilled
+  (2026-12-27 SWE-1 pass).
 
 ## Notes for agents working on this Mac
 
