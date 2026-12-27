@@ -511,8 +511,8 @@ final class MessageListViewController: NSViewController {
         list.reloadAccountLabels(Self.accountLabels(for: sidebar))
         sidebar.onSectionsRead = { [weak self, weak list] in
             guard let self, let list else { return }
-            list.reloadAccountLabels(Self.accountLabels(for: sidebar))
             self.updateStatus()
+            list.reloadAccountLabels(Self.accountLabels(for: sidebar))
         }
         list.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(list, positioned: .below, relativeTo: statusLabel)
