@@ -272,6 +272,11 @@ is committed, and updates are their own PRs.
 - **Allowed in the linked runtime:** MIT, MIT-0, Apache-2.0,
   BSD-2-Clause, BSD-3-Clause, ISC, 0BSD, Unlicense, CC0-1.0, Zlib,
   Unicode-3.0.
+- **Bindings tools only.** UniFFI's Rust source parser may use
+  `target-lexicon` 0.13.6 under `Apache-2.0 WITH LLVM-exception` in
+  `sb-bindgen` and `xtask`. This exception covers only that version and
+  dependency path. The runtime dependency trees of `sb-ffi` and `sb-cli`
+  must remain free of `target-lexicon` on every target.
 - **MPL-2.0** is allowed by **named exception per package and version**:
   UniFFI's crates, and the CSS parsing family `ammonia` and `lol_html`
   depend on (`cssparser`, `cssparser-macros`, `dtoa-short`,
