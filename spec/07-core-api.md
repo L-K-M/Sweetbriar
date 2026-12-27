@@ -1430,7 +1430,7 @@ fn release_lease(lease_id: LeaseId);
   in memory. The Swift adapter wraps each call in
   `withTaskCancellationHandler` and cancels the token when the task is
   cancelled; the core then stops at the next await point with
-  `Cancelled`. UniFFI 0.32.2's generated Swift never cancels the Rust
+  `Cancelled`. UniFFI 0.33.0's generated Swift never cancels the Rust
   future, so the token is the only cancel path.
   - A query stops wherever it waits.
   - A command honours the token only until the core begins it. Once
@@ -1455,9 +1455,8 @@ fn release_lease(lease_id: LeaseId);
   `CancelToken` per call. A pending `next` holds nothing that blocks
   `shutdown`, which wakes it with `Unavailable`. `shutdown` and
   `close_window` take no token: they are cleanup and always complete.
-- **UniFFI version:** pinned. The Swift 6 async callback fix is
-  unreleased in 0.32.2 (research 01), so the pilot exposes **no async
-  callback traits from Swift to Rust**. Platform services needed by the
+- **UniFFI version:** pinned. The pilot exposes **no async callback
+  traits from Swift to Rust** (research 01). Platform services needed by the
   core (the secret store) are passed as synchronous callback interfaces,
   or implemented in Rust with platform crates.
 
