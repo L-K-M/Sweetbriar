@@ -1,12 +1,14 @@
 // The reader's plain-text view (plan M1.5l, spec/08 "Reader"): an
 // `NSTextView` on TextKit 2 showing a message's literal plain body —
 // selectable, never editable, no Markdown interpretation and no
-// automatic link or data detection: with quotes styled by depth, and
+// automatic link or data detection: only an address written out with
+// its scheme is a link. Quotes are styled by depth, and
 // a source mode that shows the same text monospaced ("View source").
 // Nothing touches `layoutManager`, which would drop the view into
 // TextKit 1 compatibility mode for good.
 
 import AppKit
+import SweetbriarBridge
 
 /// The read-only text view behind the reader's plain-text rendition:
 /// the body stored verbatim, attributes applied for display only.
@@ -44,9 +46,16 @@ final class PlainTextReaderView: NSTextView {
         get { string }
         set {
             textStorage?.setAttributedString(NSAttributedString(string: newValue))
+            links = nil
             applyStyling()
         }
     }
+
+    /// The body's links, found when it is first shown as text.
+    private var links: [PlainTextLinks.Link]?
+
+    /// A click on a link, for the reader's link rule.
+    var linkActivated: ((URL) -> Void)?
 
     /// The body font size the reader shows now, in points.
     var size: CGFloat { textSize }
@@ -110,6 +119,7 @@ final class PlainTextReaderView: NSTextView {
         isAutomaticLinkDetectionEnabled = false
         isAutomaticDataDetectionEnabled = false
         font = QuoteDepth.bodyFont
+        delegate = self
         setAccessibilityLabel("Message body")
     }
 
@@ -149,8 +159,20 @@ final class PlainTextReaderView: NSTextView {
         }
         if mode == .text {
             styleQuotes(in: textStorage, source: source)
+            styleLinks(in: textStorage)
         }
         textStorage.endEditing()
+    }
+
+    /// Links look and act as in the other renditions: their destination
+    /// shows on hover.
+    private func styleLinks(in storage: NSTextStorage) {
+        let found = links ?? PlainTextLinks.find(in: storage.string)
+        links = found
+        for link in found where NSMaxRange(link.range) <= storage.length {
+            storage.addAttributes(
+                [.link: link.url, .toolTip: link.url.absoluteString], range: link.range)
+        }
     }
 
     /// Consume exactly one separator per line, including empty lines.
@@ -183,4 +205,14 @@ final class PlainTextReaderView: NSTextView {
         }
     }
 
+}
+
+extension PlainTextReaderView: NSTextViewDelegate {
+    /// Every click goes through the reader's link rule: returning true
+    /// means AppKit never opens the URL itself.
+    func textView(_ view: NSTextView, clickedOnLink link: Any, at index: Int) -> Bool {
+        guard let url = link as? URL else { return true }
+        linkActivated?(url)
+        return true
+    }
 }

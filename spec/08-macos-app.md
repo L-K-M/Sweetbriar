@@ -704,6 +704,11 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   or timed eviction are used.
 - **Plain text** renders natively in an `NSTextView` (TextKit 2):
   literal, no Markdown interpretation, with quotes styled by depth.
+  An address written out with `http://`, `https://` or `mailto:` is a
+  link, up to 2,000 a message; nothing else is guessed to be one. It ends
+  before a space, `<`, `>`, `"`, a backslash or an invisible character,
+  and without the punctuation of the sentence around it. The message source
+  has no links.
 - **Reading view:** a toggle, off by default. It renders the semantic
   document model for supported structures only (12-markdown-first).
   - The toggle is remembered per sender: turning it on adds the
