@@ -263,13 +263,16 @@ final class NewMailNotifier {
             authorized = await poster.requestAuthorization()
         }
         guard authorized else { return }
-        let unseen = Self.adding(mail.count, to: unseenCounts[mail.accountId] ?? 0)
         let previewEnabled = await previewsEnabled()
         var preview: MessagePreview?
-        if previewEnabled, unseen == 1, mail.messageIds.count == 1 {
+        if previewEnabled, unseenCounts[mail.accountId] == nil, mail.count == 1, mail.messageIds.count == 1 {
             preview = await loadPreview(messageId: mail.messageIds[0])
         }
         let accountName = await accountName(for: mail.accountId)
+        // The permission prompt and the reads take time. The Inbox may
+        // have been opened, or the last notification tapped, since.
+        guard !inboxState.showsInbox(mail.accountId) else { return }
+        let unseen = Self.adding(mail.count, to: unseenCounts[mail.accountId] ?? 0)
         unseenCounts[mail.accountId] = unseen
         countsCaughtUp.remove(mail.accountId)
         let text = NewMailNotificationText.make(

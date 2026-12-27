@@ -270,6 +270,44 @@ struct NewMailNotificationTests {
         #expect(posted.userInfo["count"] == "1")
     }
 
+    /// The first arrival may wait on the permission prompt, and every
+    /// arrival on its reads: what the app shows can change meanwhile.
+    @Test func anInboxOpenedWhileTheArrivalIsReadPostsNothing() async throws {
+        let source = FakeNewMailSource(
+            settings: Self.previews("off"), accounts: [Self.account()], message: nil)
+        let poster = FakePoster()
+        let notifier = NewMailNotifier(source: source, poster: poster)
+
+        await source.onNextAccountsRead {
+            await notifier.updateInboxState(
+                NewMailInboxState(isActive: true, shownAccountIds: ["proton-1"]))
+        }
+        await notifier.handle(Self.mail(count: 2))
+        #expect(await poster.notifications.isEmpty)
+
+        await notifier.updateInboxState(
+            NewMailInboxState(isActive: false, shownAccountIds: ["proton-1"]))
+        await notifier.handle(Self.mail(count: 1))
+        let posted = try #require(await poster.notifications.first)
+        #expect(posted.body == "1 new message", "the seen messages don't count")
+    }
+
+    @Test func aTapWhileTheNextArrivalIsReadRestartsItsCount() async throws {
+        let source = FakeNewMailSource(
+            settings: Self.previews("off"), accounts: [Self.account()], message: nil)
+        let poster = FakePoster()
+        let notifier = NewMailNotifier(source: source, poster: poster)
+
+        await notifier.handle(Self.mail(count: 2))
+        await source.onNextAccountsRead {
+            await notifier.notificationTapped(accountId: "proton-1")
+        }
+        await notifier.handle(Self.mail(count: 1))
+
+        let posted = try #require(await poster.notifications.last)
+        #expect(posted.body == "1 new message")
+    }
+
     @Test func aTappedNotificationWithdrawsAndRestartsTheCount() async throws {
         let source = FakeNewMailSource(
             settings: Self.previews("off"), accounts: [Self.account()], message: nil)
@@ -521,6 +559,12 @@ private actor FakeNewMailSource: NewMailSource {
     private(set) var accountsReads = 0
     private(set) var messageReads = 0
 
+    private var accountsReadHook: (@Sendable () async -> Void)?
+    /// Run `hook` once, inside the next `accounts()` read.
+    func onNextAccountsRead(_ hook: @escaping @Sendable () async -> Void) {
+        accountsReadHook = hook
+    }
+
     func subscribeNewMail() async throws -> any NewMailStream {
         guard let stream else {
             throw CoreFailure.unavailable(reason: "no stream in this fixture")
@@ -536,6 +580,9 @@ private actor FakeNewMailSource: NewMailSource {
 
     func accounts() async throws -> [Account] {
         accountsReads += 1
+        let hook = accountsReadHook
+        accountsReadHook = nil
+        await hook?()
         return accountsList
     }
 
