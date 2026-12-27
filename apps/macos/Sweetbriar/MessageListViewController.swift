@@ -171,28 +171,12 @@ final class MessageListViewController: NSViewController {
         self.onAddImapAccount = onAddImapAccount
         self.onAddGraphAccount = onAddGraphAccount
         let model = SearchFieldModel(parser: bridge, label: { reference in
-            switch reference {
-            case .account(let id): return sidebar.sections.first { $0.id == id }?.title
-            case .mailbox(let id):
-                return sidebar.sections.flatMap(\.entries).first {
-                    $0.target == .window(.mailbox(id))
-                }?.title
-            case .tag: return nil
-            }
+            Self.searchReferenceLabel(reference, in: sidebar.sections)
         })
         searchModel = model
         indexControls = IndexControlModel(source: bridge)
         search = SearchFieldController(model: model, scopes: {
-            var values: [(label: String, scope: SearchScope)] = [("All accounts", .all)]
-            for section in sidebar.sections where section.id != SidebarModel.unifiedSectionID {
-                values.append((section.title, .account(section.id)))
-                for entry in section.entries {
-                    if case .window(.mailbox(let id)) = entry.target {
-                        values.append(("\(section.title): \(entry.title)", .mailbox(id)))
-                    }
-                }
-            }
-            return values
+            Self.searchScopeChoices(for: sidebar.sections)
         })
         super.init(nibName: nil, bundle: nil)
         coverage.onCommand = { [weak self] command in
@@ -212,6 +196,40 @@ final class MessageListViewController: NSViewController {
         // Escape in the search field clears it and hands the keyboard
         // back to the list, as Mail does.
         search.onCancel = { [weak self] in self?.searchCancelled() }
+    }
+
+    /// A mailbox on its own in Search needs the path the tree supplies
+    /// visually, so duplicate leaf names cannot be confused.
+    static func searchReferenceLabel(
+        _ reference: SearchClauseReference, in sections: [SidebarModel.Section]
+    ) -> String? {
+        switch reference {
+        case .account(let id):
+            return sections.first { $0.id == id }?.title
+        case .mailbox(let id):
+            return sections.flatMap(\.entries).first {
+                $0.target == .window(.mailbox(id))
+            }?.path
+        case .tag:
+            return nil
+        }
+    }
+
+    /// Full paths in the Search scope menu, while each account remains
+    /// grouped under its own section title.
+    static func searchScopeChoices(
+        for sections: [SidebarModel.Section]
+    ) -> [(label: String, scope: SearchScope)] {
+        var values: [(label: String, scope: SearchScope)] = [("All accounts", .all)]
+        for section in sections where section.id != SidebarModel.unifiedSectionID {
+            values.append((section.title, .account(section.id)))
+            for entry in section.entries {
+                if case .window(.mailbox(let id)) = entry.target {
+                    values.append(("\(section.title): \(entry.path)", .mailbox(id)))
+                }
+            }
+        }
+        return values
     }
 
     /// Save the search field's current query and sort as a view
