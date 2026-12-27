@@ -316,16 +316,21 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
         model.reminder = .oneDay
 
         #expect(await model.schedule(at: Date(timeIntervalSince1970: 1_900_000_000)))
-        guard case .failed(let message) = model.state else {
+        guard case .scheduled(let message) = model.state else {
             Issue.record("the missing reminder shows: \(model.state)")
             return
         }
         #expect(message.hasPrefix("The message is scheduled. The reminder couldn't be set"))
         #expect(close.calls == 0)
+        // The core has the message: no edit or second send is possible.
+        #expect(model.isBusy)
+        #expect(await !model.send())
 
-        #expect(await model.send())
-        #expect(model.state == .held(attemptId: "attempt-1", remaining: 7))
-        #expect(model.reminderError != nil)
+        let direct = makeModel(source, FakeSendSettingsSource(), GatedSleep(), SettleSpy(), close)
+        direct.reminder = .oneDay
+        #expect(await direct.send())
+        #expect(direct.state == .held(attemptId: "attempt-1", remaining: 7))
+        #expect(direct.reminderError != nil)
     }
 
     /// Another time is another action; the same time again is a retry.

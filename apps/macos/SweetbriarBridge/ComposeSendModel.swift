@@ -21,6 +21,9 @@ public final class ComposeSendModel {
         case sending
         case held(attemptId: String, remaining: Int)
         case failed(message: String)
+        /// The core holds the message for its time, but its reminder
+        /// couldn't be set. The draft can't be edited any more.
+        case scheduled(message: String)
     }
 
     /// Settle the window's pending save the way Save/Close already do;
@@ -65,6 +68,8 @@ public final class ComposeSendModel {
     private var cancelKey: String?
     private var cancelAttemptId: String?
     private var holdTask: Task<Void, Never>?
+    /// The send that is being queued.
+    private var queueing: Task<Bool, Never>?
 
     public init(
         source: any SendSource,
@@ -92,7 +97,7 @@ public final class ComposeSendModel {
     /// stays frozen and the Send button disabled.
     public var isBusy: Bool {
         switch state {
-        case .sending, .held: return true
+        case .sending, .held, .scheduled: return true
         case .idle, .failed: return false
         }
     }
@@ -110,6 +115,18 @@ public final class ComposeSendModel {
     private func send(at time: Date?) async -> Bool {
         guard !isBusy else { return false }
         state = .sending
+        let task = Task { await queue(at: time) }
+        queueing = task
+        defer { if queueing == task { queueing = nil } }
+        return await task.value
+    }
+
+    /// Returns once a send that has begun is in the Out Box or was given
+    /// up, never waiting for its undo window. A window that closes and a
+    /// quit wait for this, or the message stays behind as a draft.
+    public func waitUntilQueued() async { _ = await queueing?.value }
+
+    private func queue(at time: Date?) async -> Bool {
         let revision: String
         do {
             guard let settled = try await settlePendingSave() else {
@@ -141,7 +158,7 @@ public final class ComposeSendModel {
                 clearAction()
                 if let reminderError {
                     // Scheduled all the same: say what is missing first.
-                    state = .failed(message: "The message is scheduled. \(reminderError)")
+                    state = .scheduled(message: "The message is scheduled. \(reminderError)")
                     return true
                 }
                 state = .idle

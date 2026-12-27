@@ -487,7 +487,11 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   takes over a minute, it asks again. **Quit Anyway** leaves it in the Out
   Box until the next launch. The question belongs to no window: a compose
   window closes by itself when its undo window ends. A scheduled message, one that waits for the
-  user, and a logout, restart or shutdown don't ask.
+  user, and a logout, restart or shutdown don't ask. A Send that was
+  just clicked reaches the Out Box before the quit looks there, and a
+  compose window that closes waits for the same; one that waits for the
+  user's confirmation stays a draft. While Quit When Sent waits, an Out Box
+  that can't be read is read again.
 
 ## Message list
 
@@ -984,7 +988,7 @@ A message window is the reader for one message on its own, with its own
   it, and "Remind Me If Nobody Replies" with never, 1 day, 3 days or 1 week
   after sending, which Send uses too. The send bar repeats what is chosen.
   A reminder that can't be set never holds the message back; the bar says
-  so.
+  so. A scheduled message's window then stays open for it, frozen.
 - **Composer probes (M0):** CJK marked text, right-to-left text, and undo
   across formatting. Pasted HTML, inline images and the external editor
   came in M4.4e.

@@ -704,6 +704,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         terminating = true
         let asksAboutMail = !UnsentMailCheck.isSystemQuit
         Task { @MainActor in
+            if asksAboutMail { await composeWindows?.finishQueueing() }
             let mayQuit = asksAboutMail ? await unsentMail?.mayQuit() : nil
             guard mayQuit != false, await composeWindows?.closeForQuit() != false else {
                 terminating = false

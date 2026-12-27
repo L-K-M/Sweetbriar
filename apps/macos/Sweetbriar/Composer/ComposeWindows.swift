@@ -255,6 +255,12 @@ final class ComposeWindows {
         return controller
     }
 
+    /// Every send that has begun is in the Out Box, or was given up: a
+    /// quit asks about unsent mail after this.
+    func finishQueueing() async {
+        for controller in Array(windows.values) { await controller.finishQueueing() }
+    }
+
     /// Called before Backups/Core shutdown. A failure leaves the owner usable
     /// for an explicit retry; no shutdown happens while unsaved text remains.
     func closeForQuit() async -> Bool {

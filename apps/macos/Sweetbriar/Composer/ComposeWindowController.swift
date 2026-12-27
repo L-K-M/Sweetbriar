@@ -267,6 +267,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     private var crossAccountConfirmationResumed = false
     var isClosing: Bool { closeIntent != nil }
     private var finished = false
+    /// A quit waits for this window's send and takes no questions.
+    private var isQuitting = false
     var onClosed: (@MainActor () -> Void)?
 
     init(
@@ -940,6 +942,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             // A send that began settling first reads its own save's
             // acknowledgement before this close flushes and fences.
             _ = try? await sendSettle?.value
+            // It then has to reach the Out Box, or it stays a draft.
+            await sendModel?.waitUntilQueued()
             if mode == .save, model.content != nil, !(await autosave.flush()) {
                 closeIntent = nil
                 closing = nil
@@ -1233,7 +1237,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         // One sheet at a time: a second ask while one is pending (the
         // send model's busy gate keeps this unreachable) is a Cancel, so
         // the pending continuation stays the one its sheet resumes.
-        guard let window, !finished, crossAccountConfirmation == nil else { return false }
+        guard let window, !finished, !isClosing, !isQuitting, crossAccountConfirmation == nil
+        else { return false }
         return await withCheckedContinuation { continuation in
             let alert = NSAlert()
             let text = CrossAccountPresentation.confirmation(
@@ -1254,6 +1259,16 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
                 continuation.resume(returning: response == .alertFirstButtonReturn)
             }
         }
+    }
+
+    /// For a quit, before it counts the mail on its way: a send that has
+    /// begun gets to the Out Box, and one that needs an answer stays a
+    /// draft.
+    func finishQueueing() async {
+        isQuitting = true
+        defer { isQuitting = false }
+        cancelCrossAccountConfirmation()
+        await sendModel?.waitUntilQueued()
     }
 
     /// End a confirmation sheet the window's close interrupted: the
@@ -1559,7 +1574,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             sendStatusLabel.stringValue = sendModel.undoError.map {
                 "Sending in \(remaining) s. Couldn't undo: \($0)"
             } ?? "Sending in \(remaining) s" + (sendModel.reminderError.map { ". \($0)" } ?? "")
-        case .failed(let message):
+        case .failed(let message), .scheduled(let message):
             sendBar.isHidden = false
             undoSendButton.isHidden = true
             sendStatusLabel.stringValue = message
