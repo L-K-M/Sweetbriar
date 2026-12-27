@@ -1907,6 +1907,13 @@ private actor ListedDrafts: DraftListSource {
         }
     }
     func fail(_ failure: CoreFailure?) { self.failure = failure }
+    func set(_ ids: [String]) {
+        rows = ids.map {
+            DraftSummary(
+                draftId: $0, state: .editing, accountId: nil, identityId: nil, subject: "Subject \($0)",
+                to: [], cc: [], bcc: [], updatedAtMs: 0, attempt: nil)
+        }
+    }
     func drafts() async throws -> [DraftSummary] {
         if let failure { throw failure }
         return rows
@@ -2038,6 +2045,32 @@ struct ComposeDraftsNavigationTests {
         await list.waitForRetirement()
         #expect(list.tableView.numberOfRows == 0)
         #expect(opened.ids == ["d2", "d2"])
+    }
+
+    @Test func draftsSelectionFollowsItsDraftWhenARowArrivesAbove() async throws {
+        let source = ListedDrafts(["d1", "d2"])
+        let list = DraftsListViewController(model: DraftListModel(source: source))
+        _ = list.view
+        let opened = OpenedRows()
+        list.onOpen = { opened.ids.append($0) }
+        list.reload()
+        try #require(await composeEventually { list.tableView.numberOfRows == 2 })
+        list.tableView.selectRowIndexes([1], byExtendingSelection: false)
+
+        await source.set(["d3", "d1", "d2"])
+        list.reload()
+        try #require(await composeEventually {
+            list.tableView.numberOfRows == 3 && list.tableView.selectedRow == 2
+        })
+        list.openChosen()
+        #expect(opened.ids == ["d2"])
+
+        await source.set(["d3", "d1"])
+        list.reload()
+        try #require(await composeEventually { list.tableView.numberOfRows == 2 })
+        #expect(list.tableView.selectedRow == -1)
+        list.openChosen()
+        #expect(opened.ids == ["d2"])
     }
 
     @Test func aDoubleClickOnNoRowOpensNothing() async throws {

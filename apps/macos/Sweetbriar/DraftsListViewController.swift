@@ -20,6 +20,9 @@ final class DraftsListViewController: NSViewController, NSTableViewDataSource, N
     private let errorRow = NSStackView()
     private let emptyLabel = NSTextField(labelWithString: "No local drafts")
     private var reloads: [UUID: Task<Void, Never>] = [:]
+    /// The draft the user selected. The selected row alone cannot keep
+    /// it across a reload that inserts or removes rows above it.
+    private var selectedDraftID: String?
     private static let columnID = NSUserInterfaceItemIdentifier("draft")
     private static let cellID = NSUserInterfaceItemIdentifier("draftCell")
 
@@ -123,7 +126,13 @@ final class DraftsListViewController: NSViewController, NSTableViewDataSource, N
 
     func render() {
         guard isViewLoaded else { return }
+        let selected = selectedDraftID
         tableView.reloadData()
+        if let id = selected, let row = model.rows.firstIndex(where: { $0.id == id }) {
+            tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        } else {
+            tableView.deselectAll(nil)
+        }
         if let error = model.lastError {
             errorLabel.stringValue = "Couldn't load drafts: \(error.localizedDescription)"
             errorRow.isHidden = false
@@ -155,6 +164,11 @@ final class DraftsListViewController: NSViewController, NSTableViewDataSource, N
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { model.rows.count }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        let row = tableView.selectedRow
+        selectedDraftID = model.rows.indices.contains(row) ? model.rows[row].id : nil
+    }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard model.rows.indices.contains(row) else { return nil }
