@@ -17,6 +17,49 @@ const PARTIAL: &str = r#"{"value":[{"id":"A","isRead":false,"isDraft":false,"fla
 const AFTER: &str = r#"{"value":[{"id":"A","isRead":true,"isDraft":false,"flag":{"flagStatus":"notFlagged"}},{"id":"A","@removed":{"reason":"deleted"}}],"@odata.deltaLink":"https://graph.microsoft.com/v1.0/after"}"#;
 
 #[test]
+fn transient_account_read_does_not_end_the_graph_worker() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let root = ScratchDir::new("graph-account-read-retry");
+    let engine = block_on(Engine::open_with_secrets(
+        &root.path().join("store"),
+        Arc::new(FakeSecrets::new()),
+    ))
+    .unwrap();
+    let threads = engine.imports().threads().clone();
+    block_on(engine.command(move |worker| async move {
+        let id = "graph-account";
+        let reads = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&reads);
+        let read = move |_resources: &sb_resources::Resources| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(StoreError::Unavailable {
+                    reason: "injected transient graph account read failure".to_owned(),
+                    io_kind: None,
+                })
+            } else {
+                Ok(Vec::new())
+            }
+        };
+        let (_stop, stop) = watch::channel(false);
+        let (poll, mut poll_rx) = watch::channel(());
+        poll.send(()).unwrap();
+
+        run_with(&worker, id, &threads, stop, &mut poll_rx, read).await;
+
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        let status = worker.statuses().get(id).expect("the read failure status");
+        assert!(matches!(
+            status.condition,
+            LiveCondition::NotAnswering { .. }
+        ));
+        Ok(())
+    }))
+    .unwrap();
+    block_on(engine.shutdown()).unwrap();
+}
+
+#[test]
 fn interrupted_page_resumes_without_redownloading_committed_mail() {
     let root = ScratchDir::new("graph-sync");
     let secrets = Arc::new(FakeSecrets::new());
