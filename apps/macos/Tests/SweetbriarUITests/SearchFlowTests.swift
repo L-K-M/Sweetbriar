@@ -130,7 +130,7 @@ final class SearchFlowTests: XCTestCase {
         search(field, for: "marmalade")
         waitUntil(firstRow(rows, shows: "Ledger note"), "count > 0")
         waitUntil(rows, "count == 1")
-        rows.element(boundBy: 0).click()
+        clickRow(rows.element(boundBy: 0))
         let body = window.textViews["readerBody"]
         XCTAssertTrue(body.waitForExistence(timeout: Self.timeout))
         waitUntil(body, "value CONTAINS %@", "The ledger mentions marmalade.")
@@ -176,7 +176,17 @@ final class SearchFlowTests: XCTestCase {
     private func search(_ field: XCUIElement, for query: String) {
         revealSearchField(field)
         field.typeKey("a", modifierFlags: .command)
-        field.typeText(query)
+        // Xcode 27 drops colons from a multi-character typeText event.
+        let parts = query.components(separatedBy: ":")
+        for (index, part) in parts.enumerated() {
+            field.typeText(part)
+            if index < parts.count - 1 { field.typeKey(":", modifierFlags: []) }
+        }
+        let typed = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", query), object: field
+        )
+        let result = XCTWaiter().wait(for: [typed], timeout: Self.timeout)
+        XCTAssertEqual(result, .completed, "typed: \(field.value as? String ?? "<nil>")")
     }
 
     /// The first row's elements labelled with `subject`.

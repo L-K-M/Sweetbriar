@@ -109,7 +109,7 @@ final class ReaderNetworkTests: XCTestCase {
         let rows = window.tables["messageList"].tableRows
         let listed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 1"), object: rows)
         wait(for: [listed], timeout: Self.timeout)
-        rows.element(boundBy: 0).click()
+        clickRow(rows.element(boundBy: 0))
 
         // Require the actual HTML pane, so a plain-text fallback cannot pass.
         let webView = window.webViews.firstMatch
