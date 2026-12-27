@@ -2061,6 +2061,13 @@ struct ComposeDraftsNavigationTests {
         try #require(await composeEventually { list.tableView.selectedRow == 2 })
         list.openChosen()
         #expect(opened.ids == ["d2"])
+
+        await source.list(["d3", "d1"])
+        list.reload()
+        try #require(await composeEventually { list.tableView.numberOfRows == 2 })
+        #expect(list.tableView.selectedRow == -1)
+        list.openChosen()
+        #expect(opened.ids == ["d2"])
     }
 
     @Test func deleteAsksAndChoosesTheNextDraft() async throws {

@@ -25,6 +25,17 @@ Longcat2 pass's four open pull requests (#631, #645, #649 and #650)
 carry its fixes; the Longcat3 pass's open pull requests (#630, #638,
 #643, #647, #652, #653, #654, #655 and #656) carry its fixes.
 
+The independent friendly-wasp pass of `fdcbd569` (2026-12-27) reviewed
+the native shell, bridge models, provider paths and Rust hot paths. Its
+attachment click, compose cascade, tinted-header contrast and HTML Find
+IME fixes are open as PRs #822, #823, #821 and #820, so those entries
+have left this file. The pass added the restore-admission, pane-focus,
+account-chip, prepared-body and rule-list retry findings below, plus
+five measurement-led performance leads. It built a Debug app and ran
+focused native tests; a shared-host full gate hit SQLite lock failures
+and a long crash-cut stall, so hosted CI remains the authority for
+those pull requests.
+
 The DeepSeek V4.1 Flash pass of `7d381104` (2026-12-08) added the
 reader note-guard and attachment mouse-down findings and three ideas;
 its fixes are open as PRs #694 (undo names), #695 (publication
@@ -110,6 +121,46 @@ NetworkRoute gateway comparison, the HangWatch `print` diagnostics, the
 IntegrityBanner re-measure, the monogram empty-id fallback, the Out Box
 and Drafts row heights, and the ideas below.
 
+The Claude Opus 5.6 pass of `fdcbd569` (2026-12-27) read the shell, the
+bridge and the sync workers, and drove a Debug build over a 260-message
+synthetic import in Dark Mode. Its fixes are open as PRs #793 (one
+unusable Microsoft 365 item), #798 (read and star for IMAP), #799
+(quitting right after Send), #800 (a body whose web process ended), #801
+(links in plain text), #802 (the list's rows), #803 (IMAP health in the
+sidebar), #804 (deleting drafts), #805 (saving attachments), #806
+(shortcuts in help tags), #807 (forgotten attachments) and #808 (late
+new-mail banners). The entries they settle have left this file.
+
+The DeepSeek V4 review pass of `c4719c3b` (2026-12-27) read the recent
+Microsoft Graph, IMAP, import, compose, reader, list and diagnostic
+changes against spec/04, 05, 06, 08 and 10, and built the Debug macOS
+app with independent Rust and DerivedData directories. Its focused
+Swift tests passed; a full workspace Rust test run hit shared-machine
+timing timeouts while several agents built concurrently. Rendered
+visual checks were blocked because another agent held the desktop
+lease, so its visual entries are source/layout findings. The UI-smell
+scan's two hints were false positives in context (the command palette's
+symbol-key map and required sign-in disclosure); MiniMax helper reviews
+hit the shared plan's token limit. Its fixes are open as PRs #795
+(Microsoft 365 sidebar reauthorization), #797 (provider-aware IMAP
+password change), #813 (legacy automatic-reply headers), #816 (stale
+IMAP server fields) and #818 (Import Accounts row clipping). Its
+remaining findings are below.
+
+The deepseek-3 pass of `dee13ea3` (2026-12-27) read the Microsoft 365
+sync and send paths, compose send state, the AppKit list/sidebar/search
+shell, account sheets, notifications, settings, and the HTML and IMAP
+edge paths, and rendered a private Debug build over `fixtures/fidelity`
+in Dark Mode. Its fixes are open as PRs #794 (Microsoft 365 `@removed`),
+#796 (committed compose sends), #809 (selected-row text), #810 (nested
+folder paths), #812 (IMAP Activity labels), #814 (gone chosen folders),
+#815 (answered-send time) and #819 (sheet admission), so those entries
+have left this file. The GLM 5.3 review workflow failed at startup for
+these PRs, so no automated review findings were posted. Its remaining
+fresh findings are the Microsoft 365 folder-delta, send-queue and
+legacy-sender entries, the HTML fallback, immediate AUTHENTICATE
+classification, the Settings minimum, and three ideas below.
+
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
 
@@ -133,6 +184,36 @@ qualification.
 Pull requests #711, #712 carry the findings addressed in code.
 
 ## Important
+
+### Compose restoration can give up before archive health is ready
+
+Bugs — important
+
+`ComposeRestorer` waits only for `ComposeWindows` to attach during
+launch. `ComposeWindows.openStored` then calls `backups.beginCompose()`
+and returns nil when the first health read has not completed
+(`apps/macos/Sweetbriar/Composer/ComposeWindows.swift:159`). A saved
+compose window is silently not restored, contrary to spec/08's promise
+that restoration waits for the archive to open.
+
+Fix: Queue restoration until compose admission is available, as
+`MailtoOpener` does for email links. Refuse only on permanent admission
+failure, quit or restore. Test restoration before health, after sound
+health, and under read-only or closed health.
+
+### Pane switches can leave keyboard focus in a hidden view
+
+Bugs — important
+
+`ListPaneController.show` only toggles child visibility
+(`apps/macos/Sweetbriar/DraftsListViewController.swift:305`). Switching
+from Messages to Drafts or Out Box while the table or search editor has
+focus hides the first responder without moving focus. Arrow keys and
+typing can then target hidden UI; switching back has the same problem.
+
+Fix: After the visibility change, move focus to the incoming pane when
+the outgoing first responder is inside the hidden child. Test the
+messages table, search editor and both return paths.
 
 ### A listed page or event chunk over the write budget stalls Proton sync for good
 
@@ -383,26 +464,6 @@ A hit in an attachment's name looks just as random: a search for
 agreement.pdf"). Measure the per-hit passage against spec/08's search
 budget before shipping it.
 
-### A saved draft cannot be discarded from the UI
-
-Missing features — important
-
-`DraftModel.discard()`, the FFI `discardDraft` and the core
-`discard_draft` exist, but no menu or context command calls them.
-Closing a compose window keeps its draft, an untouched blank one
-included, so Drafts (local) only grows; a failed send leaves clutter
-too. spec/05 step 8 defines the semantics (`Conflict` while an attempt
-is live, revisions kept).
-
-Fix: Revise spec/08's Drafts (local) section first. Add a Drafts-list
-context command (`ch.lkmc.Sweetbriar.cmd.discardDraft`) and a Delete key
-path with a confirmation naming the draft, one retained idempotency key
-per draft, routing through `ArchiveWriteTasks`, and an error path that
-keeps the rows. Decide what an open compose window does when its draft
-is discarded elsewhere, and separately whether a never-edited blank new
-draft is discarded on close. Test removal, a live attempt's refusal, an
-idempotent replay, a read-only archive and a failed reload.
-
 ### No keyboard navigation between messages with the reader focused
 
 Missing features — important
@@ -519,6 +580,114 @@ after recovery.
 
 ## Nice-to-have
 
+### Imported account completion is keyed only by email address
+
+Bugs — nice-to-have; needs a product decision before changing
+
+`AccountImportPreview` records existing and completed accounts in
+`Set<String>` keyed by lowercased email
+(`apps/macos/SweetbriarBridge/AccountImport.swift`). Two IMAP servers or
+two Microsoft tenants can legitimately use the same address. The
+preview then says "Already in Sweetbriar" and refuses the second setup.
+
+Fix: Decide whether identity is provider plus normalized address plus
+server/tenant, and use that key for existing and completed rows.
+Preserve deduplication for the same mailbox. Test two providers with
+the same address, case variants and a Microsoft sign-in that returns a
+different address.
+
+### A prepared reader can keep superseded content for five minutes
+
+Bugs — nice-to-have; behavior is deliberate, impact needs measurement
+
+`ReaderPreparation.lifetime` is 300 seconds. Its freshness check uses
+only elapsed time, and `ReaderModel.load` accepts the prepared body
+when the message id and headers still match. If a body, attachment or
+semantic document is replaced while those stay stable, selecting the
+row within that window can show older content. Drafts edited in
+another window are the realistic case to test.
+
+Fix: Establish whether a body acquisition revision or generation can
+join the prepared-body key. If not, shorten the lifetime or invalidate
+on relevant archive generations. Do not weaken the ordinary lease
+contract. Test a body replaced between prefetch and selection.
+
+### A transient HTML rule-list failure disables HTML for the session
+
+Bugs — nice-to-have
+
+`ReaderContentRules.compiled()` caches its failed `Task` process-wide
+(`apps/macos/Sweetbriar/Reader/HTMLReaderView.swift:13`), and the current
+`ReaderModel` permanently sets `htmlAvailable = false`. One transient
+WebKit compilation failure makes later messages use plain text until a
+new reader model or app launch.
+
+Fix: Clear a failed cached compilation when it still matches, and
+re-arm HTML on a later selection or explicit retry. Keep the message
+fail-closed and do not retry in a tight loop. Test a compiler that
+fails once and then succeeds on the same model.
+
+### Long account chips cannot shrink in narrow panes
+
+Visual and layout — nice-to-have
+
+`AccountChip` ends with `.fixedSize()`
+(`apps/macos/Sweetbriar/AccountChip.swift:144`), forcing its full
+intrinsic width. A long account or identity label can exceed the 280 pt
+reader minimum or a Settings column. The full label must remain
+available to VoiceOver when the visible text truncates.
+
+Fix: Allow horizontal compression, truncate the visible label and keep
+the complete accessibility label. Test a long label in a 280 pt
+container and confirm the affected rendered containers.
+
+### Two filing commands can overlap
+
+Bugs — nice-to-have
+
+Move to… reads the selection's tokens before its palette opens. Archive
+pressed in that moment files the same messages, and the palette then
+acts on a selection that has left the list.
+
+Fix: Let `MainWindowController` admit one filing command at a time, from
+the first token read until the palette or the write has ended. Test with
+a source that holds the token read while a second command arrives.
+
+### Signing in to Microsoft 365 again can connect another mailbox
+
+Bugs — nice-to-have
+
+`GraphAccountSheet.swift:365` passes the account's address as
+`login_hint`, which the browser may ignore. Choosing another mailbox
+there adds or renews that one, and the account that asked still asks,
+with nothing said. Importing accounts has the same gap when its catalog
+read fails.
+
+Fix: Compare the mailbox that answered with the account that asked. If
+they differ, change nothing and name both in the sheet, with "Try Again".
+
+### A mailto draft is discarded when only the save's answer was lost
+
+Bugs — nice-to-have
+
+`ComposeWindows.create` (`Composer/ComposeWindows.swift:98`-`:113`) saves
+a link's fields and discards the new draft on any error, also when the
+save had committed and only its answer failed.
+
+Fix: Keep the save's idempotency key, replay it once, and discard only
+if the replay fails too. Test with a source that commits and then throws.
+
+### Settings reads can overwrite a newer command's result
+
+Bugs — nice-to-have
+
+`AccountsSettingsModel.load()` and `loadPreviews()` store what they read
+although a rename, a pause or a new previews setting may have finished
+while they waited, so the old value comes back until the next read.
+
+Fix: Count finished commands and drop a read that began before the
+latest one. Test with a held read.
+
 ### Snippets stored before block-aware HTML text still join blocks
 
 Bugs — nice-to-have
@@ -565,6 +734,20 @@ stack with no wrap, scroll or overflow control, so trailing chips cannot
 be reached by mouse, keyboard or VoiceOver.
 
 Fix: Wrap them, or add a trailing "+N" chip that lists every tag.
+
+### Give failed reminder delivery another chance
+
+Bugs (27 December 2026, source review at c4719c3b)
+
+OutBoxNotifier.check records an identifier before posting. The system
+poster in NewMailNotifier catches add errors and returns normally, so
+a transient failure silences that reminder for the session. Return an
+explicit submission result. Reserve the ID during the await and release
+it on failure. Retry only while the condition still holds, with bounded
+backoff and no repeated permission prompts. Start with two retries on
+the next two minute polls, then suppress the ID for the session.
+Use a fake poster that fails once, then succeeds, and test withdrawal
+between polls, cancellation and concurrent checks. Never retry a send.
 
 ### A delayed notification tap can override a later mailbox choice
 
@@ -692,6 +875,46 @@ found is `done`, absent re-sends. Test against the fake server with a
 connection dropped after `UID COPY`, the search answering with and
 without the message.
 
+### Reauthorizing an organization-registered Microsoft 365 account forgets its registration
+
+Bugs — nice-to-have
+
+`GraphAccountSheet.swift:278` defaults `registration` to Sweetbriar's
+shared app, and `MainWindowController.swift:363` passes only the
+account address into reauthorization. The stored `tenant` and `client`
+in `graph_accounts` are not exposed to the sheet. An account connected
+with an organization's own Entra registration must re-enable the toggle
+and re-enter both IDs after its grant expires; signing in with the
+shared default can fail or misdescribe which app the administrator
+approved.
+
+Fix: Add a read-only `GraphAccountRegistration` query for an existing
+account and prefill the toggle, tenant ID and client ID when
+reauthorizing. Never expose the refresh token; these IDs are public
+metadata. Test that an organization registration round-trips into the
+sheet and a shared registration stays the default.
+
+### Failed Archive or Move to Trash still records the visible latency span
+
+Bugs — nice-to-have
+
+`FilingController.swift:74` optimistically hides rows and immediately
+registers the visible span through
+`MessageListViewController.endWhenGone` (`MessageListViewController.swift:527`).
+If the durable command is refused or fails, `end` restores the rows,
+but the span already handed to the latency recorder is recorded as a
+success. spec/08 "Latency log" counts Archive and Move to Trash only
+when every targeted row was filed.
+
+Fix: Observe the first frame after the optimistic hide, but commit the
+visible span only if the durable command succeeds, for example with a
+cancellable task that captures the first-frame instant and a
+`LatencyRecorder` helper that records at that instant. Keep the
+existing after-command path for actions that do not hide rows. Test
+that a failing source records no `archive_visible` or `delete_visible`
+entry and a successful one measures at the hide frame, not at the
+durable receipt.
+
 ### The reader's note save repeats a navigation guard
 
 General issues — nice-to-have
@@ -771,10 +994,6 @@ confirm before fixing.
 - `apps/macos/SweetbriarBridge/ListWindowModel.swift`:
   `filingSelection` computes and sorts ranks for a `.window` token that
   needs none.
-- `apps/macos/Sweetbriar/Reader/HTMLReaderView.swift:426`-`:438`: every
-  keystroke starts a `webView.find` whose completion checks only the
-  body ticket; confirm with two overlapping finds whether an older
-  completion can overwrite a newer one's found or not-found.
 - `crates/sb-engine/src/threads.rs:198`/`:386`: the thread rebuild
   gathers every source and then clones its strings into a second vector;
   confirm the peak memory at 500k messages before changing it.
@@ -1031,6 +1250,26 @@ icon has no drift check; Dependabot skips `fuzz/` and
 layering check runs twice per leg.
 
 Fix: Confirm each against the workflows and fix the ones that hold.
+
+### A transient IMAP session failure disables NOTIFY for the whole run (needs spec first)
+
+General issues — nice-to-have
+
+`crates/sb-engine/src/account_sync/idle.rs:214` sets
+`asks_about_others = false` on any error from `notify_others()`,
+including a network I/O error, a closed connection or a timeout. NOTIFY
+then stays disabled for the watcher's lifetime and other-folder hints
+fall back to the three-minute look interval. spec/04 step 8 currently
+says a session that fails with NOTIFY is not asked for again while
+Sweetbriar runs, so this is a spec change rather than an unambiguous
+code bug.
+
+Fix: Change spec/04 to keep NOTIFY enabled across transient `Io`,
+`Closed` and `TimedOut` session failures and retry it on the next
+connection, disabling it only when the server answers in a way the
+client cannot use (such as `Malformed`). Test a fake server that drops
+the NOTIFY command once and accepts it on the next session, plus one
+that gives an unusable response.
 
 ### A partly indexed message reads "not yet searchable" and invites a pointless rebuild
 
@@ -1334,6 +1573,31 @@ does for banners, cache the popup's items, and update only surfaces
 whose inputs changed. Keep byte-exact capture, autosave, undo and IME
 handling.
 
+### An import syncs the disk for every message
+
+Performance — nice-to-have
+
+A sample taken during an import shows the writer in `F_FULLFSYNC` below
+`commit_reservation` (`crates/sb-store/src/objects.rs:346`), once per
+stored object. On a busy external disk 260 small messages took more than
+five minutes.
+
+Fix: Measure on an idle internal disk first. If the sync dominates there
+too, find out whether one reservation can cover a batch of objects
+without weakening spec/03's crash rules, and prove it with the
+fault-injection suites.
+
+### Hiding filed rows walks the whole index on the main actor
+
+Performance — nice-to-have
+
+`ListWindowModel.applyHidden` (`ListWindowModel.swift:601`) rebuilds every
+row id for each Archive or Move, although the ranks of the filed rows are
+known.
+
+Fix: Measure one Archive over 500,000 rows. If it costs a frame, remove
+the known ranks in place.
+
 ### Batch writes re-prepare one-row SQL
 
 Performance — nice-to-have
@@ -1398,12 +1662,84 @@ every reader, message windows included, creates its `WKWebView` before
 any HTML is shown
 (`apps/macos/Sweetbriar/Reader/ReaderViewController.swift:94`).
 
-The unconfirmed lead on overlapping find completions
-(`HTMLReaderView.swift`) is the correctness side of the same path.
-
 Fix: Debounce Find while typing and keep Return and ⌘G immediate;
 create the web view on the first HTML render. Measure a message
 window's open time before and after.
+
+### One-row filing makes several whole-index passes on the main actor
+
+Performance — nice-to-have
+
+Hiding a filed row filters all `coreIDs`, settling scans the index,
+installation compares complete arrays, and `RowEdits` scans the changed
+prefix/suffix (`apps/macos/SweetbriarBridge/ListWindowModel.swift`,
+`apps/macos/Sweetbriar/AppKitPrototypeList.swift`,
+`apps/macos/SweetbriarBridge/RowEdits.swift`). One Archive or Trash in a
+500k-row mailbox can therefore do several O(N) passes and allocations
+before the write completes.
+
+Fix: Measure at 500k rows, then represent hidden ranks without
+rebuilding `ids` and pass a known change span to the table. Add a test
+asserting one-row filing performs no full-index enumeration and emits
+one row removal.
+
+### Turkish matching expands one FTS leaf into up to 16 phrases
+
+Performance — nice-to-have
+
+`spellings` (`crates/sb-store/src/query/counts.rs:215`) generates every
+`i`/`ı` combination for up to four letters, and `fts` (`:696`) ORs the
+results into one MATCH expression. A common term with four such letters
+performs up to 16 phrase lookups with larger SQL and bind data.
+
+Fix: Consider canonicalizing both letters in the index tokenizer, which
+needs an index-version migration. If expansion remains, add a four-`i`
+common-term case to `search_timings` and assert the generated MATCH
+shape before changing it.
+
+### Cancelled reader prefetch leaves Rust render work running
+
+Performance — nice-to-have
+
+`ReaderPreparation.drop()` cancels the Swift task but does not await it
+(`apps/macos/SweetbriarBridge/ReaderPreparation.swift:77`). Cancellation
+is checked only after `openBody` or `readingDocument`; the FFI drops
+its future, but a started `spawn_blocking` render continues
+(`crates/sb-engine/src/engine.rs:1041`). Rapid non-neighbour navigation
+can queue parse, sanitize, render and document jobs.
+
+Fix: Define a cancellation contract and propagate cancellation between
+render stages. Add a gated test asserting at most one `publish_body`
+remains active after 20 rapid jumps. Do not make navigation wait for
+abandoned work just to drain it.
+
+### Markdown unwrap is quadratic in selected characters and style spans
+
+Performance — nice-to-have
+
+`Reader.pieces` creates one entry per selected text character, and
+`Plan.unwrapParagraph` scans every same-style span for every piece
+(`apps/macos/Sweetbriar/Composer/MarkdownFormatting.swift:646`,
+`:721`). A large selection with many spans can freeze Bold or Italic on
+the main actor.
+
+Fix: Sweep sorted spans and selected content once, or derive intersecting
+span ids from the existing per-position masks. Add an operation-count
+test for 10k characters and 5k spans requiring O(characters + spans).
+
+### Attachment metadata refreshes rebuild every attachment row
+
+Performance — nice-to-have
+
+Saving a note or tag calls `rebuildAttachments`, which removes every
+arranged subview and creates a new `AttachmentRowView` plus constraint
+for every attachment even though the manifest did not change
+(`apps/macos/Sweetbriar/Reader/ReaderViewController.swift:740`,
+`:960`). Messages with many parts pay recurring view churn.
+
+Fix: Reuse rows keyed by part id, rebuild only when the manifest changes,
+and cap or disclose very large attachment lists. Assert that a note or
+tag refresh creates zero attachment rows.
 
 ### The Backups tab polls three core reads every second
 
@@ -1444,19 +1780,18 @@ Search, selects the occurrence's mailbox through the sidebar reveal from
 #600 and selects the occurrence; the reader's "Received in" chip could
 name the mailbox too.
 
-### Attachments can't be saved, previewed or revealed
+### Attachments can't be previewed or revealed
 
 Missing features — nice-to-have
 
-Since #580 every attachment has a typed row that opens through the core
-lease (`apps/macos/Sweetbriar/Reader/ReaderViewController.swift:638`), but
-Space does not open Quick Look, and there is no Save As… or Reveal in
+PR #805 adds Save As… and opening on mouse-up. Space still doesn't open
+Quick Look on an attachment row, and a saved copy can't be revealed in
 Finder.
 
-Fix: Reuse checked acquisition and copy to a destination the user
-chooses; surface unavailable or damaged parts. Test cancellation,
-collisions, long Unicode names and navigation during acquisition, and
-evaluate Quick Look separately for safety.
+Fix: Evaluate Quick Look separately for safety (it renders hostile files
+in the app's process or an extension), then preview the leased file and
+release the lease when the panel closes. Offer Reveal in Finder after a
+save only.
 
 ### No unread-only filter
 
@@ -1529,10 +1864,12 @@ Fix: Add a per-account mute in Settings → Accounts, read by
 
 Missing features — nice-to-have
 
-Compose windows are centred and their frames are not autosaved, so a
-second compose window opens exactly on top of the first.
+Compose windows do not remember their frames. PR #823 cascades new
+windows so they do not start on top of each other, but an existing
+window still loses its position when it closes.
 
-Fix: Cascade new compose windows and autosave the last frame.
+Fix: Autosave the last frame. PR #823 adds cascading for new windows,
+but an existing window still does not remember its position.
 
 ### No print
 
@@ -1554,6 +1891,20 @@ swatches, Save As… for attachments, and a jump-to-mailbox command
 palette.
 
 Fix: Give each a spec line before implementation.
+
+### Take an Out Box notification straight to the relevant attempt
+
+Usability (27 December 2026, source review at c4719c3b)
+
+OutBoxNotifier embeds attemptId but AppDelegate checks only for presence
+and MainWindowController.showOutBox opens the list. Someone responding
+to a missed send can easily inspect the wrong attempt. Pass the ID to
+OutBoxViewController and resolve it after a successful load, using the
+existing model-to-table mapping for section headers. Scroll and focus
+once, without performing an action. Cancel pending navigation on a newer
+tap or manual selection. For an expired target, leave the list visible
+and explain that the attempt is no longer in the Out Box. Test cold launch, history, reordered rows and a removed
+attempt. Keep subjects and recipients out of the payload.
 
 ### Notifications have no actions
 
@@ -1661,7 +2012,8 @@ Use the existing structured address formatter and the selected header
 address. Default to the receiving account's scope so work and personal
 mail stay distinct. Cover multiple From addresses, international
 addresses, starting from a saved view, and Escape restoring the
-original selection.
+original selection. Put Copy Address in the same menu; today the address
+has to be selected by hand.
 
 ### Nothing teaches the search syntax
 
@@ -1814,6 +2166,39 @@ Fix: Specify Junk as a filing destination with its own key (⇧⌘J, free
 today) and the move's undo; Not Junk moves the message back to the
 Inbox.
 
+### Microsoft 365 folders are flattened, so nested Exchange folders are ambiguous
+
+Missing features — nice-to-have
+
+`crates/sb-graph/src/lib.rs:46` discards `parentFolderId`, and
+`crates/sb-engine/src/graph.rs:604` stores only each folder's leaf
+`displayName`; `graph_mailbox` (`graph.rs:278`) has no hierarchy. Two
+Exchange folders named "2026" under different parents become "2026"
+and "2026 (2)" at the top level, so the sidebar and Move to… palette
+cannot explain which is which.
+
+Fix: Add a nullable parent/provider folder key in a schema migration,
+populate it from `parentFolderId`, and make `MailboxTree` use it for
+Graph accounts while keeping IMAP's delimiter algorithm. Until then,
+include the parent name in duplicate display labels. Test two
+same-named folders under different parents across the sidebar, filing
+palette and labels.
+
+### Remove an account while keeping its local mail (needs spec first)
+
+Missing features — nice-to-have
+
+Settings supports pause and Proton disconnect, but IMAP and Microsoft
+365 accounts cannot be removed, only paused indefinitely. There is no
+"Remove Account…" that can delete the provider credential and choose
+what happens to the archived copy.
+
+Fix: Add "Remove Account…" with a clear choice between keeping the
+archived mail as a local mailbox and deleting the archive copy, plus
+deletion of the provider credential. Specify the resulting mailbox,
+search, undo and backup behavior first. Test both choices and a failed
+credential deletion.
+
 ### The coverage summary is cut off in the list pane
 
 Visual and layout — nice-to-have
@@ -1839,7 +2224,13 @@ characters, centred, and the measure follows the reader's text size
 fixed-width table would overflow a capped body rather than reflow, so
 that case needs a decision before it is capped.
 
-Fix: Decide the HTML case — cap the canvas and accept the overflow, or
+At 1,400 pt the centred plain-text column starts about 160 pt right of the
+subject above it, so the eye jumps between header and body, while HTML
+mail starts at the header's edge.
+
+Fix: Give the plain-text column the header's leading edge, or centre the
+header with it; the centred measure was a choice, so ask the owner first.
+Decide the HTML case — cap the canvas and accept the overflow, or
 leave sender HTML alone and say so in the spec.
 
 ### The reader's header is a wall of labels
@@ -1858,33 +2249,6 @@ Fix: Move the two rendition buttons and the remote-content notice into
 one trailing row — they are commands and a notice, not metadata — and
 let the attachment list collapse to a single "2 attachments"
 disclosure, so the subject and the sender carry the header.
-
-### The list's rows are three equal lines of text
-
-Aesthetics and theming — nice-to-have
-
-The row is sender and date, subject, snippet
-([row cell](apps/macos/Sweetbriar/AppKitPrototypeList.swift)): the
-subject is the same 13 pt as the sender and the snippet 12 pt in
-secondary colour, so the eye has no reason to land on the subject
-first. Mail gives the subject the weight and the sender the size.
-
-Fix: Give the subject the medium weight and the sender a slightly
-smaller size, keeping the unread bold in the sender. The change is a
-taste call, and the owner's list prototype decision already stands;
-this only nudges it.
-
-### The message-row snippet sits flush against the row boundary
-
-Visual and layout — nice-to-have
-
-`AppKitPrototypeList` frames the text zones at `y=7 h=16`, `y=26 h=15` and
-`y=41 h=13` in a 54 pt cell, so the snippet ends on the bottom edge with
-no inset while the top has 7 pt, and a 12 pt font needs about 14.5 pt of
-line height: descenders crowd the next row. The SwiftUI row clips them.
-
-Fix: Rebalance to about `y=5 h=15`, `y=23 h=15`, `y=41 h=14` and move the
-zone insets into `MessageRowMetrics` for both lists.
 
 ### Settings is one window of five tabs of unequal weight
 
@@ -1958,17 +2322,6 @@ the manifest's attachments include parts with a content id.
 
 Fix: Mark those inline and leave them out, or put them behind a
 disclosure.
-
-### The unread dot has no fixed gutter
-
-Visual and layout — nice-to-have
-
-An unread row indents its sender past the dot while subject and snippet
-keep the column (sender at x 269, subject at x 257), so the three lines
-of every unread row are out of step
-([row layout](apps/macos/Sweetbriar/AppKitPrototypeList.swift#L802)).
-
-Fix: Reserve the dot's width for all rows.
 
 ### Row markers can vanish on a selected row
 
@@ -2129,19 +2482,6 @@ Fix: Move the actions to the trailing edge, make Import (then Done) the
 default button and Cancel Import the cancel button (Escape). Recheck
 after PR #696, which changes the same sheet.
 
-### Reader attachments open on mouse-down
-
-Usability — nice-to-have
-
-`apps/macos/Sweetbriar/Reader/AttachmentRowView.swift:190`
-(`mouseDown(with:)`) calls `onOpen?()` on press, so a press-and-drag
-that starts on a row and ends elsewhere still opens the attachment.
-The row advertises a button role, and buttons act on click-up inside
-their bounds.
-
-Fix: Open in `mouseUp` only while the pointer is still inside
-`bounds`, and test a synthetic press-move-release.
-
 ### Reply attributions quote the time in UTC
 
 Usability — nice-to-have
@@ -2176,7 +2516,11 @@ Usability — nice-to-have
 The composer's commands are one row of equal buttons, and Settings is
 the fixed tab window above.
 
-Fix: Prototype a toolbar for Send, Attach and format with a menu for the
+Fix: Rename "Refresh Identities", a developer's word, to what it does
+for the user, and move "Close Without Saving…" away from Send (both in
+`Composer/ComposeIdentityControls.swift:12` and
+`ComposeWindowController.swift:65`). Prototype a toolbar for Send, Attach
+and format with a menu for the
 rest, lighter field separators, a borderless editor and a compact save
 status; keep every command, warning and identifier, and compare small,
 dark and VoiceOver behaviour before revising spec/08.
@@ -2236,6 +2580,35 @@ live: "Your receipt from Harbor Coffee Co.").
 
 Fix: In `sb-mime`'s summary, skip that line and take the next, with a
 spec line in 07 for the snippet's rule.
+
+### A useless plain part becomes the preview
+
+Usability — nice-to-have
+
+Newsletters often carry a text part that only says "See HTML" or "View
+this email in your browser", and the list shows that sentence as the
+message's preview.
+
+Fix: In `sb-mime`'s summary, take the snippet from the HTML part when the
+text part is under about 80 characters and the HTML part has at least
+five times as much text. Specify the rule in 07 beside the snippet's, and
+test it with a newsletter, a real short note and an HTML part that holds
+only a tracking image.
+
+### Small visual slips
+
+Visual and layout — nice-to-have
+
+Seen side by side in the running app:
+
+- The list says 09:44 and the reader 9:44 for the same message. Use one
+  time style for both.
+- "Show All Recipients" starts 2 pt right of the lines above it, and the
+  tag field and the note 5 pt right. Give all of them the subject's edge.
+- The welcome text ends with "so." alone on its last line. Shorten the
+  sentence.
+
+Fix: One pull request for all three.
 
 ### "No Subject" is spelled three ways
 
@@ -2326,6 +2699,17 @@ disables its Accounts tab.
 Fix: Give `WelcomeEmptyState` an observable write admission and disable
 its actions by the File menu's rule; test the disabled state.
 
+### A running import can't be seen once its sheet is closed
+
+Usability — nice-to-have
+
+Close keeps the import going, but the window then shows the welcome and
+"0 messages" until the first batch commits, which takes minutes on a slow
+disk. The user can't tell a running import from a failed one.
+
+Fix: While an import job runs, show "Importing 0 of 260…" where the list
+is empty, with a button that opens the sheet again.
+
 ### Import progress sits at "0 of N" until the first batch commits
 
 Usability — nice-to-have
@@ -2365,6 +2749,32 @@ through their buttons; Return does nothing.
 Fix: Commit on Return through the same path as the button, keeping its
 validation and error display.
 
+### Microsoft 365 accounts are not identifiable by address in Settings
+
+Usability — nice-to-have
+
+`AccountsSettingsView.swift:100` shows the display name and kind, while
+`Account` (`Types.swift:290`) carries a username but no primary address
+for Graph accounts. Two Microsoft 365 accounts with the same display
+name are indistinguishable.
+
+Fix: Expose the primary sending address for Graph and IMAP accounts in
+the account query and show it below the name in Settings. Test two
+same-named accounts resolving to distinct addresses.
+
+### Make scheduled times easy to scan across Out Box rows
+
+Visual and layout (27 December 2026, source review at c4719c3b)
+
+The four-line Out Box cell stacks subject, sender, recipients and a
+tail-truncated detail label. Prototype a trailing time column for scheduled
+rows, aligned on the subject baseline with monospaced digits. Keep the
+date and full status accessible. At narrow widths fall back to the current
+stack before subject or sender becomes unreadable. Compare finding the
+next scheduled item among ten synthetic sends at 320 and 600 pt, in both
+appearances, with 24-hour and 12-hour times and enlarged type. Retain
+only if scanning improves without increasing row height.
+
 ### The Out Box detail pane loses focus on every poll
 
 Usability — nice-to-have
@@ -2391,17 +2801,6 @@ carries the identity at a glance.
 Fix: Design decision for research 15: draw the letter in the marker's
 ink (black or white, already in the bundle) on a marker-coloured disc,
 or solve the letter for 4.5:1 against the strip.
-
-### The tinted header's secondary text loses its contrast
-
-Aesthetics and theming — nice-to-have
-
-`renderHeader` passes `tint.foreground.withAlphaComponent(0.75)` as the
-secondary colour in a tinted message window; the core solves the
-foreground for 4.5:1 at full opacity, and blended it no longer meets it
-([header tint](apps/macos/Sweetbriar/Reader/ReaderViewController.swift#L525)).
-
-Fix: Pass the solved foreground for both.
 
 ### The app icon set is thin at small sizes
 
@@ -2484,6 +2883,18 @@ A small timeline of each intent's state, the retry schedule and a
 per-row "why it hasn't sent" note, all from the intent lifecycle.
 
 Fix: Presentation only, over the existing data.
+
+### Preview an email link before changing the default mail app
+
+Ideas (27 December 2026, source review at c4719c3b)
+
+Sending settings can change the default handler. Give hesitant users a
+way to try the composer first. Preview a bundled example using an invalid
+domain and the real MailtoLink parser in a read-only sheet. Show how a
+plus address, Bcc and multiline body appear. Decide whether this merits
+space in Settings after testing with first-time users. Verify Escape
+restores focus, no default handler changes, no draft is saved, and no
+address lookup, network request or send occurs.
 
 ### A coverage ring in the sidebar health row
 
@@ -2783,6 +3194,156 @@ question that got no reply in N days without having asked for a
 reminder, and messages to you that ask something you haven't answered.
 Nothing leaves the Mac.
 
+### Weekday check
+
+Ideas — nice-to-have
+
+"See you on Tuesday, 14 January", and the 14th is a Wednesday. Everyone
+has sent this, and hardly any mail client notices. Underline it in the
+composer and offer both corrections: the right weekday, or the nearest
+date that is a Tuesday.
+
+Fix: A pure `SweetbriarBridge` function that finds a weekday next to a
+date and compares them, for English, German and French to begin with. It
+stays silent when the year is unclear and skips quoted text, as
+`AttachmentMention` (PR #807) does. Mark it as the spelling checker marks
+a word, never with a dialog.
+
+### First letter
+
+Ideas — nice-to-have
+
+A quiet line in the reader, "First message from this address", when the
+archive holds no earlier mail from it. It greets a new acquaintance, and
+it warns when a familiar name suddenly writes from an unknown address.
+
+Fix: Add an indexed lookup of the oldest message by normalised sender
+address to the reader's record (07). Say nothing while the archive is
+still syncing, when "first" would be a guess. Say it more plainly when
+the display name matches another known address.
+
+### Earlier versions of an attachment
+
+Ideas — nice-to-have
+
+When `Offer v3.pdf` arrives, its row could say "2 earlier versions" and
+list files with a similar name from the same people, newest first.
+
+Fix: Attachment names are in the search index. Strip version marks
+(`v3`, `final`, `(2)`, dates), look up the stem among the
+correspondents' mail, and open the message a version came with. Look it
+up when the row is asked, not on every open.
+
+### Pressed flowers
+
+Ideas — nice-to-have
+
+An empty Inbox shows a small line drawing of a sweetbriar, in the stage
+the plant has at that time of year: bare thorns, leaves, bud, bloom, hip.
+No counter, no streak and no animation. It joins the empty-inbox
+illustration of the spike list below and the blooming Dock briar above;
+draw the stages once for both.
+
+Fix: Four to six vector drawings in the label colours, behind the text of
+the empty state, chosen by month, with the hemisphere from the region.
+
+### Read a message aloud
+
+Ideas — nice-to-have
+
+Edit → Speech works on selected plain text only. The Reading view's text
+already leaves out navigation and hidden text, so it is what one wants to
+hear while cooking.
+
+Fix: View → Start Speaking reads the Reading view's text with
+`AVSpeechSynthesizer`, in the voice of the text's language, without
+quotes and signature, and stops when another message is opened. Add it to
+`ShortcutCatalog` only if it gets keys.
+
+### Remember recent commands and places in the command palette
+
+Ideas — nice-to-have
+
+`⌘K` currently opens a static alphabetical list. Remember the last
+three places and commands and show them before the full list while the
+field is empty, so the palette behaves like a Mac command surface.
+
+Fix: Store only entry ids and command ids locally, with no message
+content. Show a "Recent" section when the query is empty and seed
+selection from it. Keep ranking stable when a recent disappears. Test
+cold launch, a removed saved view or mailbox, and duplicate labels.
+
+### Per-message reader scroll memory
+
+Ideas — nice-to-have
+
+The app remembers per-sender Reading View preference and list
+selection, but switching between two long messages resets the reader's
+scroll position. Keep the last scroll offset per occurrence for the
+current session and restore it when the same message opens again in
+the main reader or a message window.
+
+Fix: Clear the offset when the message closes, on restore, and when the
+rendition changes (HTML, plain text, source or text size). Keep it
+session-only unless the spec asks to persist it. Test two long
+messages, a text-size change, and reopening after a restore.
+
+### Show what changed in the last Microsoft 365 folder sync
+
+Ideas — nice-to-have
+
+Graph sync checks every folder every five minutes, but Activity does
+not show the last folder scan's shape or result. A slow or
+rate-limited Microsoft 365 sync is therefore visible only in logs.
+
+Fix: Expose the last folder scan time, the number of folders read and
+any partial-result count, with no message content, and show them in an
+expandable Activity detail. Test a normal pass, a rate-limited pass and
+an account with no folders.
+
+### Reuse the last organization registration when adding Microsoft 365 accounts
+
+Ideas — nice-to-have
+
+After one organization's Microsoft 365 account is connected, Import
+Accounts and Add Microsoft 365 Account make the user re-enter or toggle
+the tenant and client IDs for every mailbox. Offer the last successful
+organization registration as a named choice while keeping the shared
+default.
+
+Fix: Remember only the tenant ID and client ID, never a token or
+address, and name the choice from the tenant display name or domain.
+This pairs with the reauthorization prefill for existing accounts.
+Test multiple organizations and a changed tenant.
+
+### A Today view grouped by sender and next action
+
+Ideas — nice-to-have
+
+A deliberately calm Today view groups today's mail by sender or thread
+and shows only the next action, unread count and reply state. This is
+not a saved query or conversation view; it is an editorial opening
+surface for the first five minutes of the day. It complements the Calm
+Inbox filter above.
+
+Fix: Prototype behind a setting with no new storage beyond existing
+rows, and define what "today" means across time zones and accounts.
+
+### Explain when filing leaves a message in the current filter
+
+Ideas — nice-to-have
+
+When a message matches a saved search or filter and a mailbox move does
+not remove it from that view, the optimistic-hide code already knows
+whether the action takes rows out. Show "This view will still list it"
+in the filing toast and undo copy so the user does not think the move
+failed.
+
+Fix: Reuse `FilingAction.takesRows(outOf:mailbox:)` to add one
+explanatory line when the current window is a search or saved filter
+and the action does not remove the row. Test Move to… and Archive in a
+filtered view.
+
 ### Experiments worth a spike
 
 Ideas — nice-to-have
@@ -2947,6 +3508,163 @@ setting. A simple quiet-hours window (e.g. 22:00–07:00 local) during
 which notifications are held and delivered as a single summary at the
 end would be a small, self-contained addition. Spec first (spec/10).
 
+### Microsoft 365 folder deltas are re-listed from scratch on every sync
+
+Performance — nice-to-have
+
+`crates/sb-engine/src/graph.rs:445-475` starts `api.folders` with
+`cursor = None` on every sync and walks the whole folder inventory,
+while only per-mailbox message cursors are persisted
+(`crates/sb-store/src/graph.rs:300-355`). Every five-minute pass
+therefore re-fetches the folder delta and can page through it again,
+adding avoidable latency and Microsoft Graph throttling exposure even
+when neither folders nor messages changed.
+
+Fix: Persist the account's last folder delta link beside
+`graph_accounts`, with schema, restore, reauthorization and expired-link
+reset semantics. Follow next links to the final delta link, and keep the
+folder cursor and mailbox cursor advances in separate transactions so
+one failure does not lose the other. Continue handling `@removed`
+folders, hidden folders and search-folder conversion. Test an unchanged
+sync making no folder-listing request, a rename, an added or removed
+folder, an expired cursor, and restore/reauthorization.
+
+### A large Microsoft 365 send queue waits one poll interval after sixteen attempts
+
+Performance — nice-to-have
+
+`crates/sb-engine/src/graph/send.rs:78-83` drains at most 16 attempts
+per call. `sync` then uses `send::delay`/`POLL` (300 seconds when no
+hold applies), so the 17th due message after an offline burst or
+reauthorization can wait five minutes. `send::delay` (`:14-24`) sees
+only the earliest undo-window deadline, not a claimable queue.
+
+Fix: Have `drain` report whether claimable attempts remain, or wake the
+worker when it reaches the cap, and make `delay` treat a ready queued
+attempt as an immediate retry after yielding to mail sync and filing.
+Test more than 16 due attempts draining without a poll wait while
+incoming mail and filing still get a turn.
+
+### Older read-only Microsoft 365 accounts look healthy despite no sender
+
+Usability — nice-to-have
+
+`restore` checks stored filing and sending grants
+(`crates/sb-engine/src/graph.rs:364-386`), but the Mac account DTO
+carries only `graphCanFile`
+(`apps/macos/SweetbriarBridge/Types.swift:290-324`) and
+`AccountsSettingsView.swift:111-120` shows “Microsoft 365 · Login
+keychain” when the account has no validated default sending identity.
+An account connected before Mail.Send was required otherwise appears
+fully connected until Send is unavailable.
+
+Fix: Expose whether a Graph account has a validated default sender (or
+whether its current grant includes Mail.Send), then show a specific
+“Sign in again to enable sending” state in Settings and Activity with a
+direct reauthorization action. Keep an account intentionally configured
+read-only distinguishable from one with no verified From identity. Test
+legacy read-only and current sendable accounts in the bridge and
+Settings presentation.
+
+### Over-complex HTML can leak hidden text in the plain rendition
+
+Correctness / security — nice-to-have
+
+`crates/sb-mime/src/search_document.rs:16-19` falls back to
+`mail_parser::decoders::html::html_to_text` when the bounded HTML5
+walker exceeds `MAX_NODES`/`MAX_WORK`
+(`crates/sb-mime/src/search_document/html.rs`). That upstream reducer
+ignores `hidden`, `display:none` and `visibility:hidden`, so a large
+newsletter's hidden preheader can reappear in the reader's plain
+rendition although the normal HTML and plain paths omit it.
+
+Fix: Make the fallback preserve hidden-element semantics, or use an
+explicit visible-body-only or content-unavailable fallback for
+`HiddenText::LeftOut` instead of raw upstream text. Add a boundary test
+just over the 10,000-node/tree-work limit with a hidden preheader and a
+visible body.
+
+### Immediate AUTHENTICATE PLAIN refusal is reported as unusable IMAP
+
+Usability — nice-to-have
+
+`crates/sb-imap/src/exchange.rs:240-249` turns a tagged NO before the
+server's AUTHENTICATE continuation into a generic `Command` error, and
+`classify_imap_probe` (`crates/sb-resources/src/accounts.rs:225-258`)
+maps that to `ServerProtocol`, telling the user the server's replies
+were not usable IMAP. This is a valid pre-credential refusal, not a
+protocol fault; `spec/04-sync-imap.md` also says a refusal before the
+credential response is not about the credentials, so mapping it to
+`LoginRefused` would wrongly ask for another password.
+
+Fix: Introduce a typed pre-credential authentication refusal and map it
+to a specific “server did not accept password sign-in” message that asks
+the user to check the server or ask its provider; keep tagged NO after
+credentials as a password refusal and BAD as a protocol fault. Cover
+both immediate-NO and continuation-then-NO sequences.
+
+### Resizable Settings has no minimum content size
+
+Visual and layout — nice-to-have; needs rendered confirmation
+
+`AppearanceSettingsWindow.init`
+(`apps/macos/Sweetbriar/AppearanceSettingsWindow.swift:25-39`) creates
+a resizable 780 × 680 window without setting `contentMinSize`, and the
+hosted tabs set only maximum sizes. The Appearance preview, Accounts
+folder picker and Sending signature editor include fixed-width controls,
+so the window can be shrunk below a usable layout.
+`ShortcutHelpWindowController` already gives its SwiftUI content a
+minimum size.
+
+Fix: Measure every tab, including long localized labels and the Accounts
+list, then set the smallest usable `contentMinSize`. Cover it with an
+offscreen `NSHostingView` sizing test and verify the compact layout
+before choosing the exact bound.
+
+### Drag a message onto a compose window
+
+Ideas — nice-to-have
+
+The list already exposes drag promises, and the composer accepts file
+attachments, but dropping a message on an open compose window does
+nothing. Let the drop preview offer the original `.eml` attachment or a
+quoted excerpt, reusing the attachment safety checks and recipient
+validation.
+
+Fix: Add the message pasteboard type and a visible composer drop target,
+previewing the two actions and refusing the same unsafe attachment paths
+as Attach Files. Test accepted and cancelled drops and the blocked-path
+case.
+
+### A “Later” shelf for scheduled sends
+
+Ideas — nice-to-have
+
+Send Later currently lives behind status words in the Out Box. A compact
+upcoming-send strip above the list, or a quiet sidebar count for the
+next scheduled message, would make the queue visible and complement the
+existing reminder notifications.
+
+Fix: Prototype one placement at 320 and 600 pt in both appearances, with
+the next scheduled time, sender and direct scroll/select/cancel for the
+exact attempt. Keep it absent when the queue is empty and respect
+previews.
+
+### Render calendar invitations as native event cards
+
+Ideas — nice-to-have
+
+Messages carrying `text/calendar` are flattened into prose. Once the
+core exposes a safe, explicit calendar-action contract, summary, when,
+where and organizer can appear as a compact reader card with Accept,
+Maybe and Decline.
+
+Fix: Specify consent, attendee identity and durable action semantics
+before implementing. Route choices through the existing send flow,
+never invoke Calendar access without user consent, preserve the
+original body, and do not claim an action landed until the core
+confirms it.
+
 ---
 
 ## Verified non-bugs (do not re-report)
@@ -3047,7 +3765,60 @@ end would be a small, self-contained addition. Spec first (spec/10).
   enforces that the shortcut catalog and the menu bar give the same
   keys, so the catalog cannot drift silently (2026-12-27 pass).
 
+- Overlapping HTML finds don't mix their results: each find carries
+  `findRequest` (`HTMLReaderView.swift:613`) and an older completion is
+  dropped (2026-12-27 pass).
+- A 401 after a token refresh doesn't loop the Microsoft 365 worker:
+  `cached` is false on the second try, so the account pauses and asks for
+  a sign-in (2026-12-27 pass).
+- Graph PKCE uses 32 random bytes, S256, a fresh state, strict callback
+  shape validation, constant-time state comparison, and no server text
+  in user errors (2026-12-27 DeepSeek V4 pass).
+- The Microsoft 365 browser-link fallback only accepts a callback whose
+  state belongs to the active sign-in, and another app or website
+  cannot cancel an in-flight attempt (2026-12-27 DeepSeek V4 pass).
+- Graph HTTPS origin validation rejects HTTP, alternate hosts, userinfo,
+  nonstandard ports, fragments, and paths outside `/v1.0/`
+  (2026-12-27 DeepSeek V4 pass).
+- Graph submission commits the request boundary before sending and
+  never replays an ambiguous result; only a definite refusal is shown
+  as failed (2026-12-27 DeepSeek V4 pass).
+- IMAP AUTHENTICATE PLAIN waits for the server's continuation before
+  sending credentials, zeroizes temporary copies, and does not send the
+  password if the mechanism is refused (2026-12-27 DeepSeek V4 pass).
+- IMAP UID range encoding only combines strictly adjacent UIDs and
+  preserves the `u32::MAX` case (2026-12-27 DeepSeek V4 pass).
+- Hidden HTML text preserves the local CSS cascade for `display:none`,
+  `visibility`, and the `hidden` attribute; `display:none` remains
+  stronger than a descendant's `visibility:visible`
+  (2026-12-27 DeepSeek V4 pass).
+- Nested IMAP folder placement cannot form cycles because a parent must
+  be a strict prefix with a valid delimiter (2026-12-27 DeepSeek V4
+  pass).
+- The `mailto:` parser bounds URL, recipient, subject and body input,
+  keeps `+` literal, rejects invalid UTF-8, strips controls, and
+  validates every recipient through the composer parser
+  (2026-12-27 DeepSeek V4 pass).
+- The command palette restores the previous first responder before
+  sending a menu action, and its ranking keeps equivalent entries stable
+  (2026-12-27 DeepSeek V4 pass).
+- The generated macOS project, FFI framework, notices bundling and Debug
+  app build all succeeded from a clean private checkout configuration
+  (2026-12-27 DeepSeek V4 pass).
+- The UI-smell scan's two regex hints were false positives in context:
+  the command palette's symbol-key map and required sign-in disclosure
+  copy (2026-12-27 DeepSeek V4 pass).
+
 ## Notes for agents working on this Mac
+
+- On 2026-12-27 a heavily shared full gate repeatedly failed
+  `appearance::tests::malformed_stored_data_is_corrupt` with SQLite
+  "database is locked" in `sb-test-support/src/sqlite.rs:40`, including
+  an isolated serial rerun. The companion
+  `engine::tests::a_finished_open_dropped_unpolled_closes_its_store`
+  passed in isolation. Distinguish this shared-host lock failure from
+  a product regression, and do not weaken the test's busy handling to
+  hide it.
 
 - `cargo` is not on PATH: put rustup's proxies first,
   `PATH=$CARGO_HOME/bin:$PATH` with the real `CARGO_HOME` below. They
@@ -3090,6 +3861,11 @@ end would be a small, self-contained addition. Spec first (spec/10).
   default), so a screenshot may show the other one; check
   `desktop window list --pid <pid>` first. `desktop type` doesn't reach
   the toolbar search field.
+- A click that needs no focus: take `snapshot_id` from `desktop see --app
+  PID:<pid> --json`, then `desktop click --window-id <id> --at x,y
+  --snapshot <snapshot_id>` with window coordinates. Take a new snapshot
+  for each click. Keep an import walkthrough's data root on the internal
+  disk; on the Lexar the import waits minutes for disk syncs.
 - Keep review worktrees, cargo targets and DerivedData on the Lexar:
   `mktemp -d /Volumes/lexar-2tb-2026/Scratch/worktrees/review.XXXXXXXX`,
   then `CARGO_TARGET_DIR` and `-derivedDataPath` under it. A Swift-only
@@ -3114,3 +3890,11 @@ end would be a small, self-contained addition. Spec first (spec/10).
   Actions policy (HTTP 403), so the owner should check the allowed
   actions in the repository's Actions settings. Until then, review a
   branch with helper models and say so in the PR.
+- The deepseek-3 private Debug walkthrough imported ten messages from
+  `fixtures/fidelity` in Dark Mode, opened the reader and Proton
+  sign-in sheet, and observed the selected-row contrast defect fixed by
+  PR #809. Its first launch stayed on "Opening the archive..." for about
+  90 seconds with no blocked application thread; reproduce before
+  filing a performance issue. Light Mode, VoiceOver, keyboard-only
+  navigation, Settings, Activity, Out Box/Drafts and a real local
+  compose draft still need rendered qualification.
