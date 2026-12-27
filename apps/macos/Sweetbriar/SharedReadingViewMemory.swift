@@ -12,8 +12,8 @@ final class SharedReadingViewMemory {
     /// The shared owner for `source`. Its list loads in the background,
     /// so installing the archive view never waits on a settings read; a
     /// message shown before the load finishes opens in sender layout. A
-    /// failed read leaves an empty list; writes report their own errors
-    /// to the reader.
+    /// failed read is retried before the first edit, which reports any
+    /// remaining error to the reader.
     func model(source: any ReadingViewMemorySource) -> ReadingViewMemory {
         let identity = ObjectIdentifier(source)
         if sourceID == identity, let current { return current }
