@@ -15,7 +15,7 @@ enum GraphAuthError: LocalizedError, Equatable {
         case .refused: "Microsoft refused the sign-in. Ask your administrator to allow Sweetbriar, or check the IDs if you entered your own."
         case .busy: "Microsoft's sign-in isn't available right now. Try again in a few minutes."
         case .cancelled: "Sign-in was cancelled. Nothing was connected."
-        case .unavailable: "The sign-in window couldn't open. Try again."
+        case .unavailable: "The sign-in page couldn't open. Try again."
         }
     }
 }
@@ -78,6 +78,26 @@ enum GraphAuth {
         return components?.url
     }
 
+    /// Whether the page must open as an ordinary link to reach the default
+    /// browser, whose Info.plist is `browser`. macOS runs its
+    /// authentication session in Safari when that browser doesn't declare
+    /// support, and a browser chooser doesn't. The reply to a link is a URL
+    /// that macOS opens with `replyHandler`. Unless that is `app`, this copy
+    /// of Sweetbriar, only the session can bring the reply back.
+    static func opensAsLink(browser: [String: Any]?, replyHandler: URL?, app: URL) -> Bool {
+        guard let browser, replyHandler?.resolvingSymlinksInPath().path == app.resolvingSymlinksInPath().path
+        else { return false }
+        let support = browser["ASWebAuthenticationSessionWebBrowserSupportCapabilities"] as? [String: Any]
+        return support?["IsSupported"] as? Bool != true
+    }
+
+    /// The state a callback carries, to find its sign-in. `code` then
+    /// checks the whole callback.
+    static func state(of callback: URL) -> String? {
+        URLComponents(url: callback, resolvingAgainstBaseURL: false)?
+            .queryItems?.first { $0.name == "state" }?.value
+    }
+
     /// The authorization code from a callback, or a refusal. The
     /// callback must be ours (Microsoft puts a slash after the registered
     /// address), repeat no parameter, carry the state this
@@ -138,29 +158,73 @@ enum GraphAuth {
 /// race a browser callback, including one already queued on the main actor.
 @MainActor
 final class GraphAuthSession: NSObject, ASWebAuthenticationPresentationContextProviding {
+    /// The sign-ins whose page opened as a link, by the state each sent.
+    private static var awaitingReply: [String: GraphAuthSession] = [:]
+
+    /// Whether the page opens as a link (`GraphAuth.opensAsLink`). The
+    /// browser then doesn't tell when the user closes it.
+    let opensAsLink: Bool
     private var session: ASWebAuthenticationSession?
     private var pending: CheckedContinuation<URL, Error>?
     private let anchor: NSWindow
+    private let page: URL
+    private let state: String
+    private let openLink: @MainActor (URL) -> Bool
 
-    init(anchor: NSWindow) {
+    /// `state` is the one `page` sends.
+    init(
+        anchor: NSWindow, page: URL, state: String, opensAsLink: Bool? = nil,
+        openLink: @escaping @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    ) {
         self.anchor = anchor
+        self.page = page
+        self.state = state
+        self.opensAsLink = opensAsLink ?? Self.defaultBrowserNeedsLink(for: page)
+        self.openLink = openLink
+    }
+
+    private static func defaultBrowserNeedsLink(for page: URL) -> Bool {
+        let workspace = NSWorkspace.shared
+        return GraphAuth.opensAsLink(
+            browser: workspace.urlForApplication(toOpen: page).flatMap { Bundle(url: $0)?.infoDictionary },
+            replyHandler: URL(string: GraphAuth.redirectURI).flatMap { workspace.urlForApplication(toOpen: $0) },
+            app: Bundle.main.bundleURL)
+    }
+
+    /// Hands a callback opened with Sweetbriar to the sign-in that sent its
+    /// state. Any website or app can open one, so others are ignored and
+    /// end no sign-in.
+    static func receive(_ callback: URL) {
+        guard let state = GraphAuth.state(of: callback) else { return }
+        awaitingReply[state]?.finish(.success(callback))
     }
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         anchor
     }
 
-    func start(_ url: URL) async throws -> URL {
+    func start() async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
             pending = continuation
+            if opensAsLink {
+                Self.awaitingReply[state] = self
+                openPage()
+                return
+            }
             let session = ASWebAuthenticationSession(
-                url: url, callback: .customScheme(GraphAuth.redirectScheme),
+                url: page, callback: .customScheme(GraphAuth.redirectScheme),
                 completionHandler: Self.completion { [weak self] in self?.finish($0) }
             )
             session.presentationContextProvider = self
             self.session = session
             if !session.start() { finish(.failure(GraphAuthError.unavailable)) }
         }
+    }
+
+    /// Opens the page as a link, again if the user closed it: the same
+    /// address, so a reply from either page counts.
+    func openPage() {
+        if !openLink(page) { finish(.failure(GraphAuthError.unavailable)) }
     }
 
     /// What to hand the system session. It answers on a queue of its own,
@@ -188,6 +252,7 @@ final class GraphAuthSession: NSObject, ASWebAuthenticationPresentationContextPr
 
     private func finish(_ result: Result<URL, Error>) {
         session = nil
+        Self.awaitingReply[state] = nil
         pending?.resume(with: result)
         pending = nil
     }
@@ -241,6 +306,10 @@ struct GraphAccountSheet: View {
             if let message {
                 Text(message).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
+            if waitsForLink {
+                Text("Continue in your browser. If it asks whether to open Sweetbriar, allow it.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 if let back, session == nil, !connecting {
                     Button("Back") { back(registration) }
@@ -257,9 +326,13 @@ struct GraphAccountSheet: View {
                 }
                 .keyboardShortcut(.cancelAction)
                 .disabled(connecting)
-                Button("Sign In", action: signIn)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(session != nil || connecting)
+                if waitsForLink {
+                    Button("Open Page Again") { session?.openPage() }
+                } else {
+                    Button("Sign In", action: signIn)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(session != nil || connecting)
+                }
             }
         }
         .padding(20).frame(width: 510)
@@ -268,6 +341,9 @@ struct GraphAccountSheet: View {
             session = nil
         }
     }
+
+    /// The page is open in a browser that won't tell when it closes.
+    private var waitsForLink: Bool { session?.opensAsLink == true && !connecting }
 
     private func signIn() {
         var tenantID: String?
@@ -293,13 +369,13 @@ struct GraphAccountSheet: View {
         }
         message = nil
         let (tenant, client) = (tenantID, clientID)
-        let browser = GraphAuthSession(anchor: window)
+        let browser = GraphAuthSession(anchor: window, page: url, state: state)
         session = browser
         Task {
             guard session === browser else { return }
             defer { session = nil }
             do {
-                let reply = try await browser.start(url)
+                let reply = try await browser.start()
                 guard session === browser else { return }
                 let code = try GraphAuth.code(from: reply, expectedState: state)
                 connecting = true

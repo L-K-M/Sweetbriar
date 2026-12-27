@@ -17,9 +17,17 @@ require its own registration instead: the user then enters its tenant and
 application IDs and signs in at that tenant's address.
 
 Use the system authentication session and authorization code flow with
-fresh random state and S256 PKCE. For an account imported from another app
-(spec/08), and for one that signs in again, show its address and pass it as
-`login_hint`; otherwise ask Microsoft's page to offer a choice of accounts.
+fresh random state and S256 PKCE. macOS runs that session in Safari when
+the default browser doesn't declare support for it, as a browser chooser
+doesn't. Open the page there as an ordinary link instead: the reply is
+then a URL that macOS opens with Sweetbriar. Any website or app can open
+such a URL, so only the sign-in that sent its state receives it, and any
+other is ignored without ending a sign-in. Keep to the session when macOS
+would open the reply with another copy of the app. A browser doesn't tell
+when the user closes a link's page, so offer to open it again.
+
+For an account imported from another app (spec/08), and for one that signs
+in again, show its address and pass it as `login_hint`; otherwise ask Microsoft's page to offer a choice of accounts.
 Reject malformed or mismatched callbacks. Microsoft puts a slash after the
 registered address. Request delegated User.Read, Mail.ReadWrite, Mail.Send
 and offline_access. No client secret.
@@ -154,6 +162,7 @@ IMAP disabled. Check initial and subsequent sync, search, offline reading,
 pause, restart and reauthorization. Record results separately.
 
 [Authorization](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow)
+· [Browser support](https://developer.apple.com/documentation/authenticationservices/supporting-single-sign-on-in-a-web-browser-app)
 · [Organization](https://learn.microsoft.com/en-us/graph/api/organization-list)
 · [Consent policies](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/manage-app-consent-policies)
 · [Sign-in codes](https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes)

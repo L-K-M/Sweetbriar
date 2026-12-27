@@ -1,7 +1,8 @@
 // Microsoft 365 sign-in rules (spec/04 "Sign-in and credentials"): the
 // authorize URL, the S256 challenge, fresh randomness and strict
-// callback validation, checked without a window or a session.
+// callback validation, checked without a browser or a system session.
 
+import AppKit
 import AuthenticationServices
 import Foundation
 import Testing
@@ -134,6 +135,71 @@ struct GraphAccountTests {
         #expect(throws: GraphAuthError.cancelled) { try cancelled.get() }
         let failed = await answer(nil, ASWebAuthenticationSessionError(.presentationContextInvalid))
         #expect(throws: GraphAuthError.unavailable) { try failed.get() }
+    }
+
+    /// macOS would run its session in Safari for a default browser that
+    /// doesn't declare support, as a browser chooser doesn't.
+    @Test func onlyABrowserWithoutSessionSupportGetsALink() {
+        let app = URL(filePath: "/Applications/Sweetbriar.app")
+        func opensAsLink(_ browser: [String: Any]?, replyHandler: URL?) -> Bool {
+            GraphAuth.opensAsLink(browser: browser, replyHandler: replyHandler, app: app)
+        }
+        let key = "ASWebAuthenticationSessionWebBrowserSupportCapabilities"
+        #expect(opensAsLink([:], replyHandler: app))
+        #expect(opensAsLink([key: ["IsSupported": false]], replyHandler: app))
+        #expect(!opensAsLink([key: ["IsSupported": true]], replyHandler: app))
+        #expect(!opensAsLink(nil, replyHandler: app))
+        // The reply to a link would reach another copy of the app, or none.
+        #expect(!opensAsLink([:], replyHandler: URL(filePath: "/Applications/Other/Sweetbriar.app")))
+        #expect(!opensAsLink([:], replyHandler: nil))
+    }
+
+    /// Any website can open a callback with Sweetbriar. Only the one with
+    /// this attempt's state answers it, and the others don't end it.
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func aLinkIsAnsweredThroughTheAppByItsOwnState() async throws {
+        let page = try #require(URL(string: "https://login.example.test/authorize"))
+        let own = callback("code=abc&state=state-1")
+        let strangers = [callback("code=evil&state=other"), callback("code=evil"), callback("")]
+        var opened: [URL] = []
+        let session = GraphAuthSession(anchor: NSWindow(), page: page, state: Self.state, opensAsLink: true) {
+            opened.append($0)
+            AppDelegate().application(NSApplication.shared, open: strangers + [own])
+            return true
+        }
+        #expect(try await session.start() == own)
+        #expect(opened == [page])
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func aLinkCanOpenAgainFailOrBeCancelled() async throws {
+        let page = try #require(URL(string: "https://login.example.test/authorize"))
+        let own = callback("code=abc&state=state-1")
+        var opened: [URL] = []
+        var session: GraphAuthSession?
+        func attempt(_ openLink: @escaping @MainActor (URL) -> Bool) async throws -> URL {
+            let attempt = GraphAuthSession(
+                anchor: NSWindow(), page: page, state: Self.state, opensAsLink: true, openLink: openLink)
+            session = attempt
+            defer { session = nil }
+            return try await attempt.start()
+        }
+        // The first page is closed; the second one answers.
+        #expect(try await attempt { link in
+            opened.append(link)
+            if opened.count == 1 { session?.openPage() } else { GraphAuthSession.receive(own) }
+            return true
+        } == own)
+        #expect(opened == [page, page])
+        await #expect(throws: GraphAuthError.unavailable) { try await attempt { _ in false } }
+        await #expect(throws: CancellationError.self) {
+            try await attempt { _ in
+                session?.cancel()
+                // Too late: nothing waits for it any more.
+                GraphAuthSession.receive(own)
+                return true
+            }
+        }
     }
 
     @Test func anErrorCallbackIsRefusedAndNeverEchoed() {

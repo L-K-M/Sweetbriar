@@ -270,12 +270,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     /// A `mailto:` URL opened with Sweetbriar (spec/08 "mailto links"):
-    /// it fills a new compose window and never sends anything. The
-    /// Microsoft sign-in callback is answered by its own session, so no
-    /// other URL is handled here.
+    /// it fills a new compose window and never sends anything. Or the
+    /// reply to a Microsoft sign-in whose page opened as a link (spec/04
+    /// "Sign-in and credentials").
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls where url.scheme?.lowercased() == "mailto" {
-            openMailto(url)
+        for url in urls {
+            switch url.scheme?.lowercased() {
+            case "mailto": openMailto(url)
+            case GraphAuth.redirectScheme: GraphAuthSession.receive(url)
+            default: break
+            }
         }
     }
 
