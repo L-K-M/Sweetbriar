@@ -4024,7 +4024,23 @@ Fix: walk every leaf item of Sweetbriar's own menus, keyed or not, and
 require each in the catalog. A Sweetbriar command carries an
 identifier in `ch.lkmc.Sweetbriar.cmd.`; AppKit gives its own items
 identifiers too, so `identifier != nil` is no test, and the Debug menu
-stays out.
+stays out. A test that did this on `fdcbd569` (written, not opened;
+the four AppKit rows join the two #835 adds):
+
+```swift
+func walk(_ menu: NSMenu, debug: Bool = false) {
+    for item in menu.items {
+        if let submenu = item.submenu {
+            walk(submenu, debug: debug || submenu.title == "Debug")
+            continue
+        }
+        let own = item.identifier?.rawValue.hasPrefix("ch.lkmc.Sweetbriar.cmd.") == true
+        guard !debug, own else { continue }
+        let title = aliases[item.title] ?? item.title
+        #expect(actions.contains(title), "the catalog lacks \(title)")
+    }
+}
+```
 
 ### No keyboard shortcut for "Mark All as Read" (needs spec first)
 
