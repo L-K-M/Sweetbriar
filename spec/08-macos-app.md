@@ -1381,7 +1381,8 @@ another sheet.
   - **View:** Show or Hide Sidebar (⌃⌘S), Go to or Run… (⌘K), Message
     Source (⌥⌘U), Reading View (⌥⌘R), the toolbar items and Enter Full
     Screen;
-  - **Mailbox:** Inbox, Flagged, Drafts (local) and Out Box (⌘1–⌘4),
+  - **Mailbox:** Get New Mail (⇧⌘N, 07 `check_for_new_mail`), then
+    Inbox, Flagged, Drafts (local) and Out Box (⌘1–⌘4),
     chosen as a sidebar click chooses them;
   - **Message:** Send (⇧⌘D), Send Later…, Open in New Window (⌘O),
     Reply (⌘R), Reply All (⇧⌘R), Forward (⇧⌘F), then the flag and filing commands;
