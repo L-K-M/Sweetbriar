@@ -738,6 +738,16 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         guard !finished, !isClosing else {
             throw CoreFailure.unavailable(reason: "This draft is closing.")
         }
+        if !(await finishExternalEdit()) {
+            let reason =
+                externalEdit?.watch.failure?.message
+                ?? "Finish the external edit before sending this draft."
+            render()
+            throw CoreFailure.localRefusal(reason: reason)
+        }
+        guard !finished, !isClosing else {
+            throw CoreFailure.unavailable(reason: "This draft is closing.")
+        }
         captureEdit()
         let settle = Task { [self] in try await settleCapturedEditForSend() }
         sendSettle = settle
