@@ -78,7 +78,10 @@ the usual names and says which folder that is (All Mail for a Gmail
 account's archive); below it are the
 account's folders that play no other role. The choice applies at once and
 moves nothing (07 `choose_folder`). Accounts whose provider fixes its
-folders don't show the menus.
+folders don't show the menus. A failed account-list read keeps the last
+list and shows Retry beside its error. A failed folder read stays on
+that account's row with Retry, keeps its last good folders and does not
+discard another account's successful read.
 
 ### Signatures
 

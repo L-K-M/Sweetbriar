@@ -287,6 +287,58 @@ struct AccountsSettingsTests {
         #expect(await source.calls.isEmpty, "no pause or resume call")
     }
 
+    @Test func aFailedMailboxReadKeepsOtherAccountsAndLastGoodFolders() async throws {
+        let archive = Self.account(
+            id: "imap-a", kind: .imap, state: .active, username: "a@example.org")
+        let trash = Self.account(
+            id: "imap-b", kind: .imap, state: .active, username: "b@example.org")
+        let source = FakeAccountSettingsSource(accounts: [archive, trash])
+        await source.list([Self.folder(1, "Archive", .archive)], for: "imap-a")
+        await source.list([Self.folder(2, "Trash", .trash)], for: "imap-b")
+        let model = AccountsSettingsModel(source: source)
+
+        await model.load()
+        #expect(model.mailboxErrors.isEmpty)
+        #expect(model.mailboxes["imap-a"]?.map(\.mailboxId) == [1])
+        #expect(model.mailboxes["imap-b"]?.map(\.mailboxId) == [2])
+
+        await source.setMailboxFailure(
+            CoreFailure.internalError(detail: "the folder index is unreadable"), for: "imap-a")
+        await source.list([Self.folder(3, "Recent Trash", .trash)], for: "imap-b")
+        await model.load()
+        #expect(model.loadError == nil)
+        #expect(model.mailboxErrors["imap-a"]?.contains("the folder index is unreadable") == true)
+        #expect(model.mailboxErrors["imap-b"] == nil)
+        #expect(model.mailboxes["imap-a"]?.map(\.mailboxId) == [1])
+        #expect(model.mailboxes["imap-b"]?.map(\.mailboxId) == [3])
+
+        await model.rename(accountId: "imap-a", displayName: "Archive Team")
+        #expect(model.commandStatus == "Renamed")
+        #expect(model.accounts.first?.displayName == "Archive Team")
+        #expect(model.mailboxErrors["imap-a"] != nil)
+
+        await source.setMailboxFailure(nil, for: "imap-a")
+        await model.load()
+        #expect(model.mailboxErrors.isEmpty)
+        #expect(model.mailboxes["imap-a"]?.map(\.mailboxId) == [1])
+        #expect(model.mailboxes["imap-b"]?.map(\.mailboxId) == [3])
+    }
+
+    @Test func aFailedAccountListReadCanBeRetried() async {
+        let account = Self.account(state: .active)
+        let source = FakeAccountSettingsSource(accounts: [account])
+        await source.setListFailure(CoreFailure.internalError(detail: "the list is unreadable"))
+        let model = AccountsSettingsModel(source: source)
+        await model.load()
+        #expect(model.loadError?.contains("the list is unreadable") == true)
+        #expect(model.accounts.isEmpty)
+
+        await source.setListFailure(nil)
+        await model.load()
+        #expect(model.loadError == nil)
+        #expect(model.accounts.map(\.accountId) == [account.accountId])
+    }
+
     @Test func previewsToggleWritesOnAndOff() async {
         let source = FakeAccountSettingsSource(accounts: [])
         let model = AccountsSettingsModel(source: source)
@@ -428,9 +480,16 @@ private actor FakeAccountSettingsSource: AccountSettingsSource {
     }
 
     private var mailboxList: [Mailbox] = []
+    private var mailboxLists: [String: [Mailbox]] = [:]
+    private var mailboxFailures: [String: any Error] = [:]
     func list(_ mailboxes: [Mailbox]) { mailboxList = mailboxes }
+    func list(_ mailboxes: [Mailbox], for accountId: String) { mailboxLists[accountId] = mailboxes }
+    func setMailboxFailure(_ failure: (any Error)?, for accountId: String) {
+        mailboxFailures[accountId] = failure
+    }
     func mailboxes(accountId: String) async throws -> Mailboxes {
-        Mailboxes(generation: 1, mailboxes: mailboxList)
+        if let failure = mailboxFailures[accountId] { throw failure }
+        return Mailboxes(generation: 1, mailboxes: mailboxLists[accountId] ?? mailboxList)
     }
 
     func chooseFolder(accountId: String, role: FolderRole, mailboxId: Int64?) async throws -> Receipt {
