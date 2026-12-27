@@ -56,7 +56,7 @@ final class FilingToastView: NSVisualEffectView {
         // The field truncates visually (.byTruncatingMiddle); VoiceOver
         // must still read the whole message, so the accessibility label
         // carries the full text rather than the truncated display.
-        message.accessibilityLabel = toast?.message
+        message.setAccessibilityLabel(toast?.message)
         message.toolTip = toast?.message
         undoButton.isHidden = toast?.canUndo != true
         isHidden = toast == nil
