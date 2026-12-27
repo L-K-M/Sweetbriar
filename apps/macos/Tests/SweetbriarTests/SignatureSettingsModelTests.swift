@@ -96,6 +96,48 @@ struct SignatureSettingsModelTests {
         #expect(model.text(for: "a") == "Signature A\nAlex")
     }
 
+    @Test(arguments: [false, true])
+    func aSaveDoesNotClaimNewerTextWasStored(reloadFails: Bool) async {
+        let source = FakeSignatureSource(Self.catalog())
+        let model = SignatureSettingsModel(source: source)
+        await model.load()
+        model.setText("Submitted", for: "a")
+        await source.beforeWriteReturns { model.setText("Still editing", for: "a") }
+        if reloadFails { await source.failCatalog(CoreFailure.unavailable(reason: "offline")) }
+
+        await model.save(identityId: "a")
+
+        #expect(await source.requests.first?.signature == "Submitted")
+        #expect(model.status == nil)
+        #expect(model.text(for: "a") == "Still editing")
+        #expect(model.isDirty("a"))
+        #expect((model.loadError != nil) == reloadFails)
+    }
+
+    @Test func anEditDuringAFailedReloadStaysUnsaved() async {
+        let source = FakeSignatureSource(Self.catalog())
+        let model = SignatureSettingsModel(source: source)
+        await model.load()
+        model.setText("Café", for: "a")
+        await source.beforeReadReturns { model.setText("Cafe\u{301}", for: "a") }
+        await source.failCatalog(CoreFailure.unavailable(reason: "offline"))
+        await model.save(identityId: "a")
+        #expect(model.loadError != nil)
+        #expect(model.status == nil)
+        #expect(model.text(for: "a").utf8.elementsEqual("Cafe\u{301}".utf8))
+    }
+
+    @Test func editingAnotherAddressDoesNotSuppressTheSave() async {
+        let source = FakeSignatureSource(Self.catalog())
+        let model = SignatureSettingsModel(source: source)
+        await model.load()
+        model.setText("Submitted", for: "a")
+        await source.beforeWriteReturns { model.setText("Other edit", for: "b") }
+        await model.save(identityId: "a")
+        #expect(model.status == "Signature saved.")
+        #expect(model.isDirty("b"))
+    }
+
     @Test func blankTextClearsTheSignature() async {
         let source = FakeSignatureSource(Self.catalog())
         let model = SignatureSettingsModel(source: source)
@@ -272,6 +314,8 @@ private actor FakeSignatureSource: ComposeCatalogSource, IdentitySignatureSource
     private var failure: (any Error)?
     private var catalogFailure: (any Error)?
     private var holdsNextRead = false
+    private var beforeReceipt: (@MainActor @Sendable () -> Void)?
+    private var beforeRead: (@MainActor @Sendable () -> Void)?
     private var held: CheckedContinuation<Void, Never>?
 
     init(_ catalog: ComposeCatalog) {
@@ -284,6 +328,8 @@ private actor FakeSignatureSource: ComposeCatalogSource, IdentitySignatureSource
     /// The next read answers with what is stored now, but only once
     /// `release` is called.
     func holdNextRead() { holdsNextRead = true }
+    func beforeWriteReturns(_ work: @escaping @MainActor @Sendable () -> Void) { beforeReceipt = work }
+    func beforeReadReturns(_ work: @escaping @MainActor @Sendable () -> Void) { beforeRead = work }
     func release() {
         held?.resume()
         held = nil
@@ -303,6 +349,9 @@ private actor FakeSignatureSource: ComposeCatalogSource, IdentitySignatureSource
 
     func composeCatalog(preferredAccountId: String?) async throws -> ComposeCatalog {
         reads += 1
+        let work = beforeRead
+        beforeRead = nil
+        await work?()
         if let catalogFailure { throw catalogFailure }
         let answer = catalog
         if holdsNextRead {
@@ -323,6 +372,9 @@ private actor FakeSignatureSource: ComposeCatalogSource, IdentitySignatureSource
         }
         catalog.identities[index].signatureSource = request.signature
         catalog.identities[index].revision += 1
+        let work = beforeReceipt
+        beforeReceipt = nil
+        await work?()
         return Receipt(command: "set_identity_signature", resultJson: "{}", createdAtMs: 0)
     }
 }
