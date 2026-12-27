@@ -246,3 +246,137 @@ fn graph_filing_keeps_one_occurrence_through_delta_and_undo() {
         Ok(())
     });
 }
+
+#[test]
+fn graph_delta_removal_vanishes_only_the_reporting_mailbox_and_revives_on_move() {
+    let (_scratch, paths) = scratch_paths("graph-vanish");
+    let store = crate::open(&paths, &test_seams(real_fs())).unwrap();
+    let now = Timestamp::from_millis(1000);
+    let object = store
+        .objects()
+        .publish(&b"Subject: Move\r\n\r\nHello"[..])
+        .unwrap();
+    writing(&store, move |tx| {
+        let account = GraphAccount {
+            account_id: "a".into(),
+            tenant: "t".into(),
+            client: "c".into(),
+            object_id: "o".into(),
+        };
+        connect_graph(tx, &account, "Example", now)?;
+        let inbox = graph_mailbox(tx, "a", "in", "Inbox", true)?.id;
+        let archive = graph_mailbox(tx, "a", "arch", "Archive", false)?.id;
+        let mut message = GraphMessage {
+            account: "a".into(),
+            mailbox: inbox,
+            key: "opaque".into(),
+            read: Some(false),
+            starred: Some(false),
+            draft: Some(false),
+        };
+        insert_graph_message(
+            tx,
+            &message,
+            &object,
+            &ImportSummary {
+                parser_version: 2,
+                ..Default::default()
+            },
+            now,
+        )?;
+        let occurrence = || {
+            tx.query_row(
+                "SELECT state,mailbox_id FROM occurrences WHERE account_id='a'",
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .unwrap()
+        };
+        let listed = || {
+            tx.query_row("SELECT count(*) FROM d_list_rows", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(occurrence(), ("present".into(), inbox));
+        assert_eq!(listed(), 1);
+
+        vanish_graph_messages(tx, "a", inbox, &["opaque".into()])?;
+        assert_eq!(occurrence(), ("vanished".into(), inbox));
+        assert_eq!(listed(), 0);
+        assert_eq!(
+            tx.query_row("SELECT count(*) FROM logical_messages", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap(),
+            1,
+            "the archived logical message stays"
+        );
+
+        message.mailbox = archive;
+        assert!(update_graph_message(tx, &message, now)?);
+        assert_eq!(occurrence(), ("present".into(), archive));
+        assert_eq!(listed(), 1);
+
+        message.mailbox = inbox;
+        assert!(update_graph_message(tx, &message, now)?);
+        // Destination updates first; the source's delayed removal must
+        // not undo the move.
+        message.mailbox = archive;
+        assert!(update_graph_message(tx, &message, now)?);
+        vanish_graph_messages(tx, "a", inbox, &["opaque".into()])?;
+        assert_eq!(occurrence(), ("present".into(), archive));
+        assert_eq!(listed(), 1);
+        Ok(())
+    });
+}
+
+#[test]
+fn graph_removed_folder_is_marked_gone_and_revives_when_listed_again() {
+    let (_scratch, paths) = scratch_paths("graph-folder-gone");
+    let store = crate::open(&paths, &test_seams(real_fs())).unwrap();
+    let now = Timestamp::from_millis(1000);
+    writing(&store, move |tx| {
+        let account = GraphAccount {
+            account_id: "a".into(),
+            tenant: "t".into(),
+            client: "c".into(),
+            object_id: "o".into(),
+        };
+        connect_graph(tx, &account, "Example", now)?;
+        let archive = graph_mailbox(tx, "a", "arch", "Archive", false)?.id;
+        graph_checkpoint(tx, archive, Some("folder-delta"), true)?;
+
+        assert!(retire_graph_mailbox(tx, "a", "arch")?);
+        assert!(!retire_graph_mailbox(tx, "a", "arch")?);
+        let state: (String, Option<String>, bool) = tx
+            .query_row(
+                "SELECT sync_state,graph_cursor,sync_state='gone' FROM mailboxes
+                 WHERE mailbox_id=?1",
+                [archive],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(state, ("gone".into(), None, true));
+        let listed = crate::sidebar::mailboxes(tx, "a")?.unwrap();
+        assert!(
+            listed
+                .mailboxes
+                .iter()
+                .any(|mailbox| mailbox.mailbox_id == archive && mailbox.gone)
+        );
+
+        let revived = graph_mailbox(tx, "a", "arch", "Archive", false)?;
+        assert_eq!(revived.id, archive);
+        assert!(revived.cursor.is_none());
+        let state: String = tx
+            .query_row(
+                "SELECT sync_state FROM mailboxes WHERE mailbox_id=?1",
+                [archive],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "backfilling");
+        Ok(())
+    });
+}

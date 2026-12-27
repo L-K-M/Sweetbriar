@@ -106,7 +106,7 @@ fn interrupted_page_resumes_without_redownloading_committed_mail() {
     );
     let mailboxes = block_on(engine.mailboxes(&id)).unwrap().mailboxes;
     assert_eq!(mailboxes.len(), 1);
-    assert_eq!((mailboxes[0].total, mailboxes[0].unread), (1, 0));
+    assert_eq!((mailboxes[0].total, mailboxes[0].unread), (0, 0));
     assert_eq!(
         block_on(engine.connect_graph("receipt", None, String::new(), vec![], vec![])).unwrap(),
         id
@@ -129,6 +129,82 @@ fn interrupted_page_resumes_without_redownloading_committed_mail() {
     assert_eq!(restored.state_reason.as_deref(), Some(KEYCHAIN));
     assert_eq!(secrets.calls(SecretOp::Get), 1);
     assert_eq!(secrets.calls(SecretOp::Delete), 0);
+    block_on(engine.shutdown()).unwrap();
+}
+
+#[test]
+fn removed_graph_folder_is_marked_gone_on_sync() {
+    let root = ScratchDir::new("graph-folder-gone");
+    let engine = block_on(Engine::open_with_secrets(
+        &root.path().join("store"),
+        Arc::new(FakeSecrets::new()),
+    ))
+    .unwrap();
+    let threads = engine.imports().threads().clone();
+    let id = engine.resources().new_uuid_string();
+    block_on(engine.account_jobs().stop_account(&id));
+    let account = GraphAccount {
+        account_id: id.clone(),
+        tenant: "tenant".into(),
+        client: "client".into(),
+        object_id: "object".into(),
+    };
+    block_on(engine.command(move |worker| async move {
+        let sync_account = GraphAccount {
+            account_id: account.account_id.clone(),
+            tenant: account.tenant.clone(),
+            client: account.client.clone(),
+            object_id: account.object_id.clone(),
+        };
+        register(
+            &worker,
+            "receipt".into(),
+            account,
+            "Synthetic".into(),
+            sender(),
+            Secret::new(b"opaque".to_vec()),
+            true,
+        )
+        .await?;
+        let account_id = sync_account.account_id.clone();
+        worker
+            .resources()
+            .write(WritePriority::Sync, move |tx| {
+                graph::graph_mailbox(tx, &account_id, "arch", "Archive", false)?;
+                Ok(())
+            })
+            .await?;
+        let (_send, mut stop) = watch::channel(false);
+        let mut api = Some(Client::scripted(vec![
+            (INBOX, Ok(NAME)),
+            (
+                ROOT,
+                Ok(r#"{"value":[],"@odata.deltaLink":"https://graph.microsoft.com/v1.0/in"}"#),
+            ),
+            (
+                "/v1.0/me/mailFolders/delta",
+                Ok(
+                    r#"{"value":[{"id":"arch","@removed":{"reason":"deleted"}}],"@odata.deltaLink":"https://graph.microsoft.com/v1.0/folders"}"#,
+                ),
+            ),
+        ]));
+        sync(&worker, &sync_account, &mut api, &threads, &mut stop)
+            .await
+            .unwrap();
+        Ok(())
+    }))
+    .unwrap();
+    let mailboxes = block_on(engine.mailboxes(&id)).unwrap().mailboxes;
+    let archive = mailboxes
+        .iter()
+        .find(|mailbox| mailbox.name == "Archive")
+        .unwrap();
+    let inbox = mailboxes
+        .iter()
+        .find(|mailbox| mailbox.role == Some(sb_resources::MailboxRole::Inbox))
+        .unwrap();
+    assert!(archive.gone);
+    assert!(!inbox.gone);
     block_on(engine.shutdown()).unwrap();
 }
 

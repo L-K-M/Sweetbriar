@@ -453,7 +453,18 @@ async fn sync(
         let (next, done) = page.checkpoint()?;
         cursor = Some(next.to_owned());
         for entry in page.value {
-            if entry.removed.is_some() || entry.id == inbox_key || entry.is_hidden() {
+            if entry.removed.is_some() {
+                let account = id.clone();
+                let key = entry.id.clone();
+                worker
+                    .resources()
+                    .write(WritePriority::Sync, move |tx| {
+                        graph::retire_graph_mailbox(tx, &account, &key)
+                    })
+                    .await?;
+                continue;
+            }
+            if entry.id == inbox_key || entry.is_hidden() {
                 continue;
             }
             if entry.is_search() {
@@ -656,6 +667,9 @@ async fn folder(
                     removed.push(change.id);
                     continue;
                 }
+                if let Some(position) = removed.iter().position(|key| key == &change.id) {
+                    removed.swap_remove(position);
+                }
                 let message = observation(id, mailbox.id, change)?;
                 acquired |= matches!(fetch(worker, api, stop, message).await?, Fetched::Acquired);
             }
@@ -674,6 +688,7 @@ async fn folder(
         worker
             .resources()
             .write(WritePriority::Sync, move |tx| {
+                graph::vanish_graph_messages(tx, &account, mailbox.id, &removed)?;
                 graph::forget_unfetched(tx, &account, mailbox.id, &removed)?;
                 graph::graph_checkpoint(tx, mailbox.id, checkpoint.as_deref(), done)
             })
