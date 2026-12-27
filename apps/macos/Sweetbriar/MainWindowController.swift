@@ -379,7 +379,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let view = GraphAccountSheet(
             writes: writes, revision: writes.revision,
             connect: { [weak self] tenant, client, code, verifier in
-                guard let self, backups.canWrite, serial == contentSerial else { throw CancellationError() }
+                guard let self else { throw CancellationError() }
+                guard backups.canWrite else { throw GraphSetupError.archiveReadOnly }
+                guard serial == contentSerial else { throw GraphSetupError.archiveChanged }
                 try await bridge.connectGraph(tenant: tenant, client: client, code: code, verifier: verifier)
                 guard serial == contentSerial else { return }
                 reloadSidebar()
