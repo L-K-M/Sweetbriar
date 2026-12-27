@@ -63,7 +63,7 @@ final class OutBoxNotifier {
     private func notification(for row: OutBoxRow) -> NewMailNotification? {
         if row.missed {
             return Self.notification(
-                "missed-send.\(row.attemptId)", row, title: "A scheduled message wasn't sent",
+                "missed-send.\(row.attemptId)", row, title: "A scheduled message was cancelled",
                 body: "Sweetbriar wasn't open at \(Self.formatted(row.sendAtMs)). "
                     + "Send or cancel it in the Out Box.")
         }
@@ -78,7 +78,7 @@ final class OutBoxNotifier {
             Double(answeredAtMs) / 1000 >= started.timeIntervalSince1970
         {
             return Self.notification(
-                "answered-send.\(row.attemptId)", row, title: "A scheduled message wasn't sent",
+                "answered-send.\(row.attemptId)", row, title: "A scheduled message was cancelled",
                 body: "Someone replied first. The message scheduled for "
                     + "\(Self.formatted(row.sendAtMs)) is back in Drafts.")
         }
