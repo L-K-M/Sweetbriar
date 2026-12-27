@@ -105,6 +105,7 @@ import Testing
 
             let posted = await poster.notifications
             #expect(posted.map(\.identifier) == ["no-reply.quiet.5", "answered-send.since"])
+            #expect(posted.last?.title == "A scheduled message was cancelled")
             #expect(!"\(posted)".contains("Private plans"))
         }
 

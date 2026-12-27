@@ -78,7 +78,7 @@ final class OutBoxNotifier {
             Double(answeredAtMs) / 1000 >= started.timeIntervalSince1970
         {
             return Self.notification(
-                "answered-send.\(row.attemptId)", row, title: "A scheduled message wasn't sent",
+                "answered-send.\(row.attemptId)", row, title: "A scheduled message was cancelled",
                 body: "Someone replied first. The message is back in Drafts.")
         }
         return nil
