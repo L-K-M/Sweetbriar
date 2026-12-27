@@ -58,6 +58,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Composer Probe brings the same one forward.
     private var composerProbeController: ComposerProbeWindowController?
 
+    /// Open Send-Off Demo windows (docs/design/postmark.md), kept until
+    /// each closes.
+    private var sendOffDemos: [ComposeWindowController] = []
+
     /// The running benchmark, or nil — the menu item greys out while
     /// one is in flight.
     private var benchmarkRunner: ListBenchmarkRunner?
@@ -194,6 +198,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             forKey: "runListBenchmark"
         ) {
             startBenchmark(reportPath: reportPath)
+        } else if UserDefaults.standard.bool(forKey: SendOffDemo.launchKey) {
+            showSendOffDemo()
         }
     }
 
@@ -258,7 +264,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             },
             isReplyEnabled: { [weak self] in self?.mainWindow?.replyOccurrenceId != nil },
             onShowCommandPalette: { [weak self] in self?.mainWindow?.showCommandPalette() },
-            isCommandPaletteEnabled: { [weak self] in self?.mainWindow?.window?.isVisible == true }
+            isCommandPaletteEnabled: { [weak self] in self?.mainWindow?.window?.isVisible == true },
+            onShowSendOffDemo: { [weak self] in self?.showSendOffDemo() }
         )
         NSApplication.shared.mainMenu = builder.makeMainMenu()
         menuBuilder = builder
@@ -521,6 +528,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         composerProbeController = controller
         controller.showWindow(nil)
+    }
+
+    /// Debug → Send-Off Demo: a compose window over made-up accounts in
+    /// memory. It touches neither the archive nor the network.
+    private func showSendOffDemo() {
+        guard !terminating else { return }
+        Task { @MainActor [weak self] in
+            let controller = await SendOffDemo.makeWindow()
+            guard let self, !terminating else { return }
+            controller.onClosed = { [weak self, weak controller] in
+                self?.sendOffDemos.removeAll { $0 === controller }
+            }
+            sendOffDemos.append(controller)
+            controller.showWindow(nil)
+            controller.window?.makeKeyAndOrderFront(nil)
+        }
     }
 
     /// List Implementation ▸: the builder already persisted the pick;
