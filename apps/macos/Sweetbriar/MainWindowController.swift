@@ -951,7 +951,7 @@ extension MainWindowController: MessageFlagCommands {
         markRead?.cancel()
         reader?.select(ids) { [weak self] in
             guard let self, !closed, backups.canWrite else { return }
-            markRead?.show(Self.pendingMarkTarget(targets: flagTargets(for: ids)))
+            markRead?.show(automaticReadTarget(for: ids))
         }
     }
 
@@ -968,11 +968,21 @@ extension MainWindowController: MessageFlagCommands {
         var targets: [FlagTarget] = []
         for id in ids.sorted() {
             guard let index = model.index(of: id), let row = model.row(at: index),
-                supportsFlags(row.accountId)
+                supportsManualFlags(row.accountId)
             else { return nil }
             targets.append(FlagTarget(row))
         }
         return targets
+    }
+
+    /// The single selected row the reader may mark read automatically.
+    private func automaticReadTarget(for ids: Set<Int64>) -> FlagTarget? {
+        guard listPane?.pane == .messages, let model = messageList?.model,
+            ids.count == 1, let id = ids.first,
+            let index = model.index(of: id), let row = model.row(at: index),
+            supportsAutomaticMarkRead(row.accountId)
+        else { return nil }
+        return FlagTarget(row)
     }
 
     /// A mailbox window's whole selection past the explicit limit, as
@@ -993,9 +1003,9 @@ extension MainWindowController: MessageFlagCommands {
         // A mailbox has one account, so its rows need not be cached to
         // admit the command; a mixed window still reads its first row.
         if let accountId = mailboxAccountId() {
-            return supportsFlags(accountId) ? selection : nil
+            return supportsManualFlags(accountId) ? selection : nil
         }
-        guard let row = model.row(at: 0), supportsFlags(row.accountId) else { return nil }
+        guard let row = model.row(at: 0), supportsManualFlags(row.accountId) else { return nil }
         return selection
     }
 
@@ -1007,7 +1017,7 @@ extension MainWindowController: MessageFlagCommands {
     private func mailboxFlagSelection(for ids: Set<Int64>) -> MessageSelection? {
         guard listPane?.pane == .messages, let model = messageList?.model,
             model.mailboxId != nil, !ids.isEmpty, ids.count <= Self.maxFlagSelection,
-            let accountId = mailboxAccountId(), supportsFlags(accountId)
+            let accountId = mailboxAccountId(), supportsManualFlags(accountId)
         else { return nil }
         return .occurrenceIds(ids.sorted())
     }
@@ -1061,9 +1071,14 @@ extension MainWindowController: MessageFlagCommands {
         }
     }
 
-    private func supportsFlags(_ accountId: String) -> Bool {
+    private func supportsManualFlags(_ accountId: String) -> Bool {
         guard let account = sidebarModel?.sections.first(where: { $0.id == accountId })?.account else { return false }
-        return account.kind == .proton || (account.kind == .graph && account.graphCanFile)
+        return FlagAdmission.allowsManualFlags(account)
+    }
+
+    private func supportsAutomaticMarkRead(_ accountId: String) -> Bool {
+        guard let account = sidebarModel?.sections.first(where: { $0.id == accountId })?.account else { return false }
+        return FlagAdmission.allowsAutomaticMarkRead(account)
     }
 
     /// Message → Mark as Read or Unread (⇧⌘U).
@@ -1112,7 +1127,7 @@ extension MainWindowController: MessageFlagCommands {
         default:
             return nil
         }
-        return MarkAllRead.account(shown: shown, isProton: supportsFlags)
+        return MarkAllRead.account(shown: shown, allowsFlags: supportsManualFlags)
     }
 
     /// The accounts whose Inbox the Unified Inbox gathers.
@@ -1337,7 +1352,7 @@ extension MainWindowController: MessageWindowCommands {
                     appearance: appearanceModel,
                     mailComposer: { [weak self] url in self?.onOpenMailto?(url) ?? false }),
                 markRead: backups.canWrite ? MarkReadTimer(source: bridge) : nil,
-                target: flagTargets(for: [id])?.first,
+                target: automaticReadTarget(for: [id]),
                 appearance: appearanceModel, cue: cues?.model(source: bridge))
         }
     }
