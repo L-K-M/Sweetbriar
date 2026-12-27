@@ -19,7 +19,7 @@ private final class UnusedSheetSource:
     }
 
     func connectGraph(
-        tenant: String?, client: String, code: Data, verifier: Data
+        idempotencyKey: String, tenant: String?, client: String, code: Data, verifier: Data
     ) async throws -> String {
         throw CancellationError()
     }

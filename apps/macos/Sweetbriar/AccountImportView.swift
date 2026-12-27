@@ -42,16 +42,16 @@ struct AccountImportView: View {
                 .id(review.idempotencyKey)
             } else if let signIn {
                 GraphAccountSheet(
+                    source: source,
                     writes: writes, revision: revision,
-                    connect: { tenant, client, code, verifier in
+                    connected: { accountId, tenant, client in
                         registration = tenant.map { GraphRegistration(isOwn: true, tenant: $0, client: client) }
                             ?? GraphRegistration()
-                        let id = try await source.connectGraph(
-                            tenant: tenant, client: client, code: code, verifier: verifier)
                         didAdd()
                         connected = true
                         guard var updated = preview else { return }
-                        let other = await updated.recordSignIn(signIn, connected: id, catalog: source)
+                        let other = await updated.recordSignIn(
+                            signIn, connected: accountId, catalog: source)
                         otherMailbox = other.map { ($0, signIn.email) }
                         preview = updated
                     },

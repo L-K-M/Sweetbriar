@@ -1178,16 +1178,20 @@ public protocol GraphAccountSetupSource: Sendable {
     /// The connected account's ID. Microsoft's page decides which mailbox
     /// that is, and without a `tenant` which organization.
     @discardableResult
-    func connectGraph(tenant: String?, client: String, code: Data, verifier: Data) async throws -> String
+    func connectGraph(
+        idempotencyKey: String, tenant: String?, client: String, code: Data, verifier: Data
+    ) async throws -> String
 }
 
 extension CoreBridge: GraphAccountSetupSource {
     @discardableResult
-    public func connectGraph(tenant: String?, client: String, code: Data, verifier: Data) async throws -> String {
+    public func connectGraph(
+        idempotencyKey: String, tenant: String?, client: String, code: Data, verifier: Data
+    ) async throws -> String {
         let token = SweetbriarCore.CancelToken()
         return try await Self.withCancellation(token: token) {
             try await self.core.connectGraph(
-                token: token, key: UUID().uuidString.lowercased(), tenant: tenant,
+                token: token, key: idempotencyKey, tenant: tenant,
                 client: client, code: code, verifier: verifier
             )
         }
