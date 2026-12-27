@@ -69,7 +69,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var contentTasks = ArchiveViewTasks()
     private var contentSerial: UInt64 = 0
     private var retirement: Task<Void, Never>?
-    private let statusLabel = NSTextField(labelWithString: "Opening the archive…")
+    /// Wrapping, so a long failure reason isn't clipped (as the list
+    /// pane's status line used to be).
+    private let statusLabel = NSTextField(wrappingLabelWithString: "Opening the archive…")
     private(set) var sidebarModel: SidebarModel?
     private(set) var sidebar: SidebarViewController?
     private(set) var messageList: MessageListViewController?
