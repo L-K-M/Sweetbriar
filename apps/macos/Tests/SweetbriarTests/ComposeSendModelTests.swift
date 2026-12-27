@@ -307,8 +307,10 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
         #expect(close.calls == 2)
     }
 
-    /// The message is on its way whatever becomes of its reminder.
-    @Test func aRefusedReminderIsShownAndNeverHoldsTheMessageBack() async throws {
+    /// The message is on its way whatever becomes of its reminder. A
+    /// scheduled message is already committed, so its warning must not
+    /// make the draft editable again.
+    @Test func aRefusedReminderLeavesAScheduledMessageCommittedAndFrozen() async throws {
         let source = FakeSendSource()
         await source.refuseReminders(CoreFailure.unavailable(reason: "not now"))
         let close = CloseSpy()
@@ -316,15 +318,17 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
         model.reminder = .oneDay
 
         #expect(await model.schedule(at: Date(timeIntervalSince1970: 1_900_000_000)))
-        guard case .failed(let message) = model.state else {
+        guard case .committed(let message) = model.state else {
             Issue.record("the missing reminder shows: \(model.state)")
             return
         }
         #expect(message.hasPrefix("The message is scheduled. The reminder couldn't be set"))
+        #expect(model.isBusy)
         #expect(close.calls == 0)
 
-        #expect(await model.send())
-        #expect(model.state == .held(attemptId: "attempt-1", remaining: 7))
+        #expect(await !model.send())
+        #expect(await source.sends.count == 1, "a committed send cannot be queued twice")
+        #expect(model.state == .committed(message: message))
         #expect(model.reminderError != nil)
     }
 
@@ -524,7 +528,7 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
         #expect(await closes(close, stayAt: 1), "the undone hold must never close the window")
     }
 
-    @Test func aFailedCancelShowsItsErrorAndLeavesTheDraftEditable() async throws {
+    @Test func aConflictDuringUndoLeavesTheCommittedMessageFrozen() async throws {
         let source = FakeSendSource()
         await source.configure(cancellationError: CoreFailure.conflict(detail: "the hold already ended"))
         let settings = FakeSendSettingsSource()
@@ -538,8 +542,10 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
 
         #expect(await source.cancels.count == 1)
         #expect(await source.sends.count == 1)
-        #expect(model.state == .failed(message: "Conflict: the hold already ended"))
-        #expect(!model.isBusy)
+        #expect(model.state == .committed(message: "Conflict: the hold already ended"))
+        #expect(model.isBusy)
+        #expect(await !model.send(), "the committed message cannot be sent again")
+        #expect(await source.sends.count == 1)
         #expect(close.calls == 0)
 
         await sleepBox.release()
@@ -599,7 +605,8 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
         await source.configure(
             cancellationError: CoreFailure.conflict(detail: "the hold already ended"))
         #expect(!(await model.undo()))
-        #expect(model.state == .failed(message: "Conflict: the hold already ended"))
+        #expect(model.state == .committed(message: "Conflict: the hold already ended"))
+        #expect(model.isBusy)
         #expect(model.undoError == nil)
 
         await sleepBox.release()

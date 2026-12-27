@@ -348,20 +348,12 @@ struct RenderedMessageRow: View {
                 )
                 .padding(.leading, MessageRowMetrics.innerGap)
             }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: MessageRowMetrics.markerSpacing) {
-                    if content.unread {
-                        Circle()
-                            .fill(Color.accentColor)
-                            .frame(
-                                width: MessageRowMetrics.unreadDotSize,
-                                height: MessageRowMetrics.unreadDotSize
-                            )
-                    }
                     Text(content.sender)
                         .font(.system(
-                            size: 13,
-                            weight: content.unread ? .bold : .regular
+                            size: MessageRowMetrics.senderLine.fontSize,
+                            weight: content.unread ? .bold : .medium
                         ))
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -383,15 +375,26 @@ struct RenderedMessageRow: View {
                             .foregroundStyle(.secondary)
                     }
                     Text(content.date)
-                        .font(.system(size: 12))
+                        .font(.system(size: MessageRowMetrics.dateLine.fontSize))
                         .foregroundStyle(.secondary)
                 }
+                .overlay(alignment: .leading) {
+                    if content.unread {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(
+                                width: MessageRowMetrics.unreadDotSize,
+                                height: MessageRowMetrics.unreadDotSize
+                            )
+                            .offset(x: -MessageRowMetrics.unreadGutter)
+                    }
+                }
                 Text(content.subject)
-                    .font(.system(size: 13))
+                    .font(.system(size: MessageRowMetrics.subjectLine.fontSize))
                     .lineLimit(1)
                 HStack(spacing: MessageRowMetrics.markerSpacing) {
                     Text(content.snippet)
-                        .font(.system(size: 12))
+                        .font(.system(size: MessageRowMetrics.snippetLine.fontSize))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -417,10 +420,7 @@ struct RenderedMessageRow: View {
                     }
                 }
             }
-            // No vertical padding: the three lines total ~55 pt of the
-            // 56-pt pitch — padding would push the snippet past the
-            // `.frame(height:)` clip.
-            .padding(.leading, MessageRowMetrics.innerGap)
+            .padding(.leading, MessageRowMetrics.innerGap + MessageRowMetrics.unreadGutter)
             .padding(.trailing, MessageRowMetrics.trailingPadding)
         }
         .clipped()

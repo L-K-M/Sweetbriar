@@ -54,6 +54,50 @@ struct ListAppearanceTests {
         }
     }
 
+    /// Every line has the height its font needs, inside the row: the
+    /// snippet's descenders were cut off by the row's edge.
+    @Test func everyLineOfARowDrawsWhole() throws {
+        var row = content
+        (row.sender, row.subject, row.snippet) = ("Sender gjpqy", "Subject gjpqy", "Snippet gjpqy")
+        let cell = MessageRowCellView(showsAccountMarker: false)
+        // The table leaves its intercell spacing out of the row's pitch.
+        cell.frame = NSRect(
+            x: 0, y: 0, width: 320,
+            height: MessageRowMetrics.pitch - NSTableView().intercellSpacing.height)
+        cell.configure(content: row, account: nil, accountLabel: nil, usesAppearance: false)
+        cell.layoutSubtreeIfNeeded()
+        var end: CGFloat = 0
+        for text in [row.sender, row.subject, row.snippet] {
+            let field = try #require(
+                cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == text })
+            let needed = try #require(field.cell).cellSize.height
+            #expect(field.frame.height >= needed, "\(text) needs \(needed) pt")
+            #expect(field.frame.minY >= end, "\(text) overlaps the line above")
+            end = field.frame.maxY
+        }
+        #expect(end < cell.bounds.maxY)
+    }
+
+    /// The dot has a column of its own, so the text of every row starts
+    /// at one edge and a message keeps its place when it is read.
+    @Test(arguments: [true, false]) func readingAMessageMovesNoText(marker: Bool) throws {
+        func edges(unread: Bool) -> [CGFloat] {
+            var row = content
+            (row.sender, row.subject, row.snippet) = ("Sender", "Subject", "Snippet")
+            row.unread = unread
+            let cell = MessageRowCellView(showsAccountMarker: marker)
+            cell.frame = NSRect(x: 0, y: 0, width: 320, height: MessageRowMetrics.pitch)
+            cell.configure(content: row, account: nil, accountLabel: nil, usesAppearance: false)
+            cell.layoutSubtreeIfNeeded()
+            return cell.subviews.compactMap { $0 as? NSTextField }
+                .filter { [row.sender, row.subject, row.snippet].contains($0.stringValue) }
+                .map(\.frame.minX)
+        }
+        let read = edges(unread: false)
+        #expect(read.count == 3 && Set(read).count == 1, "\(read)")
+        #expect(edges(unread: true) == read)
+    }
+
     /// A day or time-zone change re-labels the visible rows: a date
     /// shown as a time while it was today becomes a day-and-month after
     /// midnight (spec/08 "Message list").
@@ -238,6 +282,47 @@ struct ListAppearanceTests {
     @Test func theFillAlphaAnswersIncreaseContrast() {
         #expect(HoverRowView.fillAlpha(increaseContrast: false) == 0.05)
         #expect(HoverRowView.fillAlpha(increaseContrast: true) == 0.14)
+    }
+
+    /// Selected rows use the system's selection foreground for every
+    /// label, not the dark-mode label colors under a blue highlight.
+    @Test func selectedRowTextUsesTheSelectionForeground() throws {
+        let row = HoverRowView(frame: NSRect(x: 0, y: 0, width: 320, height: MessageRowMetrics.pitch))
+        let cell = MessageRowCellView(showsAccountMarker: true)
+        cell.frame = row.bounds
+        cell.contrastOptions = { (false, false) }
+        row.addSubview(cell)
+        cell.configure(content: content, account: account, accountLabel: "Work", usesAppearance: true)
+        let fields = cell.subviews.compactMap { $0 as? NSTextField }
+        let sender = try #require(fields.first { $0.stringValue == content.sender })
+        let subject = try #require(fields.first { $0.stringValue == content.subject })
+        let snippet = try #require(fields.first { $0.stringValue == content.snippet })
+        let date = try #require(fields.first { $0.stringValue == content.date })
+        let accountLabel = try #require(fields.first { $0.stringValue == "Work" })
+
+        for name: NSAppearance.Name in [
+            .aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua,
+        ] {
+            row.appearance = NSAppearance(named: name)
+            row.isSelected = true
+            row.isEmphasized = true
+            let expected = try #require(
+                NSColor.alternateSelectedControlTextColor.usingColorSpace(.sRGB))
+            for field in [sender, subject, snippet, date, accountLabel] {
+                let shown = try #require(field.textColor?.usingColorSpace(.sRGB))
+                #expect(shown.redComponent == expected.redComponent, "\(name) \(field.stringValue)")
+                #expect(shown.greenComponent == expected.greenComponent, "\(name) \(field.stringValue)")
+                #expect(shown.blueComponent == expected.blueComponent, "\(name) \(field.stringValue)")
+            }
+
+            row.isSelected = false
+            row.isEmphasized = false
+            #expect(sender.textColor == .labelColor)
+            #expect(subject.textColor == .labelColor)
+            #expect(accountLabel.textColor == .labelColor)
+            #expect(snippet.textColor == .secondaryLabelColor)
+            #expect(date.textColor == .secondaryLabelColor)
+        }
     }
 
     @Test func accessibilityRefreshUpdatesAnExistingRowWithoutReconfiguringIt() throws {
@@ -841,10 +926,11 @@ struct ListAppearanceTests {
         cell.frame = NSRect(x: 0, y: 0, width: 480, height: MessageRowMetrics.pitch)
         cell.configure(content: content)
         // The tag and overflow chips are the 14 pt badges on the snippet
-        // line (y = 40.5); the wide row shows three tags plus the +N chip.
+        // line; the wide row shows three tags plus the +N chip.
+        let chipTop = MessageRowMetrics.snippetLine.top + 0.5
         let chipCount = { (view: NSView) in
             view.subviews.filter {
-                !$0.isHidden && $0.frame.height == 14 && $0.frame.minY == 40.5
+                !$0.isHidden && $0.frame.height == 14 && $0.frame.minY == chipTop
             }.count
         }
         var chipCounts: [CGFloat: Int] = [:]

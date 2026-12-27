@@ -284,7 +284,11 @@ async fn run(
         let (seconds, condition) = match result {
             Ok(()) => {
                 last_sync_ms = Some(now);
-                (send::delay(worker, id).await, LiveCondition::Synced)
+                let can_send = api.as_ref().is_some_and(|api| api.can_send());
+                (
+                    send::delay(worker, id, can_send).await,
+                    LiveCondition::Synced,
+                )
             }
             Err(Failure::Remote(Error::Unauthorized)) if cached => {
                 api = None;

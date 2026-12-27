@@ -60,16 +60,18 @@ public struct MailtoLink: Sendable, Equatable {
             query = ""
         }
         var link = MailtoLink()
-        link.to = try addresses(in: path)
-        for field in query.split(separator: "&", omittingEmptySubsequences: true) {
+        var remaining = recipientLimit
+        link.to = try addresses(in: path, remaining: &remaining)
+        for part in query.lazy.split(separator: "&") {
+            let field = query[part.startIndex..<part.endIndex]
             // A field without a value names no header.
             guard let equals = field.firstIndex(of: "=") else { continue }
             let name = field[..<equals].lowercased()
             let value = field[field.index(after: equals)...]
             switch name {
-            case "to": link.to += try addresses(in: value)
-            case "cc": link.cc += try addresses(in: value)
-            case "bcc": link.bcc += try addresses(in: value)
+            case "to": link.to += try addresses(in: value, remaining: &remaining)
+            case "cc": link.cc += try addresses(in: value, remaining: &remaining)
+            case "bcc": link.bcc += try addresses(in: value, remaining: &remaining)
             case "subject":
                 if link.subject == nil { link.subject = try singleLine(decode(value)) }
             case "body":
@@ -77,9 +79,6 @@ public struct MailtoLink: Sendable, Equatable {
             // Every other header is ignored, whatever it names (spec/10).
             default: break
             }
-        }
-        guard link.to.count + link.cc.count + link.bcc.count <= recipientLimit else {
-            throw MailtoLinkError.tooManyRecipients
         }
         if let subject = link.subject, subject.count > subjectCharacterLimit {
             throw MailtoLinkError.subjectTooLong
@@ -94,12 +93,18 @@ public struct MailtoLink: Sendable, Equatable {
     /// encoded comma stays inside its address. A decoded address keeps
     /// no control character and no surrounding whitespace; an empty one
     /// is no address at all.
-    private static func addresses(in raw: Substring) throws -> [String] {
-        try raw.split(separator: ",", omittingEmptySubsequences: false).compactMap { element in
+    private static func addresses(in raw: Substring, remaining: inout Int) throws -> [String] {
+        var addresses: [String] = []
+        for part in raw.lazy.split(separator: ",") {
+            let element = raw[part.startIndex..<part.endIndex]
             let address = try singleLine(decode(element))
                 .trimmingCharacters(in: .whitespaces)
-            return address.isEmpty ? nil : address
+            guard !address.isEmpty else { continue }
+            guard remaining > 0 else { throw MailtoLinkError.tooManyRecipients }
+            remaining -= 1
+            addresses.append(address)
         }
+        return addresses
     }
 
     /// Percent-decode as UTF-8. A `+` is a plus sign, not a space. A `%`

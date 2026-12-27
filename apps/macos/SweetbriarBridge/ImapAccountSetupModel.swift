@@ -218,10 +218,14 @@ public final class ImapAccountSetupModel {
 
     /// Fill in the server fields for the address's provider: the host
     /// while it is empty or still holds what the sheet wrote, the port
-    /// and security while both still hold what the sheet wrote. A
-    /// provider without settings leaves every field alone.
+    /// and security while both still hold what the sheet wrote. An
+    /// address without settings clears what the sheet filled in and
+    /// restores the standard choice; a value the user typed stays.
     private func fillServerFields() {
-        guard let settings = provider?.settings else { return }
+        guard let settings = provider?.settings else {
+            clearServerFields()
+            return
+        }
         let currentHost = trimmed(host)
         if currentHost.isEmpty || currentHost == sheetHost {
             host = settings.host
@@ -232,6 +236,21 @@ public final class ImapAccountSetupModel {
             port = settings.port
             sheetSecurity = settings.security
             sheetPort = settings.port
+        }
+    }
+
+    /// Undo the server fields the sheet filled in for a previous
+    /// address. A field holding something else is the user's.
+    private func clearServerFields() {
+        if !sheetHost.isEmpty, trimmed(host) == sheetHost {
+            host = ""
+            sheetHost = ""
+        }
+        if security == sheetSecurity, port == sheetPort {
+            security = .tls
+            port = ImapAccountSetupModel.tlsPort
+            sheetSecurity = .tls
+            sheetPort = ImapAccountSetupModel.tlsPort
         }
     }
 

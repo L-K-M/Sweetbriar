@@ -263,10 +263,11 @@ pub use sb_store::send::{
     SentCopy, UnknownResolution, UnknownSend, cancel_send, claim_send_attempt,
     commit_send_requested, confirm_send_route, due_reply_watches, earliest_hold_until,
     mail_from_others_since, mark_outcome_unknown, mark_send_accepted, mark_send_failed, out_box,
-    queue_due_held, record_proton_draft, record_proton_upload, record_recipient_schemes,
-    recover_proton_submitting, reply_headers, reply_source_account, requeue_before_request,
-    resolve_unknown_send, retry_rejected_recipients, schedule_send, send_draft, send_scheduled_now,
-    set_reply_reminder, settle_reply_watch, unknown_proton_attempts,
+    queue_due_held, ready_send_attempt_exists, record_proton_draft, record_proton_upload,
+    record_recipient_schemes, recover_proton_submitting, reply_headers, reply_source_account,
+    requeue_before_request, resolve_unknown_send, retry_rejected_recipients, schedule_send,
+    send_draft, send_scheduled_now, set_reply_reminder, settle_reply_watch,
+    unknown_proton_attempts,
 };
 pub use sb_store::settings::{StoredSetting, read_all, upsert};
 pub use sb_store::sidebar::{

@@ -151,6 +151,15 @@ struct MailtoLinkTests {
         #expect(try MailtoLink.parse("mailto:?body=z%0D").body == "z\n")
     }
 
+    @Test func overLimitStopsBeforeDecodingLaterAddresses() throws {
+        let path = Array(repeating: "a@example.org", count: 98).joined(separator: ",")
+        let link = "mailto:\(path)?cc=b@example.org&bcc=%20,,c@example.org"
+        #expect(try MailtoLink.parse(link).bcc == ["c@example.org"])
+        #expect(throws: MailtoLinkError.tooManyRecipients) {
+            try MailtoLink.parse(link + "&to=d@example.org,%FF")
+        }
+    }
+
     @Test func aHundredRecipientsAreAcceptedAndOneMoreRefusesTheLink() throws {
         let hundred = (0..<100).map { "user\($0)@example.org" }.joined(separator: ",")
         #expect(try MailtoLink.parse("mailto:\(hundred)").to.count == 100)

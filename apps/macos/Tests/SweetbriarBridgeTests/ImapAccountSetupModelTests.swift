@@ -241,6 +241,46 @@ private func expectPassword(_ password: String, is expected: String,
 }
 
 @MainActor
+@Test func changingToADomainWithoutSettingsClearsTheSheetsOwnValues() {
+    let model = ImapAccountSetupModel(source: FakeImapAccountSetupSource())
+    model.email = "owner@gmail.com"
+    model.commit(.email)
+    #expect(model.host == "imap.gmail.com")
+
+    model.email = "owner@example.org"
+    model.commit(.email)
+    #expect(model.host.isEmpty)
+    #expect(model.port == 993)
+    #expect(model.security == .tls)
+
+    model.email = "owner@gmail.com"
+    model.commit(.email)
+    #expect(model.host == "imap.gmail.com")
+
+    model.email = "owner@outlook.com"
+    model.commit(.email)
+    #expect(model.host.isEmpty)
+    #expect(model.providerNote == "Microsoft doesn't accept a password for this address, "
+        + "so it can't be added here.")
+}
+
+@MainActor
+@Test func changingAddressPreservesTheUsersOwnServerFields() {
+    let model = ImapAccountSetupModel(source: FakeImapAccountSetupSource())
+    model.email = "owner@gmail.com"
+    model.commit(.email)
+    model.host = "imap.googlemail.com"
+    model.security = .startTls
+    model.port = 1993
+
+    model.email = "owner@example.org"
+    model.commit(.email)
+    #expect(model.host == "imap.googlemail.com")
+    #expect(model.port == 1993)
+    #expect(model.security == .startTls)
+}
+
+@MainActor
 @Test func finishingAFieldDropsSurroundingWhitespaceAndLineBreaks() {
     let model = ImapAccountSetupModel(source: FakeImapAccountSetupSource())
     model.host = " imap.example.org \n"
