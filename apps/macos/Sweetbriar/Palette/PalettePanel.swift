@@ -141,6 +141,7 @@ class PalettePanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, NSTa
         rank()
         table.reloadData()
         table.selectRowIndexes(rowCount == 0 ? [] : [0], byExtendingSelection: false)
+        if rowCount > 0 { table.scrollRowToVisible(0) }
         emptyLabel.isHidden = rowCount > 0
         filterDidChange()
     }

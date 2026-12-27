@@ -297,6 +297,21 @@ struct CommandPaletteTests {
         #expect(palette.table.selectedRow == 0)
     }
 
+    @Test func filteringRevealsTheNewChoiceAfterScrolling() throws {
+        let palette = CommandPalette(entries: (0..<100).map { place("Folder \($0)", "Work") })
+        let content = try #require(palette.panel.contentView)
+        content.layoutSubtreeIfNeeded()
+        let table = palette.table
+        palette.moveChoice(by: 75)
+        try #require(table.rows(in: table.visibleRect).location > 0)
+
+        palette.field.stringValue = "work"
+        palette.filter()
+        content.layoutSubtreeIfNeeded()
+        #expect(table.selectedRow == 0)
+        #expect(table.rows(in: table.visibleRect).location == 0)
+    }
+
     @Test func nothingMatchingSaysSo() {
         let palette = palette()
         palette.field.stringValue = "zzz"
