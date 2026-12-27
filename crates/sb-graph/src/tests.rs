@@ -98,6 +98,19 @@ fn delta_page_requires_an_unambiguous_checkpoint() {
 }
 
 #[test]
+fn an_entry_without_an_id_costs_the_page_nothing_else() {
+    let page: Page<Message> = serde_json::from_value(serde_json::json!({
+        "value":[{"id":"a"},{"isRead":true},{"id":null},{"id":7},{"id":"b"}],
+    }))
+    .unwrap();
+    let ids: Vec<_> = page.value.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b"]);
+    // Anything else that can't be read is still an error, not a loss.
+    let bad = serde_json::json!({"value":[{"id":"a","isRead":"yes"}]});
+    assert!(serde_json::from_value::<Page<Message>>(bad).is_err());
+}
+
+#[test]
 fn write_access_requires_the_exact_delegated_permission() {
     for (scope, expected) in [
         ("Mail.Read", false),
