@@ -179,8 +179,9 @@ fn extracts_all_summary_fields() {
     assert!(s.snippet().is_some());
 }
 
-/// RFC 3834's field and the older spellings mark a message nobody
-/// wrote; a mailing list's `Precedence` and an explicit `no` don't.
+/// RFC 3834's field, the older spellings and `Precedence` mark a
+/// message nobody wrote; a mailing list's `Precedence` and
+/// `Auto-Submitted: no` don't.
 #[test]
 fn automatic_messages_are_told_apart() {
     for (header, automatic) in [
@@ -195,7 +196,11 @@ fn automatic_messages_are_told_apart() {
         ("Auto-Submitted: No; reason=x", false),
         ("Auto-Submitted:", false),
         ("X-Autoreply: yes", true),
+        ("X-Autoreply:", true),
+        ("X-Autoreply: no", true),
         ("X-Autorespond: Re: Lunch", true),
+        ("X-Autorespond:", true),
+        ("X-Autorespond: no", true),
         ("Precedence: auto_reply", true),
         ("Precedence: bulk", false),
         ("Precedence: list", false),
