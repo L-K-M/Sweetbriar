@@ -173,15 +173,21 @@ registration guidance), #832 (nested Search scope labels), #834
 (signature Cancel), #835 (Keyboard Shortcuts catalog), #837 (palette
 Escape), #838 (Accounts folder retry) and #841 (Graph admission sign-in
 errors), so those entries have left this file. The rendered pass found
-clear hierarchy and contrast on the welcome screen, clean list snippets,
-compact reader controls and native-looking Settings chrome; it confirmed
-the import actions' left alignment, the finished import sheet's missing
-mailbox exit, the reader's roughly 80 pt body at minimum height, the
-account colour editor remaining under Appearance and a sparse Accounts
-tab at 780 pt width. Composer, Search, nested-folder menus, Command
-Palette, Light Mode, Increase Contrast, Reduce Motion, VoiceOver and
-compact-width layout were not rendered, so notes about them remain
-code-only.
+clear hierarchy and contrast on the welcome screen, where every action
+and link fit at minimum height with no decorative noise; readable
+import-summary text with blue default Import/Done buttons; clean list
+rows with tail-truncated snippets and no account rail on the one-account
+Local Archive list; compact, unclipped reader controls; native-looking
+Settings chrome with no clipping; and both Microsoft 365 setup forms
+fitting and wrapping in Dark Mode. The UI-smell scan reported no common
+tells. It confirmed the import actions' left alignment, the finished
+import sheet's missing mailbox exit, the reader's roughly 80 pt body at
+minimum height, the account colour editor remaining under Appearance, a
+sparse Accounts tab at 780 pt width, and the organization-registration
+form's redirect and permission gap (addressed by #830). Composer,
+Search, nested-folder menus, Command Palette, Light Mode, Increase
+Contrast, Reduce Motion, VoiceOver and compact-width layout were not
+rendered, so notes about them remain code-only.
 
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
