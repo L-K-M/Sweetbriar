@@ -176,7 +176,7 @@ final class MessageListViewController: NSViewController {
             case .mailbox(let id):
                 return sidebar.sections.flatMap(\.entries).first {
                     $0.target == .window(.mailbox(id))
-                }?.title
+                }?.path
             case .tag: return nil
             }
         })
@@ -188,7 +188,8 @@ final class MessageListViewController: NSViewController {
                 values.append((section.title, .account(section.id)))
                 for entry in section.entries {
                     if case .window(.mailbox(let id)) = entry.target {
-                        values.append(("\(section.title): \(entry.title)", .mailbox(id)))
+                        values.append(
+                            (Self.scopeLabel(account: section.title, entry: entry), .mailbox(id)))
                     }
                 }
             }
@@ -212,6 +213,12 @@ final class MessageListViewController: NSViewController {
         // Escape in the search field clears it and hands the keyboard
         // back to the list, as Mail does.
         search.onCancel = { [weak self] in self?.searchCancelled() }
+    }
+
+    /// The mailbox scope as the search menu shows it. A nested folder keeps
+    /// its full path so two folders with the same leaf name stay distinct.
+    static func scopeLabel(account: String, entry: SidebarModel.Entry) -> String {
+        "\(account): \(entry.path)"
     }
 
     /// Save the search field's current query and sort as a view

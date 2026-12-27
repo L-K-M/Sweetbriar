@@ -39,6 +39,15 @@ private final class Shown {
 /// Reader "Header area").
 @Suite @MainActor
 struct MailboxPresentationTests {
+    @Test func nestedMailboxScopesUseTheirFullPath() {
+        let review = SidebarModel.Entry(
+            id: "a/2", title: "Review", path: "Projects/2026/Review",
+            unread: nil, target: .window(.mailbox(2)))
+        #expect(
+            MessageListViewController.scopeLabel(account: "Work", entry: review)
+                == "Work: Projects/2026/Review")
+    }
+
     @Test func eachMailboxShowsItsRolesSymbol() {
         #expect(SidebarSymbol.name(for: entry(.window(.unified(.inbox))), mailbox: nil) == "tray")
         #expect(SidebarSymbol.name(for: entry(.window(.flagged)), mailbox: nil) == "flag")
