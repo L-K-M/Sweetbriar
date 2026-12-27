@@ -285,7 +285,7 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
         #expect(send.sendAtMs == 1_900_000_000_000)
         #expect(send.revisionId == "revision-1" && send.acks == ["ack-1"])
         #expect(settle.calls == 1 && close.calls == 1)
-        #expect(model.state == .idle)
+        #expect(model.state == .scheduled(message: nil))
     }
 
     /// A reminder counts from the time the message is sent (spec/05
@@ -298,9 +298,10 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
         #expect(await model.schedule(at: time))
         #expect(await source.reminders.isEmpty, "none unless chosen")
 
-        model.reminder = .threeDays
-        model.unlessAnswered = true
-        #expect(await model.schedule(at: time))
+        let second = makeModel(source, FakeSendSettingsSource(), GatedSleep(), SettleSpy(), close)
+        second.reminder = .threeDays
+        second.unlessAnswered = true
+        #expect(await second.schedule(at: time))
         let due = try #require(ReplyReminder.threeDays.time(after: time))
         #expect(await source.reminders == [Int64(due.timeIntervalSince1970) * 1000])
         #expect(await source.sends.map(\.unlessAnswered) == [false, true])
@@ -318,17 +319,18 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
         model.reminder = .oneDay
 
         #expect(await model.schedule(at: Date(timeIntervalSince1970: 1_900_000_000)))
-        guard case .committed(let message) = model.state else {
+        guard case .scheduled(let message) = model.state, let message else {
             Issue.record("the missing reminder shows: \(model.state)")
             return
         }
         #expect(message.hasPrefix("The message is scheduled. The reminder couldn't be set"))
         #expect(model.isBusy)
         #expect(close.calls == 0)
-
         #expect(await !model.send())
-        #expect(await source.sends.count == 1, "a committed send cannot be queued twice")
-        #expect(model.state == .committed(message: message))
+        #expect(model.state == .scheduled(message: message))
+        #expect(await !model.undo())
+        #expect(await source.sends.count == 1)
+
         #expect(model.reminderError != nil)
     }
 

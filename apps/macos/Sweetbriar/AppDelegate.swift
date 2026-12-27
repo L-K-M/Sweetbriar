@@ -173,6 +173,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                                               composeCommands: menuBuilder)
         composeWindows?.onWindowsChanged = { [weak mainWindow] in mainWindow?.draftsChanged() }
         self.mainWindow = mainWindow
+        composeWindows?.onOpenOutBox = { [weak self] in
+            guard let self, let mainWindow = self.mainWindow else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            mainWindow.showWindow(nil)
+            mainWindow.showOutBox()
+        }
         mainWindow.onOpenActivity = { [weak self] in self?.showActivity() }
         mainWindow.onAccountAdded = { [weak self] in self?.settingsWindow?.reloadAccounts() }
         mainWindow.onComposeFromMessage = { [weak self] in self?.composeFromMessage($0) }
