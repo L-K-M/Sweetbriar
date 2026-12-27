@@ -730,8 +730,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return .terminateLater
     }
 
+    /// The presentation options for a notification that arrives while
+    /// the app is in the given active state. While Sweetbriar is
+    /// frontmost the banner still shows (so a tap can reach the inbox
+    /// it names) and the entry lands in Notification Center, but no
+    /// sound plays: the user is already looking at the app.
+    static func notificationPresentationOptions(
+        appActive: Bool
+    ) -> UNNotificationPresentationOptions {
+        appActive ? [.banner, .list] : [.banner, .list, .sound]
+    }
+
     /// Show new-mail banners while Sweetbriar is frontmost too, so a
-    /// tap can always reach the inbox it names. These are the
+    /// tap can always reach the inbox it names, but without a sound:
+    /// the user is already looking at the app. These are the
     /// completion-handler `UNUserNotificationCenterDelegate` methods;
     /// the Objective-C runtime only exposes those selectors, and they
     /// arrive off the main actor.
@@ -740,7 +752,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler([.banner, .list, .sound])
+        completionHandler(Self.notificationPresentationOptions(
+            appActive: NSApplication.shared.isActive))
     }
 
     /// A tapped banner opens the account it names and takes its

@@ -1,6 +1,7 @@
 import Foundation
 import SweetbriarBridge
 import Testing
+import UserNotifications
 @testable import Sweetbriar
 
 /// The new-mail notification text and the notifier's previews read
@@ -343,6 +344,21 @@ struct NewMailNotificationTests {
             to: NSSelectorFromString("userNotificationCenter:willPresentNotification:withCompletionHandler:")))
         #expect(delegate.responds(
             to: NSSelectorFromString("userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:")))
+    }
+
+    @Test func willPresentSuppressesSoundWhileTheAppIsActive() {
+        // A notification that arrives while Sweetbriar is frontmost
+        // shows a banner and lands in Notification Center, but does
+        // not play a sound: the user is already looking at the app.
+        let active = AppDelegate.notificationPresentationOptions(appActive: true)
+        #expect(active.contains(.banner))
+        #expect(active.contains(.list))
+        #expect(!active.contains(.sound))
+
+        let inactive = AppDelegate.notificationPresentationOptions(appActive: false)
+        #expect(inactive.contains(.banner))
+        #expect(inactive.contains(.list))
+        #expect(inactive.contains(.sound))
     }
 
     @Test func previewsOnShowsTheHeadersAndAsksAuthorizationOnce() async throws {
