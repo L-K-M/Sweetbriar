@@ -969,6 +969,12 @@ A message window is the reader for one message on its own, with its own
     ("Discard External Edits" or Cancel). Close Without Saving drops
     the external edits with the other unsaved changes. Files left by a
     crash are deleted at the next launch, unread.
+- **A missing attachment:** Send and Send Later ask first when nothing is
+  attached and the author's own text announces a file, in English, German
+  or French: "Send without an attachment?" with **Attach…**, **Send
+  Anyway** and **Cancel**. Quoted and forwarded text and the identity's
+  signature don't count. A window asks until the answer is Send Anyway.
+  The text is only read on this Mac.
 - **Sending** shows the Out Box entry. During the undo window (default
   7 s, set in settings) **Undo Send** cancels it.
 - **Send Later** is the arrow at Send's edge, with Send's admission. It

@@ -322,6 +322,32 @@ struct RecipientFenceComposeTests {
         }
     }
 
+    /// The body announces a file and there is none: Cancel sends nothing,
+    /// Send Anyway sends without asking again.
+    @Test func sendAsksAboutAMissingAttachment() async throws {
+        let source = FenceSource(senders: [:])
+        try await withFenceWindow(source) { controller in
+            controller.textView.string = "The report is attached."
+            controller.textDidChange(
+                Notification(name: NSText.didChangeNotification, object: controller.textView))
+            try #require(await controller.saveAndWait())
+            try #require(await fenceEventually { controller.sendButton.isEnabled })
+            for (answer, sends) in [
+                (NSApplication.ModalResponse.alertThirdButtonReturn, 0), (.alertSecondButtonReturn, 1),
+            ] {
+                controller.sendButton.performClick(nil)
+                try #require(await fenceEventually { controller.attachmentQuestion != nil })
+                let question = try #require(controller.attachmentQuestion)
+                #expect(question.buttons.map(\.title) == ["Attach…", "Send Anyway", "Cancel"])
+                #expect(await source.sends == 0)
+                controller.window?.endSheet(question.window, returnCode: answer)
+                try #require(await fenceEventually { controller.attachmentQuestion == nil })
+                #expect(await fenceEventually { await source.sends == sends })
+            }
+            _ = await controller.sendModel?.undo()
+        }
+    }
+
     @Test func aTokenBlockedDuringAnEditShowsItsWarningOnceTheEditEnds() async throws {
         let source = FenceSource(senders: [:])
         try await withFenceWindow(source) { controller in
