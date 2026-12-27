@@ -1189,9 +1189,13 @@ extension AppKitPrototypeList {
 final class HoverRowView: NSTableRowView {
     /// The hover fill. Insets keep it off the row's edges, so the
     /// rail and the list's separator stay readable.
-    private let hoverFill = NSView()
+    let hoverFill = NSView()
     private var trackingArea: NSTrackingArea?
     private var hovering = false
+    /// Injectable for tests; production follows the system setting.
+    var reduceMotion: () -> Bool = {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
 
     /// The fill's corner radius: a rounded rectangle of its own, not
     /// the placeholder's — the two visuals are unrelated.
@@ -1288,12 +1292,15 @@ final class HoverRowView: NSTableRowView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        hovering = true
-        animateHover()
+        setHovering(true)
     }
 
     override func mouseExited(with event: NSEvent) {
-        hovering = false
+        setHovering(false)
+    }
+
+    func setHovering(_ hovering: Bool) {
+        self.hovering = hovering
         animateHover()
     }
 
@@ -1306,10 +1313,16 @@ final class HoverRowView: NSTableRowView {
     }
 
     private func animateHover() {
+        let alpha = Self.hoverAlpha(hovering: hovering, selected: isSelected)
+        guard !reduceMotion() else {
+            hoverFill.layer?.removeAllAnimations()
+            hoverFill.alphaValue = alpha
+            return
+        }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.12
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            hoverFill.animator().alphaValue = Self.hoverAlpha(hovering: hovering, selected: isSelected)
+            hoverFill.animator().alphaValue = alpha
         }
     }
 
