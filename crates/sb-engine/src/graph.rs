@@ -542,8 +542,9 @@ enum Fetched {
 }
 
 /// Bring one listed message into the archive. A refusal of this message
-/// alone, or one over the download limit, is recorded so that the rest
-/// of the account goes on; every other failure ends the sync.
+/// alone, one over the download limit, or an answer that isn't the
+/// message it should be, is recorded so that the rest of the account
+/// goes on; every other failure ends the sync.
 async fn fetch(
     worker: &Worker,
     api: &mut Client,
@@ -582,7 +583,11 @@ async fn fetch(
             return Ok(Fetched::Acquired);
         }
         Err(Error::Missing) => return Ok(Fetched::Gone),
-        Err(Error::Access) => UnfetchedReason::Refused,
+        // An empty body or text that isn't the JSON or MIME it should
+        // be: Microsoft answered, but not with the message. Asked for
+        // again later, like a refusal; ending the sync here would ask
+        // for the same answer every five minutes for good.
+        Err(Error::Access | Error::Invalid) => UnfetchedReason::Refused,
         Err(Error::TooLarge) => UnfetchedReason::TooLarge,
         Err(error) => return Err(error.into()),
     };

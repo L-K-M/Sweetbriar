@@ -94,9 +94,10 @@ synced either.
 One message or folder must not stop the account. A 403 on /me or the
 Inbox pauses the account. A 403 or a 404 on another folder leaves that
 folder as it is until the next sync. A message whose MIME fetch gets a
-403, or exceeds the download limit, is recorded in `graph_unfetched` in
-the same way that a stored one is committed: before the folder's link
-advances. Ask for a refused message again after 1 h, then 4 h, 16 h and
+403, exceeds the download limit, or is answered with something that is
+not the message (an empty body, text the client cannot read, for its
+flags as for its MIME), is recorded in `graph_unfetched` in the same
+way that a stored one is committed: before the folder's link advances. Ask for a refused message again after 1 h, then 4 h, 16 h and
 every 24 h. A message over the limit is not asked for again. The record
 goes when the message is stored, moves out of the folder or is gone.
 Account health counts the records and Activity shows the count.

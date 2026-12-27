@@ -349,6 +349,57 @@ fn an_oversized_message_is_counted_and_not_asked_for_again() {
     assert_eq!((archived.inbox, archived.unfetched), ((1, 0), 1));
 }
 
+/// A 200 with no body, or text that isn't the JSON or MIME it should
+/// be, is one message's failure: the folder's link moves past it and
+/// the message is asked for again like a refused one.
+#[test]
+fn an_answer_that_is_no_message_is_recorded_and_asked_for_again() {
+    let unreadable = vec![
+        (INBOX, Ok(NAME)),
+        (ROOT, Ok(TWO)),
+        ("/v1.0/me/messages/A/$value", Err(Error::Invalid)),
+        ("/v1.0/me/messages/B/$value", Ok(MAIL)),
+        FOLDERS,
+    ];
+    let archived = synced("graph-unreadable", vec![unreadable.clone()]);
+    assert_eq!((archived.inbox, archived.unfetched), ((1, 0), 1));
+
+    let delivered = vec![
+        (INBOX, Ok(NAME)),
+        ("/v1.0/after", Ok(QUIET)),
+        FOLDERS,
+        (
+            "/v1.0/me/messages/A?$select=id,isRead,isDraft,flag",
+            Ok(r#"{"id":"A","isRead":false,"isDraft":false,"flag":{"flagStatus":"notFlagged"}}"#),
+        ),
+        ("/v1.0/me/messages/A/$value", Ok(MAIL)),
+    ];
+    let archived = synced("graph-unreadable-delivered", vec![unreadable, delivered]);
+    assert_eq!((archived.inbox, archived.unfetched), ((2, 1), 0));
+}
+
+/// A change that names only some flags needs the message read first;
+/// an unreadable read is recorded the same way.
+#[test]
+fn an_unreadable_flags_read_is_recorded_too() {
+    let partial = vec![
+        (INBOX, Ok(NAME)),
+        (
+            ROOT,
+            Ok(
+                r#"{"value":[{"id":"C","isRead":true}],"@odata.deltaLink":"https://graph.microsoft.com/v1.0/after"}"#,
+            ),
+        ),
+        (
+            "/v1.0/me/messages/C?$select=id,isRead,isDraft,flag",
+            Err(Error::Invalid),
+        ),
+        FOLDERS,
+    ];
+    let archived = synced("graph-unreadable-flags", vec![partial]);
+    assert_eq!((archived.inbox, archived.unfetched), ((0, 0), 1));
+}
+
 #[test]
 fn a_refused_folder_leaves_the_others_syncing() {
     let archived = synced(
