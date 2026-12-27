@@ -65,6 +65,8 @@ final class AttachmentRowView: NSView {
     private var tracking: NSTrackingArea?
     private var hovered = false
     private var isFocused = false
+    /// A press opens only if its release is still on this row.
+    private var pressed = false
     /// The row's accessibility label, also the tests' readable value.
     private(set) var labelText = ""
     /// The attachment part this row opens.
@@ -168,7 +170,14 @@ final class AttachmentRowView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        onOpen?()
+        guard event.type == .leftMouseDown, !event.modifierFlags.contains(.control) else { return }
+        pressed = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let opened = pressed && bounds.contains(convert(event.locationInWindow, from: nil))
+        pressed = false
+        if opened { onOpen?() }
     }
 
     override func updateTrackingAreas() {
