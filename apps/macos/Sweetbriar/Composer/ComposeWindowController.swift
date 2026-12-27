@@ -1263,13 +1263,16 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
 
     /// For a quit, before it counts the mail on its way: a send that has
     /// begun gets to the Out Box, and one that needs an answer stays a
-    /// draft.
+    /// draft. No other send begins until `quitRefused`, or it would escape
+    /// the question.
     func finishQueueing() async {
         isQuitting = true
-        defer { isQuitting = false }
         cancelCrossAccountConfirmation()
         await sendModel?.waitUntilQueued()
     }
+
+    /// The app stays open: this window can send again.
+    func quitRefused() { isQuitting = false }
 
     /// End a confirmation sheet the window's close interrupted: the
     /// send is cancelled rather than left awaiting a dismissed alert.
@@ -1429,7 +1432,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     /// and archive writes (spec/05).
     private var canSendNow: Bool {
         guard let content = model.content, let sendModel, !sendModel.isBusy, canWrite(), !finished,
-            !isClosing,
+            !isClosing, !isQuitting,
             abandonAlert == nil, !identityControls.isDeciding, !model.isSaving, model.conflict == nil,
             model.draft?.state == .editing,
             let identity = identityControls.model.selectedIdentity,

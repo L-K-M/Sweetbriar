@@ -708,6 +708,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             let mayQuit = asksAboutMail ? await unsentMail?.mayQuit() : nil
             guard mayQuit != false, await composeWindows?.closeForQuit() != false else {
                 terminating = false
+                composeWindows?.quitRefused()
                 NSApplication.shared.reply(toApplicationShouldTerminate: false)
                 return
             }

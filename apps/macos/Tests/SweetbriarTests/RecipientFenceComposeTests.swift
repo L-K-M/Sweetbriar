@@ -282,6 +282,23 @@ private actor HeldAllowances: RecipientFenceSource {
 @MainActor
 @Suite(.serialized)
 struct RecipientFenceComposeTests {
+    /// While a quit counts the mail on its way, no more is added.
+    @Test func aQuitLetsNoNewSendBegin() async throws {
+        let source = FenceSource(senders: [:])
+        try await withFenceWindow(source) { controller in
+            try #require(await fenceEventually { controller.sendButton.isEnabled })
+            await controller.finishQueueing()
+            controller.sendButton.performClick(nil)
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(await source.sends == 0)
+
+            controller.quitRefused()
+            controller.sendButton.performClick(nil)
+            #expect(await fenceEventually { await source.sends == 1 })
+            _ = await controller.sendModel?.undo()
+        }
+    }
+
     @Test func theWordsListAccountsAndMatchTheCoresCanonicalForm() {
         #expect(RecipientFencePresentation.list(["Home"]) == "Home")
         #expect(RecipientFencePresentation.list(["Home", "Club"]) == "Home and Club")
