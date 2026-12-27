@@ -116,7 +116,7 @@ final class AccountsSettingsModel {
 
     /// The folder the user chose for `role`, or nil for the automatic one.
     static func chosenFolder(for role: FolderRole, in mailboxes: [Mailbox]) -> Mailbox? {
-        mailboxes.first { $0.role == role.mailboxRole && $0.roleChosen }
+        mailboxes.first { $0.role == role.mailboxRole && $0.roleChosen && !$0.gone }
     }
 
     /// The choice that follows the server, naming the folder it means.
