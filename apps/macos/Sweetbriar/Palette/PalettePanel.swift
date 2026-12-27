@@ -18,6 +18,18 @@ struct PaletteRow: Equatable {
     }
 }
 
+/// The palette sheet catches Escape even when focus moves off the
+/// search field onto the table.
+@MainActor
+private final class PaletteWindow: NSPanel {
+    var onCancel: (() -> Void)?
+
+    override func cancelOperation(_ sender: Any?) {
+        guard let onCancel else { return super.cancelOperation(sender) }
+        onCancel()
+    }
+}
+
 @MainActor
 class PalettePanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private static let margin: CGFloat = 16
@@ -40,10 +52,12 @@ class PalettePanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, NSTa
         self.size = size
         self.cellID = cellID
         emptyLabel = NSTextField(labelWithString: emptyText)
-        panel = NSPanel(
+        let paletteWindow = PaletteWindow(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled], backing: .buffered, defer: false)
+        panel = paletteWindow
         super.init()
+        paletteWindow.onCancel = { [weak self] in self?.cancel(nil) }
         panel.isReleasedWhenClosed = false
         panel.title = title
         panel.setAccessibilityIdentifier(identifier)
