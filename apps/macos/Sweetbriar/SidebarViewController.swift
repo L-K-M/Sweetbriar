@@ -568,8 +568,9 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
         return cell
     }
 
-    /// Only a saved view's row offers Rename and Delete (spec/08); only
-    /// a Proton account's heading and mailboxes offer Sign In Again.
+    /// Only a saved view's row offers Rename and Delete (spec/08); a
+    /// Proton or Microsoft 365 account's heading and mailboxes offer
+    /// Sign In Again.
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === contextMenu else { return }
         let row = outlineView.clickedRow >= 0 ? outlineView.clickedRow : outlineView.selectedRow
@@ -587,16 +588,16 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
     }
 
     /// Fit the context menu to a row: its saved view, if any, and the
-    /// Proton account it belongs to.
+    /// account it belongs to when that account can sign in again.
     func updateMenu(viewId: String?, rowId: String?) {
         renameItem.isEnabled = viewId != nil
         deleteItem.isEnabled = viewId != nil
         renameItem.representedObject = viewId
         deleteItem.representedObject = viewId
-        let proton = rowId.flatMap(model.protonAccount(forRow:))
-        signInAgainItem.isHidden = proton == nil
-        signInAgainItem.isEnabled = proton != nil && onSignInAgain != nil && canWrite()
-        signInAgainItem.representedObject = proton?.accountId
+        let account = rowId.flatMap(model.signInAgainAccount(forRow:))
+        signInAgainItem.isHidden = account == nil
+        signInAgainItem.isEnabled = account != nil && onSignInAgain != nil && canWrite()
+        signInAgainItem.representedObject = account?.accountId
     }
 
     @objc private func renameSavedViewItem(_ sender: NSMenuItem) {
@@ -611,7 +612,7 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
 
     @objc private func signInAgainItemChosen(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String,
-              let account = model.protonAccount(forRow: id)
+              let account = model.signInAgainAccount(forRow: id)
         else { return }
         onSignInAgain?(account)
     }

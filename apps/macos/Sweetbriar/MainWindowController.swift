@@ -363,16 +363,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// File → Add Microsoft 365 Account…, or Sign In Again for `account`,
     /// whose address the sheet and Microsoft's page then name.
     func beginGraphAccountSetup(signingInAgain account: Account? = nil) {
-        guard let account, let bridge else { return showGraphAccountSheet(address: nil) }
+        guard let account else { return showGraphAccountSheet(address: nil) }
+        guard let bridge else { return }
         Task {
             let identities = try? await bridge.composeCatalog(preferredAccountId: nil).identities
-            showGraphAccountSheet(address: identities?.first {
-                $0.accountId == account.accountId && $0.isDefault
-            }?.email)
+            showGraphAccountSheet(
+                address: identities?.first {
+                    $0.accountId == account.accountId && $0.isDefault
+                }?.email,
+                signingInAgain: true)
         }
     }
 
-    private func showGraphAccountSheet(address: String?) {
+    private func showGraphAccountSheet(address: String?, signingInAgain: Bool = false) {
         guard backups.canWrite, let window, window.attachedSheet == nil, let bridge else { return }
         let serial = contentSerial
         let sheet = NSWindow()
@@ -388,12 +391,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             dismiss: { [weak sheet] in
                 if let sheet { sheet.sheetParent?.endSheet(sheet) }
             },
-            address: address
+            address: address, signingInAgain: signingInAgain
         )
         let host = NSHostingController(rootView: view)
         sheet.contentViewController = host
         sheet.setContentSize(host.view.fittingSize)
-        sheet.title = "Add Microsoft 365 Account"
+        sheet.title = GraphAccountSheet.title(signingInAgain: signingInAgain)
         sheet.styleMask.remove([.closable, .miniaturizable, .resizable])
         window.beginSheet(sheet)
     }
@@ -460,7 +463,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let appearanceModel = appearance.model(source: bridge)
         let sidebar = SidebarViewController(
             model: sidebarModel, appearance: appearanceModel, activity: activity)
-        sidebar.onSignInAgain = { [weak self] account in self?.beginProtonSignIn(signingInAgain: account) }
+        sidebar.onSignInAgain = { [weak self] account in
+            switch account.kind {
+            case .graph: self?.beginGraphAccountSetup(signingInAgain: account)
+            case .proton: self?.beginProtonSignIn(signingInAgain: account)
+            case .imap, .local: break
+            }
+        }
         sidebar.onOpenActivity = { [weak self] in self?.onOpenActivity?() }
         let policy = backups
         sidebar.canWrite = { policy.canWrite }

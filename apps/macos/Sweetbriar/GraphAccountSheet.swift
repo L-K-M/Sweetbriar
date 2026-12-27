@@ -273,6 +273,8 @@ struct GraphAccountSheet: View {
     let dismiss: @MainActor () -> Void
     /// The address of an account that is imported or signs in again.
     var address: String?
+    /// Whether this sheet is reauthorizing an existing mailbox.
+    var signingInAgain = false
     /// Leaves the form with the registration as it stands.
     var back: ((GraphRegistration) -> Void)?
     @State var registration = GraphRegistration()
@@ -282,7 +284,7 @@ struct GraphAccountSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Add Microsoft 365 Account").font(.headline)
+            Text(Self.title(signingInAgain: signingInAgain)).font(.headline)
             if let address {
                 Text(verbatim: address).fontWeight(.medium).textSelection(.enabled)
             }
@@ -397,5 +399,9 @@ struct GraphAccountSheet: View {
                 message = error.localizedDescription
             }
         }
+    }
+
+    static func title(signingInAgain: Bool) -> String {
+        signingInAgain ? "Sign In to Microsoft 365" : "Add Microsoft 365 Account"
     }
 }
