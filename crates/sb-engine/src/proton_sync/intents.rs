@@ -360,8 +360,14 @@ impl Attempt<'_> {
     async fn mutate(&self, provider_key: &str, mutation: MessageMutation) -> Result<(), Called> {
         let mut refreshed = false;
         loop {
-            let Ok(session) = self.session().await else {
-                return Err(Called::Wait(Halt::Ended, Some(WaitReason::Auth)));
+            let session = match self.session().await {
+                Ok(session) => session,
+                Err(Halt::Stopped) => return Err(Called::Wait(Halt::Stopped, None)),
+                Err(Halt::Refresh) => return Err(Called::Wait(Halt::Refresh, None)),
+                Err(Halt::Ended) => {
+                    return Err(Called::Wait(Halt::Ended, Some(WaitReason::Auth)));
+                }
+                Err(Halt::Retry) => return Err(Called::Wait(Halt::Retry, None)),
             };
             let answer = self
                 .client
