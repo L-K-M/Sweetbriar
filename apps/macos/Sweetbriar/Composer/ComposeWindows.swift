@@ -25,6 +25,9 @@ final class ComposeWindows {
     private let reportError: @MainActor (Action, any Error) -> Void
     private var pending: [UUID: Task<Void, Never>] = [:]
     private(set) var windows: [String: ComposeWindowController] = [:]
+    /// Where the next new compose window's top left goes. The first is
+    /// centered; later ones step down and across instead of covering it.
+    private var cascade = NSPoint.zero
     /// Stored drafts being opened, by draft id.
     private var opening: [String: Task<ComposeWindowController?, Never>] = [:]
     /// A compose window opened or closed, or an open found its draft gone:
@@ -244,10 +247,13 @@ final class ComposeWindows {
             fenceSource: source as? any RecipientFenceSource,
             opening: opening,
             onOpenOutBox: { [weak self] in self?.onOpenOutBox?() })
+        if windows.isEmpty { cascade = .zero }
+        if let window = controller.window { cascade = window.cascadeTopLeft(from: cascade) }
         windows[draftId] = controller
         controller.onClosed = { [weak self] in
             guard let self else { return }
             windows[draftId] = nil
+            if windows.isEmpty { cascade = .zero }
             backups.endCompose()
             onWindowsChanged?()
         }
