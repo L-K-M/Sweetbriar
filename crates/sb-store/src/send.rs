@@ -687,6 +687,26 @@ pub fn earliest_hold_until(
     Ok(hold_until.map(Timestamp::from_millis))
 }
 
+/// Whether the account has a queued attempt the worker can claim now.
+/// This uses the same current-generation guard as [`claim_send_attempt`],
+/// so stale routes and attempts owned by another account cannot keep the
+/// worker on an immediate retry loop.
+pub fn ready_send_attempt_exists(tx: &Transaction, account_id: &str) -> Result<bool, StoreError> {
+    let exists = tx
+        .query_row(
+            "SELECT EXISTS (
+               SELECT 1 FROM send_attempts s
+               JOIN accounts a ON a.account_id = s.account_id
+               WHERE s.account_id = ?1 AND s.state = 'queued'
+                 AND s.config_generation = a.config_generation
+             )",
+            [account_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| classify(e, "check for a ready send attempt"))?;
+    Ok(exists)
+}
+
 /// `recover_proton_submitting(now)` (spec/05 step 3): a Proton
 /// attempt a shutdown or crash left in `submitting`, recovered before
 /// any claim. One with `send_requested_at` committed became

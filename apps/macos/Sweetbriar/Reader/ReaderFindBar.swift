@@ -20,16 +20,28 @@ final class ReaderFindBar: NSView, NSSearchFieldDelegate {
     private let steps: NSSegmentedControl
     private let status = NSTextField(labelWithString: "")
     private let done = NSButton(title: "Done", target: nil, action: nil)
+    private let debounce: Duration
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private var typingSearch: Task<Void, Never>?
+    private var typingGeneration: UInt64 = 0
 
     /// "Not found" after a search that found nothing; empty otherwise.
     var statusText: String { status.stringValue }
 
-    override init(frame: NSRect) {
+    init(
+        frame: NSRect = .zero,
+        debounce: Duration = .milliseconds(150),
+        sleep: @escaping @Sendable (Duration) async throws -> Void = {
+            try await Task.sleep(for: $0)
+        }
+    ) {
         let previous = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Previous match")
             ?? NSImage()
         let next = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "Next match")
             ?? NSImage()
         steps = NSSegmentedControl(images: [previous, next], trackingMode: .momentary, target: nil, action: nil)
+        self.debounce = debounce
+        self.sleep = sleep
         super.init(frame: frame)
 
         field.placeholderString = "Find in message"
@@ -83,6 +95,8 @@ final class ReaderFindBar: NSView, NSSearchFieldDelegate {
 
     required init?(coder: NSCoder) { fatalError("ReaderFindBar is built in code") }
 
+    deinit { typingSearch?.cancel() }
+
     /// Show the result of the last search.
     func showResult(found: Bool) {
         status.stringValue = found ? "" : "Not found"
@@ -93,19 +107,37 @@ final class ReaderFindBar: NSView, NSSearchFieldDelegate {
     /// Find again in `backwards` direction with the field's string; an
     /// empty field finds nothing.
     func findAgain(backwards: Bool) {
+        cancelPendingSearch()
         let string = field.stringValue
         guard !string.isEmpty else { return }
         onFind?(string, backwards)
     }
 
+    /// Stop a typing-driven search when the body, bar or query changes.
+    func cancelPendingSearch() {
+        typingGeneration &+= 1
+        typingSearch?.cancel()
+        typingSearch = nil
+    }
+
     // Typing searches forwards from the current match, as Safari does.
     func controlTextDidChange(_ notification: Notification) {
+        cancelPendingSearch()
         guard (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
         guard !field.stringValue.isEmpty else {
             onClearQuery?()
             return
         }
-        onFind?(field.stringValue, false)
+        let string = field.stringValue
+        let generation = typingGeneration
+        let delay = debounce
+        let sleep = sleep
+        typingSearch = Task { @MainActor [weak self] in
+            do { try await sleep(delay) } catch { return }
+            guard let self, !Task.isCancelled, self.typingGeneration == generation else { return }
+            self.typingSearch = nil
+            self.onFind?(string, false)
+        }
     }
 
     /// Return finds the next match and Shift-Return the previous one;
@@ -157,6 +189,7 @@ final class ReaderFindBar: NSView, NSSearchFieldDelegate {
     }
 
     @objc private func close() {
+        cancelPendingSearch()
         onClose?()
     }
 }

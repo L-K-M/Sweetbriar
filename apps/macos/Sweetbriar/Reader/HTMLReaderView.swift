@@ -610,6 +610,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func clearFindResult() {
+        findBar.cancelPendingSearch()
         findRequest &+= 1
         lastFindFound = nil
         findBar.clearResult()
