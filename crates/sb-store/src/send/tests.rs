@@ -1483,6 +1483,39 @@ fn claim(store: &Store) -> ClaimedSend {
     writing(store, |tx| claim_send_attempt(tx, "acct", now())).unwrap()
 }
 
+#[test]
+fn a_ready_attempt_exists_only_for_the_current_account_generation() {
+    let (_scratch, _paths, store) = scratch();
+    seed(&store);
+    assert!(!reading(&store, |tx| ready_send_attempt_exists(tx, "acct")));
+
+    queue(&store);
+    force(&store, "a1", "queued", None);
+    assert!(reading(&store, |tx| ready_send_attempt_exists(tx, "acct")));
+    assert!(!reading(&store, |tx| ready_send_attempt_exists(
+        tx, "other"
+    )));
+
+    writing(&store, |tx| {
+        tx.execute(
+            "UPDATE accounts SET config_generation = 2 WHERE account_id = 'acct'",
+            [],
+        )
+        .map_err(|e| StoreError::internal(e.to_string()))?;
+        Ok(())
+    });
+    assert!(
+        !reading(&store, |tx| ready_send_attempt_exists(tx, "acct")),
+        "a stale route cannot request an immediate pass"
+    );
+
+    writing(&store, |tx| confirm_send_route(tx, "a1", now()));
+    assert!(reading(&store, |tx| ready_send_attempt_exists(tx, "acct")));
+    claim(&store);
+    assert!(!reading(&store, |tx| ready_send_attempt_exists(tx, "acct")));
+    store.close().unwrap();
+}
+
 fn accept(store: &Store) -> bool {
     writing(store, |tx| mark_send_accepted(tx, "a1", now()))
 }
