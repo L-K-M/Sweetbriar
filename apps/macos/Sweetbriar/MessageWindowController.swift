@@ -130,7 +130,7 @@ final class MessageWindowController: NSWindowController, NSWindowDelegate {
     /// The subject, or "No Subject" for none or a blank one.
     static func title(_ subject: String?) -> String {
         guard let subject, !subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { return "No Subject" }
+        else { return MessagePlaceholderCopy.subject }
         return subject
     }
 
