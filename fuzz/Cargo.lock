@@ -949,7 +949,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "sb-mime"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ammonia",
  "cssparser 0.38.0",
@@ -975,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "sb-store"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "idna",
  "jiff",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "sb-types"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "secrecy",
  "zeroize",

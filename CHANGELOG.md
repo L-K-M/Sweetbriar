@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0 - 2026-12-27
+
 - macOS bundle identifiers moved from `com.sweetbriar.*` to the `ch.lkmc`
   namespace: the app is now `ch.lkmc.Sweetbriar` (command namespace,
   signpost subsystem and the macOS verifier xattr follow). The new id is
