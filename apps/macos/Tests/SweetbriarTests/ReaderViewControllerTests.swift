@@ -426,6 +426,63 @@ private struct DelayedNoteSource: ReaderSource {
     }
 }
 
+private actor NoteSaveGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private(set) var hasWaiter = false
+
+    func wait() async {
+        hasWaiter = true
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func release() {
+        continuation?.resume()
+        continuation = nil
+        hasWaiter = false
+    }
+}
+
+@Test @MainActor
+func closingAReaderWaitsForAnEditedNoteBeforeClosingItsModel() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    let gate = NoteSaveGate()
+    source.setNoteHandler = { text in
+        await gate.wait()
+        source.message.note = text
+    }
+    let model = ReaderModel(source: source, preferred: .sanitizedHtml)
+    let controller = ReaderViewController(model: model)
+    await controller.show(selection: [42])
+
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+        styleMask: [.titled], backing: .buffered, defer: false
+    )
+    window.contentView = controller.view
+    window.makeKeyAndOrderFront(nil)
+    defer {
+        window.orderOut(nil)
+        controller.close()
+    }
+    #expect(window.makeFirstResponder(controller.noteEditor.textView))
+    controller.noteEditor.textView.string = "saved during close"
+
+    controller.close()
+    let started = ContinuousClock.now + .seconds(2)
+    while !(await gate.hasWaiter), ContinuousClock.now < started {
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(await gate.hasWaiter, "close must start the note save before retiring the model")
+    await gate.release()
+
+    let closed = ContinuousClock.now + .seconds(2)
+    while await model.show(occurrenceID: 42), ContinuousClock.now < closed {
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(source.message.note == "saved during close")
+}
+
 /// A note save that fails after the user moved to another message must not
 /// put its error over the new message.
 @Test @MainActor

@@ -33,6 +33,9 @@ final class ReaderViewController: NSViewController {
 
     /// A note save `close` started, awaited by `closeAndWait`.
     private var closingNote: Task<Void, Never>?
+    /// Closes the model after `close` has let an edited-note save finish.
+    private var closingModel: Task<Void, Never>?
+    private var closeRequested = false
     /// Which commit owns `closingNote`: a commit made while one is in
     /// flight must not be cleared by the older task finishing.
     private var closingGeneration: UInt = 0
@@ -570,6 +573,8 @@ final class ReaderViewController: NSViewController {
     }
 
     func close() {
+        guard !closeRequested else { return }
+        closeRequested = true
         cancelBodyPresentationAction()
         commitNoteDraft()
         if let textSizeObserver {
@@ -577,11 +582,22 @@ final class ReaderViewController: NSViewController {
             self.textSizeObserver = nil
         }
         reads.retire()
-        model.close()
+        // Invalidate selections and visible work immediately, but keep the
+        // model open while a note save started by this close is in flight.
+        model.clear()
         if isViewLoaded {
             html.clear(ticket: model.navigationTicket)
             plainText.text = ""
             readingView.clear()
+        }
+        if let closingNote {
+            let model = self.model
+            closingModel = Task { @MainActor in
+                await closingNote.value
+                model.close()
+            }
+        } else {
+            model.close()
         }
     }
 
@@ -594,11 +610,11 @@ final class ReaderViewController: NSViewController {
     ///
     /// The save runs outside `reads`: that collection is retired as
     /// this close proceeds, and a cancelled task would drop it.
-    /// `closeAndWait` commits and awaits the save before the teardown,
-    /// because a task created inside `close` does not start until
-    /// `close` has already closed the model.
+    /// `closeAndWait` commits and awaits the save before the teardown. A
+    /// synchronous `close` clears the visible reader at once and defers only
+    /// the model close until this save settles.
     private func commitNoteDraft() {
-        guard let noteDraft, noteEditor.isEditing else { return }
+        guard let noteDraft else { return }
         let messageID = noteDraft.messageId
         let text = noteEditor.text
         let confirmed = noteDraft.note ?? ""
@@ -635,12 +651,11 @@ final class ReaderViewController: NSViewController {
     }
 
     func closeAndWait() async {
-        // Commit and await the save before the teardown below: a task
-        // created in `close` does not start until this returns, by
-        // which time `model.close()` has already run.
+        // A synchronous close may already own the save and final model close.
         commitNoteDraft()
         await closingNote?.value
         close()
+        await closingModel?.value
         await reads.waitForRetirement()
     }
 
