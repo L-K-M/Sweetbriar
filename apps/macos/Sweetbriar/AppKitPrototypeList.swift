@@ -107,6 +107,9 @@ final class AppKitPrototypeList: NSView {
     /// That rank once every selected row left the list: where the next
     /// arrow continues (spec/08 "Keyboard filing").
     private var resumeRank: Int?
+    /// An index update dropped the whole selection before the model's
+    /// selection reconciliation reported the final outcome.
+    private var selectionLostOnIndexChange = false
 
     init(
         model: ListWindowModel,
@@ -145,7 +148,9 @@ final class AppKitPrototypeList: NSView {
         // A new index followed or dropped selected ids (spec/08).
         model.onSelectionChanged = { [weak self] ids in
             guard let self else { return }
-            let lost = ids.isEmpty && !selectedOccurrenceIDs.isEmpty
+            let indexDroppedSelection = selectionLostOnIndexChange
+            selectionLostOnIndexChange = false
+            let lost = ids.isEmpty && (!selectedOccurrenceIDs.isEmpty || indexDroppedSelection)
             if lost { resumeRank = selectionRank }
             selectedOccurrenceIDs = ids
             restoreSelection()
@@ -365,7 +370,9 @@ final class AppKitPrototypeList: NSView {
         } else {
             tableView.reloadData()
         }
+        let hadSelection = !selectedOccurrenceIDs.isEmpty
         restoreSelection()
+        selectionLostOnIndexChange = hadSelection && selectedOccurrenceIDs.isEmpty
         if let anchor { scroll(to: anchor) }
         pushVisibleRange()
     }
@@ -476,6 +483,7 @@ final class AppKitPrototypeList: NSView {
         superview?.layoutSubtreeIfNeeded()
         let present = Set(ranks.keys)
         selectedOccurrenceIDs = present
+        selectionLostOnIndexChange = false
         model.select(present)
         restoreSelection()
         tableView.scrollRowToVisible(first)
@@ -610,6 +618,7 @@ extension AppKitPrototypeList: NSTableViewDataSource, NSTableViewDelegate {
         resumeRank = nil
         guard ids != selectedOccurrenceIDs else { return }
         selectedOccurrenceIDs = ids
+        selectionLostOnIndexChange = false
         model.select(ids)
         onSelectionChange?(ids)
     }
