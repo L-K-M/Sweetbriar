@@ -25,6 +25,13 @@ Longcat2 pass's four open pull requests (#631, #645, #649 and #650)
 carry its fixes; the Longcat3 pass's open pull requests (#630, #638,
 #643, #647, #652, #653, #654, #655 and #656) carry its fixes.
 
+The second pass over `fa4f3698` (2026-12-27) covered reading, search,
+command and filing palettes, Activity, signatures, imports, backups and
+Proton queue selection. PRs #848, #849, #850, #851, #852, #853, #854
+and #855 carry the eight independent changes. The combined build
+passed all 619 bridge tests and 769 app-hosted tests. The Proton
+queue measurements below isolate SQL and still need worker tests.
+
 The independent friendly-wasp pass of `fdcbd569` (2026-12-27) reviewed
 the native shell, bridge models, provider paths and Rust hot paths. Its
 attachment click, compose cascade, tinted-header contrast and HTML Find
@@ -269,6 +276,29 @@ advancing the checkpoint or cursor only after the final sub-batch, and
 give a single over-budget message a typed permanent failure instead of
 an endless retry. Test with a fake server that returns one page over
 budget.
+
+### Skipping 500 mismatched Proton bodies can stall the queue
+
+Bugs (Proton sync) · important
+
+In `crates/sb-engine/src/proton_sync.rs`, `drain_bodies` fetches at most
+500 rows before removing this run's skipped provider keys. If a body
+response names a different message and the follow-up metadata lookup
+returns nothing, `reread_metadata` leaves the original eligible. Once
+the first 500 are all skipped, an empty filtered page sets `exhausted`.
+Each poll starts at that same page. In a reduced SQLite fixture with
+501 rows I used the store's query and simulated the worker's filter.
+Successive reads yielded 120, 120, 120, 120, 20, 0 and 0 new keys.
+The point query still found the oldest. This isolates the queue
+logic. The full worker still needs a scripted provider test.
+
+Extend `crates/sb-service/src/accounts/proton_tests/bodies.rs`. Seed
+501 pending messages in newest-first order. Have the first 500 return
+mismatched bodies and empty metadata. Prove that message 501 is
+acquired without restarting and that the refused bodies are never
+retried during that run. Move exclusion into bounded queue selection
+or page past skipped rows. Preserve opened-message priority, current
+key-generation filtering and the existing per-read limit.
 
 ### A stale Proton restore can pause an account a newer sign-in just opened
 
@@ -1792,6 +1822,28 @@ Fix: Reuse rows keyed by part id, rebuild only when the manifest changes,
 and cap or disclose very large attachment lists. Assert that a note or
 tag refresh creates zero attachment rows.
 
+### Opening a message during Proton listing can sort the whole backlog
+
+Performance · nice-to-have
+
+Between pages, `proton_sync.rs` calls `fetch_opened` for messages the
+user has asked to read. If a requested key no longer qualifies,
+`pending_proton_bodies` in `crates/sb-store/src/proton/bodies.rs` fills the
+vacancy with `newest_pending`. This groups and sorts pending mail.
+The caller drops every result outside the requested keys.
+
+In an in-memory SQLite 3.55 fixture with 100,000 pending messages
+and the relevant indexes, the store's SQL took a median of 43 ms
+for the one-row fallback versus 0.001 ms for a missing key lookup
+over nine runs. The query plan used a temporary B-tree to order the
+fallback. These numbers isolate SQL cost on this Mac.
+
+Trace a real partial listing with an opened key that has since been
+acquired or withdrawn. If the fallback repeats between pages, share
+the indexed opened-key lookup and skip the aggregate for this path.
+Check that ordinary queue reads still fill the batch and that listing
+opens only eligible, explicitly requested mail.
+
 ### The Backups tab polls three core reads every second
 
 Performance — nice-to-have
@@ -1817,6 +1869,20 @@ Fix: Spec first (08 Reader, 10). Either decode `data:image/png`, `jpeg`
 and `gif` within the resource bounds and serve them through the
 message's `sweetbriar-cid:` lease after the same `raster()` sniffing, or
 at least count them and say "1 embedded image not shown".
+
+### Page through actions and Recovery beyond the first 500 rows
+
+Missing features · nice-to-have
+
+`ActivityModel` reads up to 500 parked or quarantined actions and
+500 Recovery rows. `ActivityWindow` tells the user when more exist,
+but the model drops both pages' `after` cursors.
+
+Specify separate paging for the two sections. Keep the current page
+visible on error, preserve focus by row ID, and reset cursor history
+when the archive changes. Exercise 501 items in each section, a failure
+on the second page, a retry or cancellation that removes the last item,
+and a health refresh overtaking a page change.
 
 ### A search hit cannot be revealed in its mailbox
 
@@ -1900,6 +1966,21 @@ account; a new search defaults to All Accounts.
 
 Fix: Offer the shown mailbox as a scope chip, and "from this sender"
 from the row and reader.
+
+### Manage remembered senders in Reading settings
+
+Missing features · nice-to-have
+
+At the 1,000-sender limit the reader explains why it cannot remember
+another. Removing a sender requires finding a message from them that
+supports Reading view. Add a searchable list with Remove in Settings →
+Reading and link to it from the full-list notice. Use the same
+`SharedReadingViewMemory` and archive write admission as the rest of
+Settings. Avoid showing zero while a read is pending or has failed.
+
+Test a full list, mixed-case addresses, refusal during a restore, a
+failed removal and a switch to a different archive. Removing an address
+should change future opens without moving the current reader.
 
 ### No per-account notification muting
 
@@ -2408,6 +2489,15 @@ At the default list width the scope popup reads "All ac…" (seen live).
 Fix: Measure the supported widths and choose a readable scope
 presentation without hiding sort or search accessibility.
 
+Two folders called Receipts under different projects also have
+identical menu titles. `MessageListViewController` builds scope choices
+with `entry.title` and `section.title`. Use the complete `entry.path` in
+the menu and coordinate duplicate account names with the sidebar's
+account label fix below. Preserve the distinguishing part in the
+compact control and give VoiceOver the full path. Test two accounts
+named Work, two Receipts subfolders, a rename and a removed selection.
+Preserve the underlying scope IDs.
+
 ### Give HTML Find enough room in a compact reader
 
 Visual and layout — nice-to-have
@@ -2601,6 +2691,14 @@ A scoped search saved as a view runs over all accounts.
 Fix: Show the resulting scope in the sheet when it differs from the
 active search; if persistent scope is wanted, revise the contract and
 keep older views' meaning.
+
+Also check which query is being saved. `SearchFieldController` enables
+Save as View while an earlier accepted query exists, even as a later
+edit parses. Decide whether to wait for a valid edit or offer to save
+the last accepted query explicitly. Present the query, sort and scope
+in the sheet and bind confirmation to those same values. Exercise
+a slow parse, an invalid edit, navigation while naming and a failed
+write followed by Retry.
 
 ### The import's finished sheet offers no way to the imported mail
 
@@ -2983,6 +3081,20 @@ account colour, adding structure without a new colour system.
 
 Fix: Prototype and check contrast.
 
+### Jump to a heading in a long newsletter
+
+Ideas · nice-to-have
+
+Try a “Jump to Heading” menu in Reading view when a document contains
+several headings. `ReadingRenderer` already knows the exact text range
+of each heading as it appends the semantic blocks. Indent titles by
+level and use parent headings to distinguish repeated names. A choice
+scrolls to and announces that section. Escape returns to the body.
+
+Test repeated headings, quotes, text resizing and navigating to the
+next message while the menu is open. Recompute ranges with the text,
+leave short mail alone and keep sender scripts disabled.
+
 ### Reading progress and estimated read time
 
 Ideas — nice-to-have
@@ -3281,6 +3393,21 @@ address to the reader's record (07). Say nothing while the archive is
 still syncing, when "first" would be a guess. Say it more plainly when
 the display name matches another known address.
 
+### Compare two backups before choosing a restore point
+
+Ideas · nice-to-have
+
+For two backups made on the same day, let someone compare dates,
+locations, verification times and verdicts, object counts and total
+bytes side by side. `BackupGeneration` in `BackupListing.swift` already
+exposes these. Object counts include more than mail. Label the unit
+accurately and distinguish unavailable values from zero.
+
+Prototype a read-only comparison beside the existing generation list.
+Keep Restore separate with one explicitly chosen generation. Exercise
+an incomplete backup, an offline destination and a stale verification.
+Do not open messages or infer which mail changed from a byte delta.
+
 ### Earlier versions of an attachment
 
 Ideas — nice-to-have
@@ -3519,6 +3646,14 @@ launch, pressing Return does nothing obvious.
 
 Fix: make "Add Proton Account…" the default button (responds to
 Return) when the welcome is showing. Test keyboard-only navigation.
+
+Check the first-run composition at 1180 × 760 in Dark Mode. With a
+320 pt list the reassurance ends with “so.” alone on a line, and
+“No messages” and “No message selected” sit beside one another.
+Try one welcome heading and a shorter reassurance that keeps the
+promise about sending and moving mail. Keep the four setup routes
+and the ordinary empty mailbox and reader states after setup.
+Check increased text size, keyboard focus and the restore write gate.
 
 ### `HangWatch` threshold is a hardcoded 1 second with no way to tune it
 
@@ -3982,6 +4117,16 @@ confirms it.
   checkout can copy
   `apps/macos/SweetbriarCore/SweetbriarCoreFFI.xcframework` from an
   existing build instead of running `cargo xtask ffi`.
+- A newly signed test app on removable storage can wait inside
+  `dyld` before it connects to the runner. On 2026-12-27 the full
+  app-hosted suite ran from a disposable internal-disk copy. Keep
+  `Sweetbriar.app` and `SweetbriarBridge.framework` together under
+  `Products/Debug` beside a copy of the matching `.xctestrun` in
+  `Products`. Use `xcodebuild test-without-building -xctestrun` with
+  `-only-testing:SweetbriarTests`. Give the test app focus from launch.
+  Match its exact bundle path and PID. System Events can resolve a
+  process reference by name to another running copy. Remove the
+  internal copy when the test exits.
 - SwiftUI builds no accessibility children for a hosting view without an
   assistive client, so app-hosted tests can't find SwiftUI controls by
   identifier; measure layout with `sizeThatFits` instead.
