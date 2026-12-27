@@ -4743,6 +4743,25 @@ stays within budget; a preference disables them.
   is showing that account's Inbox; PR #865 closes the remaining race
   where an Inbox appears while preview or account reads are in flight
   (2026-12-27 deepseek-2 pass).
+- Microsoft 365 sign-in (`connect_graph`) holds the sign-in and
+  lifecycle locks, compares the callback's state in constant time,
+  requires both write scopes and the profile's object id, and puts the
+  previous refresh token back when its write fails
+  (`crates/sb-engine/src/graph.rs:151`).
+- A Microsoft 365 folder's delta link advances only after its page's
+  messages are committed; a 410 restarts a folder once per sync; a
+  removed id is only forgotten from `graph_unfetched`, never deleted
+  (`graph.rs`, `folder`). Filing reads the live location before each
+  write and parks an intent whose message moved elsewhere
+  (`graph/filing.rs:63`). A send commits its request boundary before
+  the POST, and every answer but 202 becomes a failure the Out Box
+  shows or "outcome unknown", never a retry (`graph/send.rs:172`).
+- The command palette validates its commands as the menu does, leaves
+  out Undo, Redo, Quit and the text commands, and gives the window back
+  its focus (`CommandPalette.swift`).
+- A mailbox window shows no account marker, Source mode centres the
+  reader's measure, and the import sheet closes on Escape (seen live on
+  `fdcbd569`, 2026-12-27 GLM 5.4 pass).
 
 ## Notes for agents working on this Mac
 
