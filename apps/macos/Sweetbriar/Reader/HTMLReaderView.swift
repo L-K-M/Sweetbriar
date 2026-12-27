@@ -443,14 +443,17 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// scheme, as Mail shows a message that doesn't adapt: half a design
     /// on a dark canvas can leave dark text on it. The base font is the
     /// plain-text reader's; a font the sender sets wins, as does a
-    /// background set later in the document.
+    /// background set later in the document. The body adds no margin of
+    /// its own: the pane already insets it beside the header, and
+    /// WebKit's default 8 px moved every line out of step with it.
     static func canvasStyle(_ appearance: NSAppearance, paint: CanvasPaint) -> String {
         let font = "font-family:-apple-system,sans-serif;font-size:\(Int(NSFont.systemFontSize))px"
+        let body = "\(font);margin:0;padding:0"
         let doctype = "<!DOCTYPE html>"
         switch paint {
         case .page:
             return doctype + "<style>:root{color-scheme:light}html,body{background:#ffffff}"
-                + "body{color:#000000;\(font)}</style>"
+                + "body{color:#000000;\(body)}</style>"
         case .adaptive:
             let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             var surface = "#ffffff", text = "#000000", link = "#0068da"
@@ -460,7 +463,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
                 link = hex(.linkColor)
             }
             return doctype + "<style>:root{color-scheme:\(dark ? "dark" : "light")}"
-                + "html,body{background:\(surface)}body{color:\(text);\(font)}"
+                + "html,body{background:\(surface)}body{color:\(text);\(body)}"
                 + "a[href]{color:\(link)}</style>"
         }
     }
