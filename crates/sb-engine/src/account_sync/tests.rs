@@ -1523,6 +1523,7 @@ fn a_refused_flag_change_waits_unless_the_refusal_lasts() {
 /// Archive with `UID MOVE` (spec/04 "Generic IMAP policy"). The look that
 /// follows finds no other mailbox changed.
 fn move_intent_script(kind: Kind) -> Script {
+    let profile = Profile::bridge();
     let mut script = woken_script(
         kind,
         vec![
@@ -1533,6 +1534,35 @@ fn move_intent_script(kind: Kind) -> Script {
                     Reply::ok("MOVE completed"),
                 ],
             ),
+            // The receipt names Archive UID 12: prove it before the move
+            // completes, then return to the source to see UID 7 gone.
+            Step::on(
+                Expect::command("UNSELECT"),
+                vec![Reply::ok("UNSELECT completed")],
+            ),
+            Step::on(
+                Expect::command("EXAMINE Archive"),
+                vec![
+                    Reply::untagged("FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)"),
+                    Reply::untagged("1 EXISTS"),
+                    Reply::untagged("0 RECENT"),
+                    Reply::untagged("OK [UIDVALIDITY 4100] UIDs valid"),
+                    Reply::untagged("OK [UIDNEXT 13] Predicted next UID"),
+                    Reply::ok("[READ-ONLY] EXAMINE completed"),
+                ],
+            ),
+            Step::on(
+                Expect::command("UID FETCH 12 UID"),
+                vec![
+                    Reply::untagged("1 FETCH (UID 12)"),
+                    Reply::ok("UID FETCH completed"),
+                ],
+            ),
+            Step::on(
+                Expect::command("UNSELECT"),
+                vec![Reply::ok("UNSELECT completed")],
+            ),
+            profile.select_step("INBOX"),
             // The source UID is gone: no FETCH row answers.
             Step::on(
                 Expect::command("UID FETCH 7 UID"),
@@ -1541,7 +1571,6 @@ fn move_intent_script(kind: Kind) -> Script {
         ],
         emptied_inbox(),
     );
-    let profile = Profile::bridge();
     script.steps.push(Step::on(
         Expect::command("UNSELECT"),
         vec![Reply::ok("UNSELECT completed")],
@@ -1715,7 +1744,9 @@ fn a_filed_message_shows_in_its_new_mailbox_at_once(kind: Kind) {
         .iter()
         .filter_map(|line| line.strip_prefix("EXAMINE "))
         .collect();
-    assert_eq!(read, ["INBOX", "INBOX", "Archive"]);
+    // The first Archive is the move's COPYUID destination proof; the
+    // look then reads INBOX and the changed Archive.
+    assert_eq!(read, ["Archive", "INBOX", "INBOX", "Archive"]);
     assert_eq!(server.unexpected_count(), 0);
     shutdown_promptly(engine);
 }
