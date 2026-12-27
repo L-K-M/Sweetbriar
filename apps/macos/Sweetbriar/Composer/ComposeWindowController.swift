@@ -81,8 +81,14 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     private lazy var autosave = DraftAutosave(
         model: model,
         prepareForSave: { [weak self] in
-            await self?.prepareRecipients() ?? .refused
+            guard let self else { return .refused }
+            if self.hasMarkedInput {
+                self.autosaveDeferredByMarkedInput = true
+                return .refused
+            }
+            return await self.prepareRecipients()
         })
+    private var autosaveDeferredByMarkedInput = false
     private let canWrite: @MainActor () -> Bool
     private let catalogSource: any ComposeCatalogSource
     /// Names the account a reply's original arrived in; nil shows no
@@ -611,6 +617,9 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         else {
             return
         }
+        guard !hasMarkedInput else { return }
+        let hadDeferredAutosave = autosaveDeferredByMarkedInput
+        resumeDeferredAutosaveIfNeeded()
         let format: ComposeFormat = modeControl.selectedSegment == 0 ? .plain : .markdown
         textView.mode = format == .plain ? .plain : .markdown
         // Canonical String equality conflates distinct source bytes. An edit
@@ -619,7 +628,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             !content.subject.utf8.elementsEqual(subjectField.stringValue.utf8)
                 || !content.bodySource.utf8.elementsEqual(textView.string.utf8)
                 || content.format != format
-        else { return }
+        else {
+            if hadDeferredAutosave { render() }
+            return
+        }
         content.subject = subjectField.stringValue
         content.bodySource = textView.string
         content.format = format
@@ -629,12 +641,28 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     }
 
     private func recipientInputDidChange() {
-        guard !finished, !isClosing, let content = model.content else { return }
+        guard !finished, !isClosing, !hasMarkedInput, let content = model.content else { return }
+        resumeDeferredAutosaveIfNeeded()
         // Version raw input too: a prior receipt must not clear its dirty state
         // just because it cannot yet be represented as validated recipients.
         model.update(content)
         if abandonAlert == nil, !identityControls.isDeciding { autosave.contentDidChange() }
         render()
+    }
+
+    private func resumeDeferredAutosaveIfNeeded() {
+        guard autosaveDeferredByMarkedInput, !hasMarkedInput else { return }
+        autosaveDeferredByMarkedInput = false
+        if abandonAlert == nil, !identityControls.isDeciding {
+            autosave.contentDidChange()
+        }
+    }
+
+    private var hasMarkedInput: Bool {
+        textView.hasMarkedText()
+            || recipientFields.contains(where: \.hasMarkedText)
+            || (subjectField.currentEditor() as? NSTextView)?.hasMarkedText() == true
+            || (window?.firstResponder as? NSTextView)?.hasMarkedText() == true
     }
 
     private var canChangeIdentity: Bool {
@@ -655,14 +683,11 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     }
     private var identityInputReady: Bool {
         canChangeIdentity && !recipientFields.contains(where: \.isPending)
-            && !textView.hasMarkedText()
-            && (window?.firstResponder as? NSTextView)?.hasMarkedText() != true
+            && !hasMarkedInput
     }
 
     private func prepareIdentityInput() async -> Bool {
-        guard canChangeIdentity,
-            (window?.firstResponder as? NSTextView)?.hasMarkedText() != true
-        else { return false }
+        guard canChangeIdentity, !hasMarkedInput else { return false }
         captureEdit()
         guard await prepareRecipients() == .ready else { return false }
         captureEdit()
@@ -720,12 +745,17 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
 
     @objc func saveNow() {
         guard !isClosing, !finished, abandonAlert == nil, !identityControls.isDeciding else { return }
+        guard !hasMarkedInput else {
+            NSSound.beep()
+            return
+        }
         captureEdit()
         Task { [self] in _ = await saveAndWait() }
     }
 
     func saveAndWait() async -> Bool {
         guard !isClosing, !finished, abandonAlert == nil, !identityControls.isDeciding else { return false }
+        guard !hasMarkedInput else { return false }
         captureEdit()
         let saved = await autosave.flush()
         render()
@@ -737,6 +767,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     private func settlePendingSaveForSend() async throws -> String? {
         guard !finished, !isClosing else {
             throw CoreFailure.unavailable(reason: "This draft is closing.")
+        }
+        guard !hasMarkedInput else {
+            throw CoreFailure.localRefusal(
+                reason: "Finish composing text before sending this draft.")
         }
         captureEdit()
         let settle = Task { [self] in try await settleCapturedEditForSend() }
@@ -910,7 +944,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
                 return nil
             }
             // Let the field editor/input method commit before freezing controls.
-            guard !recipientFields.contains(where: \.hasMarkedText),
+            guard !hasMarkedInput,
                 window?.makeFirstResponder(nil) != false, !textView.hasMarkedText()
             else {
                 statusLabel.stringValue = "Finish composing text before closing this draft."
