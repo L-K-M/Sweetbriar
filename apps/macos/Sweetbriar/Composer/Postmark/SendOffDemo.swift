@@ -350,6 +350,23 @@ actor SendOffDemoSource: DraftStore, RecipientSource, ComposeCatalogSource, Send
         return SendQueued(receipt: Self.receipt("send_draft"), attemptId: "demo-attempt-\(idempotencyKey)")
     }
 
+    func scheduleSend(
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String],
+        sendAtMs: Int64, unlessAnswered: Bool
+    ) async throws -> SendQueued {
+        throw CoreFailure.unavailable(reason: "The Send-Off Demo cannot schedule messages.")
+    }
+
+    func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        throw CoreFailure.unavailable(reason: "The Send-Off Demo has no Out Box.")
+    }
+
+    func setReplyReminder(
+        idempotencyKey: String, attemptId: String, remindAtMs: Int64?
+    ) async throws -> Receipt {
+        throw CoreFailure.unavailable(reason: "The Send-Off Demo has no reminders.")
+    }
+
     func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt {
         switch undo {
         case .cancels:
