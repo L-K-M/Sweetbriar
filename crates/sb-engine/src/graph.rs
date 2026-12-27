@@ -18,8 +18,13 @@ use crate::{Engine, EngineError};
 
 const COMMAND: &str = "connect_graph";
 const POLL: u64 = 300;
+/// How long the worker waits after it couldn't read its account.
+const REREAD: Duration = Duration::from_secs(5);
 /// How many refused messages one sync asks for again.
 const MAX_RETRIES_PER_SYNC: usize = 50;
+/// The most characters of a folder's name that are kept.
+const MAX_FOLDER_NAME: usize = 255;
+const UNNAMED_FOLDER: &str = "Unnamed folder";
 const KEYCHAIN: &str = "Unlock the Keychain and sign in to Microsoft 365 again.";
 pub(crate) const SIGN_IN: &str = "Sign in again using Add Microsoft 365 Account. Your administrator may need to approve mail access.";
 pub(crate) const ADMINISTRATOR: &str =
@@ -262,8 +267,13 @@ async fn run(
     let mut last_sync_ms = None;
     let mut api = None;
     while !*stop.borrow() {
+        // A failed read says nothing about the account. Ending here would
+        // stop its sync and its held mail until the next launch.
         let Ok(Ok(active)) = worker.blocking(|r| r.read(graph::graph_accounts)).await else {
-            return;
+            tokio::select! {
+                _ = stop.changed() => return,
+                () = tokio::time::sleep(REREAD) => continue,
+            }
         };
         let Some(account) = active.into_iter().find(|a| a.account_id == id) else {
             return;
@@ -394,6 +404,25 @@ async fn restore(
     Ok(api)
 }
 
+/// What a folder is called here. Its name is only shown, so one that
+/// can't be shown as it is must not cost the folder's mail.
+fn folder_name(raw: Option<String>) -> String {
+    let shown: String = raw
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_FOLDER_NAME)
+        .collect();
+    if shown.is_empty() {
+        UNNAMED_FOLDER.to_owned()
+    } else {
+        shown
+    }
+}
+
 fn valid(id: &str) -> bool {
     !id.trim().is_empty()
         && id.len() <= 1024
@@ -462,7 +491,11 @@ async fn sync(
                     .await?;
                 continue;
             }
-            folder(worker, account, api, threads, stop, entry, false).await?;
+            match folder(worker, account, api, threads, stop, entry, false).await {
+                // Its listing makes no sense. The others still can.
+                Err(Failure::Remote(Error::Invalid)) => {}
+                result => result?,
+            }
         }
         if done {
             retry_unfetched(worker, id, api, threads, stop).await?;
@@ -538,8 +571,8 @@ enum Fetched {
 }
 
 /// Bring one listed message into the archive. A refusal of this message
-/// alone, or one over the download limit, is recorded so that the rest
-/// of the account goes on; every other failure ends the sync.
+/// alone, an answer that can't be used, or one over the download limit,
+/// is recorded so that the rest of the account goes on; every other failure ends the sync.
 async fn fetch(
     worker: &Worker,
     api: &mut Client,
@@ -578,7 +611,8 @@ async fn fetch(
             return Ok(Fetched::Acquired);
         }
         Err(Error::Missing) => return Ok(Fetched::Gone),
-        Err(Error::Access) => UnfetchedReason::Refused,
+        // Asked again later, as one unusable answer may be the last.
+        Err(Error::Access | Error::Invalid) => UnfetchedReason::Refused,
         Err(Error::TooLarge) => UnfetchedReason::TooLarge,
         Err(error) => return Err(error.into()),
     };
@@ -603,10 +637,7 @@ async fn folder(
     inbox: bool,
 ) -> Result<(), Failure> {
     let id = owner.account_id.as_str();
-    let name = entry
-        .display_name
-        .filter(|s| valid(s))
-        .ok_or(Error::Invalid)?;
+    let name = folder_name(entry.display_name);
     if !valid(&entry.id) {
         return Err(Error::Invalid.into());
     }
@@ -652,8 +683,16 @@ async fn folder(
                     removed.push(change.id);
                     continue;
                 }
-                let message = observation(id, mailbox.id, change)?;
-                acquired |= matches!(fetch(worker, api, stop, message).await?, Fetched::Acquired);
+                // Without a usable id there is nothing to ask for.
+                let Some(message) = observation(id, mailbox.id, change) else {
+                    continue;
+                };
+                let key = message.key.clone();
+                match fetch(worker, api, stop, message).await? {
+                    Fetched::Acquired => acquired = true,
+                    Fetched::Gone => removed.push(key),
+                    Fetched::Current | Fetched::Unfetched => {}
+                }
             }
             Ok::<_, Failure>(())
         }
@@ -682,11 +721,8 @@ async fn folder(
 
 const FLAGGED: &str = "flagged";
 
-fn observation(id: &str, mailbox: i64, change: graph::Message) -> Result<GraphMessage, Error> {
-    if !valid(&change.id) {
-        return Err(Error::Invalid);
-    }
-    Ok(GraphMessage {
+fn observation(id: &str, mailbox: i64, change: graph::Message) -> Option<GraphMessage> {
+    valid(&change.id).then(|| GraphMessage {
         account: id.to_owned(),
         mailbox,
         key: change.id,

@@ -371,6 +371,122 @@ fn a_refused_folder_leaves_the_others_syncing() {
     assert_eq!((archived.inbox, archived.unfetched), ((0, 0), 0));
 }
 
+/// An answer Sweetbriar can't use costs that message or folder, not what
+/// comes after it (spec/04-sync-graph).
+#[test]
+fn an_unusable_message_or_folder_leaves_the_rest_syncing() {
+    const LISTED: &str = r#"{"value":[
+        {"id":"..","isRead":false,"isDraft":false,"flag":{"flagStatus":"notFlagged"}},
+        {"id":"A","isRead":false,"isDraft":false,"flag":{"flagStatus":"notFlagged"}},
+        {"id":"B","isRead":true,"isDraft":false,"flag":{"flagStatus":"notFlagged"}}],
+        "@odata.deltaLink":"https://graph.microsoft.com/v1.0/after"}"#;
+    const TWO_LINKS: &str = r#"{"value":[],
+        "@odata.nextLink":"https://graph.microsoft.com/v1.0/next",
+        "@odata.deltaLink":"https://graph.microsoft.com/v1.0/after"}"#;
+    let archived = synced(
+        "graph-unusable",
+        vec![vec![
+            (INBOX, Ok(NAME)),
+            (ROOT, Ok(LISTED)),
+            ("/v1.0/me/messages/A/$value", Err(Error::Invalid)),
+            ("/v1.0/me/messages/B/$value", Ok(MAIL)),
+            (
+                "/v1.0/me/mailFolders/delta",
+                Ok(r#"{"value":[{"id":"..","displayName":"Odd"},
+                    {"id":"x","displayName":"Shared"},{"id":"y","displayName":null}],
+                    "@odata.deltaLink":"https://graph.microsoft.com/v1.0/folders"}"#),
+            ),
+            (
+                "/v1.0/me/mailFolders/x/messages/delta?$select=id,isRead,isDraft,flag",
+                Ok(TWO_LINKS),
+            ),
+            (
+                "/v1.0/me/mailFolders/y/messages/delta?$select=id,isRead,isDraft,flag",
+                Ok(QUIET),
+            ),
+        ]],
+    );
+    assert_eq!((archived.inbox, archived.unfetched), ((1, 0), 1));
+}
+
+#[test]
+fn a_folder_keeps_what_its_name_can_show() {
+    let name = |raw: Option<&str>| folder_name(raw.map(str::to_owned));
+    assert_eq!(name(Some("Projects")), "Projects");
+    assert_eq!(name(Some("..")), "..");
+    assert_eq!(name(Some(" Two\nlines ")), "Two lines");
+    assert_eq!(name(Some(&"é".repeat(2_000))), "é".repeat(MAX_FOLDER_NAME));
+    assert_eq!(name(Some("\u{7}")), UNNAMED_FOLDER);
+    assert_eq!(name(None), UNNAMED_FOLDER);
+}
+
+/// A message over the limit is not asked for again, so only its folder
+/// can say that it has gone.
+#[test]
+fn a_message_gone_when_it_is_fetched_takes_its_record_along() {
+    let oversized = vec![
+        (INBOX, Ok(NAME)),
+        (ROOT, Ok(TWO)),
+        ("/v1.0/me/messages/A/$value", Err(Error::TooLarge)),
+        ("/v1.0/me/messages/B/$value", Ok(MAIL)),
+        FOLDERS,
+    ];
+    let gone = vec![
+        (INBOX, Ok(NAME)),
+        ("/v1.0/after", Ok(TWO)),
+        ("/v1.0/me/messages/A/$value", Err(Error::Missing)),
+        FOLDERS,
+    ];
+    let archived = synced("graph-gone-listed", vec![oversized, gone]);
+    assert_eq!((archived.inbox, archived.unfetched), ((1, 0), 0));
+}
+
+/// Its account is still there when it can't be read: the worker, which
+/// also sends held mail, waits and reads it again.
+#[test]
+fn a_worker_outlives_a_failed_read_of_its_account() {
+    let root = ScratchDir::new("graph-worker-read");
+    let engine = block_on(Engine::open_with_secrets(
+        &root.path().join("store"),
+        Arc::new(FakeSecrets::new()),
+    ))
+    .unwrap();
+    let threads = engine.imports().threads().clone();
+    let ended = block_on(engine.command(move |worker| async move {
+        worker
+            .resources()
+            .write(WritePriority::Sync, |tx| {
+                tx.execute("ALTER TABLE graph_accounts RENAME TO away", [])
+                    .unwrap();
+                Ok(())
+            })
+            .await?;
+        let (stop, stopped) = watch::channel(false);
+        let (_poll, mut poll) = watch::channel(());
+        let work = run(&worker, "account", &threads, stopped, &mut poll);
+        tokio::pin!(work);
+        let ended = tokio::time::timeout(Duration::from_millis(500), &mut work)
+            .await
+            .is_ok();
+        stop.send(true).unwrap();
+        if !ended {
+            work.await;
+        }
+        worker
+            .resources()
+            .write(WritePriority::Sync, |tx| {
+                tx.execute("ALTER TABLE away RENAME TO graph_accounts", [])
+                    .unwrap();
+                Ok(())
+            })
+            .await?;
+        Ok(ended)
+    }))
+    .unwrap();
+    assert!(!ended, "one failed read must not end the worker");
+    block_on(engine.shutdown()).unwrap();
+}
+
 /// A search folder shows messages that live elsewhere, and an archived
 /// message has one place. One that an earlier version synced as a folder
 /// gives its messages back; a hidden folder is not asked about.
