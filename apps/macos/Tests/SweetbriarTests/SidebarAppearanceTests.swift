@@ -64,14 +64,14 @@ struct SidebarAppearanceTests {
         }
 
         let (first, outline) = try open()
-        #expect(titles(outline) == ["Clients", "Acme", "Offers"])
+        #expect(titles(outline) == ["Clients", "Clients/Acme", "Clients/Acme/Offers"])
         let offers = outline.numberOfRows - 1
         #expect(outline.level(forRow: offers) == outline.level(forRow: offers - 2) + 2)
         var chosen: [WindowSpec] = []
         first.onChoose = { chosen.append($0) }
         first.choose(entryID: "account-1/3")
         outline.collapseItem(outline.item(atRow: offers - 1))
-        #expect(titles(outline) == ["Clients", "Acme"])
+        #expect(titles(outline) == ["Clients", "Clients/Acme"])
         #expect(first.chosenEntry?.title == "Offers", "closing a folder chooses nothing else")
         #expect(chosen == [.mailbox(3)])
         outline.collapseItem(outline.item(atRow: offers - 2))
@@ -80,8 +80,40 @@ struct SidebarAppearanceTests {
         let (reopened, again) = try open()
         #expect(titles(again) == ["Clients"])
         reopened.choose(entryID: "account-1/3")
-        #expect(titles(again) == ["Clients", "Acme", "Offers"])
+        #expect(titles(again) == ["Clients", "Clients/Acme", "Clients/Acme/Offers"])
         #expect(again.selectedRow == again.numberOfRows - 1)
+    }
+
+    @Test func searchUsesTheFullNestedFolderPath() {
+        let entries = [
+            SidebarModel.Entry(
+                id: "account-1/1", title: "Clients", unread: 0,
+                target: .window(.mailbox(1))),
+            SidebarModel.Entry(
+                id: "account-1/2", title: "Acme", path: "Clients/Acme", unread: 0,
+                target: .window(.mailbox(2))),
+            SidebarModel.Entry(
+                id: "account-1/3", title: "Offers", path: "Clients/Acme/Offers", unread: 2,
+                target: .window(.mailbox(3))),
+        ]
+        let sections = [
+            SidebarModel.Section(
+                id: SidebarModel.unifiedSectionID, title: "Unified", entries: []),
+            SidebarModel.Section(id: "account-1", title: "Work", entries: entries),
+        ]
+        #expect(
+            MessageListViewController.searchScopeChoices(for: sections).map(\.label)
+                == [
+                    "All accounts", "Work", "Work: Clients", "Work: Clients/Acme",
+                    "Work: Clients/Acme/Offers",
+                ])
+        #expect(
+            MessageListViewController.searchReferenceLabel(.mailbox(2), in: sections)
+                == "Clients/Acme")
+        #expect(
+            MessageListViewController.searchReferenceLabel(.account("account-1"), in: sections)
+                == "Work")
+        #expect(MessageListViewController.searchReferenceLabel(.tag("later"), in: sections) == nil)
     }
 
     @Test func theUnreadBadgeKeepsItsCountAccessible() async throws {
