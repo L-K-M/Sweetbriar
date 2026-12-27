@@ -20,12 +20,18 @@ const REDIRECT: &str = "ch.lkmc.sweetbriar://auth";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Invalid,
+    /// No connection was established, so no request byte could have
+    /// been written.
+    NotSent,
     Network,
     Access,
     /// Only an administrator can allow the app or this user to use it.
     Administrator,
     Unauthorized,
     Throttle(u64),
+    /// A send submission reached Microsoft, which answered 503 with
+    /// this delay. Its outcome is unknown, so it must not be retried.
+    ThrottleAfterSend(u64),
     Missing,
     Expired,
     TooLarge,

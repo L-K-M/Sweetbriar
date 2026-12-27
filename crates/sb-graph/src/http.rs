@@ -106,14 +106,22 @@ impl Endpoint {
             }
             return response.map(|s| Zeroizing::new(s.as_bytes().to_vec()));
         }
-        tokio::time::timeout(Duration::from_secs(90), async {
+        let mut sent = false;
+        let result = tokio::time::timeout(Duration::from_secs(90), async {
             let mut sender = match self.connection.take() {
                 Some(mut sender) if !sender.is_closed() => {
-                    sender.ready().await.map_err(|_| Error::Network)?;
+                    sender
+                        .ready()
+                        .await
+                        .map_err(|_| unsent_error(expected_status))?;
                     sender
                 }
-                _ => self.connect().await?,
+                _ => self
+                    .connect()
+                    .await
+                    .map_err(|_| unsent_error(expected_status))?,
             };
+            sent = true;
             let response = sender
                 .send_request(request)
                 .await
@@ -126,7 +134,9 @@ impl Endpoint {
                     StatusCode::BAD_REQUEST
                     | StatusCode::PAYLOAD_TOO_LARGE
                     | StatusCode::UNPROCESSABLE_ENTITY => return Err(Error::Rejected),
-                    StatusCode::SERVICE_UNAVAILABLE => return Err(Error::Network),
+                    StatusCode::SERVICE_UNAVAILABLE => {
+                        return Err(Error::ThrottleAfterSend(retry_after(response.headers())));
+                    }
                     _ => {}
                 }
             }
@@ -158,12 +168,7 @@ impl Endpoint {
                     });
                 }
                 StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
-                    let seconds = response
-                        .headers()
-                        .get("retry-after")
-                        .and_then(|s| s.to_str().ok()?.parse::<u64>().ok())
-                        .unwrap_or(60);
-                    return Err(Error::Throttle(seconds.max(1)));
+                    return Err(Error::Throttle(retry_after(response.headers())));
                 }
                 status if status.is_server_error() => return Err(Error::Network),
                 _ => return Err(Error::Invalid),
@@ -187,9 +192,30 @@ impl Endpoint {
             self.connection = Some(sender);
             Ok(body)
         })
-        .await
-        .map_err(|_| Error::Network)?
+        .await;
+        let body = match result {
+            Ok(response) => response?,
+            Err(_) if !sent => return Err(unsent_error(expected_status)),
+            Err(_) => return Err(Error::Network),
+        };
+        Ok(body)
     }
+}
+
+fn unsent_error(expected_status: StatusCode) -> Error {
+    if expected_status == StatusCode::ACCEPTED {
+        Error::NotSent
+    } else {
+        Error::Network
+    }
+}
+
+fn retry_after(headers: &hyper::header::HeaderMap) -> u64 {
+    headers
+        .get("retry-after")
+        .and_then(|s| s.to_str().ok()?.parse::<u64>().ok())
+        .unwrap_or(60)
+        .max(1)
 }
 
 /// Graph's documented error object. Its message is server text and is
@@ -283,7 +309,7 @@ mod tests {
                     ("403 Forbidden", Err(Error::Access)),
                     ("413 Payload Too Large", Err(Error::Rejected)),
                     ("429 Too Many Requests", Err(Error::Throttle(31))),
-                    ("503 Unavailable", Err(Error::Network)),
+                    ("503 Unavailable", Err(Error::ThrottleAfterSend(31))),
                 ] {
                     let (socket, mut server) = tokio::io::duplex(4096);
                     let (sender, driver) = handshake(TokioIo::new(socket)).await.unwrap();
@@ -312,6 +338,28 @@ mod tests {
                     );
                     responder.await.unwrap();
                 }
+            });
+    }
+
+    #[test]
+    fn a_connection_that_never_opens_is_not_sent() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .enable_io()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut endpoint = Endpoint::new("127.0.0.1");
+                let request = Request::post("/v1.0/me/sendMail")
+                    .body(Full::default())
+                    .unwrap();
+                assert_eq!(
+                    endpoint
+                        .send_as(request, 0, StatusCode::ACCEPTED)
+                        .await
+                        .map(|_| ()),
+                    Err(Error::NotSent)
+                );
             });
     }
 

@@ -781,6 +781,10 @@ fn graph_submission_observes_acceptance_refusal_and_lost_reply() {
         (Ok(""), AttemptState::Accepted),
         (Err(Error::Rejected), AttemptState::Failed),
         (Err(Error::Network), AttemptState::OutcomeUnknown),
+        (
+            Err(Error::ThrottleAfterSend(3600)),
+            AttemptState::OutcomeUnknown,
+        ),
     ] {
         let (_root, engine, account) = sending();
         enqueue(&engine, &account);
@@ -814,6 +818,52 @@ fn graph_submission_observes_acceptance_refusal_and_lost_reply() {
         }
         block_on(engine.shutdown()).unwrap();
     }
+}
+
+#[test]
+fn graph_unsent_submission_requeues_and_retries_once() {
+    use crate::AttemptState;
+
+    let (_root, engine, account) = sending();
+    enqueue(&engine, &account);
+    block_on(engine.command(move |worker| async move {
+        let mut api = Client::scripted(vec![
+            (PROFILE, Ok(SIGNED_IN)),
+            (SUBMIT, Err(Error::NotSent)),
+            (PROFILE, Ok(SIGNED_IN)),
+            (SUBMIT, Ok("")),
+        ])
+        .with_sending();
+        let (_send, mut stop) = watch::channel(false);
+
+        let first = send::drain(&worker, &account, &mut api, &mut stop, None).await;
+        assert!(matches!(first, Err(Failure::Remote(Error::NotSent))));
+        let id = account.account_id.clone();
+        let after = worker
+            .blocking(move |r| {
+                r.read(|tx| {
+                    tx.query_row(
+                        "SELECT state, graph_requested_at FROM send_attempts WHERE account_id=?1",
+                        [&id],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?)),
+                    )
+                    .map_err(|e| StoreError::internal(e.to_string()))
+                })
+            })
+            .await??;
+        assert_eq!(after, ("queued".to_owned(), None));
+
+        send::drain(&worker, &account, &mut api, &mut stop, None)
+            .await
+            .unwrap();
+        Ok(())
+    }))
+    .unwrap();
+    let out = block_on(engine.out_box()).unwrap();
+    let rows = out.live.into_iter().chain(out.history).collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].state, AttemptState::Accepted);
+    block_on(engine.shutdown()).unwrap();
 }
 
 #[test]
