@@ -123,6 +123,37 @@ func htmlReaderInstallsItsRuleListOnce() async throws {
     #expect(pane.rulesAddedCount == 1)
 }
 
+/// WebKit ends a page's process when memory is short. The message comes
+/// back by itself; a body that ends it again is reported instead.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func htmlReaderShowsABodyAgainAfterItsProcessEnds() async throws {
+    var ticket: UInt64 = 1
+    let pane = HTMLReaderView(currentTicket: { ticket })
+    let body = try htmlFixture("<html><body>Body</body></html>")
+    defer { try? FileManager.default.removeItem(at: body.directory) }
+    var failures: [any Error] = []
+    pane.loadFailed = { _, error in failures.append(error) }
+    pane.webViewWebContentProcessDidTerminate(pane.webView)
+    #expect(pane.showCount == 0, "nothing was shown")
+
+    await pane.show(body, ticket: ticket)
+    try #require(await waitForHTML { !pane.webView.isHidden })
+    pane.webViewWebContentProcessDidTerminate(pane.webView)
+    try #require(await waitForHTML { pane.showCount == 2 && !pane.webView.isHidden })
+    #expect(failures.isEmpty)
+
+    pane.webViewWebContentProcessDidTerminate(pane.webView)
+    #expect(pane.webView.isHidden)
+    #expect(failures.count == 1 && failures[0] is HTMLReaderView.BodyProcessEnded)
+    #expect(pane.showCount == 2)
+
+    // Another message still shows.
+    ticket = 2
+    await pane.show(body, ticket: ticket)
+    try #require(await waitForHTML { !pane.webView.isHidden })
+    #expect(failures.count == 1)
+}
+
 private final class ConnectionCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0

@@ -136,6 +136,8 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// The rendition the web view currently holds, so an appearance
     /// change can re-load it with the re-resolved canvas color.
     private var currentRendition: HTMLRendition?
+    /// When the body was last loaded again because its process had ended.
+    private var recoveredAt: ContinuousClock.Instant?
     private let compileRules: @MainActor () async throws -> WKContentRuleList
     /// How many rule lists were installed. The rules never change, so a
     /// web view installs them once; tests assert it.
@@ -542,6 +544,29 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
         report(error, navigation: navigation)
+    }
+
+    /// WebKit's process ended, for want of memory or over this body, and
+    /// took the page with it. The body is loaded again once; one that ends
+    /// the process again soon is reported, not retried forever.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let (rendition, ticket) = (currentRendition, ticket)
+        guard let rendition, ticket == currentTicket() else { return }
+        let now = ContinuousClock.now
+        if let recoveredAt, now - recoveredAt < .seconds(30) {
+            clear(ticket: ticket)
+            loadFailed?(ticket, BodyProcessEnded())
+            return
+        }
+        recoveredAt = now
+        Task { await show(rendition, ticket: ticket) }
+    }
+
+    /// Two ends in a row: this body can't be shown as HTML here.
+    struct BodyProcessEnded: LocalizedError {
+        var errorDescription: String? {
+            "it stopped the web view twice. View → Message Source still shows it."
+        }
     }
 
     private func isCurrent(_ candidate: WKNavigation?) -> Bool {
