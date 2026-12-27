@@ -62,6 +62,15 @@ struct GraphAccountTests {
         #expect(url.query()?.contains("client_id=\(GraphAuth.client)&") == true)
     }
 
+    @Test func ownRegistrationHelpNamesEveryRequiredGrant() {
+        let help = GraphAuth.ownRegistrationHelp
+        for permission in ["User.Read", "Mail.ReadWrite", "Mail.Send", "offline_access"] {
+            #expect(help.contains(permission))
+        }
+        #expect(help.localizedCaseInsensitiveContains("no client secret"))
+        #expect(GraphAuth.redirectURI == "ch.lkmc.sweetbriar://auth")
+    }
+
     /// An imported account's address reaches Microsoft whole: a plus
     /// sign left as it is would arrive as a space.
     @Test func theAuthorizeURLNamesAnImportedAddress() throws {
