@@ -292,9 +292,12 @@ welcome's two actions open the same sheets.
   and on the health row of an account whose password was refused or
   isn't stored, opens a sheet on the main window with one password
   field. It names the account and its username, which stay as they are.
-  It drives 07's `update_imap_password`, so the server has to accept the
-  password first; a refusal shows under the field and changes nothing.
-  A Bridge account has no such button: its password comes from Bridge.
+  It resolves the provider from the account's primary address, with
+  its username as fallback, and applies the same provider note and
+  pasted-app-password rule as setup. It drives 07's
+  `update_imap_password`, so the server has to accept the password
+  first; a refusal shows under the field and changes nothing. A Bridge
+  account has no such button: its password comes from Bridge.
 
 ### Importing account settings (M2.19)
 
