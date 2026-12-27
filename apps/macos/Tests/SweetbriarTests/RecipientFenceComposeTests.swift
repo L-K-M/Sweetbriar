@@ -322,6 +322,28 @@ struct RecipientFenceComposeTests {
         }
     }
 
+    @Test func aFenceBannerReceivesTheNeutralPlateInTintedModes() async throws {
+        let source = FenceSource(senders: [correspondent: ["home"]])
+        try await withFenceWindow(source) { controller in
+            let shown = await fenceEventually { banners(controller).count == 1 }
+            try #require(shown)
+            let banner = try #require(banners(controller).first)
+            let window = try #require(controller.window)
+            var plate: CGColor?
+            window.effectiveAppearance.performAsCurrentDrawingAppearance {
+                plate = NSColor.windowBackgroundColor.cgColor
+            }
+
+            controller.applyBannerPlate(plate)
+            #expect(banner.layer?.backgroundColor == plate)
+            #expect(banner.layer?.cornerRadius == 6)
+
+            controller.applyBannerPlate(nil)
+            #expect(banner.layer?.backgroundColor == nil)
+            #expect(banner.layer?.cornerRadius == 0)
+        }
+    }
+
     @Test func aTokenBlockedDuringAnEditShowsItsWarningOnceTheEditEnds() async throws {
         let source = FenceSource(senders: [:])
         try await withFenceWindow(source) { controller in
