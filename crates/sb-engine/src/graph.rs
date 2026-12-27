@@ -453,7 +453,18 @@ async fn sync(
         let (next, done) = page.checkpoint()?;
         cursor = Some(next.to_owned());
         for entry in page.value {
-            if entry.removed.is_some() || entry.id == inbox_key || entry.is_hidden() {
+            if entry.removed.is_some() {
+                let account = id.clone();
+                let key = entry.id.clone();
+                worker
+                    .resources()
+                    .write(WritePriority::Sync, move |tx| {
+                        graph::retire_graph_mailbox(tx, &account, &key)
+                    })
+                    .await?;
+                continue;
+            }
+            if entry.id == inbox_key || entry.is_hidden() {
                 continue;
             }
             if entry.is_search() {
@@ -645,7 +656,7 @@ async fn folder(
         }
         cursor = Some(link.to_owned());
         let mut acquired = false;
-        let mut removed = Vec::new();
+        let mut removed = std::collections::BTreeSet::new();
         // Earlier writes remain committed if a later fetch on the page fails.
         let applied = async {
             for change in page.value {
@@ -653,9 +664,10 @@ async fn folder(
                     return Err(Failure::Local);
                 }
                 if change.removed.is_some() {
-                    removed.push(change.id);
+                    removed.insert(change.id);
                     continue;
                 }
+                removed.remove(&change.id);
                 let message = observation(id, mailbox.id, change)?;
                 acquired |= matches!(fetch(worker, api, stop, message).await?, Fetched::Acquired);
             }
@@ -674,7 +686,8 @@ async fn folder(
         worker
             .resources()
             .write(WritePriority::Sync, move |tx| {
-                graph::forget_unfetched(tx, &account, mailbox.id, &removed)?;
+                let removed: Vec<_> = removed.into_iter().collect();
+                graph::vanish_graph_messages(tx, &account, mailbox.id, &removed)?;
                 graph::graph_checkpoint(tx, mailbox.id, checkpoint.as_deref(), done)
             })
             .await?;
