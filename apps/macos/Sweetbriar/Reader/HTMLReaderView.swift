@@ -136,8 +136,9 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// The rendition the web view currently holds, so an appearance
     /// change can re-load it with the re-resolved canvas color.
     private var currentRendition: HTMLRendition?
-    /// When the body was last loaded again because its process had ended.
-    private var recoveredAt: ContinuousClock.Instant?
+    /// Which body was last loaded again because its process had ended,
+    /// and when.
+    private var recovered: (ticket: UInt64, at: ContinuousClock.Instant)?
     private let compileRules: @MainActor () async throws -> WKContentRuleList
     /// How many rule lists were installed. The rules never change, so a
     /// web view installs them once; tests assert it.
@@ -553,12 +554,12 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
         let (rendition, ticket) = (currentRendition, ticket)
         guard let rendition, ticket == currentTicket() else { return }
         let now = ContinuousClock.now
-        if let recoveredAt, now - recoveredAt < .seconds(30) {
+        if let recovered, recovered.ticket == ticket, now - recovered.at < .seconds(30) {
             clear(ticket: ticket)
             loadFailed?(ticket, BodyProcessEnded())
             return
         }
-        recoveredAt = now
+        recovered = (ticket, now)
         Task { await show(rendition, ticket: ticket) }
     }
 

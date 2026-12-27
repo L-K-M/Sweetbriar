@@ -147,10 +147,12 @@ func htmlReaderShowsABodyAgainAfterItsProcessEnds() async throws {
     #expect(failures.count == 1 && failures[0] is HTMLReaderView.BodyProcessEnded)
     #expect(pane.showCount == 2)
 
-    // Another message still shows.
+    // Another message still shows, and has its own second chance.
     ticket = 2
     await pane.show(body, ticket: ticket)
     try #require(await waitForHTML { !pane.webView.isHidden })
+    pane.webViewWebContentProcessDidTerminate(pane.webView)
+    try #require(await waitForHTML { pane.showCount == 4 && !pane.webView.isHidden })
     #expect(failures.count == 1)
 }
 
