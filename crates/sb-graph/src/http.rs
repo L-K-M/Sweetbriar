@@ -25,11 +25,17 @@ const ERROR_LIMIT: usize = 64 * 1024;
 /// How long connecting, the request and the answer's head may take.
 const HEAD_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// How long an accepted body may go without a byte. It bounds each
+/// How long an accepted body may go without data. It bounds each
 /// wait, not the whole body: a message near the MIME limit on a slow
-/// link needs minutes, and a budget for the whole download would cut
-/// it off on every sync, at the same message each time.
+/// link needs minutes, and a short budget for the whole download would
+/// cut it off on every sync, at the same message each time.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a whole body may take, so that a connection trickling
+/// data holds no worker for a day. Generous for the size limit: the
+/// 200 MiB a message may have arrive in this time on a link of about
+/// 0.9 Mbit/s.
+const BODY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 #[cfg(feature = "test-seams")]
 type Script = std::collections::VecDeque<(&'static str, Result<&'static str, Error>)>;
@@ -86,13 +92,21 @@ impl Endpoint {
         limit: usize,
         expected_status: StatusCode,
     ) -> Result<Zeroizing<Vec<u8>>, Error> {
-        self.send_within(request, limit, expected_status, HEAD_TIMEOUT, READ_TIMEOUT)
-            .await
+        self.send_within(
+            request,
+            limit,
+            expected_status,
+            HEAD_TIMEOUT,
+            READ_TIMEOUT,
+            BODY_TIMEOUT,
+        )
+        .await
     }
 
     /// `head` bounds connecting, the request, the answer's status line
     /// and headers, and the small body of a refusal; `read` bounds the
-    /// wait for each piece of an accepted body.
+    /// wait for each piece of an accepted body and `body` the whole of
+    /// it.
     async fn send_within(
         &mut self,
         request: Request<Full<Bytes>>,
@@ -100,6 +114,7 @@ impl Endpoint {
         expected_status: StatusCode,
         head: Duration,
         read: Duration,
+        body: Duration,
     ) -> Result<Zeroizing<Vec<u8>>, Error> {
         #[cfg(feature = "test-seams")]
         if let Some(script) = self.script.as_mut() {
@@ -209,27 +224,32 @@ impl Endpoint {
             Answered::Body(sender, response) => (sender, response),
         };
         let mut stream = Limited::new(response.into_body(), limit);
-        let mut body = Zeroizing::new(Vec::new());
-        loop {
-            let frame = tokio::time::timeout(read, stream.frame())
-                .await
-                .map_err(|_| Error::Network)?;
-            let Some(frame) = frame else { break };
-            if let Ok(data) = frame
-                .map_err(|e| {
-                    if e.is::<http_body_util::LengthLimitError>() {
-                        Error::TooLarge
-                    } else {
-                        Error::Network
-                    }
-                })?
-                .into_data()
-            {
-                body.extend_from_slice(&data);
+        let received = tokio::time::timeout(body, async {
+            let mut received = Zeroizing::new(Vec::new());
+            loop {
+                let frame = tokio::time::timeout(read, stream.frame())
+                    .await
+                    .map_err(|_| Error::Network)?;
+                let Some(frame) = frame else { break };
+                if let Ok(data) = frame
+                    .map_err(|e| {
+                        if e.is::<http_body_util::LengthLimitError>() {
+                            Error::TooLarge
+                        } else {
+                            Error::Network
+                        }
+                    })?
+                    .into_data()
+                {
+                    received.extend_from_slice(&data);
+                }
             }
-        }
+            Ok(received)
+        })
+        .await
+        .map_err(|_| Error::Network)??;
         self.connection = Some(sender);
-        Ok(body)
+        Ok(received)
     }
 }
 
@@ -394,6 +414,7 @@ mod tests {
                         StatusCode::OK,
                         Duration::from_millis(200),
                         Duration::from_millis(100),
+                        Duration::from_secs(1),
                     )
                     .await;
                 assert_eq!(
@@ -429,6 +450,55 @@ mod tests {
                     ..Endpoint::new(GRAPH)
                 };
                 let request = Request::get("/").body(Full::default()).unwrap();
+                let began = tokio::time::Instant::now();
+                let read = Duration::from_millis(100);
+                let body = endpoint
+                    .send_within(
+                        request,
+                        100,
+                        StatusCode::OK,
+                        Duration::from_secs(1),
+                        read,
+                        Duration::from_secs(1),
+                    )
+                    .await;
+                assert_eq!(body.as_ref().map(|_| ()), Err(&Error::Network));
+                assert!(began.elapsed() >= read);
+                responder.await.unwrap();
+            });
+    }
+
+    /// Data that keeps trickling still ends within the whole body's
+    /// budget, so a slow server holds no worker for a day.
+    #[test]
+    fn a_trickling_body_ends_within_the_whole_body_s_budget() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (socket, mut server) = tokio::io::duplex(4096);
+                let (sender, driver) = handshake(TokioIo::new(socket)).await.unwrap();
+                tokio::spawn(driver);
+                let responder = tokio::spawn(async move {
+                    let mut request = [0; 1024];
+                    assert_ne!(server.read(&mut request).await.unwrap(), 0);
+                    let head = b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n";
+                    server.write_all(head).await.unwrap();
+                    for _ in 0..12 {
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        if server.write_all(b"ab").await.is_err() {
+                            return;
+                        }
+                    }
+                });
+                let mut endpoint = Endpoint {
+                    connection: Some(sender),
+                    ..Endpoint::new(GRAPH)
+                };
+                let request = Request::get("/").body(Full::default()).unwrap();
+                let began = tokio::time::Instant::now();
                 let body = endpoint
                     .send_within(
                         request,
@@ -436,9 +506,11 @@ mod tests {
                         StatusCode::OK,
                         Duration::from_secs(1),
                         Duration::from_millis(100),
+                        Duration::from_millis(300),
                     )
                     .await;
                 assert_eq!(body.as_ref().map(|_| ()), Err(&Error::Network));
+                assert!(began.elapsed() >= Duration::from_millis(300));
                 responder.await.unwrap();
             });
     }
@@ -465,16 +537,20 @@ mod tests {
                     ..Endpoint::new(GRAPH)
                 };
                 let request = Request::get("/").body(Full::default()).unwrap();
+                let began = tokio::time::Instant::now();
+                let head = Duration::from_millis(200);
                 let body = endpoint
                     .send_within(
                         request,
                         100,
                         StatusCode::OK,
-                        Duration::from_millis(200),
+                        head,
+                        Duration::from_secs(1),
                         Duration::from_secs(1),
                     )
                     .await;
                 assert_eq!(body.as_ref().map(|_| ()), Err(&Error::Network));
+                assert!(began.elapsed() >= head);
                 responder.await.unwrap();
             });
     }
