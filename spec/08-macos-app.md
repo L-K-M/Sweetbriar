@@ -261,10 +261,14 @@ welcome's two actions open the same sheets.
   username that is one), the sheet fills in the server, port and
   security for the address's domain from a static table in the bridge,
   but only in fields the user has not typed in. Changing the address to
-  another known domain replaces what the sheet itself filled in. The
-  table lists only providers whose own help pages give these settings
-  and that accept a password over IMAP. Nothing is looked up over the
-  network. For a known provider the address and a password are enough.
+  another known domain replaces what the sheet itself filled in.
+  Changing it to an unknown domain, or to a provider that accepts no
+  password, clears a host the sheet filled in and restores the standard
+  993/TLS choice when the user has not edited those fields. A value the
+  user typed is never replaced. The table lists only providers whose
+  own help pages give these settings and that accept a password over
+  IMAP. Nothing is looked up over the network. For a known provider the
+  address and a password are enough.
 - **Provider notes:** a provider that needs an app password, or IMAP
   access switched on first, gets a short note under the password field;
   it is plain text, not a link. Microsoft's consumer domains
