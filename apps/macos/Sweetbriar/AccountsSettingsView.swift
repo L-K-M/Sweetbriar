@@ -5,6 +5,11 @@ import SweetbriarBridge
 /// management"): one row per stored account with its name, state and
 /// server commands, plus the notification previews toggle (spec/10).
 struct AccountsSettingsView: View {
+    enum Action {
+        case inspect
+        case mutate
+    }
+
     let model: AccountsSettingsModel
     let diagnostics: DiagnosticsModel
     let editor: ArchiveWriteTasks
@@ -22,6 +27,8 @@ struct AccountsSettingsView: View {
     var onImportAccounts: @MainActor () -> Void = {}
     /// Reads the list again when an account is added on the main window.
     var refresh: AccountsRefresh?
+    /// Read-only archives still expose account diagnostics and status.
+    var canWrite = true
 
     @State private var renaming: [String: String] = [:]
     @State private var disconnectCandidate: Account?
@@ -44,6 +51,7 @@ struct AccountsSettingsView: View {
                 } else {
                     ForEach(model.accounts, id: \.accountId) { account in
                         accountRow(account)
+                            .disabled(!Self.allows(.mutate, canWrite: canWrite))
                     }
                 }
                 Menu("Add Account") {
@@ -59,6 +67,7 @@ struct AccountsSettingsView: View {
                         .accessibilityIdentifier(MainMenuBuilder.ItemID.importAccounts.rawValue)
                 }
                 .fixedSize()
+                .disabled(!Self.allows(.mutate, canWrite: canWrite))
                 .accessibilityIdentifier("accounts-add")
                 if let commandError = model.commandError {
                     Text(commandError).foregroundStyle(.red)
@@ -74,8 +83,10 @@ struct AccountsSettingsView: View {
                 }
                 Divider()
                 previewsSection
+                    .disabled(!Self.allows(.mutate, canWrite: canWrite))
                 Divider()
                 Button("Diagnostics…") { showDiagnostics = true }
+                    .disabled(!Self.allows(.inspect, canWrite: canWrite))
                     .accessibilityIdentifier("accounts-diagnostics")
                 Spacer(minLength: 0)
             }
@@ -254,6 +265,15 @@ struct AccountsSettingsView: View {
             return
         }
         admissionError = nil
+    }
+
+    /// Diagnostics only reads the archive and may save a separate file,
+    /// so a read-only archive keeps it available while mutations stop.
+    static func allows(_ action: Action, canWrite: Bool) -> Bool {
+        switch action {
+        case .inspect: true
+        case .mutate: canWrite
+        }
     }
 }
 
