@@ -65,6 +65,36 @@ struct ActivityModelTests {
     }
 
     @Test
+    func refreshReadsAgainAndCoalescesWhileReading() async throws {
+        let source = FakeActivitySource()
+        await source.setHealth([activityHealthRow("acct-1")])
+        let model = ActivityModel(source: source)
+        model.start()
+        try #require(await eventually { await source.calls.count == 4 })
+
+        await source.setHealth([activityHealthRow("acct-2")])
+        model.refresh()
+        for _ in 0..<500 where model.accounts.first?.accountId != "acct-2" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.accounts.first?.accountId == "acct-2")
+        #expect(await source.healthReads == 2)
+
+        let gate = Gate()
+        await source.holdHealth(gate)
+        model.refresh()
+        try #require(await eventually { await source.healthReads == 3 })
+        model.refresh()
+        model.refresh()
+        await source.holdHealth(nil)
+        await gate.open()
+        try #require(await eventually { await source.healthReads == 4 })
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await source.healthReads == 4, "presentation refreshes coalesce")
+        model.stop()
+    }
+
+    @Test
     func aFailedSectionKeepsTheOthersAndTheErrorIsVisible() async throws {
         let source = FakeActivitySource()
         await source.setHealth([activityHealthRow()])

@@ -33,6 +33,7 @@ final class ActivityWindowController: NSWindowController {
 
     private let verification: SyncVerificationModel
     private let makeSheet: SheetFactory
+    private let model: ActivityModel
     /// The human-verification sheet Verify… opened, while it is open.
     private var verificationSheet: (any VerificationSheetPresenting)?
 
@@ -57,6 +58,7 @@ final class ActivityWindowController: NSWindowController {
         let verification = verification ?? SyncVerificationModel(source: bridge)
         self.verification = verification
         self.makeSheet = makeSheet
+        self.model = model
         super.init(window: window)
         window.contentView = NSHostingView(rootView: ActivityView(
             model: model, bridge: bridge, verification: verification, appearance: appearance,
@@ -64,6 +66,13 @@ final class ActivityWindowController: NSWindowController {
             onVerify: { [weak self] accountId, action in self?.run(action, for: accountId) }
         ))
         if !restored { window.center() }
+    }
+
+    /// Account-health events do not announce import or index progress,
+    /// so every presentation refreshes the shared model once.
+    override func showWindow(_ sender: Any?) {
+        model.refresh()
+        super.showWindow(sender)
     }
 
     /// A restore or a closed core drops the window: the sheet goes too.
