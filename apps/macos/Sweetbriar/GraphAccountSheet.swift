@@ -401,7 +401,7 @@ struct GraphAccountSheet: View {
         }
     }
 
-    static func title(signingInAgain: Bool) -> String {
+    nonisolated static func title(signingInAgain: Bool) -> String {
         signingInAgain ? "Sign In to Microsoft 365" : "Add Microsoft 365 Account"
     }
 }
