@@ -94,6 +94,104 @@ fn graph_replay_moves_and_account_isolation() {
 }
 
 #[test]
+fn a_removed_delta_vanishes_only_the_message_in_its_own_folder() {
+    let (_scratch, paths) = scratch_paths("graph-removed");
+    let store = crate::open(&paths, &test_seams(real_fs())).unwrap();
+    let now = Timestamp::from_millis(1000);
+    let object_x = store
+        .objects()
+        .publish(&b"Subject: Removed\r\n\r\nbody"[..])
+        .unwrap();
+    let object_y = store
+        .objects()
+        .publish(&b"Subject: Moved\r\n\r\nbody"[..])
+        .unwrap();
+    writing(&store, move |tx| {
+        let account = GraphAccount {
+            account_id: "a".into(),
+            tenant: "tenant".into(),
+            client: "client".into(),
+            object_id: "object".into(),
+        };
+        connect_graph(tx, &account, "Example", now)?;
+        let inbox = graph_mailbox(tx, "a", "in", "Inbox", true)?.id;
+        let archive = graph_mailbox(tx, "a", "archive", "Archive", false)?.id;
+        let summary = ImportSummary {
+            parser_version: 2,
+            ..Default::default()
+        };
+        let removed = GraphMessage {
+            account: "a".into(),
+            mailbox: inbox,
+            key: "removed".into(),
+            read: Some(false),
+            starred: Some(false),
+            draft: Some(false),
+        };
+        insert_graph_message(tx, &removed, &object_x, &summary, now)?;
+        let moved = GraphMessage {
+            mailbox: archive,
+            key: "moved".into(),
+            ..removed.clone()
+        };
+        insert_graph_message(tx, &moved, &object_y, &summary, now)?;
+        let unfetched = GraphMessage {
+            mailbox: inbox,
+            key: "unfetched".into(),
+            ..removed.clone()
+        };
+        note_unfetched(tx, &unfetched, UnfetchedReason::Refused, now)?;
+
+        remove_graph_message(tx, "a", inbox, &removed.key)?;
+        let state = |key: &str| {
+            tx.query_row(
+                "SELECT o.state,o.mailbox_id FROM logical_messages l
+                 JOIN occurrences o USING(message_id)
+                 WHERE l.account_id='a' AND l.provider_key=?1",
+                [key],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(state(&removed.key), ("vanished".into(), inbox));
+        assert_eq!(
+            state(&moved.key),
+            ("present".into(), archive),
+            "another folder's message stays present"
+        );
+
+        // Graph can report the old-folder removal after the destination
+        // already relocated this occurrence.
+        remove_graph_message(tx, "a", inbox, &moved.key)?;
+        assert_eq!(state(&moved.key), ("present".into(), archive));
+
+        remove_graph_message(tx, "a", inbox, &unfetched.key)?;
+        assert_eq!(
+            tx.query_row("SELECT count(*) FROM graph_unfetched", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        remove_graph_message(tx, "a", inbox, &removed.key)?;
+
+        assert_eq!(
+            tx.query_row("SELECT count(*) FROM logical_messages", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            2,
+            "the archived originals remain"
+        );
+        assert_eq!(
+            tx.query_row("SELECT count(*) FROM d_list_rows", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        Ok(())
+    });
+}
+
+#[test]
 fn restored_accounts_start_fresh_on_resume_or_sign_in() {
     let (_scratch, paths) = scratch_paths("graph-restore");
     let store = crate::open(&paths, &test_seams(real_fs())).unwrap();

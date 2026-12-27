@@ -493,6 +493,51 @@ pub fn forget_unfetched(
     Ok(())
 }
 
+/// Apply one Microsoft 365 delta removal to the folder whose delta
+/// reported it. The old-folder removal after a move is not allowed to
+/// hide an occurrence that has already moved elsewhere.
+pub fn remove_graph_message(
+    tx: &Transaction,
+    account: &str,
+    mailbox: i64,
+    key: &str,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "DELETE FROM graph_unfetched
+         WHERE account_id=?1 AND mailbox_id=?2 AND provider_key=?3",
+        params![account, mailbox, key],
+    )
+    .map_err(sql)?;
+    let current: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT o.occurrence_id,o.mailbox_id
+             FROM logical_messages l JOIN occurrences o USING(message_id)
+             WHERE l.account_id=?1 AND l.provider_key=?2
+             ORDER BY o.occurrence_id LIMIT 1",
+            params![account, key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(sql)?;
+    let Some((id, current_mailbox)) = current else {
+        return Ok(());
+    };
+    if current_mailbox != mailbox {
+        return Ok(());
+    }
+    let changed = tx
+        .execute(
+            "UPDATE occurrences SET state='vanished'
+             WHERE occurrence_id=?1 AND state IN ('present','vanish_pending')",
+            [id],
+        )
+        .map_err(sql)?;
+    if changed != 0 {
+        refresh(tx, &BTreeSet::from([id]))?;
+    }
+    Ok(())
+}
+
 /// How many listed messages the account's archive lacks.
 pub fn unfetched_count(tx: &Transaction, account: &str) -> Result<u64, StoreError> {
     let count: i64 = tx

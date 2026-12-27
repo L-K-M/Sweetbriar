@@ -106,7 +106,11 @@ fn interrupted_page_resumes_without_redownloading_committed_mail() {
     );
     let mailboxes = block_on(engine.mailboxes(&id)).unwrap().mailboxes;
     assert_eq!(mailboxes.len(), 1);
-    assert_eq!((mailboxes[0].total, mailboxes[0].unread), (1, 0));
+    assert_eq!(
+        (mailboxes[0].total, mailboxes[0].unread),
+        (0, 0),
+        "the @removed delta vanished the only listed message"
+    );
     assert_eq!(
         block_on(engine.connect_graph("receipt", None, String::new(), vec![], vec![])).unwrap(),
         id

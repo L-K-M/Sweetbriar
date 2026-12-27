@@ -670,7 +670,9 @@ async fn folder(
         worker
             .resources()
             .write(WritePriority::Sync, move |tx| {
-                graph::forget_unfetched(tx, &account, mailbox.id, &removed)?;
+                for key in &removed {
+                    graph::remove_graph_message(tx, &account, mailbox.id, key)?;
+                }
                 graph::graph_checkpoint(tx, mailbox.id, checkpoint.as_deref(), done)
             })
             .await?;
