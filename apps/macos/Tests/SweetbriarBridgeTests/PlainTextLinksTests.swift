@@ -48,6 +48,13 @@ struct PlainTextLinksTests {
         #expect(found(text) == ["https://example.org", "https://example.net"])
     }
 
+    @Test("a long run of brackets takes no time", .timeLimit(.minutes(1)))
+    func bracketRun() {
+        let brackets = String(repeating: ")", count: 200_000)
+        let links = PlainTextLinks.find(in: "https://example.org/" + brackets)
+        #expect(links.map(\.url.absoluteString) == ["https://example.org/"])
+    }
+
     @Test("a message has a bounded number of links")
     func bounded() {
         let text = String(repeating: "https://example.org ", count: PlainTextLinks.limit + 5)

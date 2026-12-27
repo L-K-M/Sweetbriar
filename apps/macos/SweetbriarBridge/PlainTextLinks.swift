@@ -49,10 +49,13 @@ public enum PlainTextLinks {
     private static func withoutSentence(_ address: String) -> String {
         let brackets: [Character: Character] = [")": "(", "]": "[", "}": "{"]
         var address = Substring(address)
+        // Counted once: a sender can write a line of nothing but brackets.
+        var counts: [Character: Int] = [:]
+        for character in address { counts[character, default: 0] += 1 }
         while let last = address.last {
             if let open = brackets[last] {
-                let opened = address.count { $0 == open }
-                guard address.count(where: { $0 == last }) > opened else { break }
+                guard counts[last, default: 0] > counts[open, default: 0] else { break }
+                counts[last, default: 0] -= 1
             } else if !".,;:!?'’”»…*_".contains(last) {
                 break
             }
