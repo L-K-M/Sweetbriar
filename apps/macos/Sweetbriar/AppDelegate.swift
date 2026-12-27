@@ -162,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 switch action {
                 case .create: self?.presentError("Couldn't create a draft", error)
                 case .open: self?.presentError("Couldn't open the draft", error)
+                case .delete: self?.presentError("Couldn't delete the draft", error)
                 }
             })
         if let composeWindows { ComposeRestorer.shared.attach(composeWindows) }
@@ -170,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                                               readingViewMemory: readingViewMemory,
                                               openBackups: { [weak self] in self?.showSettings(tab: .backups) },
                                               openDraft: { [weak self] in self?.composeWindows?.open(draftId: $0) },
+                                              deleteDraft: { [weak self] in self?.composeWindows?.delete(draftId: $0) },
                                               composeCommands: menuBuilder)
         composeWindows?.onWindowsChanged = { [weak mainWindow] in mainWindow?.draftsChanged() }
         self.mainWindow = mainWindow

@@ -406,6 +406,16 @@ is up. Choosing any other entry brings its message list back.
   during quit or restore and while archive writes are unavailable). A
   draft that has since been sent or discarded opens nothing; the list
   reloads.
+- **Deleting:** Delete, or "Delete Draft…" in a row's context menu, asks
+  and then calls `discard_draft` (07). An open window of that draft closes
+  without saving first; the next row is chosen. A queued draft can't be
+  deleted here: the Out Box cancels its send first.
+- **Nothing written:** when a new message closes with no recipient,
+  subject, file or text besides its own signature, its draft is discarded
+  without asking, also at quit. So is one that never was saved, after
+  Close Without Saving.
+- **Selection** follows the draft, not the row number: a save moves a
+  draft to the top.
 - **Refresh:** the list reloads when chosen, when a compose window opens
   or closes, and on Retry. One reload runs at a time; a reload asked
   for meanwhile runs once after it. A failed reload keeps the previous

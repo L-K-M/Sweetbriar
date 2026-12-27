@@ -19,7 +19,7 @@ final class ComposeWindows {
     private let openCore: @MainActor () async throws -> any ComposeSource
     /// What failed, for the error's title.
     enum Action {
-        case create, open
+        case create, open, delete
     }
 
     private let reportError: @MainActor (Action, any Error) -> Void
@@ -142,6 +142,29 @@ final class ComposeWindows {
         }
         guard opening[draftId] == nil else { return }
         _ = openStored(draftId, reportsErrors: true)
+    }
+
+    /// Delete a draft from the Drafts list, once the user agreed: its
+    /// window, if open, closes without saving first.
+    func delete(draftId: String) {
+        guard !isQuitting, opening[draftId] == nil, backups.beginCompose() else {
+            return NSSound.beep()
+        }
+        let request = UUID()
+        pending[request] = Task { [self] in
+            defer {
+                pending[request] = nil
+                backups.endCompose()
+                onWindowsChanged?()
+            }
+            do {
+                let core = try await openCore()
+                if let window = windows[draftId], !(await window.closeWithoutSavingAndWait()) { return }
+                _ = try await core.discardDraft(idempotencyKey: request.uuidString, draftId: draftId)
+            } catch {
+                if !isQuitting { reportError(.delete, error) }
+            }
+        }
     }
 
     /// AppKit restoration (spec/08 "Windows"): the same admission and

@@ -889,6 +889,19 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         return await task.value
     }
 
+    /// Whether a new message closes with nothing worth keeping: nothing
+    /// written, or nothing saved and the rest given up. Its empty draft
+    /// would stay in Drafts (local) for good.
+    private func leavesNothing(_ mode: CloseMode) -> Bool {
+        guard opening == .newMessage, model.draft?.state == .editing, model.failure == nil else {
+            return false
+        }
+        switch mode {
+        case .save: return identityControls.model.isBlank
+        case .abandonEdits: return model.baseRevisionId == nil
+        }
+    }
+
     /// Synchronous admission also fences a deadline in the sheet's response
     /// callback, before another main-actor task can begin a new save.
     private func beginClose(mode: CloseMode) -> Task<Bool, Never>? {
@@ -955,6 +968,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             await autosave.stopAndWait()
             for field in recipientFields { await field.stopAndWait() }
             await identityControls.stopAndWait()
+            if leavesNothing(mode) { await model.discard() }
             model.stop()
             finished = true
             replyAccountTask?.cancel()

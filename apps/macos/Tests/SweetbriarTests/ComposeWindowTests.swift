@@ -987,7 +987,8 @@ struct ComposeWindowTests {
             let gate = ComposeGate()
             await f.source.holdCreate(gate)
             let owner = f.makeOwner()
-            owner.newMessage()
+            // A message with nothing in it would leave no draft to look for.
+            owner.newMessage(link: MailtoLink(subject: "Drained"))
             try #require(await composeEventually { await f.source.creates == 1 })
             #expect(owner.windows.isEmpty && f.backups.restoreBlockedReason?.contains("compose") == true)
             let completion = ComposeCompletion()
@@ -1006,7 +1007,7 @@ struct ComposeWindowTests {
             let drafts = try await f.bridge.drafts()
             let row = try #require(drafts.first)
             #expect(drafts.count == 1)
-            #expect(try await f.bridge.draft(id: row.draftId).revision?.seq == 1)
+            #expect(try await f.bridge.draft(id: row.draftId).revision?.subject == "Drained")
         }
     }
 
@@ -1899,8 +1900,10 @@ private final class RestoredWindows { var results: [(window: NSWindow?, refused:
 private actor ListedDrafts: DraftListSource {
     private var rows: [DraftSummary]
     private var failure: CoreFailure?
-    init(_ ids: [String]) {
-        rows = ids.map {
+    init(_ ids: [String]) { rows = Self.rows(ids) }
+    func list(_ ids: [String]) { rows = Self.rows(ids) }
+    private static func rows(_ ids: [String]) -> [DraftSummary] {
+        ids.map {
             DraftSummary(
                 draftId: $0, state: .editing, accountId: nil, identityId: nil, subject: "Subject \($0)",
                 to: [], cc: [], bcc: [], updatedAtMs: 0, attempt: nil)
@@ -2040,6 +2043,111 @@ struct ComposeDraftsNavigationTests {
         #expect(opened.ids == ["d2", "d2"])
     }
 
+    /// A save moves a draft to the top; Return must still open the draft
+    /// that was chosen, not the one now in its row.
+    @Test func theChosenDraftStaysChosenWhenTheOrderChanges() async throws {
+        let source = ListedDrafts(["d1", "d2", "d3"])
+        let list = DraftsListViewController(model: DraftListModel(source: source))
+        _ = list.view
+        let opened = OpenedRows()
+        list.onOpen = { opened.ids.append($0) }
+        list.reload()
+        try #require(await composeEventually { list.tableView.numberOfRows == 3 })
+        list.tableView.selectRowIndexes([1], byExtendingSelection: false)
+
+        await source.list(["d3", "d1", "d2"])
+        list.reload()
+        try #require(await composeEventually { list.model.rows.first?.id == "d3" })
+        try #require(await composeEventually { list.tableView.selectedRow == 2 })
+        list.openChosen()
+        #expect(opened.ids == ["d2"])
+    }
+
+    @Test func deleteAsksAndChoosesTheNextDraft() async throws {
+        let source = ListedDrafts(["d1", "d2", "d3"])
+        let list = DraftsListViewController(model: DraftListModel(source: source))
+        _ = list.view
+        let deleted = OpenedRows()
+        list.onDelete = { deleted.ids.append($0) }
+        let question = DeleteQuestion()
+        list.confirmDelete = {
+            question.asked.append($0.id)
+            return question.answer
+        }
+        list.reload()
+        try #require(await composeEventually { list.tableView.numberOfRows == 3 })
+        list.tableView.selectRowIndexes([1], byExtendingSelection: false)
+        let key = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                context: nil, characters: "\u{7F}", charactersIgnoringModifiers: "\u{7F}",
+                isARepeat: false, keyCode: 51))
+        list.tableView.keyDown(with: key)
+        try #require(await composeEventually { question.asked == ["d2"] })
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(deleted.ids.isEmpty)
+
+        question.answer = true
+        list.tableView.keyDown(with: key)
+        try #require(await composeEventually { deleted.ids == ["d2"] })
+        await source.list(["d1", "d3"])
+        list.reload()
+        try #require(await composeEventually { list.tableView.numberOfRows == 2 })
+        #expect(list.tableView.selectedRow == 1, "d3 is chosen next")
+    }
+
+    /// The window's content reaches under the toolbar, which must not
+    /// cover the error and its Retry button.
+    @Test func theErrorSitsBelowTheToolbar() async throws {
+        let source = ListedDrafts(["d1"])
+        await source.fail(.unavailable(reason: "offline"))
+        let list = DraftsListViewController(model: DraftListModel(source: source))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 400),
+            styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.toolbar = NSToolbar(identifier: "test")
+        window.contentViewController = list
+        window.setContentSize(NSSize(width: 400, height: 400))
+        list.reload()
+        try #require(await composeEventually { !list.errorLabel.isHiddenOrHasHiddenAncestor })
+        list.view.layoutSubtreeIfNeeded()
+        let error = list.errorLabel.convert(list.errorLabel.bounds, to: nil)
+        #expect(window.contentLayoutRect.height < 400, "a toolbar covers the top")
+        #expect(error.maxY <= window.contentLayoutRect.maxY)
+
+        await source.fail(nil)
+        list.reload()
+        try #require(await composeEventually { list.errorLabel.isHiddenOrHasHiddenAncestor })
+        window.close()
+    }
+
+    /// ⌘N and ⌘W leave nothing behind; a word does.
+    @Test func aNewMessageWithNothingInItLeavesNoDraft() async throws {
+        try await withComposeFixture { f in
+            let owner = f.makeOwner()
+            owner.newMessage()
+            try #require(await composeEventually { owner.windows.values.first?.textView.isEditable == true })
+            let empty = try #require(owner.windows.values.first)
+            #expect(await empty.closeAndWait())
+            #expect(try await f.bridge.drafts().isEmpty)
+
+            owner.newMessage()
+            try #require(await composeEventually { owner.windows.values.first?.textView.isEditable == true })
+            let written = try #require(owner.windows.values.first)
+            editCompose(written, subject: "", body: "x")
+            #expect(await written.closeAndWait())
+            #expect(try await f.bridge.drafts().map(\.draftId) == [written.model.draftId])
+
+            owner.open(draftId: written.model.draftId)
+            try #require(await composeEventually { !owner.windows.isEmpty })
+            owner.delete(draftId: written.model.draftId)
+            try #require(await composeEventually { owner.windows.isEmpty })
+            try #require(await composeEventually { (try? await f.bridge.drafts().isEmpty) == true })
+            #expect(f.errors.isEmpty)
+        }
+    }
+
     @Test func aDoubleClickOnNoRowOpensNothing() async throws {
         let list = DraftsListViewController(model: DraftListModel(source: ListedDrafts(["d1", "d2"])))
         _ = list.view
@@ -2075,3 +2183,9 @@ struct ComposeDraftsNavigationTests {
 
 @MainActor
 private final class OpenedRows { var ids: [String] = [] }
+
+@MainActor
+private final class DeleteQuestion {
+    var answer = false
+    var asked: [String] = []
+}
