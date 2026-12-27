@@ -34,6 +34,10 @@ final class AccountsSettingsModel {
     /// added, and a replaced load's late list, error or end must not land
     /// over the newer one's.
     private var loadGeneration: UInt64 = 0
+    /// A previews write invalidates reads already under way, while a
+    /// newer write supersedes an older one's answer.
+    private var previewsReadGeneration: UInt64 = 0
+    private var previewsWriteGeneration: UInt64 = 0
 
     /// Called after a command lands, so the main window re-reads what
     /// names and shows the accounts (the sidebar, the window subtitle
@@ -152,7 +156,7 @@ final class AccountsSettingsModel {
         }
         // The previews toggle reads its own setting, so a failed list
         // read doesn't leave it showing a default.
-        await loadPreviews(for: generation)
+        await loadPreviews()
     }
 
     private func readMailboxes(of accounts: [Account]) async throws -> [String: [Mailbox]] {
@@ -165,9 +169,10 @@ final class AccountsSettingsModel {
     }
 
     /// Re-read the previews setting; a failure keeps the last value.
-    /// For a `load`, nothing lands once a newer load has replaced it.
-    func loadPreviews(for generation: UInt64? = nil) async {
-        let current = { generation == nil || generation == self.loadGeneration }
+    func loadPreviews() async {
+        previewsReadGeneration &+= 1
+        let readGeneration = previewsReadGeneration
+        let current = { readGeneration == self.previewsReadGeneration }
         previewsError = nil
         do {
             let settings = try await source.settings()
@@ -191,12 +196,19 @@ final class AccountsSettingsModel {
 
     /// Write the previews setting. The toggle snaps back on failure.
     func setPreviews(_ enabled: Bool) async {
+        // A read that began before this write must not put the old
+        // value back after the write lands.
+        previewsReadGeneration &+= 1
+        previewsWriteGeneration &+= 1
+        let writeGeneration = previewsWriteGeneration
         previewsError = nil
         let value = enabled ? Self.previewsOn : Self.previewsOff
         do {
             _ = try await source.setSetting(key: Self.previewsSettingKey, value: value)
+            guard writeGeneration == previewsWriteGeneration else { return }
             previewsEnabled = enabled
         } catch {
+            guard writeGeneration == previewsWriteGeneration else { return }
             previewsError = error.localizedDescription
         }
     }
@@ -264,6 +276,11 @@ final class AccountsSettingsModel {
             commandStatus = nil
             return
         }
+        // An older list load must not land an Active snapshot after this
+        // command has changed the account.
+        loadGeneration &+= 1
+        isLoading = false
+        let generation = loadGeneration
         busyAccountId = accountId
         commandError = nil
         commandStatus = nil
@@ -282,8 +299,11 @@ final class AccountsSettingsModel {
         onAccountsChanged()
         do {
             let listed = try await source.accounts()
-            mailboxes = try await readMailboxes(of: listed)
+            let read = try await readMailboxes(of: listed)
+            guard generation == loadGeneration else { return }
+            mailboxes = read
             accounts = listed
+            loadError = nil
         } catch {
             // The command landed; only the list is stale.
             commandError = "\(status), but the account list didn't refresh: "
