@@ -228,7 +228,9 @@ conversation; the Bridge account sheet is no longer offered.
   link to Proton's 2FA settings page in the default browser.
 - **Signing in again** (from the account's health row, "Sign in again",
   and the account's sidebar context menu, "Sign In Again…") opens the
-  same sheet for that account, with the username fixed.
+  same sheet for that account, with the username fixed. The context menu
+  offers it for a Microsoft 365 account too, and "Change Password…" for an
+  IMAP one that signs in here.
 - **Verifying during sync** (04-sync-proton "Human verification during
   sync"): while the engine holds Proton's challenge, the account's
   health row offers "Verify…", which opens the human-verification sheet

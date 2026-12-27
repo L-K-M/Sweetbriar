@@ -30,6 +30,11 @@ struct GraphAccountTests {
         #expect(GraphAuth.canonicalUUID("") == nil)
     }
 
+    @Test func reauthorizationNamesTheExistingMailboxFlow() {
+        #expect(GraphAccountSheet.title(signingInAgain: false) == "Add Microsoft 365 Account")
+        #expect(GraphAccountSheet.title(signingInAgain: true) == "Sign In to Microsoft 365")
+    }
+
     @Test func theAuthorizeURLAsksForDelegatedMailAccess() throws {
         let url = try #require(GraphAuth.authorizeURL(
             tenant: Self.tenant, client: Self.client, state: Self.state, challenge: GraphAuth.challenge(for: Self.verifier)

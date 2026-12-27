@@ -28,6 +28,9 @@ when the user closes a link's page, so offer to open it again.
 
 For an account imported from another app (spec/08), and for one that signs
 in again, show its address and pass it as `login_hint`; otherwise ask Microsoft's page to offer a choice of accounts.
+For an existing account, the same sheet is offered from Settings, Activity
+and the account's sidebar context menu. It says that it is signing in to
+Microsoft 365 rather than adding an account.
 Reject malformed or mismatched callbacks. Microsoft puts a slash after the
 registered address. Request delegated User.Read, Mail.ReadWrite, Mail.Send
 and offline_access. No client secret.
