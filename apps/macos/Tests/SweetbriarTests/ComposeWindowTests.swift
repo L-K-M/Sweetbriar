@@ -2143,6 +2143,16 @@ struct ComposeDraftsNavigationTests {
             try #require(await composeEventually { !owner.windows.isEmpty })
             owner.delete(draftId: written.model.draftId)
             try #require(await composeEventually { owner.windows.isEmpty })
+            // A double-click on the row that is going away opens nothing.
+            owner.open(draftId: written.model.draftId)
+            try #require(await composeEventually { (try? await f.bridge.drafts().isEmpty) == true })
+            #expect(owner.windows.isEmpty)
+
+            // One that was never saved is deleted once, not twice.
+            owner.newMessage()
+            try #require(await composeEventually { owner.windows.values.first?.textView.isEditable == true })
+            owner.delete(draftId: try #require(owner.windows.keys.first))
+            try #require(await composeEventually { owner.windows.isEmpty })
             try #require(await composeEventually { (try? await f.bridge.drafts().isEmpty) == true })
             #expect(f.errors.isEmpty)
         }

@@ -408,8 +408,9 @@ is up. Choosing any other entry brings its message list back.
   reloads.
 - **Deleting:** Delete, or "Delete Draft…" in a row's context menu, asks
   and then calls `discard_draft` (07). An open window of that draft closes
-  without saving first; the next row is chosen. A queued draft can't be
-  deleted here: the Out Box cancels its send first.
+  without saving first. If the deleted row was the chosen one, the next is
+  chosen. A queued draft can't be deleted here: the Out Box cancels its
+  send first.
 - **Nothing written:** when a new message closes with no recipient,
   subject, file or text besides its own signature, its draft is discarded
   without asking, also at quit. So is one that never was saved, after
@@ -858,7 +859,8 @@ A message window is the reader for one message on its own, with its own
     actionable status and an explicit save retry; never discard unsaved
     text or retry conflicts automatically. Close Without Saving requires
     explicit confirmation: it drops only unsaved editor changes, keeps
-    the last saved revision, and does not call `discard_draft`. It must
+    the last saved revision, and does not call `discard_draft`, except for
+    a new message that never was saved ("Nothing written"). It must
     await any begun save before closing; an acknowledged save is not
     rolled back. Its confirmation pauses the quiet-period timer and
     must not trigger a blur save itself; Keep Editing restarts the timer.

@@ -880,7 +880,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     /// saved revisions, including a late receipt, remain in the archive.
     func closeWithoutSavingAndWait() async -> Bool { await close(mode: .abandonEdits) }
 
-    private enum CloseMode { case save, abandonEdits }
+    /// Close for the Drafts list's Delete, which discards the draft itself.
+    func closeForDeletionAndWait() async -> Bool { await close(mode: .deletion) }
+
+    private enum CloseMode { case save, abandonEdits, deletion }
 
     private func close(mode: CloseMode) async -> Bool {
         if finished { return true }
@@ -899,6 +902,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         switch mode {
         case .save: return identityControls.model.isBlank
         case .abandonEdits: return model.baseRevisionId == nil
+        case .deletion: return false
         }
     }
 
@@ -1652,7 +1656,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         renderChrome()
         window?.title = IdentityStripContent.windowTitle(
             subject: model.content?.subject ?? "", identity: identityControls.model.selectedIdentity)
-        if closeIntent == .abandonEdits {
+        if closeIntent == .abandonEdits || closeIntent == .deletion {
             statusLabel.stringValue =
                 model.isSaving ? "Waiting for an in-progress save…" : "Closing without another save…"
         } else if keepingBoth != nil {
