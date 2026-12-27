@@ -110,6 +110,16 @@ NetworkRoute gateway comparison, the HangWatch `print` diagnostics, the
 IntegrityBanner re-measure, the monogram empty-id fallback, the Out Box
 and Drafts row heights, and the ideas below.
 
+The Claude Opus 5.6 pass of `fdcbd569` (2026-12-27) read the shell, the
+bridge and the sync workers, and drove a Debug build over a 260-message
+synthetic import in Dark Mode. Its fixes are open as PRs #793 (one
+unusable Microsoft 365 item), #798 (read and star for IMAP), #799
+(quitting right after Send), #800 (a body whose web process ended), #801
+(links in plain text), #802 (the list's rows), #803 (IMAP health in the
+sidebar), #804 (deleting drafts), #805 (saving attachments), #806
+(shortcuts in help tags), #807 (forgotten attachments) and #808 (late
+new-mail banners). The entries they settle have left this file.
+
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
 
@@ -383,26 +393,6 @@ A hit in an attachment's name looks just as random: a search for
 agreement.pdf"). Measure the per-hit passage against spec/08's search
 budget before shipping it.
 
-### A saved draft cannot be discarded from the UI
-
-Missing features — important
-
-`DraftModel.discard()`, the FFI `discardDraft` and the core
-`discard_draft` exist, but no menu or context command calls them.
-Closing a compose window keeps its draft, an untouched blank one
-included, so Drafts (local) only grows; a failed send leaves clutter
-too. spec/05 step 8 defines the semantics (`Conflict` while an attempt
-is live, revisions kept).
-
-Fix: Revise spec/08's Drafts (local) section first. Add a Drafts-list
-context command (`ch.lkmc.Sweetbriar.cmd.discardDraft`) and a Delete key
-path with a confirmation naming the draft, one retained idempotency key
-per draft, routing through `ArchiveWriteTasks`, and an error path that
-keeps the rows. Decide what an open compose window does when its draft
-is discarded elsewhere, and separately whether a never-edited blank new
-draft is discarded on close. Test removal, a live attempt's refusal, an
-idempotent replay, a read-only archive and a failed reload.
-
 ### No keyboard navigation between messages with the reader focused
 
 Missing features — important
@@ -518,6 +508,53 @@ after recovery.
 ---
 
 ## Nice-to-have
+
+### Two filing commands can overlap
+
+Bugs — nice-to-have
+
+Move to… reads the selection's tokens before its palette opens. Archive
+pressed in that moment files the same messages, and the palette then
+acts on a selection that has left the list.
+
+Fix: Let `MainWindowController` admit one filing command at a time, from
+the first token read until the palette or the write has ended. Test with
+a source that holds the token read while a second command arrives.
+
+### Signing in to Microsoft 365 again can connect another mailbox
+
+Bugs — nice-to-have
+
+`GraphAccountSheet.swift:365` passes the account's address as
+`login_hint`, which the browser may ignore. Choosing another mailbox
+there adds or renews that one, and the account that asked still asks,
+with nothing said. Importing accounts has the same gap when its catalog
+read fails.
+
+Fix: Compare the mailbox that answered with the account that asked. If
+they differ, change nothing and name both in the sheet, with "Try Again".
+
+### A mailto draft is discarded when only the save's answer was lost
+
+Bugs — nice-to-have
+
+`ComposeWindows.create` (`Composer/ComposeWindows.swift:98`-`:113`) saves
+a link's fields and discards the new draft on any error, also when the
+save had committed and only its answer failed.
+
+Fix: Keep the save's idempotency key, replay it once, and discard only
+if the replay fails too. Test with a source that commits and then throws.
+
+### Settings reads can overwrite a newer command's result
+
+Bugs — nice-to-have
+
+`AccountsSettingsModel.load()` and `loadPreviews()` store what they read
+although a rename, a pause or a new previews setting may have finished
+while they waited, so the old value comes back until the next read.
+
+Fix: Count finished commands and drop a read that began before the
+latest one. Test with a held read.
 
 ### Snippets stored before block-aware HTML text still join blocks
 
@@ -785,10 +822,6 @@ confirm before fixing.
 - `apps/macos/SweetbriarBridge/ListWindowModel.swift`:
   `filingSelection` computes and sorts ranks for a `.window` token that
   needs none.
-- `apps/macos/Sweetbriar/Reader/HTMLReaderView.swift:426`-`:438`: every
-  keystroke starts a `webView.find` whose completion checks only the
-  body ticket; confirm with two overlapping finds whether an older
-  completion can overwrite a newer one's found or not-found.
 - `crates/sb-engine/src/threads.rs:198`/`:386`: the thread rebuild
   gathers every source and then clones its strings into a second vector;
   confirm the peak memory at 500k messages before changing it.
@@ -1348,6 +1381,31 @@ does for banners, cache the popup's items, and update only surfaces
 whose inputs changed. Keep byte-exact capture, autosave, undo and IME
 handling.
 
+### An import syncs the disk for every message
+
+Performance — nice-to-have
+
+A sample taken during an import shows the writer in `F_FULLFSYNC` below
+`commit_reservation` (`crates/sb-store/src/objects.rs:346`), once per
+stored object. On a busy external disk 260 small messages took more than
+five minutes.
+
+Fix: Measure on an idle internal disk first. If the sync dominates there
+too, find out whether one reservation can cover a batch of objects
+without weakening spec/03's crash rules, and prove it with the
+fault-injection suites.
+
+### Hiding filed rows walks the whole index on the main actor
+
+Performance — nice-to-have
+
+`ListWindowModel.applyHidden` (`ListWindowModel.swift:601`) rebuilds every
+row id for each Archive or Move, although the ranks of the filed rows are
+known.
+
+Fix: Measure one Archive over 500,000 rows. If it costs a frame, remove
+the known ranks in place.
+
 ### Batch writes re-prepare one-row SQL
 
 Performance — nice-to-have
@@ -1412,9 +1470,6 @@ every reader, message windows included, creates its `WKWebView` before
 any HTML is shown
 (`apps/macos/Sweetbriar/Reader/ReaderViewController.swift:94`).
 
-The unconfirmed lead on overlapping find completions
-(`HTMLReaderView.swift`) is the correctness side of the same path.
-
 Fix: Debounce Find while typing and keep Return and ⌘G immediate;
 create the web view on the first HTML render. Measure a message
 window's open time before and after.
@@ -1458,19 +1513,18 @@ Search, selects the occurrence's mailbox through the sidebar reveal from
 #600 and selects the occurrence; the reader's "Received in" chip could
 name the mailbox too.
 
-### Attachments can't be saved, previewed or revealed
+### Attachments can't be previewed or revealed
 
 Missing features — nice-to-have
 
-Since #580 every attachment has a typed row that opens through the core
-lease (`apps/macos/Sweetbriar/Reader/ReaderViewController.swift:638`), but
-Space does not open Quick Look, and there is no Save As… or Reveal in
+PR #805 adds Save As… and opening on mouse-up. Space still doesn't open
+Quick Look on an attachment row, and a saved copy can't be revealed in
 Finder.
 
-Fix: Reuse checked acquisition and copy to a destination the user
-chooses; surface unavailable or damaged parts. Test cancellation,
-collisions, long Unicode names and navigation during acquisition, and
-evaluate Quick Look separately for safety.
+Fix: Evaluate Quick Look separately for safety (it renders hostile files
+in the app's process or an extension), then preview the leased file and
+release the lease when the panel closes. Offer Reveal in Finder after a
+save only.
 
 ### No unread-only filter
 
@@ -1689,7 +1743,8 @@ Use the existing structured address formatter and the selected header
 address. Default to the receiving account's scope so work and personal
 mail stay distinct. Cover multiple From addresses, international
 addresses, starting from a saved view, and Escape restoring the
-original selection.
+original selection. Put Copy Address in the same menu; today the address
+has to be selected by hand.
 
 ### Nothing teaches the search syntax
 
@@ -1867,7 +1922,13 @@ characters, centred, and the measure follows the reader's text size
 fixed-width table would overflow a capped body rather than reflow, so
 that case needs a decision before it is capped.
 
-Fix: Decide the HTML case — cap the canvas and accept the overflow, or
+At 1,400 pt the centred plain-text column starts about 160 pt right of the
+subject above it, so the eye jumps between header and body, while HTML
+mail starts at the header's edge.
+
+Fix: Give the plain-text column the header's leading edge, or centre the
+header with it; the centred measure was a choice, so ask the owner first.
+Decide the HTML case — cap the canvas and accept the overflow, or
 leave sender HTML alone and say so in the spec.
 
 ### The reader's header is a wall of labels
@@ -1886,33 +1947,6 @@ Fix: Move the two rendition buttons and the remote-content notice into
 one trailing row — they are commands and a notice, not metadata — and
 let the attachment list collapse to a single "2 attachments"
 disclosure, so the subject and the sender carry the header.
-
-### The list's rows are three equal lines of text
-
-Aesthetics and theming — nice-to-have
-
-The row is sender and date, subject, snippet
-([row cell](apps/macos/Sweetbriar/AppKitPrototypeList.swift)): the
-subject is the same 13 pt as the sender and the snippet 12 pt in
-secondary colour, so the eye has no reason to land on the subject
-first. Mail gives the subject the weight and the sender the size.
-
-Fix: Give the subject the medium weight and the sender a slightly
-smaller size, keeping the unread bold in the sender. The change is a
-taste call, and the owner's list prototype decision already stands;
-this only nudges it.
-
-### The message-row snippet sits flush against the row boundary
-
-Visual and layout — nice-to-have
-
-`AppKitPrototypeList` frames the text zones at `y=7 h=16`, `y=26 h=15` and
-`y=41 h=13` in a 54 pt cell, so the snippet ends on the bottom edge with
-no inset while the top has 7 pt, and a 12 pt font needs about 14.5 pt of
-line height: descenders crowd the next row. The SwiftUI row clips them.
-
-Fix: Rebalance to about `y=5 h=15`, `y=23 h=15`, `y=41 h=14` and move the
-zone insets into `MessageRowMetrics` for both lists.
 
 ### Settings is one window of five tabs of unequal weight
 
@@ -1986,17 +2020,6 @@ the manifest's attachments include parts with a content id.
 
 Fix: Mark those inline and leave them out, or put them behind a
 disclosure.
-
-### The unread dot has no fixed gutter
-
-Visual and layout — nice-to-have
-
-An unread row indents its sender past the dot while subject and snippet
-keep the column (sender at x 269, subject at x 257), so the three lines
-of every unread row are out of step
-([row layout](apps/macos/Sweetbriar/AppKitPrototypeList.swift#L802)).
-
-Fix: Reserve the dot's width for all rows.
 
 ### Row markers can vanish on a selected row
 
@@ -2157,19 +2180,6 @@ Fix: Move the actions to the trailing edge, make Import (then Done) the
 default button and Cancel Import the cancel button (Escape). Recheck
 after PR #696, which changes the same sheet.
 
-### Reader attachments open on mouse-down
-
-Usability — nice-to-have
-
-`apps/macos/Sweetbriar/Reader/AttachmentRowView.swift:190`
-(`mouseDown(with:)`) calls `onOpen?()` on press, so a press-and-drag
-that starts on a row and ends elsewhere still opens the attachment.
-The row advertises a button role, and buttons act on click-up inside
-their bounds.
-
-Fix: Open in `mouseUp` only while the pointer is still inside
-`bounds`, and test a synthetic press-move-release.
-
 ### Reply attributions quote the time in UTC
 
 Usability — nice-to-have
@@ -2204,7 +2214,11 @@ Usability — nice-to-have
 The composer's commands are one row of equal buttons, and Settings is
 the fixed tab window above.
 
-Fix: Prototype a toolbar for Send, Attach and format with a menu for the
+Fix: Rename "Refresh Identities", a developer's word, to what it does
+for the user, and move "Close Without Saving…" away from Send (both in
+`Composer/ComposeIdentityControls.swift:12` and
+`ComposeWindowController.swift:65`). Prototype a toolbar for Send, Attach
+and format with a menu for the
 rest, lighter field separators, a borderless editor and a compact save
 status; keep every command, warning and identifier, and compare small,
 dark and VoiceOver behaviour before revising spec/08.
@@ -2264,6 +2278,35 @@ live: "Your receipt from Harbor Coffee Co.").
 
 Fix: In `sb-mime`'s summary, skip that line and take the next, with a
 spec line in 07 for the snippet's rule.
+
+### A useless plain part becomes the preview
+
+Usability — nice-to-have
+
+Newsletters often carry a text part that only says "See HTML" or "View
+this email in your browser", and the list shows that sentence as the
+message's preview.
+
+Fix: In `sb-mime`'s summary, take the snippet from the HTML part when the
+text part is under about 80 characters and the HTML part has at least
+five times as much text. Specify the rule in 07 beside the snippet's, and
+test it with a newsletter, a real short note and an HTML part that holds
+only a tracking image.
+
+### Small visual slips
+
+Visual and layout — nice-to-have
+
+Seen side by side in the running app:
+
+- The list says 09:44 and the reader 9:44 for the same message. Use one
+  time style for both.
+- "Show All Recipients" starts 2 pt right of the lines above it, and the
+  tag field and the note 5 pt right. Give all of them the subject's edge.
+- The welcome text ends with "so." alone on its last line. Shorten the
+  sentence.
+
+Fix: One pull request for all three.
 
 ### "No Subject" is spelled three ways
 
@@ -2353,6 +2396,17 @@ disables its Accounts tab.
 
 Fix: Give `WelcomeEmptyState` an observable write admission and disable
 its actions by the File menu's rule; test the disabled state.
+
+### A running import can't be seen once its sheet is closed
+
+Usability — nice-to-have
+
+Close keeps the import going, but the window then shows the welcome and
+"0 messages" until the first batch commits, which takes minutes on a slow
+disk. The user can't tell a running import from a failed one.
+
+Fix: While an import job runs, show "Importing 0 of 260…" where the list
+is empty, with a button that opens the sheet again.
 
 ### Import progress sits at "0 of N" until the first batch commits
 
@@ -2836,6 +2890,72 @@ question that got no reply in N days without having asked for a
 reminder, and messages to you that ask something you haven't answered.
 Nothing leaves the Mac.
 
+### Weekday check
+
+Ideas — nice-to-have
+
+"See you on Tuesday, 14 January", and the 14th is a Wednesday. Everyone
+has sent this, and hardly any mail client notices. Underline it in the
+composer and offer both corrections: the right weekday, or the nearest
+date that is a Tuesday.
+
+Fix: A pure `SweetbriarBridge` function that finds a weekday next to a
+date and compares them, for English, German and French to begin with. It
+stays silent when the year is unclear and skips quoted text, as
+`AttachmentMention` (PR #807) does. Mark it as the spelling checker marks
+a word, never with a dialog.
+
+### First letter
+
+Ideas — nice-to-have
+
+A quiet line in the reader, "First message from this address", when the
+archive holds no earlier mail from it. It greets a new acquaintance, and
+it warns when a familiar name suddenly writes from an unknown address.
+
+Fix: Add an indexed lookup of the oldest message by normalised sender
+address to the reader's record (07). Say nothing while the archive is
+still syncing, when "first" would be a guess. Say it more plainly when
+the display name matches another known address.
+
+### Earlier versions of an attachment
+
+Ideas — nice-to-have
+
+When `Offer v3.pdf` arrives, its row could say "2 earlier versions" and
+list files with a similar name from the same people, newest first.
+
+Fix: Attachment names are in the search index. Strip version marks
+(`v3`, `final`, `(2)`, dates), look up the stem among the
+correspondents' mail, and open the message a version came with. Look it
+up when the row is asked, not on every open.
+
+### Pressed flowers
+
+Ideas — nice-to-have
+
+An empty Inbox shows a small line drawing of a sweetbriar, in the stage
+the plant has at that time of year: bare thorns, leaves, bud, bloom, hip.
+No counter, no streak and no animation. It joins the empty-inbox
+illustration of the spike list below and the blooming Dock briar above;
+draw the stages once for both.
+
+Fix: Four to six vector drawings in the label colours, behind the text of
+the empty state, chosen by month, with the hemisphere from the region.
+
+### Read a message aloud
+
+Ideas — nice-to-have
+
+Edit → Speech works on selected plain text only. The Reading view's text
+already leaves out navigation and hidden text, so it is what one wants to
+hear while cooking.
+
+Fix: View → Start Speaking reads the Reading view's text with
+`AVSpeechSynthesizer`, in the voice of the text's language, without
+quotes and signature, and stops when another message is opened. Add it to
+`ShortcutCatalog` only if it gets keys.
+
 ### Experiments worth a spike
 
 Ideas — nice-to-have
@@ -3100,6 +3220,13 @@ end would be a small, self-contained addition. Spec first (spec/10).
   enforces that the shortcut catalog and the menu bar give the same
   keys, so the catalog cannot drift silently (2026-12-27 pass).
 
+- Overlapping HTML finds don't mix their results: each find carries
+  `findRequest` (`HTMLReaderView.swift:613`) and an older completion is
+  dropped (2026-12-27 pass).
+- A 401 after a token refresh doesn't loop the Microsoft 365 worker:
+  `cached` is false on the second try, so the account pauses and asks for
+  a sign-in (2026-12-27 pass).
+
 ## Notes for agents working on this Mac
 
 - `cargo` is not on PATH: put rustup's proxies first,
@@ -3143,6 +3270,11 @@ end would be a small, self-contained addition. Spec first (spec/10).
   default), so a screenshot may show the other one; check
   `desktop window list --pid <pid>` first. `desktop type` doesn't reach
   the toolbar search field.
+- A click that needs no focus: take `snapshot_id` from `desktop see --app
+  PID:<pid> --json`, then `desktop click --window-id <id> --at x,y
+  --snapshot <snapshot_id>` with window coordinates. Take a new snapshot
+  for each click. Keep an import walkthrough's data root on the internal
+  disk; on the Lexar the import waits minutes for disk syncs.
 - Keep review worktrees, cargo targets and DerivedData on the Lexar:
   `mktemp -d /Volumes/lexar-2tb-2026/Scratch/worktrees/review.XXXXXXXX`,
   then `CARGO_TARGET_DIR` and `-derivedDataPath` under it. A Swift-only
