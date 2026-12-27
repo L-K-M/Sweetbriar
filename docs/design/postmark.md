@@ -1,8 +1,8 @@
 # Postmark: the send-off
 
-The design note behind the send-off. spec/08 "Composer" specifies it;
-this note keeps the reasoning, the alternatives and what changed along
-the way.
+The design note behind the send-off and the filing flights. spec/08
+specifies them ("Composer" and "Keyboard filing"); this note keeps the
+reasoning, the alternatives and what changed along the way.
 
 Sweetbriar exists so that mail leaves from the account you meant. Three
 ideas for making that feel like something, then the one that was built.
@@ -179,3 +179,23 @@ The prototype's open items, and what became of them:
   this Mac's display is 1x, so nobody has looked at it on a Retina
   screen yet.
 - The sounds were measured, and are still unheard by a person.
+
+## Bundles, built later
+
+The owner then asked for all three. Bundles ships as spec/08 "Keyboard
+filing" describes it, changed by a review of the draft and by looking:
+
+- Cards are drawn, not snapshots: a row's cell draws no background, so
+  a snapshot came out see-through, and taking one spent the rows' 50 ms.
+- A bundle leaves when its account's call is answered rather than
+  waiting 40% of the way: the calls run one account after another. One
+  without an answer after a second fades where it waits.
+- A refused bundle falls without words; the sheet says why.
+- No hang under the palette: it showed the selection twice and moved
+  two things for one choice. Move to… flies when Return files.
+- The landing row's dip is a pulse drawn over the window, since the
+  sidebar rebuilds its rows as their counts change.
+- The toast's stubs carry the monogram as well as the color, and the
+  announcement names each account's share.
+- The band ties the bundle near its trailing end; the first render put
+  it across the sender's name.
