@@ -286,7 +286,9 @@ public final class ActivityModel {
             }
         }
         let accountsTicket = healthTicket
-        var failure: (any Error)?
+        var accountsFailure: (any Error)?
+        var intentsFailure: (any Error)?
+        var recoveryFailure: (any Error)?
         var newAccounts: [AccountHealth]?
         var newIntents: IntentPage?
         var newRecovery: RecoveryPage?
@@ -296,8 +298,9 @@ public final class ActivityModel {
         } catch is CancellationError {
             return
         } catch {
-            failure = error
+            accountsFailure = error
         }
+        let pageTicket = intentsTicket
         do {
             // The query itself returns parked and quarantined only, so
             // the filter names neither (spec/07).
@@ -308,7 +311,7 @@ public final class ActivityModel {
         } catch is CancellationError {
             return
         } catch {
-            failure = failure ?? error
+            intentsFailure = error
         }
         do {
             newRecovery = try await source.recovery(
@@ -317,19 +320,28 @@ public final class ActivityModel {
         } catch is CancellationError {
             return
         } catch {
-            failure = failure ?? error
+            recoveryFailure = error
         }
-        guard ticket == readTicket else { return }
+        guard generation == readGeneration, ticket == readTicket else { return }
         if let newAccounts, accountsTicket == healthTicket { accounts = newAccounts }
-        if let newIntents {
-            intents = newIntents.rows
-            intentsTruncated = newIntents.hasMore
-        }
         if let newRecovery {
             recovery = newRecovery.rows
             recoveryTruncated = newRecovery.hasMore
         }
-        loadError = failure
+
+        // A command may have re-read the page while this read was
+        // waiting for intents or recovery. Keep its rows and any error.
+        guard pageTicket == intentsTicket else {
+            loadError = loadError ?? accountsFailure ?? recoveryFailure
+            return
+        }
+        if let newIntents {
+            // Retire older command reads only once we have a replacement.
+            intentsTicket &+= 1
+            intents = newIntents.rows
+            intentsTruncated = newIntents.hasMore
+        }
+        loadError = accountsFailure ?? intentsFailure ?? recoveryFailure
     }
 
     private func finishRead() {
