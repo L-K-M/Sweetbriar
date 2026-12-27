@@ -32,6 +32,15 @@ struct ActivityPresentationTests {
     }
 
     @Test
+    func imapSyncConditionsNameTheMailServer() {
+        for condition in [AccountCondition.notAnswering(nextRetry: now), .rateLimited(until: now)] {
+            let line = presentation.condition(condition, lastSync: nil, now: now, kind: .imap)
+            #expect(line.title.contains("mail server"))
+            #expect(!line.title.contains("Proton"))
+        }
+    }
+
+    @Test
     func everyConditionMatchesTheSpecTable() {
         let p = presentation
         #expect(p.condition(.paused, lastSync: nil, now: now) == ActivityLine(title: "Paused"))

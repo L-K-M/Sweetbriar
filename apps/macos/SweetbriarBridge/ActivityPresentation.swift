@@ -52,7 +52,13 @@ public struct ActivityPresentation: Sendable {
     public func condition(
         _ condition: AccountCondition, lastSync: Date?, now: Date, kind: AccountKind? = nil
     ) -> ActivityLine {
-        let service = kind == .graph ? "Microsoft 365" : "Proton"
+        let service: String =
+            switch kind {
+            case .graph: "Microsoft 365"
+            case .imap: "The mail server"
+            case .local: "This archive"
+            case .proton, nil: "Proton"
+            }
         switch condition {
         case .paused:
             return ActivityLine(title: "Paused")
