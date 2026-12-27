@@ -6936,8 +6936,8 @@ Used by:
 - `bitfields 1.0.3` — <https://github.com/gregorygaines/bitfields-rs>
 - `chrono 0.4.45` — <https://github.com/chronotope/chrono>
 - `crc24 0.1.6` — <https://github.com/sellibitze/crc24-rs.git>
-- `imap-codec 2.0.0-alpha.9` — <https://github.com/duesee/imap-codec>
-- `imap-types 2.0.0-alpha.7` — <https://github.com/duesee/imap-codec>
+- `imap-codec 2.0.0-alpha.10` — <https://github.com/duesee/imap-codec>
+- `imap-types 2.0.0-alpha.8` — <https://github.com/duesee/imap-codec>
 - `jni-macros 0.22.4` — <https://github.com/jni-rs/jni-rs>
 - `jni-sys-macros 0.4.1` — <https://github.com/jni-rs/jni-sys>
 - `jni 0.22.4` — <https://github.com/jni-rs/jni-rs>
