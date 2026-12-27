@@ -11,7 +11,7 @@ import Testing
 @Suite("the keyboard shortcut reference")
 @MainActor
 struct ShortcutHelpTests {
-    @Test func coversTheCoreWorkflows() {
+    @Test func coversTheCoreWorkflows() throws {
         let rows = ShortcutCatalog.sections.flatMap(\.rows)
         let actions = rows.map(\.action)
         for expected in [
@@ -23,6 +23,13 @@ struct ShortcutHelpTests {
             #expect(actions.contains(expected), "missing \(expected)")
         }
         #expect(rows.allSatisfy { !$0.action.isEmpty })
+        for accountSetup in [
+            "Add Proton Account…", "Add Microsoft 365 Account…",
+            "Add IMAP Account…", "Import Accounts…",
+        ] {
+            let row = try #require(rows.first { $0.action == accountSetup })
+            #expect(row.keys.isEmpty, "\(accountSetup) has no shortcut of its own")
+        }
         for section in ShortcutCatalog.sections {
             let titles = section.rows.map(\.action)
             #expect(Set(titles).count == titles.count, "\(section.title) repeats an action")

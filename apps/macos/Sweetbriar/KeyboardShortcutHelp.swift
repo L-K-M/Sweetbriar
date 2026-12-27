@@ -39,7 +39,9 @@ enum ShortcutCatalog {
             ShortcutCatalogRow(action: "Save", keys: "⌘S"),
             ShortcutCatalogRow(action: "Attach Files…", keys: "⇧⌘A"),
             ShortcutCatalogRow(action: "Add Proton Account…", keys: ""),
+            ShortcutCatalogRow(action: "Add Microsoft 365 Account…", keys: ""),
             ShortcutCatalogRow(action: "Add IMAP Account…", keys: ""),
+            ShortcutCatalogRow(action: "Import Accounts…", keys: ""),
             ShortcutCatalogRow(action: "Import…", keys: "⇧⌘I"),
         ]),
         ShortcutCatalogSection(title: "Edit", rows: [
