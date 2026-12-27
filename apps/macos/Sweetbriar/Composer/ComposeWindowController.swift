@@ -55,9 +55,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     /// The sheet that asks for a time, while it is up.
     private(set) var sendLaterAlert: NSAlert?
     private let undoSendButton = NSButton(title: "Undo Send", target: nil, action: nil)
+    let openOutBoxButton = NSButton(title: "Open Out Box", target: nil, action: nil)
     private let sendStatusLabel = NSTextField(wrappingLabelWithString: "")
     private lazy var sendBar: NSStackView = {
-        let bar = NSStackView(views: [sendStatusLabel, undoSendButton])
+        let bar = NSStackView(views: [sendStatusLabel, undoSendButton, openOutBoxButton])
         bar.spacing = 8
         bar.isHidden = true
         return bar
@@ -268,6 +269,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     var isClosing: Bool { closeIntent != nil }
     private var finished = false
     var onClosed: (@MainActor () -> Void)?
+    /// Open the Out Box after a scheduled send whose window stayed up.
+    var onOpenOutBox: (@MainActor () -> Void)?
 
     init(
         source: any DraftStore & RecipientSource & ComposeCatalogSource, draftId: String,
@@ -282,6 +285,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         replyAccountSource: (any ReplyAccountSource)? = nil,
         fenceSource: (any RecipientFenceSource)? = nil,
         opening: ComposeOpening = .stored,
+        onOpenOutBox: (@MainActor () -> Void)? = nil,
         announceRoute: @escaping @MainActor (String) -> Void = { message in
             NSAccessibility.post(
                 element: NSApp!, notification: .announcementRequested,
@@ -300,6 +304,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         self.externalEditor = externalEditor
         self.replyAccountSource = replyAccountSource
         self.fenceSource = fenceSource
+        self.onOpenOutBox = onOpenOutBox
         catalogSource = source
         self.preferredAccountId = preferredAccountId
         self.opening = opening
@@ -508,6 +513,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         undoSendButton.target = self
         undoSendButton.action = #selector(undoSend)
         undoSendButton.setAccessibilityIdentifier("composeUndoSend")
+        openOutBoxButton.target = self
+        openOutBoxButton.action = #selector(openOutBox)
+        openOutBoxButton.setAccessibilityIdentifier("composeOpenOutBox")
+        openOutBoxButton.isHidden = true
         sendStatusLabel.setAccessibilityIdentifier("composeSendStatus")
         sendStatusLabel.textColor = .secondaryLabelColor
         let controls = NSStackView(views: [
@@ -782,6 +791,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     @objc private func undoSend() {
         guard case .held = sendModel?.state else { return }
         Task { [self] in _ = await sendModel?.undo() }
+    }
+
+    @objc private func openOutBox() {
+        onOpenOutBox?()
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -1556,18 +1569,26 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             sendBar.isHidden = false
             undoSendButton.isHidden = false
             undoSendButton.isEnabled = true
+            openOutBoxButton.isHidden = true
             sendStatusLabel.stringValue = sendModel.undoError.map {
                 "Sending in \(remaining) s. Couldn't undo: \($0)"
             } ?? "Sending in \(remaining) s" + (sendModel.reminderError.map { ". \($0)" } ?? "")
+        case .scheduled(let message):
+            sendBar.isHidden = false
+            undoSendButton.isHidden = true
+            openOutBoxButton.isHidden = false
+            sendStatusLabel.stringValue = message ?? "The message is scheduled."
         case .failed(let message):
             sendBar.isHidden = false
             undoSendButton.isHidden = true
+            openOutBoxButton.isHidden = true
             sendStatusLabel.stringValue = message
         default:
             let choices = Self.replyChoices(
                 reminder: sendModel.reminder, unlessAnswered: sendModel.unlessAnswered)
             sendBar.isHidden = choices == nil
             undoSendButton.isHidden = true
+            openOutBoxButton.isHidden = true
             sendStatusLabel.stringValue = choices ?? ""
         }
     }

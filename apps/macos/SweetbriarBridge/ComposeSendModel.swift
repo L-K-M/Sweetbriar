@@ -20,6 +20,10 @@ public final class ComposeSendModel {
         case idle
         case sending
         case held(attemptId: String, remaining: Int)
+        /// The message is queued for later; the draft is no longer editable.
+        /// A warning explains a missing reminder while the Out Box still
+        /// owns the attempt.
+        case scheduled(message: String?)
         case failed(message: String)
     }
 
@@ -92,7 +96,7 @@ public final class ComposeSendModel {
     /// stays frozen and the Send button disabled.
     public var isBusy: Bool {
         switch state {
-        case .sending, .held: return true
+        case .sending, .held, .scheduled: return true
         case .idle, .failed: return false
         }
     }
@@ -141,10 +145,11 @@ public final class ComposeSendModel {
                 clearAction()
                 if let reminderError {
                     // Scheduled all the same: say what is missing first.
-                    state = .failed(message: "The message is scheduled. \(reminderError)")
+                    state = .scheduled(
+                        message: "The message is scheduled. \(reminderError)")
                     return true
                 }
-                state = .idle
+                state = .scheduled(message: nil)
                 closeAfterHold()
                 return true
             }

@@ -150,7 +150,9 @@ private actor HoldingSendSource: SendSource {
     private var gate: ComposeGate?
     /// The revisions handed to the queue, in order.
     private(set) var queuedRevisions: [String] = []
+    private var reminderError: (any Error)?
     func hold(_ gate: ComposeGate) { self.gate = gate }
+    func refuseReminder(_ error: any Error) { reminderError = error }
 
     func sendDraft(
         idempotencyKey: String, draftId: String, revisionId: String, acks: [String]
@@ -165,7 +167,10 @@ private actor HoldingSendSource: SendSource {
         idempotencyKey: String, draftId: String, revisionId: String, acks: [String],
         sendAtMs: Int64, unlessAnswered: Bool
     ) async throws -> SendQueued {
-        fatalError("not part of this test")
+        queuedRevisions.append(revisionId)
+        return SendQueued(
+            receipt: Receipt(command: "schedule_send", resultJson: "{}", createdAtMs: 0),
+            attemptId: "attempt-1")
     }
     func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt {
         fatalError("not part of this test")
@@ -173,7 +178,8 @@ private actor HoldingSendSource: SendSource {
     func setReplyReminder(
         idempotencyKey: String, attemptId: String, remindAtMs: Int64?
     ) async throws -> Receipt {
-        fatalError("not part of this test")
+        if let reminderError { throw reminderError }
+        return Receipt(command: "set_reply_reminder", resultJson: "{}", createdAtMs: 0)
     }
     func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt {
         Receipt(command: "cancel_send", resultJson: "{}", createdAtMs: 0)
@@ -1088,6 +1094,48 @@ struct ComposeWindowTests {
             try #require(await composeEventually { controller.sendModel?.isBusy == false })
             try #require(await composeEventually { controller.identityControls.popup.isEnabled })
             #expect(controller.attachmentControls.attachButton.isEnabled)
+        }
+    }
+
+    @Test func aReminderFailureAfterSchedulingFreezesTheComposerAndOffersOutBox() async throws {
+        let sendSource = HoldingSendSource()
+        await sendSource.refuseReminder(CoreFailure.unavailable(reason: "not now"))
+        try await withComposeFixture { f in
+            let controller = try await f.makeWindow(
+                sendSource: sendSource, settingsSource: StaticSendSettings())
+            try #require(await composeEventually { controller.identityControls.popup.isEnabled })
+            editCompose(controller, subject: "Later", body: "Body")
+            let openedOutBox = ComposeCompletion()
+            controller.onOpenOutBox = { openedOutBox.started = true }
+            controller.sendModel?.reminder = .oneDay
+
+            #expect(
+                await controller.sendModel?.schedule(
+                    at: Date(timeIntervalSince1970: 1_900_000_000)) == true)
+            try #require(await composeEventually {
+                controller.sendModel?.isBusy == true && !controller.subjectField.isEditable
+            })
+            #expect(!controller.textView.isEditable)
+            #expect(!controller.identityControls.popup.isEnabled)
+            #expect(!controller.attachmentControls.attachButton.isEnabled)
+            #expect(!controller.sendButton.isEnabled)
+            #expect(!controller.sendLaterButton.isEnabled)
+            #expect(await controller.sendModel?.send() == false)
+            #expect(await sendSource.queuedRevisions.count == 1)
+
+            let content = try #require(controller.window?.contentView)
+            let status = try #require(
+                firstComposeView(NSTextField.self, in: content) {
+                    $0.accessibilityIdentifier() == "composeSendStatus"
+                })
+            #expect(status.stringValue.hasPrefix("The message is scheduled."))
+            let openOutBox = try #require(
+                firstComposeView(NSButton.self, in: content) {
+                    $0.accessibilityIdentifier() == "composeOpenOutBox"
+                })
+            #expect(!openOutBox.isHiddenOrHasHiddenAncestor)
+            openOutBox.performClick(nil)
+            #expect(openedOutBox.started)
         }
     }
 

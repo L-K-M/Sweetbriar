@@ -30,6 +30,8 @@ final class ComposeWindows {
     /// A compose window opened or closed, or an open found its draft gone:
     /// the Drafts list reloads.
     var onWindowsChanged: (@MainActor () -> Void)?
+    /// Bring the main window's Out Box forward from a scheduled compose window.
+    var onOpenOutBox: (@MainActor () -> Void)?
     private var quitting: Task<Bool, Never>?
     private var isQuitting = false
     /// spec/08's `open_compose` span, from the command to the editor
@@ -240,7 +242,8 @@ final class ComposeWindows {
             },
             replyAccountSource: source as? any ReplyAccountSource,
             fenceSource: source as? any RecipientFenceSource,
-            opening: opening)
+            opening: opening,
+            onOpenOutBox: { [weak self] in self?.onOpenOutBox?() })
         windows[draftId] = controller
         controller.onClosed = { [weak self] in
             guard let self else { return }
