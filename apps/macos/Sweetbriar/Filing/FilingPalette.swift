@@ -146,6 +146,10 @@ final class FilingPalette: PalettePanel {
     }
 
     override func configure(_ cell: NSTableCellView, row index: Int) {
-        cell.textField?.stringValue = shown[index].name
+        let name = shown[index].name
+        cell.textField?.stringValue = name
+        cell.textField?.toolTip = name
+        cell.toolTip = name
+        cell.setAccessibilityLabel(name)
     }
 }
