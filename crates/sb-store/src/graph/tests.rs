@@ -246,3 +246,71 @@ fn graph_filing_keeps_one_occurrence_through_delta_and_undo() {
         Ok(())
     });
 }
+
+#[test]
+fn graph_special_folder_roles_follow_into_the_unified_list_rows() {
+    let (_scratch, paths) = scratch_paths("graph-role-copies");
+    let store = crate::open(&paths, &test_seams(real_fs())).unwrap();
+    let now = Timestamp::from_millis(1000);
+    let old = store
+        .objects()
+        .publish(&b"Subject: Old\r\n\r\nOld archive"[..])
+        .unwrap();
+    let new = store
+        .objects()
+        .publish(&b"Subject: New\r\n\r\nNew archive"[..])
+        .unwrap();
+
+    writing(&store, move |tx| {
+        let account = GraphAccount {
+            account_id: "a".into(),
+            tenant: "t".into(),
+            client: "c".into(),
+            object_id: "o".into(),
+        };
+        connect_graph(tx, &account, "Example", now)?;
+        let old_box = graph_mailbox(tx, "a", "old", "Old Archive", false)?.id;
+        let new_box = graph_mailbox(tx, "a", "new", "New Archive", false)?.id;
+        for (mailbox, key, object) in [
+            (old_box, "old-message", &old),
+            (new_box, "new-message", &new),
+        ] {
+            insert_graph_message(
+                tx,
+                &GraphMessage {
+                    account: "a".into(),
+                    mailbox,
+                    key: key.into(),
+                    read: Some(false),
+                    starred: Some(false),
+                    draft: Some(false),
+                },
+                object,
+                &ImportSummary {
+                    parser_version: 2,
+                    ..Default::default()
+                },
+                now,
+            )?;
+        }
+        let role = |mailbox: i64| {
+            tx.query_row(
+                "SELECT mailbox_role FROM d_list_rows WHERE mailbox_id=?1",
+                [mailbox],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(role(old_box), None);
+        assert_eq!(role(new_box), None);
+
+        special_folder(tx, "a", "old", "Old Archive", "archive")?;
+        assert_eq!(role(old_box).as_deref(), Some("archive"));
+        assert_eq!(role(new_box), None);
+
+        special_folder(tx, "a", "new", "New Archive", "archive")?;
+        assert_eq!(role(old_box), None);
+        assert_eq!(role(new_box).as_deref(), Some("archive"));
+        Ok(())
+    });
+}
