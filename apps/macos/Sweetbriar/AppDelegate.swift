@@ -173,13 +173,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                                               composeCommands: menuBuilder)
         composeWindows?.onWindowsChanged = { [weak mainWindow] in mainWindow?.draftsChanged() }
         self.mainWindow = mainWindow
+        mainWindow.onOpenActivity = { [weak self] in self?.showActivity() }
+        mainWindow.onAccountAdded = { [weak self] in self?.settingsWindow?.reloadAccounts() }
+        mainWindow.onComposeFromMessage = { [weak self] in self?.composeFromMessage($0) }
         mainWindow.onNoteSaveFailure = { [weak self] error in
             guard let self else { return }
             presentError("Couldn't save the note", error, blocking: terminating)
         }
-        mainWindow.onOpenActivity = { [weak self] in self?.showActivity() }
-        mainWindow.onAccountAdded = { [weak self] in self?.settingsWindow?.reloadAccounts() }
-        mainWindow.onComposeFromMessage = { [weak self] in self?.composeFromMessage($0) }
         mainWindow.onInboxStateChanged = { [weak self] in
             self?.reconcileNewMailNotifications(isActive: NSApplication.shared.isActive)
         }
