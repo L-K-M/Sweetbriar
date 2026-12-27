@@ -22,6 +22,15 @@ pub(super) const LOGIN: &str = "login.microsoftonline.com";
 
 const ERROR_LIMIT: usize = 64 * 1024;
 
+/// How long connecting, the request and the answer's head may take.
+const HEAD_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// How long an accepted body may go without a byte. It bounds each
+/// wait, not the whole body: a message near the MIME limit on a slow
+/// link needs minutes, and a budget for the whole download would cut
+/// it off on every sync, at the same message each time.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
 #[cfg(feature = "test-seams")]
 type Script = std::collections::VecDeque<(&'static str, Result<&'static str, Error>)>;
 
@@ -77,6 +86,21 @@ impl Endpoint {
         limit: usize,
         expected_status: StatusCode,
     ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        self.send_within(request, limit, expected_status, HEAD_TIMEOUT, READ_TIMEOUT)
+            .await
+    }
+
+    /// `head` bounds connecting, the request, the answer's status line
+    /// and headers, and the small body of a refusal; `read` bounds the
+    /// wait for each piece of an accepted body.
+    async fn send_within(
+        &mut self,
+        request: Request<Full<Bytes>>,
+        limit: usize,
+        expected_status: StatusCode,
+        head: Duration,
+        read: Duration,
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
         #[cfg(feature = "test-seams")]
         if let Some(script) = self.script.as_mut() {
             let (expected, response) = script.pop_front().expect("unexpected Graph request");
@@ -106,7 +130,17 @@ impl Endpoint {
             }
             return response.map(|s| Zeroizing::new(s.as_bytes().to_vec()));
         }
-        tokio::time::timeout(Duration::from_secs(90), async {
+        enum Answered {
+            /// A 202 is the entire acknowledgement. Never undo it because
+            /// the connection closed or an unexpected body followed.
+            Accepted,
+            /// A body to read.
+            Body(
+                SendRequest<Full<Bytes>>,
+                hyper::Response<hyper::body::Incoming>,
+            ),
+        }
+        let answered = tokio::time::timeout(head, async {
             let mut sender = match self.connection.take() {
                 Some(mut sender) if !sender.is_closed() => {
                     sender.ready().await.map_err(|_| Error::Network)?;
@@ -118,11 +152,9 @@ impl Endpoint {
                 .send_request(request)
                 .await
                 .map_err(|_| Error::Network)?;
-            // A 202 is the entire acknowledgement. Never undo it because
-            // the connection closed or an unexpected body followed.
             if expected_status == StatusCode::ACCEPTED {
                 match response.status() {
-                    StatusCode::ACCEPTED => return Ok(Zeroizing::new(Vec::new())),
+                    StatusCode::ACCEPTED => return Ok(Answered::Accepted),
                     StatusCode::BAD_REQUEST
                     | StatusCode::PAYLOAD_TOO_LARGE
                     | StatusCode::UNPROCESSABLE_ENTITY => return Err(Error::Rejected),
@@ -168,27 +200,36 @@ impl Endpoint {
                 status if status.is_server_error() => return Err(Error::Network),
                 _ => return Err(Error::Invalid),
             }
-            let mut stream = Limited::new(response.into_body(), limit);
-            let mut body = Zeroizing::new(Vec::new());
-            while let Some(frame) = stream.frame().await {
-                if let Ok(data) = frame
-                    .map_err(|e| {
-                        if e.is::<http_body_util::LengthLimitError>() {
-                            Error::TooLarge
-                        } else {
-                            Error::Network
-                        }
-                    })?
-                    .into_data()
-                {
-                    body.extend_from_slice(&data);
-                }
-            }
-            self.connection = Some(sender);
-            Ok(body)
+            Ok(Answered::Body(sender, response))
         })
         .await
-        .map_err(|_| Error::Network)?
+        .map_err(|_| Error::Network)??;
+        let (sender, response) = match answered {
+            Answered::Accepted => return Ok(Zeroizing::new(Vec::new())),
+            Answered::Body(sender, response) => (sender, response),
+        };
+        let mut stream = Limited::new(response.into_body(), limit);
+        let mut body = Zeroizing::new(Vec::new());
+        loop {
+            let frame = tokio::time::timeout(read, stream.frame())
+                .await
+                .map_err(|_| Error::Network)?;
+            let Some(frame) = frame else { break };
+            if let Ok(data) = frame
+                .map_err(|e| {
+                    if e.is::<http_body_util::LengthLimitError>() {
+                        Error::TooLarge
+                    } else {
+                        Error::Network
+                    }
+                })?
+                .into_data()
+            {
+                body.extend_from_slice(&data);
+            }
+        }
+        self.connection = Some(sender);
+        Ok(body)
     }
 }
 
@@ -312,6 +353,129 @@ mod tests {
                     );
                     responder.await.unwrap();
                 }
+            });
+    }
+
+    /// A body may outlast the head's budget so long as its bytes keep
+    /// coming: a message near the MIME limit on a slow link is cut off
+    /// otherwise, at the same message on every sync.
+    #[test]
+    fn a_slow_body_lands_while_its_bytes_keep_coming() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (socket, mut server) = tokio::io::duplex(4096);
+                let (sender, driver) = handshake(TokioIo::new(socket)).await.unwrap();
+                tokio::spawn(driver);
+                let responder = tokio::spawn(async move {
+                    let mut request = [0; 1024];
+                    assert_ne!(server.read(&mut request).await.unwrap(), 0);
+                    let head = b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n";
+                    server.write_all(head).await.unwrap();
+                    for _ in 0..6 {
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        server.write_all(b"ab").await.unwrap();
+                    }
+                });
+                let mut endpoint = Endpoint {
+                    connection: Some(sender),
+                    ..Endpoint::new(GRAPH)
+                };
+                let request = Request::get("/").body(Full::default()).unwrap();
+                // Six gaps of 40 ms outlast the head's 200 ms; none
+                // reaches the read timeout.
+                let body = endpoint
+                    .send_within(
+                        request,
+                        100,
+                        StatusCode::OK,
+                        Duration::from_millis(200),
+                        Duration::from_millis(100),
+                    )
+                    .await;
+                assert_eq!(
+                    body.as_deref().ok().map(|body| body.as_slice()),
+                    Some(&b"abababababab"[..])
+                );
+                responder.await.unwrap();
+            });
+    }
+
+    /// A body that falls silent fails once `read` passes without a
+    /// byte, instead of waiting for the end of the message.
+    #[test]
+    fn a_body_that_falls_silent_fails_after_the_read_timeout() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (socket, mut server) = tokio::io::duplex(4096);
+                let (sender, driver) = handshake(TokioIo::new(socket)).await.unwrap();
+                tokio::spawn(driver);
+                let responder = tokio::spawn(async move {
+                    let mut request = [0; 1024];
+                    assert_ne!(server.read(&mut request).await.unwrap(), 0);
+                    let start = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nab";
+                    server.write_all(start).await.unwrap();
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                });
+                let mut endpoint = Endpoint {
+                    connection: Some(sender),
+                    ..Endpoint::new(GRAPH)
+                };
+                let request = Request::get("/").body(Full::default()).unwrap();
+                let body = endpoint
+                    .send_within(
+                        request,
+                        100,
+                        StatusCode::OK,
+                        Duration::from_secs(1),
+                        Duration::from_millis(100),
+                    )
+                    .await;
+                assert_eq!(body.as_ref().map(|_| ()), Err(&Error::Network));
+                responder.await.unwrap();
+            });
+    }
+
+    /// An answer whose head never comes fails within the head's budget.
+    #[test]
+    fn a_silent_answer_fails_within_the_heads_budget() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (socket, mut server) = tokio::io::duplex(4096);
+                let (sender, driver) = handshake(TokioIo::new(socket)).await.unwrap();
+                tokio::spawn(driver);
+                let responder = tokio::spawn(async move {
+                    let mut request = [0; 1024];
+                    assert_ne!(server.read(&mut request).await.unwrap(), 0);
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                });
+                let mut endpoint = Endpoint {
+                    connection: Some(sender),
+                    ..Endpoint::new(GRAPH)
+                };
+                let request = Request::get("/").body(Full::default()).unwrap();
+                let body = endpoint
+                    .send_within(
+                        request,
+                        100,
+                        StatusCode::OK,
+                        Duration::from_millis(200),
+                        Duration::from_secs(1),
+                    )
+                    .await;
+                assert_eq!(body.as_ref().map(|_| ()), Err(&Error::Network));
+                responder.await.unwrap();
             });
     }
 

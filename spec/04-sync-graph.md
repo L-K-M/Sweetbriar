@@ -47,8 +47,10 @@ signing work in M6.5. Keep access tokens in memory. Never
 log codes, tokens, cursor URLs or message content. Use platform TLS
 verification with fixed Microsoft hosts and no redirects. Validate the
 origin of every continuation before attaching a bearer token. Bound
-response sizes and deadlines. A revoked grant or unavailable credential
-pauses the account with recovery guidance.
+response sizes and deadlines: one for an answer's head, and one for
+each wait for a byte of its body rather than for a whole message, which
+a slow link takes minutes for near the size limit. A revoked grant or
+unavailable credential pauses the account with recovery guidance.
 
 Tell what only an administrator can resolve from what signing in again
 resolves: the sign-in codes 50105 (the user isn't assigned to the app),
