@@ -262,9 +262,51 @@ pub fn special_folder(
     role: &str,
 ) -> Result<(), StoreError> {
     let mailbox = graph_mailbox(tx, id, key, name, false)?;
-    let cleared=tx.execute("UPDATE mailboxes SET role=NULL,revision=revision+1 WHERE account_id=?1 AND role=?2 AND mailbox_id<>?3",params![id,role,mailbox.id]).map_err(sql)?;
-    let assigned=tx.execute("UPDATE mailboxes SET role=?2,revision=revision+1 WHERE mailbox_id=?1 AND role IS NOT ?2",params![mailbox.id,role]).map_err(sql)?;
-    if cleared + assigned > 0 {
+    let previous: Vec<i64> = {
+        let mut statement = tx
+            .prepare(
+                "SELECT mailbox_id FROM mailboxes
+                 WHERE account_id=?1 AND role=?2 AND mailbox_id<>?3",
+            )
+            .map_err(sql)?;
+        statement
+            .query_map(params![id, role, mailbox.id], |row| row.get(0))
+            .map_err(sql)?
+            .collect::<Result<_, _>>()
+            .map_err(sql)?
+    };
+    let cleared = tx
+        .execute(
+            "UPDATE mailboxes SET role=NULL,revision=revision+1
+             WHERE account_id=?1 AND role=?2 AND mailbox_id<>?3",
+            params![id, role, mailbox.id],
+        )
+        .map_err(sql)?;
+    let assigned = tx
+        .execute(
+            "UPDATE mailboxes SET role=?2,revision=revision+1
+             WHERE mailbox_id=?1 AND role IS NOT ?2",
+            params![mailbox.id, role],
+        )
+        .map_err(sql)?;
+    let mut copied = 0;
+    for previous in previous {
+        copied += tx
+            .execute(
+                "UPDATE d_list_rows SET mailbox_role=NULL
+                 WHERE mailbox_id=?1 AND mailbox_role IS NOT NULL",
+                [previous],
+            )
+            .map_err(sql)?;
+    }
+    copied += tx
+        .execute(
+            "UPDATE d_list_rows SET mailbox_role=?2
+             WHERE mailbox_id=?1 AND mailbox_role IS NOT ?2",
+            params![mailbox.id, role],
+        )
+        .map_err(sql)?;
+    if cleared + assigned + copied > 0 {
         list_rows::advance_generation(tx)?;
     }
     Ok(())
