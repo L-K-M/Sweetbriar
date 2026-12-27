@@ -196,6 +196,20 @@ Search, nested-folder menus, Command Palette, Light Mode, Increase
 Contrast, Reduce Motion, VoiceOver and compact-width layout were not
 rendered, so notes about them remain code-only.
 
+The independent step-5-2 pass of `fdcbd569` (2026-12-27) read the native
+shell, bridge models and Rust send/search/reader paths, and drove a
+private Debug build over a 12-message synthetic mailbox in Dark Mode.
+The window rendered at 841 × 420 pt because local instances share the
+`MainWindow` autosave frame; this exercised the compact layout rather
+than a true default-size window. It confirmed the unread gutter,
+Search action truncation, reader-metadata crowding, bare empty states,
+compose-window overlap and repeated identity copy recorded below. Its
+fixes are merged in PR #845 (Graph ready-send backlog) and open in PR
+#857 (reader note save across synchronous close). Helper reviews failed
+at provider balance/rate limits and contributed no findings. Light Mode,
+VoiceOver, Increase Contrast, Reduce Motion, a true 1100 × 700 window,
+real-provider qualification and owner-data timings were not checked.
+
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
 
@@ -594,8 +608,11 @@ Above every body the reader stacks a full-width bordered tag field, an
 about 220 pt before the body; the header also stacks address lines,
 account, attachments and status. Seen live on every message; in the
 private `fdcbd569` walkthrough at 1333 × 420 pt, the body received only
-about 80 pt of visible height. Long recipient lists already collapse
-(PR #587); the attachment list, always-on tags and note remain.
+about 80 pt of visible height. The step-5-2 walkthrough at 841 × 420 pt
+measured about 131 pt for a plain body and 96 pt for an HTML body below
+the header, account chip, tag field, note editor and rendition controls.
+Long recipient lists already collapse (PR #587); the attachment list,
+always-on tags and note remain.
 
 Fix: Show the tag picker as chips with a small add button and the note
 as a single line until used, and put many attachments behind an
@@ -638,6 +655,36 @@ after recovery.
 ---
 
 ## Nice-to-have
+
+### Persistent health resets can resubscribe in a tight loop
+
+Bugs — nice-to-have
+
+`BackupsModel.followHealth()` catches `CoreFailure.resetRequired` and
+immediately `continue`s
+(`apps/macos/SweetbriarBridge/BackupsModel.swift:376`). If reopening the
+core keeps returning reset-required, the model can issue back-to-back
+subscriptions and health reads without yielding or backing off.
+
+Scenario: a restore or core reset that cannot settle yet. Settings can
+spin on core reads and delay cancellation or quit.
+
+Fix: Add cancellable bounded backoff after reset-required, preserving
+the requirement to subscribe before reading the new store. Test repeated
+resets and assert minimum spacing.
+
+### A failed Save as View message is cleared by unrelated model updates
+
+Bugs — nice-to-have
+
+`SearchFieldController.applyModel()` unconditionally sets `saveError = nil`
+(`apps/macos/Sweetbriar/Search/SearchFieldController.swift:202`), although
+the comment says a new query should clear it. Changing scope or sort, or
+a late clause-format completion, can erase the only visible save failure.
+
+Fix: Clear the error only when the query/name attempt changes or a save
+starts, not on every observed model publication. Add a controller test
+that fails a save, changes sort, and keeps the failure visible.
 
 ### Imported account completion is keyed only by email address
 
@@ -890,9 +937,11 @@ in two IMAP mailboxes.
 
 Bugs — nice-to-have
 
-Closing a message window, or the main window's reader on a quit, saves a
-note still being edited (#705). When that write fails (writes refused, a
-backup or restore under way, an I/O error), the `catch` in
+Closing a message window, or the main window's reader on a quit, can
+close its model before an edited-note save task starts. PR #857 fixes
+that ordering and makes close idempotent. When the write then fails
+(writes refused, a backup or restore under way, an I/O error), the
+`catch` in
 `ReaderViewController.commitNoteDraft`
 (`apps/macos/Sweetbriar/Reader/ReaderViewController.swift`) only puts
 the confirmed note back on a controller that is going away. Nothing
@@ -1085,9 +1134,6 @@ confirm before fixing.
 - `apps/macos/Sweetbriar/OutBoxViewController.swift:215`-`:237`:
   `render` captures the selected id before `reloadData`; confirm whether
   a synchronous deselection notification can clear it.
-- `apps/macos/SweetbriarBridge/BackupsModel.swift`: a persistent
-  `resetRequired` appears to resubscribe at once; confirm there is no
-  tight loop on a resetting core.
 - `apps/macos/Sweetbriar/Composer/RecipientField.swift:96`-`:133`:
   `prepare()` marks input clean and then tokenizes with `insertNewline`;
   confirm the resulting `changed()` does not mark the preparation stale.
@@ -2484,7 +2530,8 @@ appear, and test adding and removing accounts.
 
 Visual and layout — nice-to-have
 
-At the default list width the scope popup reads "All ac…" (seen live).
+At the compact list width the scope popup reads "All ac…" and the
+Save as View action truncates (seen live).
 
 Fix: Measure the supported widths and choose a readable scope
 presentation without hiding sort or search accessibility.
@@ -2642,13 +2689,12 @@ Fix: Spec decision: keep the original Date header's own offset
 (host-independent, needs the raw field), or render in the user's zone at
 draft creation, which is stable once written.
 
-### A fresh local draft shows two unavailable-identity notes
+### A fresh local draft repeats one unavailable-identity explanation
 
 Usability — nice-to-have
 
-A new local draft says "Without a sending identity" in its top strip and
-From control, plus "Color Wash appearance is unavailable for this
-sending identity" under the editor (seen live)
+A new local draft says "Without a sending identity" in its top strip,
+From control and Color Wash status under the editor (seen live)
 ([composer](apps/macos/Sweetbriar/Composer/ComposeWindowController.swift#L1422)).
 
 Fix: One useful explanation of local saving near From, with blocking and
@@ -3738,22 +3784,6 @@ Fix: Cache the resolved role IDs in `graph_accounts`/`mailboxes`,
 refresh when a folder listing says one is missing or reconfigured, and
 invalidate on reauthorization. Measure request count and pass latency
 with a fake Graph server before changing the worker cadence.
-
-### A large Microsoft 365 send queue waits one poll interval after sixteen attempts
-
-Performance — nice-to-have
-
-`crates/sb-engine/src/graph/send.rs:78-83` drains at most 16 attempts
-per call. `sync` then uses `send::delay`/`POLL` (300 seconds when no
-hold applies), so the 17th due message after an offline burst or
-reauthorization can wait five minutes. `send::delay` (`:14-24`) sees
-only the earliest undo-window deadline, not a claimable queue.
-
-Fix: Have `drain` report whether claimable attempts remain, or wake the
-worker when it reaches the cap, and make `delay` treat a ready queued
-attempt as an immediate retry after yielding to mail sync and filing.
-Test more than 16 due attempts draining without a poll wait while
-incoming mail and filing still get a turn.
 
 ### Older read-only Microsoft 365 accounts look healthy despite no sender
 
