@@ -185,7 +185,8 @@ impl Engine {
     /// remove `\Seen` and `\Flagged` on the selection's logical
     /// messages, each change planned as [`Engine::plan_flag_change`]
     /// plans it, all in one user-priority write. The selection's
-    /// messages must belong to one Proton account. Answers one token
+    /// messages must belong to one account that isn't the local archive.
+    /// An IMAP change plans without a token. Otherwise answers one token
     /// naming every planned intent, or `None` when every flag already
     /// held. A repeated key replays the same token and writes nothing.
     pub async fn set_flags(

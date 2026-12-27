@@ -729,7 +729,8 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
     another is prepared, any message is selected or the pane closes. After five minutes,
     or once the message's headers changed, the body is opened again.
 - **Marking read (M3.2):** when the reader shows one unread message of
-  a Proton account, it marks that occurrence read through `set_flags`
+  an account whose flags can change (07 "Flags"), it marks that
+  occurrence read through `set_flags`
   as `reader.mark_read` (02) says: at once, after that many seconds
   while the same message stays shown, or never (`manual`). Another
   selection, a multi-row selection, a closed pane or marking the shown

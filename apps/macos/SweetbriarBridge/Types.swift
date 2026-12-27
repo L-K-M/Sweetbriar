@@ -328,6 +328,15 @@ extension Account {
 
     /// What the button that brings back its sign-in says (spec/08).
     public var signInTitle: String { changesPassword ? "Change Password…" : "Sign in again" }
+
+    /// Whether its mail can be marked read and starred (spec/07 "Flags").
+    public var takesFlags: Bool {
+        switch kind {
+        case .proton, .imap: true
+        case .graph: graphCanFile
+        case .local: false
+        }
+    }
 }
 
 /// A mailbox's special-use role (spec/02 `mailboxes.role`).
