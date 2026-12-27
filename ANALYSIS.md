@@ -566,6 +566,20 @@ be reached by mouse, keyboard or VoiceOver.
 
 Fix: Wrap them, or add a trailing "+N" chip that lists every tag.
 
+### Give failed reminder delivery another chance
+
+Bugs (27 December 2026, source review at c4719c3b)
+
+OutBoxNotifier.check records an identifier before posting. The system
+poster in NewMailNotifier catches add errors and returns normally, so
+a transient failure silences that reminder for the session. Return an
+explicit submission result. Reserve the ID during the await and release
+it on failure. Retry only while the condition still holds, with bounded
+backoff and no repeated permission prompts. Start with two retries on
+the next two minute polls, then suppress the ID for the session.
+Use a fake poster that fails once, then succeeds, and test withdrawal
+between polls, cancellation and concurrent checks. Never retry a send.
+
 ### A delayed notification tap can override a later mailbox choice
 
 Bugs — nice-to-have
@@ -1555,6 +1569,20 @@ palette.
 
 Fix: Give each a spec line before implementation.
 
+### Take an Out Box notification straight to the relevant attempt
+
+Usability (27 December 2026, source review at c4719c3b)
+
+OutBoxNotifier embeds attemptId but AppDelegate checks only for presence
+and MainWindowController.showOutBox opens the list. Someone responding
+to a missed send can easily inspect the wrong attempt. Pass the ID to
+OutBoxViewController and resolve it after a successful load, using the
+existing model-to-table mapping for section headers. Scroll and focus
+once, without performing an action. Cancel pending navigation on a newer
+tap or manual selection. For an expired target, leave the list visible
+and explain that the attempt is no longer in the Out Box. Test cold launch, history, reordered rows and a removed
+attempt. Keep subjects and recipients out of the payload.
+
 ### Notifications have no actions
 
 Missing features — nice-to-have
@@ -2365,6 +2393,19 @@ through their buttons; Return does nothing.
 Fix: Commit on Return through the same path as the button, keeping its
 validation and error display.
 
+### Make scheduled times easy to scan across Out Box rows
+
+Visual and layout (27 December 2026, source review at c4719c3b)
+
+The four-line Out Box cell stacks subject, sender, recipients and a
+tail-truncated detail label. Prototype a trailing time column for scheduled
+rows, aligned on the subject baseline with monospaced digits. Keep the
+date and full status accessible. At narrow widths fall back to the current
+stack before subject or sender becomes unreadable. Compare finding the
+next scheduled item among ten synthetic sends at 320 and 600 pt, in both
+appearances, with 24-hour and 12-hour times and enlarged type. Retain
+only if scanning improves without increasing row height.
+
 ### The Out Box detail pane loses focus on every poll
 
 Usability — nice-to-have
@@ -2484,6 +2525,18 @@ A small timeline of each intent's state, the retry schedule and a
 per-row "why it hasn't sent" note, all from the intent lifecycle.
 
 Fix: Presentation only, over the existing data.
+
+### Preview an email link before changing the default mail app
+
+Ideas (27 December 2026, source review at c4719c3b)
+
+Sending settings can change the default handler. Give hesitant users a
+way to try the composer first. Preview a bundled example using an invalid
+domain and the real MailtoLink parser in a read-only sheet. Show how a
+plus address, Bcc and multiline body appear. Decide whether this merits
+space in Settings after testing with first-time users. Verify Escape
+restores focus, no default handler changes, no draft is saved, and no
+address lookup, network request or send occurs.
 
 ### A coverage ring in the sidebar health row
 
