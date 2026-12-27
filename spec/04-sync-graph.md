@@ -98,9 +98,10 @@ folder as it is until the next sync. A message whose MIME fetch gets a
 the message (an empty body, or text the client cannot read, whether
 it asked for the message's flags or for its MIME), is recorded in
 `graph_unfetched` in the same way that a stored one is committed:
-before the folder's link advances. Ask for a refused message again after 1 h, then 4 h, 16 h and
-every 24 h. A message over the limit is not asked for again. The record
-goes when the message is stored, moves out of the folder or is gone.
+before the folder's link advances. Ask for a refused message again
+after 1 h, then 4 h, 16 h and every 24 h. A message over the limit is
+not asked for again. The record goes when the message is stored, moves
+out of the folder or is gone.
 Account health counts the records and Activity shows the count.
 
 ## Filing and flags (G3)
