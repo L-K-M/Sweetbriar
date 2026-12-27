@@ -120,6 +120,22 @@ sidebar), #804 (deleting drafts), #805 (saving attachments), #806
 (shortcuts in help tags), #807 (forgotten attachments) and #808 (late
 new-mail banners). The entries they settle have left this file.
 
+The DeepSeek V4 review pass of `c4719c3b` (2026-12-27) read the recent
+Microsoft Graph, IMAP, import, compose, reader, list and diagnostic
+changes against spec/04, 05, 06, 08 and 10, and built the Debug macOS
+app with independent Rust and DerivedData directories. Its focused
+Swift tests passed; a full workspace Rust test run hit shared-machine
+timing timeouts while several agents built concurrently. Rendered
+visual checks were blocked because another agent held the desktop
+lease, so its visual entries are source/layout findings. The UI-smell
+scan's two hints were false positives in context (the command palette's
+symbol-key map and required sign-in disclosure); MiniMax helper reviews
+hit the shared plan's token limit. Its fixes are open as PRs #795
+(Microsoft 365 sidebar reauthorization), #797 (provider-aware IMAP
+password change), #813 (legacy automatic-reply headers), #816 (stale
+IMAP server fields) and #818 (Import Accounts row clipping). Its
+remaining findings are below.
+
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
 
@@ -743,6 +759,63 @@ found is `done`, absent re-sends. Test against the fake server with a
 connection dropped after `UID COPY`, the search answering with and
 without the message.
 
+### Reauthorizing an organization-registered Microsoft 365 account forgets its registration
+
+Bugs — nice-to-have
+
+`GraphAccountSheet.swift:278` defaults `registration` to Sweetbriar's
+shared app, and `MainWindowController.swift:363` passes only the
+account address into reauthorization. The stored `tenant` and `client`
+in `graph_accounts` are not exposed to the sheet. An account connected
+with an organization's own Entra registration must re-enable the toggle
+and re-enter both IDs after its grant expires; signing in with the
+shared default can fail or misdescribe which app the administrator
+approved.
+
+Fix: Add a read-only `GraphAccountRegistration` query for an existing
+account and prefill the toggle, tenant ID and client ID when
+reauthorizing. Never expose the refresh token; these IDs are public
+metadata. Test that an organization registration round-trips into the
+sheet and a shared registration stays the default.
+
+### A failed reminder after scheduling leaves the queued compose window editable
+
+Bugs — nice-to-have
+
+`ComposeSendModel.swift:136` sets `.failed("The message is
+scheduled…")` after `scheduleSend` succeeds and `setReplyReminder`
+fails, then returns without closing. Because `isBusy` is false and the
+local draft still looks `.editing`, the editor stays editable and Send
+appears available although the core draft is already queued; another
+save or Send refuses against the queued draft.
+
+Fix: Represent scheduled-without-reminder separately from a failed
+send, close or freeze the editor, and report the reminder failure
+without making the queued draft look resendable. Test with a source
+whose schedule succeeds and reminder refuses; assert the window closes
+or freezes and no second queue is attempted.
+
+### Failed Archive or Move to Trash still records the visible latency span
+
+Bugs — nice-to-have
+
+`FilingController.swift:74` optimistically hides rows and immediately
+registers the visible span through
+`MessageListViewController.endWhenGone` (`MessageListViewController.swift:527`).
+If the durable command is refused or fails, `end` restores the rows,
+but the span already handed to the latency recorder is recorded as a
+success. spec/08 "Latency log" counts Archive and Move to Trash only
+when every targeted row was filed.
+
+Fix: Observe the first frame after the optimistic hide, but commit the
+visible span only if the durable command succeeds, for example with a
+cancellable task that captures the first-frame instant and a
+`LatencyRecorder` helper that records at that instant. Keep the
+existing after-command path for actions that do not hide rows. Test
+that a failing source records no `archive_visible` or `delete_visible`
+entry and a successful one measures at the hide frame, not at the
+durable receipt.
+
 ### The reader's note save repeats a navigation guard
 
 General issues — nice-to-have
@@ -1078,6 +1151,26 @@ icon has no drift check; Dependabot skips `fuzz/` and
 layering check runs twice per leg.
 
 Fix: Confirm each against the workflows and fix the ones that hold.
+
+### A transient IMAP session failure disables NOTIFY for the whole run (needs spec first)
+
+General issues — nice-to-have
+
+`crates/sb-engine/src/account_sync/idle.rs:214` sets
+`asks_about_others = false` on any error from `notify_others()`,
+including a network I/O error, a closed connection or a timeout. NOTIFY
+then stays disabled for the watcher's lifetime and other-folder hints
+fall back to the three-minute look interval. spec/04 step 8 currently
+says a session that fails with NOTIFY is not asked for again while
+Sweetbriar runs, so this is a spec change rather than an unambiguous
+code bug.
+
+Fix: Change spec/04 to keep NOTIFY enabled across transient `Io`,
+`Closed` and `TimedOut` session failures and retry it on the next
+connection, disabling it only when the server answers in a way the
+client cannot use (such as `Malformed`). Test a fake server that drops
+the NOTIFY command once and accepts it on the next session, plus one
+that gives an unusable response.
 
 ### A partly indexed message reads "not yet searchable" and invites a pointless rebuild
 
@@ -1897,6 +1990,39 @@ Fix: Specify Junk as a filing destination with its own key (⇧⌘J, free
 today) and the move's undo; Not Junk moves the message back to the
 Inbox.
 
+### Microsoft 365 folders are flattened, so nested Exchange folders are ambiguous
+
+Missing features — nice-to-have
+
+`crates/sb-graph/src/lib.rs:46` discards `parentFolderId`, and
+`crates/sb-engine/src/graph.rs:604` stores only each folder's leaf
+`displayName`; `graph_mailbox` (`graph.rs:278`) has no hierarchy. Two
+Exchange folders named "2026" under different parents become "2026"
+and "2026 (2)" at the top level, so the sidebar and Move to… palette
+cannot explain which is which.
+
+Fix: Add a nullable parent/provider folder key in a schema migration,
+populate it from `parentFolderId`, and make `MailboxTree` use it for
+Graph accounts while keeping IMAP's delimiter algorithm. Until then,
+include the parent name in duplicate display labels. Test two
+same-named folders under different parents across the sidebar, filing
+palette and labels.
+
+### Remove an account while keeping its local mail (needs spec first)
+
+Missing features — nice-to-have
+
+Settings supports pause and Proton disconnect, but IMAP and Microsoft
+365 accounts cannot be removed, only paused indefinitely. There is no
+"Remove Account…" that can delete the provider credential and choose
+what happens to the archived copy.
+
+Fix: Add "Remove Account…" with a clear choice between keeping the
+archived mail as a local mailbox and deleting the archive copy, plus
+deletion of the provider credential. Specify the resulting mailbox,
+search, undo and backup behavior first. Test both choices and a failed
+credential deletion.
+
 ### The coverage summary is cut off in the list pane
 
 Visual and layout — nice-to-have
@@ -2447,6 +2573,19 @@ through their buttons; Return does nothing.
 Fix: Commit on Return through the same path as the button, keeping its
 validation and error display.
 
+### Microsoft 365 accounts are not identifiable by address in Settings
+
+Usability — nice-to-have
+
+`AccountsSettingsView.swift:100` shows the display name and kind, while
+`Account` (`Types.swift:290`) carries a username but no primary address
+for Graph accounts. Two Microsoft 365 accounts with the same display
+name are indistinguishable.
+
+Fix: Expose the primary sending address for Graph and IMAP accounts in
+the account query and show it below the name in Settings. Test two
+same-named accounts resolving to distinct addresses.
+
 ### Make scheduled times easy to scan across Out Box rows
 
 Visual and layout (27 December 2026, source review at c4719c3b)
@@ -2956,6 +3095,90 @@ Fix: View → Start Speaking reads the Reading view's text with
 quotes and signature, and stops when another message is opened. Add it to
 `ShortcutCatalog` only if it gets keys.
 
+### Remember recent commands and places in the command palette
+
+Ideas — nice-to-have
+
+`⌘K` currently opens a static alphabetical list. Remember the last
+three places and commands and show them before the full list while the
+field is empty, so the palette behaves like a Mac command surface.
+
+Fix: Store only entry ids and command ids locally, with no message
+content. Show a "Recent" section when the query is empty and seed
+selection from it. Keep ranking stable when a recent disappears. Test
+cold launch, a removed saved view or mailbox, and duplicate labels.
+
+### Per-message reader scroll memory
+
+Ideas — nice-to-have
+
+The app remembers per-sender Reading View preference and list
+selection, but switching between two long messages resets the reader's
+scroll position. Keep the last scroll offset per occurrence for the
+current session and restore it when the same message opens again in
+the main reader or a message window.
+
+Fix: Clear the offset when the message closes, on restore, and when the
+rendition changes (HTML, plain text, source or text size). Keep it
+session-only unless the spec asks to persist it. Test two long
+messages, a text-size change, and reopening after a restore.
+
+### Show what changed in the last Microsoft 365 folder sync
+
+Ideas — nice-to-have
+
+Graph sync checks every folder every five minutes, but Activity does
+not show the last folder scan's shape or result. A slow or
+rate-limited Microsoft 365 sync is therefore visible only in logs.
+
+Fix: Expose the last folder scan time, the number of folders read and
+any partial-result count, with no message content, and show them in an
+expandable Activity detail. Test a normal pass, a rate-limited pass and
+an account with no folders.
+
+### Reuse the last organization registration when adding Microsoft 365 accounts
+
+Ideas — nice-to-have
+
+After one organization's Microsoft 365 account is connected, Import
+Accounts and Add Microsoft 365 Account make the user re-enter or toggle
+the tenant and client IDs for every mailbox. Offer the last successful
+organization registration as a named choice while keeping the shared
+default.
+
+Fix: Remember only the tenant ID and client ID, never a token or
+address, and name the choice from the tenant display name or domain.
+This pairs with the reauthorization prefill for existing accounts.
+Test multiple organizations and a changed tenant.
+
+### A Today view grouped by sender and next action
+
+Ideas — nice-to-have
+
+A deliberately calm Today view groups today's mail by sender or thread
+and shows only the next action, unread count and reply state. This is
+not a saved query or conversation view; it is an editorial opening
+surface for the first five minutes of the day. It complements the Calm
+Inbox filter above.
+
+Fix: Prototype behind a setting with no new storage beyond existing
+rows, and define what "today" means across time zones and accounts.
+
+### Explain when filing leaves a message in the current filter
+
+Ideas — nice-to-have
+
+When a message matches a saved search or filter and a mailbox move does
+not remove it from that view, the optimistic-hide code already knows
+whether the action takes rows out. Show "This view will still list it"
+in the filing toast and undo copy so the user does not think the move
+failed.
+
+Fix: Reuse `FilingAction.takesRows(outOf:mailbox:)` to add one
+explanatory line when the current window is a search or saved filter
+and the action does not remove the row. Test Move to… and Archive in a
+filtered view.
+
 ### Experiments worth a spike
 
 Ideas — nice-to-have
@@ -3226,6 +3449,43 @@ end would be a small, self-contained addition. Spec first (spec/10).
 - A 401 after a token refresh doesn't loop the Microsoft 365 worker:
   `cached` is false on the second try, so the account pauses and asks for
   a sign-in (2026-12-27 pass).
+- Graph PKCE uses 32 random bytes, S256, a fresh state, strict callback
+  shape validation, constant-time state comparison, and no server text
+  in user errors (2026-12-27 DeepSeek V4 pass).
+- The Microsoft 365 browser-link fallback only accepts a callback whose
+  state belongs to the active sign-in, and another app or website
+  cannot cancel an in-flight attempt (2026-12-27 DeepSeek V4 pass).
+- Graph HTTPS origin validation rejects HTTP, alternate hosts, userinfo,
+  nonstandard ports, fragments, and paths outside `/v1.0/`
+  (2026-12-27 DeepSeek V4 pass).
+- Graph submission commits the request boundary before sending and
+  never replays an ambiguous result; only a definite refusal is shown
+  as failed (2026-12-27 DeepSeek V4 pass).
+- IMAP AUTHENTICATE PLAIN waits for the server's continuation before
+  sending credentials, zeroizes temporary copies, and does not send the
+  password if the mechanism is refused (2026-12-27 DeepSeek V4 pass).
+- IMAP UID range encoding only combines strictly adjacent UIDs and
+  preserves the `u32::MAX` case (2026-12-27 DeepSeek V4 pass).
+- Hidden HTML text preserves the local CSS cascade for `display:none`,
+  `visibility`, and the `hidden` attribute; `display:none` remains
+  stronger than a descendant's `visibility:visible`
+  (2026-12-27 DeepSeek V4 pass).
+- Nested IMAP folder placement cannot form cycles because a parent must
+  be a strict prefix with a valid delimiter (2026-12-27 DeepSeek V4
+  pass).
+- The `mailto:` parser bounds URL, recipient, subject and body input,
+  keeps `+` literal, rejects invalid UTF-8, strips controls, and
+  validates every recipient through the composer parser
+  (2026-12-27 DeepSeek V4 pass).
+- The command palette restores the previous first responder before
+  sending a menu action, and its ranking keeps equivalent entries stable
+  (2026-12-27 DeepSeek V4 pass).
+- The generated macOS project, FFI framework, notices bundling and Debug
+  app build all succeeded from a clean private checkout configuration
+  (2026-12-27 DeepSeek V4 pass).
+- The UI-smell scan's two regex hints were false positives in context:
+  the command palette's symbol-key map and required sign-in disclosure
+  copy (2026-12-27 DeepSeek V4 pass).
 
 ## Notes for agents working on this Mac
 
