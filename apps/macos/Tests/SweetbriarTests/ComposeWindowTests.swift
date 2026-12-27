@@ -1236,6 +1236,38 @@ struct ComposeWindowTests {
         }
     }
 
+    /// A send that has left the editor but not reached the Out Box: the
+    /// close and a quit both wait for it, and neither for the undo window.
+    @Test func aCloseWaitsUntilTheSendIsQueued() async throws {
+        let sendSource = HoldingSendSource()
+        try await withComposeFixture { f in
+            let controller = try await f.makeWindow(
+                sendSource: sendSource, settingsSource: StaticSendSettings())
+            editCompose(controller, subject: "Lunch", body: "At noon?")
+            let gate = ComposeGate()
+            await sendSource.hold(gate)
+            let sending = Task { await controller.sendModel?.send() }
+            try #require(await composeEventually { await sendSource.queuedRevisions.count == 1 })
+
+            var queued = false
+            let quit = Task {
+                await controller.finishQueueing()
+                queued = true
+            }
+            let close = Task { await controller.closeAndWait() }
+            try #require(await composeEventually { controller.isClosing })
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(!queued)
+            #expect(controller.sendModel?.state == .sending)
+
+            await gate.open()
+            await quit.value
+            #expect(await close.value)
+            #expect(await sending.value == true)
+            if case .held = controller.sendModel?.state { _ = await controller.sendModel?.undo() }
+        }
+    }
+
     /// The frozen body stays selectable, for copying: a selection made
     /// after the image was chosen is kept, its reference going in after.
     @Test func aLateImageReferenceNeverReplacesTextSelectedMeanwhile() async throws {

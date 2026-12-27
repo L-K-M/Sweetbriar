@@ -268,6 +268,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     private var crossAccountConfirmationResumed = false
     var isClosing: Bool { closeIntent != nil }
     private var finished = false
+    /// A quit waits for this window's send and takes no questions.
+    private var isQuitting = false
     var onClosed: (@MainActor () -> Void)?
     /// Open the Out Box after a scheduled send whose window stayed up.
     var onOpenOutBox: (@MainActor () -> Void)?
@@ -953,6 +955,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             // A send that began settling first reads its own save's
             // acknowledgement before this close flushes and fences.
             _ = try? await sendSettle?.value
+            // It then has to reach the Out Box, or it stays a draft.
+            await sendModel?.waitUntilQueued()
             if mode == .save, model.content != nil, !(await autosave.flush()) {
                 closeIntent = nil
                 closing = nil
@@ -1246,7 +1250,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         // One sheet at a time: a second ask while one is pending (the
         // send model's busy gate keeps this unreachable) is a Cancel, so
         // the pending continuation stays the one its sheet resumes.
-        guard let window, !finished, crossAccountConfirmation == nil else { return false }
+        guard let window, !finished, !isClosing, !isQuitting, crossAccountConfirmation == nil
+        else { return false }
         return await withCheckedContinuation { continuation in
             let alert = NSAlert()
             let text = CrossAccountPresentation.confirmation(
@@ -1268,6 +1273,19 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             }
         }
     }
+
+    /// For a quit, before it counts the mail on its way: a send that has
+    /// begun gets to the Out Box, and one that needs an answer stays a
+    /// draft. No other send begins until `quitRefused`, or it would escape
+    /// the question.
+    func finishQueueing() async {
+        isQuitting = true
+        cancelCrossAccountConfirmation()
+        await sendModel?.waitUntilQueued()
+    }
+
+    /// The app stays open: this window can send again.
+    func quitRefused() { isQuitting = false }
 
     /// End a confirmation sheet the window's close interrupted: the
     /// send is cancelled rather than left awaiting a dismissed alert.
@@ -1427,7 +1445,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     /// and archive writes (spec/05).
     private var canSendNow: Bool {
         guard let content = model.content, let sendModel, !sendModel.isBusy, canWrite(), !finished,
-            !isClosing,
+            !isClosing, !isQuitting,
             abandonAlert == nil, !identityControls.isDeciding, !model.isSaving, model.conflict == nil,
             model.draft?.state == .editing,
             let identity = identityControls.model.selectedIdentity,
