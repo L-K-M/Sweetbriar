@@ -1563,6 +1563,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             sendBar.isHidden = false
             undoSendButton.isHidden = true
             sendStatusLabel.stringValue = message
+        case .committed(let message):
+            sendBar.isHidden = false
+            undoSendButton.isHidden = true
+            sendStatusLabel.stringValue = message
         default:
             let choices = Self.replyChoices(
                 reminder: sendModel.reminder, unlessAnswered: sendModel.unlessAnswered)
