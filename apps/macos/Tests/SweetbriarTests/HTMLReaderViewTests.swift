@@ -731,3 +731,107 @@ func clearingHTMLFindIgnoresAnOutstandingResult() async throws {
     #expect(pane.lastFindFound == nil)
     #expect(pane.findBar.statusText.isEmpty)
 }
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func typingHTMLFindWaitsForAQuietPeriod() async {
+    let bar = ReaderFindBar()
+    var searches: [(String, Bool)] = []
+    bar.onFind = { string, backwards in searches.append((string, backwards)) }
+    bar.field.stringValue = "beta"
+    bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+
+    #expect(searches.isEmpty, "typing must not start a WebKit find immediately")
+    #expect(await waitForHTML { searches.count == 1 })
+    #expect(searches.map(\.0) == ["beta"])
+    #expect(searches.map(\.1) == [false])
+}
+
+private actor FindSleepGate {
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private(set) var delays: [Duration] = []
+
+    func sleep(_ delay: Duration) async {
+        delays.append(delay)
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func releaseNext() {
+        guard !waiters.isEmpty else { return }
+        waiters.removeFirst().resume()
+    }
+}
+
+@MainActor
+private func waitForFindSleeps(_ gate: FindSleepGate, count: Int) async {
+    let deadline = ContinuousClock.now + .seconds(1)
+    while await gate.delays.count < count, ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func typingHTMLFindCoalescesAndImmediateNavigationCancelsPending() async {
+    let gate = FindSleepGate()
+    let bar = ReaderFindBar(debounce: .milliseconds(150), sleep: {
+        await gate.sleep($0)
+    })
+    var searches: [(String, Bool)] = []
+    bar.onFind = { string, backwards in searches.append((string, backwards)) }
+
+    bar.field.stringValue = "a"
+    bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    bar.field.stringValue = "ab"
+    bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    await waitForFindSleeps(gate, count: 2)
+    #expect(await gate.delays == [.milliseconds(150), .milliseconds(150)])
+
+    await gate.releaseNext()
+    await Task.yield()
+    #expect(searches.isEmpty, "a superseded typing search must not run")
+    await gate.releaseNext()
+    #expect(await waitForHTML { searches.count == 1 })
+    #expect(searches.map(\.0) == ["ab"])
+
+    bar.field.stringValue = "abc"
+    bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    await waitForFindSleeps(gate, count: 3)
+    bar.findAgain(backwards: true)
+    #expect(searches.map(\.0) == ["ab", "abc"])
+    #expect(searches.map(\.1) == [false, true])
+    await gate.releaseNext()
+    await Task.yield()
+    #expect(searches.count == 2, "immediate navigation owns the pending search")
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func clearingAndClosingHTMLFindCancelPendingSearches() async {
+    let gate = FindSleepGate()
+    let bar = ReaderFindBar(debounce: .milliseconds(150), sleep: {
+        await gate.sleep($0)
+    })
+    var searches: [String] = []
+    var clears = 0
+    var closes = 0
+    bar.onFind = { string, _ in searches.append(string) }
+    bar.onClearQuery = { clears += 1 }
+    bar.onClose = { closes += 1 }
+
+    bar.field.stringValue = "a"
+    bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    await waitForFindSleeps(gate, count: 1)
+    bar.field.stringValue = ""
+    bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    #expect(clears == 1)
+    await gate.releaseNext()
+    #expect(searches.isEmpty)
+
+    bar.field.stringValue = "b"
+    bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    await waitForFindSleeps(gate, count: 2)
+    #expect(bar.control(
+        bar.field, textView: NSTextView(),
+        doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+    #expect(closes == 1)
+    await gate.releaseNext()
+    #expect(searches.isEmpty)
+}
