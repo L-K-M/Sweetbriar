@@ -750,10 +750,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
-        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+        withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler(Self.notificationPresentationOptions(
-            appActive: NSApplication.shared.isActive))
+        DispatchQueue.main.async {
+            completionHandler(Self.notificationPresentationOptions(
+                appActive: NSApplication.shared.isActive))
+        }
     }
 
     /// A tapped banner opens the account it names and takes its
