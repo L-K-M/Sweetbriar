@@ -62,12 +62,17 @@ final class ReaderPreparation {
     /// nil when there is none. Any other preparation stops, so it can't
     /// slow the selection down.
     func take(_ occurrenceID: Int64, kind: BodyKind) async -> PreparedBody? {
-        defer { drop() }
         if let ready, ready.occurrenceID == occurrenceID {
+            self.ready = nil
             return ready.body.kind == kind && isFresh(ready) ? ready.body : nil
         }
-        guard let running, running.occurrenceID == occurrenceID else { return nil }
-        // Claimed: neither `drop` nor its own completion touches it now.
+        guard let running, running.occurrenceID == occurrenceID else {
+            drop()
+            return nil
+        }
+        // Claim before waiting. A newer selection can start preparing
+        // its neighbour while this task runs, so leave the slot alone
+        // when the wait ends.
         self.running = nil
         let body = await running.task.value
         return body?.kind == kind ? body : nil
