@@ -181,5 +181,27 @@ struct MessageWindowTests {
         #expect(open.target == nil)
         #expect(open.keyEquivalent == "o" && open.keyEquivalentModifierMask == .command)
     }
+
+    /// Message → Next Message and Previous Message are ⌘↓ and ⌘↑,
+    /// nil-target commands with their identifiers, so they reach the main
+    /// window from the reader as from the list.
+    @Test func nextAndPreviousMessageAreNilTargetCommands() throws {
+        let builder = MainMenuBuilder(
+            onFillSynthetic: {}, onShowPrototype: {}, onImplementationChanged: { _ in },
+            onRunBenchmark: {}, onRunStoreBenchmark: {}, onRunSearchBenchmark: {},
+            isBenchmarkEnabled: { false }, onShowComposerProbe: {}, onImport: {}
+        )
+        let menu = builder.makeMainMenu()
+        let message = try #require(menu.items.compactMap(\.submenu).first { $0.title == "Message" })
+        let next = try #require(message.items.first { $0.title == "Next Message" })
+        let previous = try #require(message.items.first { $0.title == "Previous Message" })
+        #expect(next.identifier?.rawValue == "ch.lkmc.Sweetbriar.cmd.nextMessage")
+        #expect(previous.identifier?.rawValue == "ch.lkmc.Sweetbriar.cmd.previousMessage")
+        #expect(next.action.map(NSStringFromSelector) == "nextMessage:")
+        #expect(previous.action.map(NSStringFromSelector) == "previousMessage:")
+        #expect(next.target == nil && previous.target == nil)
+        #expect(next.keyEquivalent == "\u{f701}" && next.keyEquivalentModifierMask == .command)
+        #expect(previous.keyEquivalent == "\u{f700}" && previous.keyEquivalentModifierMask == .command)
+    }
 }
 #endif
