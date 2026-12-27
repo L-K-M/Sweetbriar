@@ -210,6 +210,23 @@ at provider balance/rate limits and contributed no findings. Light Mode,
 VoiceOver, Increase Contrast, Reduce Motion, a true 1100 × 700 window,
 real-provider qualification and owner-data timings were not checked.
 
+The GLM 5.4 pass of `fdcbd569` (2026-12-27) read the Microsoft Graph
+transport and worker, the list, reader, composer and menu code, and
+drove a Debug build over 20 synthetic messages in Dark Mode at 1180 ×
+760 pt and at the minimum size, from the background: no click reached a
+sheet, so its visual findings come from window captures and posted key
+events. Its fixes are open as PRs #863 (a slow Microsoft 365 download
+no longer stalls an account), #867 (an answer that is no message is
+recorded), #870 (the HTML body starts at the header's edge) and #875
+(Message → Next Message and Previous Message, the other key the reader
+focus entry asked for, so that entry has left this file). DeepSeek V4
+Pro reviewed #863, #867 and #875 read-only; its findings are answered
+in each PR's second commit. #870 had no helper review. Its remaining
+findings are the compose-window close lead, the Out Box notifier's
+polling, the silent rename, the Microsoft 365 sheet's size and the
+Graph page-with-both-links lead below. MiniMax M4's route answered
+"Token Plan usage limit reached" that day.
+
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
 
@@ -535,25 +552,6 @@ A hit in an attachment's name looks just as random: a search for
 "Lease agreement.pdf". The passage can say so ("In attachment: Lease
 agreement.pdf"). Measure the per-hit passage against spec/08's search
 budget before shipping it.
-
-### No keyboard navigation between messages with the reader focused
-
-Missing features — important
-
-`AppKitPrototypeList` handles arrows, Return and Space while the table
-has focus. With focus in the reader, the usual state after opening a
-message, there is no Down/Up to the next or previous message, the most
-used navigation gesture after clicking.
-
-Fix: Forward unmodified Down/Up from the reader to the list's selection
-when the reader doesn't consume them (text selection, scrolling), keep
-Space paging, and test focus staying in the reader.
-
-Waits on spec/08: its keyboard rules give the arrows to the list
-("Message list" → Keyboard) and say nothing of the reader, where
-Down/Up scroll the body, as in Mail. Decide first whether the reader
-gives up its arrows (at the body's end, or always), or whether another
-key moves between messages while the reader has focus.
 
 ### No keyboard way to move focus between the three panes
 
@@ -893,6 +891,43 @@ explicit mailbox choice. Resolve an unknown destination after the
 relevant sidebar read completes. With a gated sidebar source, cover two
 taps, a tap followed by a sidebar click, and a tap during cold launch.
 A missing account should leave the user's current choice in place.
+
+### A compose window did not close on ⌘W from a background app
+
+Bugs — nice-to-have, unconfirmed lead
+
+Seen once on `fdcbd569`. A Debug build launched with private roots
+while another app held the foreground: ⌘N opened a blank "New
+Message" over a local-only archive ("Without a sending identity"); ⌘W
+then turned "Not saved" into "Saved", took the key state from the
+window and left it open, and three more ⌘W did nothing. The main
+thread was idle, so a close task was waiting, not spinning.
+`windowShouldClose` (`ComposeWindowController.swift:982`) starts
+`beginClose`, whose task awaits `loadTask`, `publications.settle`,
+`autosave.flush` and four `stopAndWait`s before `window.close()`
+(`:932`-`:970`). The app-hosted tests close a window without a
+sending account, so either an inactive app takes another path, or the
+first ⌘W is spent making the window key and something after it never
+finishes.
+
+Fix: reproduce with the app in front and with it behind another app;
+sample the awaiting task. A `performClose` on an inactive window must
+either finish or say why in the status line.
+
+### A Graph page with both links ends a sync
+
+Bugs — nice-to-have, unconfirmed
+
+`Page::checkpoint` (`crates/sb-graph/src/lib.rs:100`) takes exactly one
+of `@odata.nextLink` and `@odata.deltaLink` and answers
+`Error::Invalid` otherwise; `folder` (`crates/sb-engine/src/graph.rs`)
+fails the sync on it, so a folder whose page carried both would be
+fetched again every five minutes for good. Whether Graph's message
+delta ever sends both was not checked.
+
+Fix: read the delta-query documentation for messages; if a page can
+carry both, take the delta link when the page is the last and the next
+link otherwise, with a scripted test.
 
 ### Reopening a ready import loses its chosen mbox variants
 
@@ -1901,6 +1936,17 @@ three core reads every second
 Fix: Poll every second only while a backup or restore runs and slowly
 otherwise, or observe the backup state instead of polling.
 
+### The Out Box notifier reads the whole Out Box every minute
+
+Performance — nice-to-have
+
+`OutBoxNotifier.start` (`apps/macos/Sweetbriar/OutBoxNotifier.swift:35`)
+polls `outBox()` each minute for the life of the session, history
+included, whether or not any row can produce news.
+
+Fix: poll while a row is scheduled, unanswered or waiting; otherwise
+every five minutes.
+
 ### Inline `data:` images are dropped without a word
 
 Missing features — nice-to-have
@@ -2360,7 +2406,12 @@ populate it from `parentFolderId`, and make `MailboxTree` use it for
 Graph accounts while keeping IMAP's delimiter algorithm. Until then,
 include the parent name in duplicate display labels. Test two
 same-named folders under different parents across the sidebar, filing
-palette and labels.
+palette and labels. A way without a migration: read `parentFolderId`
+in the folder delta and store each mailbox's path in `remote_name`
+(`parent\name`, Graph's own separator), so `MailboxTree` nests Graph
+names as it nests IMAP names; the inventory runs on every sync, so a
+child listed before its parent is repaired on the next one. The
+`graph_mailbox` suffix (" (2)") then applies to a whole path.
 
 ### Remove an account while keeping its local mail (needs spec first)
 
@@ -2618,17 +2669,36 @@ and long names; measure text extents before changing row height.
 
 Visual and layout — nice-to-have
 
-Sanitized HTML shows with WebKit defaults: small margins and an
-oversized blocked-image placeholder
+Sanitized HTML shows with WebKit defaults: the sender's own spacing
+and an oversized blocked-image placeholder
 ([sanitizer](crates/sb-mime/src/render.rs),
 [reader](apps/macos/Sweetbriar/Reader/HTMLReaderView.swift)). The Dark
-Mode contrast defect and the base font are PR #706; the sender's lost
-body styles are tracked under Important.
+Mode contrast defect and the base font are PR #706, the body's own
+8 px margin, which put every line 8 pt right of the header, is PR #870;
+the sender's lost body styles are tracked under Important. The
+plain-text and Reading views still start 5 pt right of the header
+(TextKit's line padding), which the centered measure mostly hides.
 
 Fix: Specify restrained margins, spacing and overflow behaviour,
 keeping sender inline styles and the content-blocking boundary; test no
 styling, explicit colours, inline images and wide tables at the minimum
 pane width.
+
+### The Microsoft 365 sheet only grows
+
+Visual and layout — nice-to-have, likely
+
+`showGraphAccountSheet` (`MainWindowController.swift:395`) sizes the
+sheet once from the hosting controller's `fittingSize`. The
+registration fields, the error line and "Continue in your browser"
+appear later; a hosting controller enforces its content's minimum
+size, so the sheet grows for them and keeps the height when they go.
+Its error is plain red text with no icon (`GraphAccountSheet.swift`),
+where the reader's sender warning leads with one.
+
+Fix: track the content's size (`NSHostingController.sizingOptions`) or
+resize on each state change; use the sender warning's icon and label
+colour for the error. Capture the sheet before and after the toggle.
 
 ### Account rail colours collide and monograms can be digits
 
@@ -2951,6 +3021,16 @@ through their buttons; Return does nothing.
 
 Fix: Commit on Return through the same path as the button, keeping its
 validation and error display.
+
+### A failed rename of a saved view says nothing
+
+Usability — nice-to-have
+
+`renameSavedView` (`SidebarViewController.swift:283`) drops an empty
+name without a word: Rename closes the sheet and nothing happens.
+
+Fix: keep the sheet and say "A view needs a name", as a draft's empty
+subject is refused.
 
 ### Microsoft 365 accounts are not identifiable by address in Settings
 
@@ -3638,7 +3718,10 @@ this adds a second stall. The same pattern exists in `observeNetwork()`
 
 Fix: route these diagnostics through the core's own event log (the
 `report_hang` FFI call already logs) or a non-blocking logger, rather
-than `print` on the main actor.
+than `print` on the main actor. `NewMailNotifier` has two more that
+matter more: a dead subscription, which leaves notifications off for
+the session, and a refused notification (`NewMailNotifier.swift:243`,
+`:168`).
 
 ### `IntegrityBannerAccessory.measure()` calls `sizeThatFits` on every observation change
 
@@ -3654,6 +3737,23 @@ layout pass on the main actor.
 
 Fix: debounce the re-measure (coalesce onto the next run-loop tick),
 or only re-measure when the banner's visible content actually changes.
+
+### The shortcut reference's test walks only keyed items
+
+General issues — nice-to-have
+
+`ShortcutHelpTests.theCatalogAndTheMenuBarGiveTheSameKeys` compares the
+catalog with the menu bar for items that have a key only, so a command
+without one can leave the catalog unnoticed. On `fdcbd569` six had:
+Add Microsoft 365 Account…, Import Accounts…, Customize Toolbar…,
+Zoom, Bring All to Front and Keyboard Shortcuts…; PR #835 adds the
+first two.
+
+Fix: walk every leaf item of Sweetbriar's own menus, keyed or not, and
+require each in the catalog. A Sweetbriar command carries an
+identifier in `ch.lkmc.Sweetbriar.cmd.`; AppKit gives its own items
+identifiers too, so `identifier != nil` is no test, and the Debug menu
+stays out.
 
 ### No keyboard shortcut for "Mark All as Read" (needs spec first)
 
@@ -3692,6 +3792,15 @@ launch, pressing Return does nothing obvious.
 
 Fix: make "Add Proton Account…" the default button (responds to
 Return) when the welcome is showing. Test keyboard-only navigation.
+
+Seen at 1180 × 760 in Dark Mode: the three account actions are split
+by "Import Mail…", and the two newest ("Add Microsoft 365 Account…",
+"Add IMAP Account…") are blue text links under two bordered buttons,
+as spec/08 asks for the IMAP one. One "Add Account…" button with the
+Settings menu's items (Proton, Microsoft 365, IMAP, Import Accounts…)
+and "Import Mail…" as the second action would group them; that is a
+spec change ("IMAP account setup"). The reassurance's "Nothing is
+sent or mailed until you say so" says "sent" twice.
 
 Check the first-run composition at 1180 × 760 in Dark Mode. With a
 320 pt list the reassurance ends with “so.” alone on a line, and
@@ -4183,3 +4292,24 @@ confirms it.
   filing a performance issue. Light Mode, VoiceOver, keyboard-only
   navigation, Settings, Activity, Out Box/Drafts and a real local
   compose draft still need rendered qualification.
+- The stash is one for every checkout of this repository, the other
+  agents' included: a `git stash` here can take another agent's work
+  off their tree. Set work aside with `git diff > file.patch` or a
+  temporary commit.
+- A background Sweetbriar takes key events posted to its pid
+  (`CGEvent.postToPid`): launched from
+  `DerivedData/Build/Products/Debug/Sweetbriar.app/Contents/MacOS/Sweetbriar`
+  with `-dataRoot`, `-cacheRoot` and `-ApplePersistenceIgnoreState YES`,
+  it answered ⌘1–⌘4, ⇧⌘I, ⌥⌘U, ⌥⌘F, Escape and the arrows in one launch
+  of two without the desktop lease; in the other no posted key reached
+  it, cause not found. A click posted the same way is spent as a first
+  mouse and reaches nothing. `screencapture -x -l <window id>` captures one
+  window whatever covers it; list ids with
+  `CGWindowListCopyWindowInfo` by pid. Seed mail before launching with
+  `sb-cli --data-root <dir> import --variant mboxrd <file>`.
+- A helper review that cannot touch the checkout: save `git show
+  <commit>` and copies of the changed files into a work directory,
+  and tell the model to read only those. DeepSeek V4 Pro through Pi
+  (`venice/deepseek-v4-pro-0813`) reviewed three pull requests that
+  way in a few minutes each on 2026-12-27, with findings worth a
+  commit each.
