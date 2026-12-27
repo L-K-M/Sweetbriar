@@ -3890,3 +3890,11 @@ confirms it.
   Actions policy (HTTP 403), so the owner should check the allowed
   actions in the repository's Actions settings. Until then, review a
   branch with helper models and say so in the PR.
+- The deepseek-3 private Debug walkthrough imported ten messages from
+  `fixtures/fidelity` in Dark Mode, opened the reader and Proton
+  sign-in sheet, and observed the selected-row contrast defect fixed by
+  PR #809. Its first launch stayed on "Opening the archive..." for about
+  90 seconds with no blocked application thread; reproduce before
+  filing a performance issue. Light Mode, VoiceOver, keyboard-only
+  navigation, Settings, Activity, Out Box/Drafts and a real local
+  compose draft still need rendered qualification.
