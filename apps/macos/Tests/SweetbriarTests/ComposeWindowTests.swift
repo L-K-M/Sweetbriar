@@ -1139,6 +1139,84 @@ struct ComposeWindowTests {
         }
     }
 
+    @Test func markedBodyTextDefersAutosaveSaveAndSendUntilCommit() async throws {
+        let sendSource = HoldingSendSource()
+        try await withComposeFixture { f in
+            let controller = try await f.makeWindow(
+                sendSource: sendSource, settingsSource: StaticSendSettings())
+            controller.window?.makeFirstResponder(controller.textView)
+            controller.textView.string = "Committed"
+            controller.textDidChange(
+                Notification(name: NSText.didChangeNotification, object: controller.textView))
+            controller.textView.setMarkedText(
+                "編集中", selectedRange: .init(location: 3, length: 0),
+                replacementRange: .init(location: 9, length: 0))
+            controller.textDidChange(
+                Notification(name: NSText.didChangeNotification, object: controller.textView))
+            #expect(controller.textView.hasMarkedText())
+            let markedRange = controller.textView.markedRange()
+
+            try await Task.sleep(for: .milliseconds(1_800))
+            #expect(await f.source.saves == 0)
+            #expect(controller.model.content?.bodySource == "Committed")
+            #expect(await controller.saveAndWait() == false)
+            #expect(await controller.sendModel?.send() == false)
+            #expect(await sendSource.queuedRevisions.isEmpty)
+            #expect(controller.textView.hasMarkedText() && controller.textView.markedRange() == markedRange)
+            #expect(controller.window?.firstResponder === controller.textView)
+
+            controller.textView.unmarkText()
+            controller.textDidChange(
+                Notification(name: NSText.didChangeNotification, object: controller.textView))
+            #expect(!controller.textView.hasMarkedText())
+            #expect(controller.model.content?.bodySource == "Committed編集中")
+
+            try await Task.sleep(for: .milliseconds(1_800))
+            #expect(await f.source.saves == 1)
+            let draft = try await f.bridge.draft(id: controller.model.draftId)
+            #expect(draft.revision?.bodySource == "Committed編集中")
+
+            #expect(await controller.sendModel?.send() == true)
+            try #require(await composeEventually {
+                if case .held = controller.sendModel?.state { return true } else { return false }
+            })
+            #expect(await sendSource.queuedRevisions.count == 1)
+            #expect(await controller.sendModel?.undo() == true)
+        }
+    }
+
+    @Test func markedSubjectTextIsNotSavedUntilCommit() async throws {
+        try await withComposeFixture { f in
+            let controller = try await f.makeWindow()
+            controller.showWindow(nil)
+            controller.window?.makeKeyAndOrderFront(nil)
+            controller.window?.makeFirstResponder(controller.subjectField)
+            let editor = try #require(controller.subjectField.currentEditor() as? NSTextView)
+            controller.subjectField.stringValue = "Committed subject"
+            editor.string = "Committed subject"
+            controller.controlTextDidChange(
+                Notification(name: NSControl.textDidChangeNotification, object: controller.subjectField))
+            editor.setMarkedText(
+                "編集中", selectedRange: .init(location: 3, length: 0),
+                replacementRange: .init(location: 17, length: 0))
+            controller.controlTextDidChange(
+                Notification(name: NSControl.textDidChangeNotification, object: controller.subjectField))
+            #expect(editor.hasMarkedText())
+            #expect(controller.model.content?.subject == "Committed subject")
+            #expect(await controller.saveAndWait() == false)
+            #expect(await f.source.saves == 0)
+
+            editor.unmarkText()
+            controller.subjectField.stringValue = editor.string
+            controller.controlTextDidChange(
+                Notification(name: NSControl.textDidChangeNotification, object: controller.subjectField))
+            #expect(!editor.hasMarkedText())
+            #expect(controller.model.content?.subject == "Committed subject編集中")
+            #expect(await controller.saveAndWait() == true)
+            #expect(await f.source.saves == 1)
+        }
+    }
+
     /// Send freezes the editor before it settles publications (spec/05:
     /// the revision sent is the one saved). An image admitted before
     /// Send goes with the message whether its bytes arrive before or
