@@ -1343,6 +1343,29 @@ extension MainWindowController: MessageWindowCommands {
     }
 }
 
+// MARK: - Next and Previous Message (spec/08 "Message list" Keyboard)
+
+extension MainWindowController: MessageNavigationCommands {
+    /// Message → Next Message (⌘↓) and Previous Message (⌘↑): one row on,
+    /// from wherever the keyboard is, the reader included. The keyboard
+    /// stays where it was, so reading on takes one key at a time.
+    @objc func nextMessage(_ sender: Any?) { messageList?.list?.moveSelection(.next) }
+
+    @objc func previousMessage(_ sender: Any?) { messageList?.list?.moveSelection(.previous) }
+
+    /// Whether a navigation command is live; nil for any other action.
+    /// Like the filing commands, not while text is edited, and only
+    /// while the list pane shows messages with a row to move to.
+    private func navigationCommandEnabled(_ action: Selector) -> Bool? {
+        guard action == #selector(nextMessage(_:)) || action == #selector(previousMessage(_:)) else {
+            return nil
+        }
+        if let text = window?.firstResponder as? NSTextView, text.isEditable { return false }
+        guard let list = messageList?.list else { return false }
+        return listPane?.pane == .messages && list.rowCount > 0
+    }
+}
+
 // MARK: - View and Mailbox commands
 
 extension MainWindowController: ReaderCommands, MailboxCommands {
@@ -1416,6 +1439,7 @@ extension MainWindowController: NSMenuItemValidation, NSToolbarItemValidation {
             return selectedOccurrenceId != nil
         }
         if let enabled = viewCommandEnabled(menuItem) { return enabled }
+        if let action = menuItem.action, let enabled = navigationCommandEnabled(action) { return enabled }
         if let action = menuItem.action, let enabled = filingCommandEnabled(action) { return enabled }
         guard let action = menuItem.action, let state = flagCommandState(action) else { return true }
         menuItem.title = state.title

@@ -426,6 +426,32 @@ final class AppKitPrototypeList: NSView {
         tableView.selectRowIndexes(indexes, byExtendingSelection: false)
     }
 
+    /// Message → Next Message and Previous Message (⌘↓ and ⌘↑): one row
+    /// on from the first selected row, and no further than the ends.
+    /// With nothing selected, the row an arrow would take (spec/08
+    /// "Message list" Keyboard). False when the list has no row.
+    @discardableResult
+    func moveSelection(_ step: MessageTableView.Step) -> Bool {
+        guard model.count > 0 else { return false }
+        if tableView.selectedRowIndexes.isEmpty {
+            if resumeSelection(step) { return true }
+            return selectRow(step == .next ? 0 : model.count - 1)
+        }
+        guard let rank = selectionRank else { return false }
+        return selectRow(rank + (step == .next ? 1 : -1))
+    }
+
+    /// How many rows the window lists.
+    var rowCount: Int { model.count }
+
+    /// Select `wanted` alone, clamped to the rows, and bring it into view.
+    private func selectRow(_ wanted: Int) -> Bool {
+        let row = min(max(wanted, 0), model.count - 1)
+        tableView.selectRowIndexes([row], byExtendingSelection: false)
+        tableView.scrollRowToVisible(row)
+        return true
+    }
+
     /// An arrow after the whole selection left: Down takes the row now
     /// at the first one's rank, Up the row before it.
     private func resumeSelection(_ step: MessageTableView.Step) -> Bool {

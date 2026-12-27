@@ -158,6 +158,9 @@ final class MainMenuBuilder: NSObject {
         static let italic = command("italic")
         /// Message → Open in New Window (spec/08 "Message window").
         static let openMessage = command("openMessage")
+        /// Message → Next Message (⌘↓) and Previous Message (⌘↑).
+        static let nextMessage = command("nextMessage")
+        static let previousMessage = command("previousMessage")
         /// Message → Reply (spec/08 "Cross-account check").
         static let reply = command("reply")
         /// Message → Reply All.
@@ -579,6 +582,19 @@ final class MainMenuBuilder: NSObject {
             key: "o")
         open.identifier = ItemID.openMessage
         menu.addItem(open)
+        // ⌘↓ and ⌘↑, nil-target: the main window moves its list's
+        // selection from wherever the keyboard is, the reader included
+        // (spec/08 "Message list" Keyboard).
+        let next = Self.item(
+            "Next Message", action: #selector(MessageNavigationCommands.nextMessage(_:)),
+            key: "\u{f701}")
+        next.identifier = ItemID.nextMessage
+        menu.addItem(next)
+        let previous = Self.item(
+            "Previous Message", action: #selector(MessageNavigationCommands.previousMessage(_:)),
+            key: "\u{f700}")
+        previous.identifier = ItemID.previousMessage
+        menu.addItem(previous)
         menu.addItem(.separator())
         let reply = Self.item("Reply", action: #selector(reply(_:)), key: "r", target: self)
         reply.identifier = ItemID.reply
@@ -1156,6 +1172,15 @@ enum StandardTextMenus {
 @MainActor
 @objc protocol MessageWindowCommands {
     func openMessage(_ sender: Any?)
+}
+
+/// The main window's Next Message and Previous Message, named here so
+/// the menu's nil-target items reach it down the responder chain from
+/// the reader as from the list (spec/08 "Message list" Keyboard).
+@MainActor
+@objc protocol MessageNavigationCommands {
+    func nextMessage(_ sender: Any?)
+    func previousMessage(_ sender: Any?)
 }
 
 /// The main window's read and star commands, named here so the menu's

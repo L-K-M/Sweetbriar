@@ -575,6 +575,11 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
 - **Keyboard:**
   - arrows, Return to open the message in its own window, Space to
     page the reader (Message window, below);
+  - `⌘↓` and `⌘↑` (Message → Next Message and Previous Message) select
+    the row below or above the first selected one from wherever the
+    keyboard is, the reader included, and leave the keyboard there; with
+    nothing selected they take the row an arrow would. They are disabled
+    while text is edited and outside a message list;
   - `⌘⌫` delete to trash, `⌃⌘A` archive (Keyboard filing, below);
   - `⇧⌘U` mark read or unread, `⇧⌘L` star or unstar (M3.2). Each
     toggles the selection: when any selected row is unread (unstarred)
@@ -1371,7 +1376,8 @@ another sheet.
   - **Mailbox:** Inbox, Flagged, Drafts (local) and Out Box (⌘1–⌘4),
     chosen as a sidebar click chooses them;
   - **Message:** Send (⇧⌘D), Send Later…, Open in New Window (⌘O),
-    Reply (⌘R), Reply All (⇧⌘R), Forward (⇧⌘F), then the flag and filing commands;
+    Next Message (⌘↓), Previous Message (⌘↑), Reply (⌘R), Reply All
+    (⇧⌘R), Forward (⇧⌘F), then the flag and filing commands;
   - **Format:** Make Plain Text or Make Markdown (⇧⌘T), Bold, Italic;
   - **Window:** Minimize, Zoom, Message Viewer (⌘0, the main window
     again once it was closed, as Mail's), Activity (⌥⌘0), Bring All to
