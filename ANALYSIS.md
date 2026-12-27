@@ -161,6 +161,28 @@ fresh findings are the Microsoft 365 folder-delta, send-queue and
 legacy-sender entries, the HTML fallback, immediate AUTHENTICATE
 classification, the Settings minimum, and three ideas below.
 
+The deepseek-1 pass of `fdcbd569` (2026-12-27) read the recent Microsoft
+365, generic IMAP, import, reply, signature, command-palette,
+nested-folder and hidden-HTML work, built a private Debug app and drove
+it over a fresh archive and a synthetic import in Dark Mode at
+1333 × 420 pt. It rendered the welcome, import, import-finished, message
+list, reader, Settings Appearance/Accounts and both Microsoft 365 setup
+forms. Its fixes are open in PRs #817 (Graph role copies), #825 (removed
+Graph folders), #827 (IMAP NOTIFY `STATUS`), #830 (organization
+registration guidance), #832 (nested Search scope labels), #834
+(signature Cancel), #835 (Keyboard Shortcuts catalog), #837 (palette
+Escape), #838 (Accounts folder retry) and #841 (Graph admission sign-in
+errors), so those entries have left this file. The rendered pass found
+clear hierarchy and contrast on the welcome screen, clean list snippets,
+compact reader controls and native-looking Settings chrome; it confirmed
+the import actions' left alignment, the finished import sheet's missing
+mailbox exit, the reader's roughly 80 pt body at minimum height, the
+account colour editor remaining under Appearance and a sparse Accounts
+tab at 780 pt width. Composer, Search, nested-folder menus, Command
+Palette, Light Mode, Increase Contrast, Reduce Motion, VoiceOver and
+compact-width layout were not rendered, so notes about them remain
+code-only.
+
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
 
@@ -534,9 +556,10 @@ Above every body the reader stacks a full-width bordered tag field, an
 "Add a note" editor and the rendition controls
 (`apps/macos/Sweetbriar/Reader/ReaderViewController.swift:128`-`:147`),
 about 220 pt before the body; the header also stacks address lines,
-account, attachments and status. Seen live on every message. Long
-recipient lists already collapse (PR #587); the attachment list,
-always-on tags and note remain.
+account, attachments and status. Seen live on every message; in the
+private `fdcbd569` walkthrough at 1333 × 420 pt, the body received only
+about 80 pt of visible height. Long recipient lists already collapse
+(PR #587); the attachment list, always-on tags and note remain.
 
 Fix: Show the tag picker as chips with a small add button and the note
 as a single line until used, and put many attachments behind an
@@ -627,19 +650,25 @@ re-arm HTML on a later selection or explicit retry. Keep the message
 fail-closed and do not retry in a tight loop. Test a compiler that
 fails once and then succeeds on the same model.
 
-### Long account chips cannot shrink in narrow panes
+### Long account and folder labels cannot shrink in narrow panes
 
 Visual and layout — nice-to-have
 
 `AccountChip` ends with `.fixedSize()`
 (`apps/macos/Sweetbriar/AccountChip.swift:144`), forcing its full
-intrinsic width. A long account or identity label can exceed the 280 pt
-reader minimum or a Settings column. The full label must remain
-available to VoiceOver when the visible text truncates.
+intrinsic width, and the folder-role pickers in Settings do the same
+(`AccountsSettingsView.swift:190-215`). Account display names can be
+128 UTF-8 bytes and IMAP folder names can be much longer. In the compact
+reader, Drafts and Out Box rows and fixed-width Settings content, the
+chip or picker can extend beyond its parent instead of truncating. The
+full value must remain available to VoiceOver.
 
-Fix: Allow horizontal compression, truncate the visible label and keep
-the complete accessibility label. Test a long label in a 280 pt
-container and confirm the affected rendered containers.
+Fix: Allow horizontal compression for both the chip and folder pickers,
+truncate the visible title at the tail, and retain the full value in a
+tooltip and the existing accessibility label. Test a long account name
+and a long nested folder name in both appearances and at the smallest
+supported reader width, and inspect every rendered container that hosts
+the chip.
 
 ### Two filing commands can overlap
 
@@ -665,6 +694,22 @@ read fails.
 
 Fix: Compare the mailbox that answered with the account that asked. If
 they differ, change nothing and name both in the sheet, with "Try Again".
+
+### Imported Graph sign-in's Cancel label changes meaning after connecting
+
+Usability — nice-to-have
+
+In `AccountImportView`, `GraphAccountSheet`'s `Cancel` action is wired to
+a dismiss closure that returns to the remaining accounts once a
+connection has succeeded
+(`apps/macos/Sweetbriar/AccountImportView.swift:58-66`). The control
+still reads “Cancel” before and after the connection, so after sign-in
+it appears to cancel the import while actually navigating back to the
+accounts still to add.
+
+Fix: Give the dismiss action a label that follows its state (“Back to
+Accounts” after connecting) and keep a true Cancel action for abandoning
+the import. Cover the multi-account path and the final-account path.
 
 ### A mailto draft is discarded when only the save's answer was lost
 
@@ -2258,7 +2303,11 @@ Visual and layout — nice-to-have
 Reading, Sending, Backups). The Appearance tab carries the whole
 per-account colour editor under its own "Accounts" heading, while the
 Accounts tab carries rename, pause, disconnect, notification previews
-and Diagnostics (seen live).
+and Diagnostics (seen live). In the `fdcbd569` walkthrough at
+1333 × 420 pt, the toolbar-style tab bar and grouped Appearance previews
+read as a native settings window, while the Accounts tab remained sparse
+at 780 pt width and the account colour editor was still below
+Appearance's preview controls.
 
 Fix: Move the per-account appearance into Accounts, or compare
 toolbar-style panes and grouped forms, keeping identifiers and flows.
@@ -2468,19 +2517,20 @@ Fix: Use a short stable suffix (the id's first 6 characters, or the
 account's domain when present) in both places, and update
 `duplicateNamesHaveStableDistinctLabels` and friends.
 
-### The import sheet's actions sit at the left with no default button
+### The import sheet's actions sit at the left edge
 
 Visual and layout — nice-to-have
 
-Seen on `7d381104`: the import sheet's "Cancel Import", "Close" and
-"Import" are equal buttons at the left edge, and the finished sheet's
-"Show Report" and "Done" are too; neither sheet has a default button. A
-macOS sheet puts its actions in the trailing corner with the primary one
-as the default (Return).
+Seen on `7d381104`, and still visible on `fdcbd569`: the import sheet's
+"Cancel Import", "Close" and "Import" buttons sit at the leading edge,
+and the finished sheet's "Show Report" and "Done" do too. A macOS sheet
+puts its actions in the trailing corner with the primary one as the
+default (Return). On `fdcbd569`, Import and Done already take the blue
+default-button treatment; the alignment remains wrong.
 
-Fix: Move the actions to the trailing edge, make Import (then Done) the
-default button and Cancel Import the cancel button (Escape). Recheck
-after PR #696, which changes the same sheet.
+Fix: Move both sheets' actions to the trailing edge, keep Import (then
+Done) as the default button and Close/Cancel Import on Escape. Recheck
+after the import-sheet changes.
 
 ### Reply attributions quote the time in UTC
 
@@ -2607,8 +2657,11 @@ Seen side by side in the running app:
   tag field and the note 5 pt right. Give all of them the subject's edge.
 - The welcome text ends with "so." alone on its last line. Shorten the
   sentence.
+- The unread marker above the sender shifts only the sender line, so
+  unread rows' subject and snippet sit off the sender's text edge. Give
+  all three lines one text edge beside the marker's gutter.
 
-Fix: One pull request for all three.
+Fix: One pull request for all four.
 
 ### "No Subject" is spelled three ways
 
@@ -3529,6 +3582,22 @@ folders, hidden folders and search-folder conversion. Test an unchanged
 sync making no folder-listing request, a rename, an added or removed
 folder, an expired cursor, and restore/reauthorization.
 
+### Microsoft 365 sync repeats four well-known-folder reads every pass
+
+Performance — lead
+
+`filing::roles` queries Archive, Deleted Items, Sent Items and Drafts
+sequentially on every worker pass
+(`crates/sb-engine/src/graph.rs:435-438`,
+`crates/sb-engine/src/graph/filing.rs`). The IDs and roles change
+rarely, so each Graph account adds four round trips to every five-minute
+sync and serializes them with message-body work.
+
+Fix: Cache the resolved role IDs in `graph_accounts`/`mailboxes`,
+refresh when a folder listing says one is missing or reconfigured, and
+invalidate on reauthorization. Measure request count and pass latency
+with a fake Graph server before changing the worker cadence.
+
 ### A large Microsoft 365 send queue waits one poll interval after sixteen attempts
 
 Performance — nice-to-have
@@ -3565,6 +3634,23 @@ direct reauthorization action. Keep an account intentionally configured
 read-only distinguishable from one with no verified From identity. Test
 legacy read-only and current sendable accounts in the bridge and
 Settings presentation.
+
+### Read-only Microsoft 365 accounts do not discover role folders
+
+General issues / missing behavior — nice-to-have
+
+`filing::roles` only runs inside `if api.can_file()`
+(`crates/sb-engine/src/graph.rs:435-438`). It performs only
+`GET /me/mailFolders/{wellKnownName}` reads, yet read-only accounts never
+learn that their Sent, Drafts, Archive and Trash folders have roles.
+Before the user signs in again to enable writes, those folders cannot
+appear in the unified views or sort as leading folders.
+
+Fix: Confirm with Microsoft's least-privilege permissions that these
+reads work for a `Mail.Read`-only token, then discover roles
+independently of the write grant (or derive `wellKnownName` from the
+folder delta). Test a read-only client with scripted well-known
+responses and a 403 fallback.
 
 ### Over-complex HTML can leak hidden text in the plain rendition
 
@@ -3808,6 +3894,24 @@ confirms it.
 - The UI-smell scan's two regex hints were false positives in context:
   the command palette's symbol-key map and required sign-in disclosure
   copy (2026-12-27 DeepSeek V4 pass).
+- Out Box actions that silently do nothing while archive writes are
+  unavailable are specified by spec/08 (`Actions`); this pass does not
+  treat them as defects without an owner or spec decision
+  (2026-12-27 deepseek-1 pass).
+- Graph search-folder detection, refused-message retry and the Graph
+  scoped-send paths have focused tests for the main one-message and
+  one-folder failures (2026-12-27 deepseek-1 pass).
+- Default-browser Microsoft sign-in only takes link mode when the
+  callback handler resolves to this app bundle; PKCE, state matching,
+  duplicate-callback rejection and custom-scheme checks remain in place
+  (2026-12-27 deepseek-1 pass).
+- Hidden HTML text is intentionally kept in list snippets and Search
+  while excluded from the plain reader rendition, and current tests pin
+  that distinction (2026-12-27 deepseek-1 pass).
+- The row-by-row list update, settled hidden rows and next-message reader
+  preparation have focused tests for ordering, selection, anchor
+  restoration, cancellation and lease release; no new correctness bug was
+  found there (2026-12-27 deepseek-1 pass).
 
 ## Notes for agents working on this Mac
 
