@@ -564,7 +564,11 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
     preview mode and font, not per row (research 08).
 - **Rows:**
   - sender, subject, snippet, date;
-  - unread, flagged, attachment and tag markers;
+  - three lines: the sender (medium, bold while unread) with the date,
+    then the subject, then the snippet in the secondary color. Each has
+    its font's full height. More room separates two rows than two lines;
+  - unread, flagged, attachment and tag markers. The unread dot has its
+    own column in every row, so the lines share one edge;
   - the account marker, a 4 pt colored rail plus monogram, in unified
     and search views.
 - **Selection:**
