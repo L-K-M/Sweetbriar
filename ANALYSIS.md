@@ -25,6 +25,17 @@ Longcat2 pass's four open pull requests (#631, #645, #649 and #650)
 carry its fixes; the Longcat3 pass's open pull requests (#630, #638,
 #643, #647, #652, #653, #654, #655 and #656) carry its fixes.
 
+The independent friendly-wasp pass of `fdcbd569` (2026-12-27) reviewed
+the native shell, bridge models, provider paths and Rust hot paths. Its
+attachment click, compose cascade, tinted-header contrast and HTML Find
+IME fixes are open as PRs #822, #823, #821 and #820, so those entries
+have left this file. The pass added the restore-admission, pane-focus,
+account-chip, prepared-body and rule-list retry findings below, plus
+five measurement-led performance leads. It built a Debug app and ran
+focused native tests; a shared-host full gate hit SQLite lock failures
+and a long crash-cut stall, so hosted CI remains the authority for
+those pull requests.
+
 The DeepSeek V4.1 Flash pass of `7d381104` (2026-12-08) added the
 reader note-guard and attachment mouse-down findings and three ideas;
 its fixes are open as PRs #694 (undo names), #695 (publication
@@ -159,6 +170,36 @@ qualification.
 Pull requests #711, #712 carry the findings addressed in code.
 
 ## Important
+
+### Compose restoration can give up before archive health is ready
+
+Bugs — important
+
+`ComposeRestorer` waits only for `ComposeWindows` to attach during
+launch. `ComposeWindows.openStored` then calls `backups.beginCompose()`
+and returns nil when the first health read has not completed
+(`apps/macos/Sweetbriar/Composer/ComposeWindows.swift:159`). A saved
+compose window is silently not restored, contrary to spec/08's promise
+that restoration waits for the archive to open.
+
+Fix: Queue restoration until compose admission is available, as
+`MailtoOpener` does for email links. Refuse only on permanent admission
+failure, quit or restore. Test restoration before health, after sound
+health, and under read-only or closed health.
+
+### Pane switches can leave keyboard focus in a hidden view
+
+Bugs — important
+
+`ListPaneController.show` only toggles child visibility
+(`apps/macos/Sweetbriar/DraftsListViewController.swift:305`). Switching
+from Messages to Drafts or Out Box while the table or search editor has
+focus hides the first responder without moving focus. Arrow keys and
+typing can then target hidden UI; switching back has the same problem.
+
+Fix: After the visibility change, move focus to the incoming pane when
+the outgoing first responder is inside the hidden child. Test the
+messages table, search editor and both return paths.
 
 ### A listed page or event chunk over the write budget stalls Proton sync for good
 
@@ -524,6 +565,67 @@ after recovery.
 ---
 
 ## Nice-to-have
+
+### Imported account completion is keyed only by email address
+
+Bugs — nice-to-have; needs a product decision before changing
+
+`AccountImportPreview` records existing and completed accounts in
+`Set<String>` keyed by lowercased email
+(`apps/macos/SweetbriarBridge/AccountImport.swift`). Two IMAP servers or
+two Microsoft tenants can legitimately use the same address. The
+preview then says "Already in Sweetbriar" and refuses the second setup.
+
+Fix: Decide whether identity is provider plus normalized address plus
+server/tenant, and use that key for existing and completed rows.
+Preserve deduplication for the same mailbox. Test two providers with
+the same address, case variants and a Microsoft sign-in that returns a
+different address.
+
+### A prepared reader can keep superseded content for five minutes
+
+Bugs — nice-to-have; behavior is deliberate, impact needs measurement
+
+`ReaderPreparation.lifetime` is 300 seconds. Its freshness check uses
+only elapsed time, and `ReaderModel.load` accepts the prepared body
+when the message id and headers still match. If a body, attachment or
+semantic document is replaced while those stay stable, selecting the
+row within that window can show older content. Drafts edited in
+another window are the realistic case to test.
+
+Fix: Establish whether a body acquisition revision or generation can
+join the prepared-body key. If not, shorten the lifetime or invalidate
+on relevant archive generations. Do not weaken the ordinary lease
+contract. Test a body replaced between prefetch and selection.
+
+### A transient HTML rule-list failure disables HTML for the session
+
+Bugs — nice-to-have
+
+`ReaderContentRules.compiled()` caches its failed `Task` process-wide
+(`apps/macos/Sweetbriar/Reader/HTMLReaderView.swift:13`), and the current
+`ReaderModel` permanently sets `htmlAvailable = false`. One transient
+WebKit compilation failure makes later messages use plain text until a
+new reader model or app launch.
+
+Fix: Clear a failed cached compilation when it still matches, and
+re-arm HTML on a later selection or explicit retry. Keep the message
+fail-closed and do not retry in a tight loop. Test a compiler that
+fails once and then succeeds on the same model.
+
+### Long account chips cannot shrink in narrow panes
+
+Visual and layout — nice-to-have
+
+`AccountChip` ends with `.fixedSize()`
+(`apps/macos/Sweetbriar/AccountChip.swift:144`), forcing its full
+intrinsic width. A long account or identity label can exceed the 280 pt
+reader minimum or a Settings column. The full label must remain
+available to VoiceOver when the visible text truncates.
+
+Fix: Allow horizontal compression, truncate the visible label and keep
+the complete accessibility label. Test a long label in a 280 pt
+container and confirm the affected rendered containers.
 
 ### Two filing commands can overlap
 
@@ -1567,6 +1669,81 @@ Fix: Debounce Find while typing and keep Return and ⌘G immediate;
 create the web view on the first HTML render. Measure a message
 window's open time before and after.
 
+### One-row filing makes several whole-index passes on the main actor
+
+Performance — nice-to-have
+
+Hiding a filed row filters all `coreIDs`, settling scans the index,
+installation compares complete arrays, and `RowEdits` scans the changed
+prefix/suffix (`apps/macos/SweetbriarBridge/ListWindowModel.swift`,
+`apps/macos/Sweetbriar/AppKitPrototypeList.swift`,
+`apps/macos/SweetbriarBridge/RowEdits.swift`). One Archive or Trash in a
+500k-row mailbox can therefore do several O(N) passes and allocations
+before the write completes.
+
+Fix: Measure at 500k rows, then represent hidden ranks without
+rebuilding `ids` and pass a known change span to the table. Add a test
+asserting one-row filing performs no full-index enumeration and emits
+one row removal.
+
+### Turkish matching expands one FTS leaf into up to 16 phrases
+
+Performance — nice-to-have
+
+`spellings` (`crates/sb-store/src/query/counts.rs:215`) generates every
+`i`/`ı` combination for up to four letters, and `fts` (`:696`) ORs the
+results into one MATCH expression. A common term with four such letters
+performs up to 16 phrase lookups with larger SQL and bind data.
+
+Fix: Consider canonicalizing both letters in the index tokenizer, which
+needs an index-version migration. If expansion remains, add a four-`i`
+common-term case to `search_timings` and assert the generated MATCH
+shape before changing it.
+
+### Cancelled reader prefetch leaves Rust render work running
+
+Performance — nice-to-have
+
+`ReaderPreparation.drop()` cancels the Swift task but does not await it
+(`apps/macos/SweetbriarBridge/ReaderPreparation.swift:77`). Cancellation
+is checked only after `openBody` or `readingDocument`; the FFI drops
+its future, but a started `spawn_blocking` render continues
+(`crates/sb-engine/src/engine.rs:1041`). Rapid non-neighbour navigation
+can queue parse, sanitize, render and document jobs.
+
+Fix: Define a cancellation contract and propagate cancellation between
+render stages. Add a gated test asserting at most one `publish_body`
+remains active after 20 rapid jumps. Do not make navigation wait for
+abandoned work just to drain it.
+
+### Markdown unwrap is quadratic in selected characters and style spans
+
+Performance — nice-to-have
+
+`Reader.pieces` creates one entry per selected text character, and
+`Plan.unwrapParagraph` scans every same-style span for every piece
+(`apps/macos/Sweetbriar/Composer/MarkdownFormatting.swift:646`,
+`:721`). A large selection with many spans can freeze Bold or Italic on
+the main actor.
+
+Fix: Sweep sorted spans and selected content once, or derive intersecting
+span ids from the existing per-position masks. Add an operation-count
+test for 10k characters and 5k spans requiring O(characters + spans).
+
+### Attachment metadata refreshes rebuild every attachment row
+
+Performance — nice-to-have
+
+Saving a note or tag calls `rebuildAttachments`, which removes every
+arranged subview and creates a new `AttachmentRowView` plus constraint
+for every attachment even though the manifest did not change
+(`apps/macos/Sweetbriar/Reader/ReaderViewController.swift:740`,
+`:960`). Messages with many parts pay recurring view churn.
+
+Fix: Reuse rows keyed by part id, rebuild only when the manifest changes,
+and cap or disclose very large attachment lists. Assert that a note or
+tag refresh creates zero attachment rows.
+
 ### The Backups tab polls three core reads every second
 
 Performance — nice-to-have
@@ -1690,10 +1867,12 @@ Fix: Add a per-account mute in Settings → Accounts, read by
 
 Missing features — nice-to-have
 
-Compose windows are centred and their frames are not autosaved, so a
-second compose window opens exactly on top of the first.
+Compose windows do not remember their frames. PR #823 cascades new
+windows so they do not start on top of each other, but an existing
+window still loses its position when it closes.
 
-Fix: Cascade new compose windows and autosave the last frame.
+Fix: Autosave the last frame. PR #823 adds cascading for new windows,
+but an existing window still does not remember its position.
 
 ### No print
 
@@ -2626,17 +2805,6 @@ Fix: Design decision for research 15: draw the letter in the marker's
 ink (black or white, already in the bundle) on a marker-coloured disc,
 or solve the letter for 4.5:1 against the strip.
 
-### The tinted header's secondary text loses its contrast
-
-Aesthetics and theming — nice-to-have
-
-`renderHeader` passes `tint.foreground.withAlphaComponent(0.75)` as the
-secondary colour in a tinted message window; the core solves the
-foreground for 4.5:1 at full opacity, and blended it no longer meets it
-([header tint](apps/macos/Sweetbriar/Reader/ReaderViewController.swift#L525)).
-
-Fix: Pass the solved foreground for both.
-
 ### The app icon set is thin at small sizes
 
 Aesthetics and theming — nice-to-have
@@ -3488,6 +3656,15 @@ end would be a small, self-contained addition. Spec first (spec/10).
   copy (2026-12-27 DeepSeek V4 pass).
 
 ## Notes for agents working on this Mac
+
+- On 2026-12-27 a heavily shared full gate repeatedly failed
+  `appearance::tests::malformed_stored_data_is_corrupt` with SQLite
+  "database is locked" in `sb-test-support/src/sqlite.rs:40`, including
+  an isolated serial rerun. The companion
+  `engine::tests::a_finished_open_dropped_unpolled_closes_its_store`
+  passed in isolation. Distinguish this shared-host lock failure from
+  a product regression, and do not weaken the test's busy handling to
+  hide it.
 
 - `cargo` is not on PATH: put rustup's proxies first,
   `PATH=$CARGO_HOME/bin:$PATH` with the real `CARGO_HOME` below. They
