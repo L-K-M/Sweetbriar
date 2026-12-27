@@ -3,7 +3,7 @@ use sb_store::{ObjectStore, StoreError, WritePriority, await_write};
 
 use crate::{Resources, acquire};
 
-pub use sb_graph::{Client, Edit, Error, Folder, Grant, Location, Message, Page};
+pub use sb_graph::{Client, Edit, Error, Folder, Grant, Location, Message, OmittedScope, Page};
 pub use sb_store::graph::{
     GraphAccount, GraphMailbox, GraphMessage, UnfetchedReason, commit_submission, connect_graph,
     due_unfetched, filing_account, filing_grant, forget_unfetched, graph_accounts, graph_attention,

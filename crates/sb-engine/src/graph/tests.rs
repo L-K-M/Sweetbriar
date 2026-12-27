@@ -17,6 +17,31 @@ const PARTIAL: &str = r#"{"value":[{"id":"A","isRead":false,"isDraft":false,"fla
 const AFTER: &str = r#"{"value":[{"id":"A","isRead":true,"isDraft":false,"flag":{"flagStatus":"notFlagged"}},{"id":"A","@removed":{"reason":"deleted"}}],"@odata.deltaLink":"https://graph.microsoft.com/v1.0/after"}"#;
 
 #[test]
+fn stored_scope_preserves_read_only_and_writable_accounts() {
+    assert_eq!(
+        stored_scope(Some(true), true),
+        OmittedScope::Stored {
+            can_file: true,
+            can_send: true,
+        }
+    );
+    assert_eq!(
+        stored_scope(Some(false), false),
+        OmittedScope::Stored {
+            can_file: false,
+            can_send: false,
+        }
+    );
+    assert_eq!(
+        stored_scope(None, true),
+        OmittedScope::Stored {
+            can_file: false,
+            can_send: true,
+        }
+    );
+}
+
+#[test]
 fn interrupted_page_resumes_without_redownloading_committed_mail() {
     let root = ScratchDir::new("graph-sync");
     let secrets = Arc::new(FakeSecrets::new());

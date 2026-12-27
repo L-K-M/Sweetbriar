@@ -33,11 +33,31 @@ fn grants_encode_opaque_fields_and_rotate_credentials() {
             .ends_with("refresh_token=old%2B%26")
     );
     let response = br#"{"access_token":"access"}"#;
-    assert!(matches!(session(response, code), Err(Error::Access)));
-    assert_eq!(session(response, refresh()).unwrap().1.expose(), b"old+&");
+    assert!(matches!(
+        session(response, code, OmittedScope::Requested),
+        Err(Error::Access)
+    ));
+    assert_eq!(
+        session(
+            response,
+            refresh(),
+            OmittedScope::Stored {
+                can_file: false,
+                can_send: false,
+            }
+        )
+        .unwrap()
+        .1
+        .expose(),
+        b"old+&"
+    );
     let (client, next) = session(
         br#"{"access_token":"access","refresh_token":"fresh"}"#,
         refresh(),
+        OmittedScope::Stored {
+            can_file: false,
+            can_send: false,
+        },
     )
     .unwrap();
     assert_eq!(next.expose(), b"fresh");
@@ -108,13 +128,62 @@ fn write_access_requires_the_exact_delegated_permission() {
     ] {
         let reply = serde_json::json!({"scope":scope,"access_token":"access"});
         assert_eq!(
-            session(reply.to_string().as_bytes(), refresh())
-                .unwrap()
-                .0
-                .can_file(),
+            session(
+                reply.to_string().as_bytes(),
+                refresh(),
+                OmittedScope::Requested,
+            )
+            .unwrap()
+            .0
+            .can_file(),
             expected
         );
     }
+}
+
+#[test]
+fn omitted_scope_inherits_requested_grants_on_a_code_grant() {
+    let code = Grant::Code {
+        code: Secret::new(b"code".to_vec()),
+        verifier: Secret::new(b"proof".to_vec()),
+    };
+    let (client, _) = session(
+        br#"{"access_token":"access","refresh_token":"refresh"}"#,
+        code,
+        OmittedScope::Requested,
+    )
+    .unwrap();
+    assert!(client.can_file());
+    assert!(client.can_send());
+}
+
+#[test]
+fn refresh_preserves_stored_grants_only_when_scope_is_omitted() {
+    for (stored_file, stored_send) in [(false, false), (true, true), (false, true)] {
+        let (client, _) = session(
+            br#"{"access_token":"access"}"#,
+            refresh(),
+            OmittedScope::Stored {
+                can_file: stored_file,
+                can_send: stored_send,
+            },
+        )
+        .unwrap();
+        assert_eq!(client.can_file(), stored_file);
+        assert_eq!(client.can_send(), stored_send);
+    }
+
+    let (client, _) = session(
+        br#"{"access_token":"access","scope":"Mail.Read"}"#,
+        refresh(),
+        OmittedScope::Stored {
+            can_file: true,
+            can_send: true,
+        },
+    )
+    .unwrap();
+    assert!(!client.can_file());
+    assert!(!client.can_send());
 }
 
 #[test]
@@ -128,10 +197,15 @@ fn submit_requires_its_own_grant_and_encodes_the_entire_message() {
         "https://example.org/Mail.Send",
     ] {
         let tokens = serde_json::json!({"access_token":"test","scope":scope});
-        let (client, _) = session(tokens.to_string().as_bytes(), refresh()).unwrap();
+        let (client, _) = session(
+            tokens.to_string().as_bytes(),
+            refresh(),
+            OmittedScope::Requested,
+        )
+        .unwrap();
         assert!(matches!(client.submission(mime), Err(Error::Access)));
     }
-    let (client,_)=session(br#"{"access_token":"test","scope":"Mail.ReadWrite https://graph.microsoft.com/Mail.Send"}"#,refresh()).unwrap();
+    let (client,_)=session(br#"{"access_token":"test","scope":"Mail.ReadWrite https://graph.microsoft.com/Mail.Send"}"#,refresh(),OmittedScope::Requested).unwrap();
     let request = client.submission(mime).unwrap().0;
     assert_eq!(request.method(), hyper::Method::POST);
     assert_eq!(request.uri(), "/v1.0/me/sendMail");
