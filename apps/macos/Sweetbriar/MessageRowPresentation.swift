@@ -37,6 +37,25 @@ enum MessageRowMetrics {
     /// The unread dot's diameter.
     static let unreadDotSize: CGFloat = 8
 
+    /// The dot's column, kept in every row so that reading a message
+    /// doesn't move its sender.
+    static let unreadGutter: CGFloat = unreadDotSize + markerSpacing
+
+    /// A text line of the row: where it starts, and room for its font
+    /// with ascenders and descenders.
+    struct Line {
+        let top: CGFloat
+        let height: CGFloat
+        let fontSize: CGFloat
+    }
+
+    /// The lines sit close together, with more room between rows than
+    /// inside one: the eye reads three lines as one message.
+    static let senderLine = Line(top: 3, height: 16, fontSize: 13)
+    static let dateLine = Line(top: 4, height: 15, fontSize: 12)
+    static let subjectLine = Line(top: 20, height: 15, fontSize: 12)
+    static let snippetLine = Line(top: 36, height: 15, fontSize: 12)
+
     /// The flag and paperclip marker size.
     static let markerSize: CGFloat = 13
 
