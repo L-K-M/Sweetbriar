@@ -20,6 +20,9 @@ public final class ComposeSendModel {
         case idle
         case sending
         case held(attemptId: String, remaining: Int)
+        /// The send committed, but the window remains open to explain a
+        /// late warning. It is frozen: editing or sending again is unsafe.
+        case committed(message: String)
         case failed(message: String)
     }
 
@@ -88,11 +91,11 @@ public final class ComposeSendModel {
         self.sleep = sleep
     }
 
-    /// True while a send or its cancellation owns the window: the editor
-    /// stays frozen and the Send button disabled.
+    /// True while a send, committed send, or its cancellation owns the
+    /// window: the editor stays frozen and the Send button disabled.
     public var isBusy: Bool {
         switch state {
-        case .sending, .held: return true
+        case .sending, .held, .committed: return true
         case .idle, .failed: return false
         }
     }
@@ -140,8 +143,9 @@ public final class ComposeSendModel {
                 await setReminder(for: queued.attemptId, sentAt: time)
                 clearAction()
                 if let reminderError {
-                    // Scheduled all the same: say what is missing first.
-                    state = .failed(message: "The message is scheduled. \(reminderError)")
+                    // Scheduled all the same: say what is missing while
+                    // keeping the committed message frozen.
+                    state = .committed(message: "The message is scheduled. \(reminderError)")
                     return true
                 }
                 state = .idle
@@ -198,9 +202,9 @@ public final class ComposeSendModel {
 
     /// Cancel a held attempt exactly once. Success returns the draft to
     /// editing. A `Conflict` (the hold already ended) shows its message
-    /// and leaves the draft editable; any other failure keeps the hold
-    /// and Undo, with `undoError` saying why, since the attempt is still
-    /// counting down in the core.
+    /// and freezes the committed window; any other failure keeps the
+    /// hold and Undo, with `undoError` saying why, since the attempt is
+    /// still counting down in the core.
     @discardableResult
     public func undo() async -> Bool {
         guard case .held(let attemptId, let remaining) = state else { return false }
@@ -224,7 +228,8 @@ public final class ComposeSendModel {
             return true
         } catch CoreFailure.conflict(let detail) {
             // The attempt left `held`: it is already being sent.
-            fail(with: CoreFailure.conflict(detail: detail))
+            clearAction()
+            state = .committed(message: Self.description(of: CoreFailure.conflict(detail: detail)))
             return false
         } catch {
             // Anything else leaves the attempt held and counting down in
@@ -288,7 +293,10 @@ public final class ComposeSendModel {
     /// longer applies.
     private func fail(with error: any Error) {
         undoError = nil
-        state = .failed(
-            message: (error as? CoreFailure)?.errorDescription ?? error.localizedDescription)
+        state = .failed(message: Self.description(of: error))
+    }
+
+    private static func description(of error: any Error) -> String {
+        (error as? CoreFailure)?.errorDescription ?? error.localizedDescription
     }
 }

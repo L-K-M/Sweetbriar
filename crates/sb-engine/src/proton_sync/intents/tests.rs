@@ -349,6 +349,36 @@ async fn a_refresh_makes_intents_wait_and_they_run_after_the_listing() {
 }
 
 #[tokio::test]
+async fn a_transient_refresh_failure_keeps_an_intent_worker_retrying() {
+    let h = signed_in().await;
+    // The label mutation sees an expired token; the refresh it triggers
+    // cannot reach Proton. The account stays active and the intent must
+    // run once the fake answers again, rather than ending the worker.
+    h.server.set_fault(Some(Fault::Then(
+        Box::new(Fault::OnceAt {
+            path: LABEL_PATH.to_owned(),
+            fault: Box::new(Fault::Code {
+                status: 401,
+                code: 401,
+            }),
+        }),
+        Box::new(Fault::OnceAt {
+            path: "/auth/v4/refresh".to_owned(),
+            fault: Box::new(Fault::Drop),
+        }),
+    )));
+    let star = plan_star(&h).await;
+
+    until_state(&h, &star, "done").await;
+    assert!(starred_on_proton(&h));
+    assert_eq!(
+        h.server.mutation_calls(),
+        1,
+        "the retried mutation applies once"
+    );
+}
+
+#[tokio::test]
 async fn five_failures_park_and_a_release_runs_it_again() {
     let h = signed_in().await;
     let refuse = || {

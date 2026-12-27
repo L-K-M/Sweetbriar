@@ -1092,6 +1092,42 @@ fn attempt_ids(rows: &[OutBoxRow]) -> Vec<&str> {
 }
 
 #[test]
+fn out_box_keeps_recipients_with_their_attempt_across_chunks() {
+    let (_scratch, _paths, store) = scratch();
+    seed(&store);
+    writing(&store, |tx| {
+        for index in 0..=OUT_BOX_RECIPIENT_CHUNK {
+            let id = format!("attempt-{index}");
+            tx.execute(
+                "INSERT INTO send_attempts
+                 (attempt_id, draft_id, revision_id, account_id, config_generation, identity_id,
+                  mime_sha256, message_id_header, envelope_from, state, sent_copy, created_at, updated_at)
+                 VALUES (?1, 'd1', 'r1', 'acct', 1, 'id', 'sha', 'm',
+                         'me@example.test', 'accepted', 'server_saves', 1, 1)",
+                params![id],
+            )
+            .map_err(|e| StoreError::internal(e.to_string()))?;
+            tx.execute(
+                "INSERT INTO send_recipients (attempt_id, canonical, address, kind, state)
+                 VALUES (?1, ?2, ?2, 'to', 'sent')",
+                params![id, format!("{id}@example.test")],
+            )
+            .map_err(|e| StoreError::internal(e.to_string()))?;
+        }
+        Ok(())
+    });
+    let history = read_out_box(&store, 2).history;
+    assert_eq!(history.len(), OUT_BOX_RECIPIENT_CHUNK + 1);
+    for row in history {
+        assert_eq!(row.recipients.len(), 1);
+        assert_eq!(
+            row.recipients[0].address,
+            format!("{}@example.test", row.attempt_id)
+        );
+    }
+}
+
+#[test]
 fn out_box_splits_live_and_history_orders_each_and_cuts_at_30_days() {
     let (_scratch, _paths, store) = scratch();
     seed(&store);
@@ -1284,6 +1320,7 @@ fn out_box_splits_live_and_history_orders_each_and_cuts_at_30_days() {
             },
         ]
     );
+    assert!(row("a_queued_ok").recipients.is_empty());
     assert!(!row("a_queued_ok").waits_for_confirmation);
     assert!(row("a_queued_wait").waits_for_confirmation);
     let submitting = row("a_submitting");

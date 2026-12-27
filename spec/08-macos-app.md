@@ -264,10 +264,14 @@ welcome's two actions open the same sheets.
   username that is one), the sheet fills in the server, port and
   security for the address's domain from a static table in the bridge,
   but only in fields the user has not typed in. Changing the address to
-  another known domain replaces what the sheet itself filled in. The
-  table lists only providers whose own help pages give these settings
-  and that accept a password over IMAP. Nothing is looked up over the
-  network. For a known provider the address and a password are enough.
+  another known domain replaces what the sheet itself filled in.
+  Changing it to an unknown domain, or to a provider that accepts no
+  password, clears a host the sheet filled in and restores the standard
+  993/TLS choice when the user has not edited those fields. A value the
+  user typed is never replaced. The table lists only providers whose
+  own help pages give these settings and that accept a password over
+  IMAP. Nothing is looked up over the network. For a known provider the
+  address and a password are enough.
 - **Provider notes:** a provider that needs an app password, or IMAP
   access switched on first, gets a short note under the password field;
   it is plain text, not a link. Microsoft's consumer domains
@@ -563,7 +567,11 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
     preview mode and font, not per row (research 08).
 - **Rows:**
   - sender, subject, snippet, date;
-  - unread, flagged, attachment and tag markers;
+  - three lines: the sender (medium, bold while unread) with the date,
+    then the subject, then the snippet in the secondary color. Each has
+    its font's full height. More room separates two rows than two lines;
+  - unread, flagged, attachment and tag markers. The unread dot has its
+    own column in every row, so the lines share one edge;
   - the account marker, a 4 pt colored rail plus monogram, in unified
     and search views.
 - **Selection:**
@@ -703,6 +711,11 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   or timed eviction are used.
 - **Plain text** renders natively in an `NSTextView` (TextKit 2):
   literal, no Markdown interpretation, with quotes styled by depth.
+  An address written out with `http://`, `https://` or `mailto:` is a
+  link, up to 2,000 a message; nothing else is guessed to be one. It ends
+  before a space, `<`, `>`, `"`, a backslash or an invisible character,
+  and without the punctuation of the sentence around it. The message source
+  has no links.
 - **Reading view:** a toggle, off by default. It renders the semantic
   document model for supported structures only (12-markdown-first).
   - The toggle is remembered per sender: turning it on adds the
