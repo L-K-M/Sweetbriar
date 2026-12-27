@@ -14,6 +14,8 @@ final class OutBoxNotifier {
     private var loop: Task<Void, Never>?
     /// What was already announced, for the session.
     private var announced: Set<String> = []
+    /// Which attempt each delivered identifier belongs to.
+    private var attemptByNotification: [String: String] = [:]
     /// Answers found before this are old news.
     private let started: Date
 
@@ -49,13 +51,34 @@ final class OutBoxNotifier {
     /// the next look.
     func check() async {
         guard let box = try? await source.outBox() else { return }
-        for row in box.live + box.history {
-            guard let notification = notification(for: row),
-                !announced.contains(notification.identifier)
-            else { continue }
+        let notifications = (box.live + box.history).compactMap { notification(for: $0) }
+        let current = Set(notifications.map(\.identifier))
+        for identifier in announced.subtracting(current).sorted() {
+            announced.remove(identifier)
+            attemptByNotification.removeValue(forKey: identifier)
+            await poster.withdraw(identifier: identifier)
+        }
+        for notification in notifications where !announced.contains(notification.identifier) {
             guard await poster.requestAuthorization(), !Task.isCancelled else { return }
             announced.insert(notification.identifier)
+            if let attempt = notification.userInfo[Self.outBoxKey] {
+                attemptByNotification[notification.identifier] = attempt
+            }
             await poster.post(notification)
+        }
+    }
+
+    /// A tap opened the Out Box: withdraw every entry for that attempt,
+    /// but keep the condition announced so the next poll does not show
+    /// the same banner again.
+    func withdraw(attemptId: String) async {
+        for identifier in attemptByNotification
+            .filter({ $0.value == attemptId })
+            .map(\.key)
+            .sorted()
+        {
+            attemptByNotification.removeValue(forKey: identifier)
+            await poster.withdraw(identifier: identifier)
         }
     }
 

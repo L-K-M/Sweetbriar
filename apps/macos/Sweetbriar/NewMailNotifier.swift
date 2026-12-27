@@ -138,6 +138,8 @@ protocol NewMailPoster: Sendable {
     func post(_ notification: NewMailNotification) async
     /// Take the account's notification out of Notification Center.
     func withdraw(accountId: String) async
+    /// Take one exact notification out of Notification Center.
+    func withdraw(identifier: String) async
 }
 
 /// Posts through `UNUserNotificationCenter` (spec/10).
@@ -172,6 +174,11 @@ struct UNUserNotificationCenterPoster: NewMailPoster {
     func withdraw(accountId: String) async {
         UNUserNotificationCenter.current().removeDeliveredNotifications(
             withIdentifiers: [NewMailNotificationTarget.identifier(forAccountId: accountId)])
+    }
+
+    func withdraw(identifier: String) async {
+        UNUserNotificationCenter.current().removeDeliveredNotifications(
+            withIdentifiers: [identifier])
     }
 }
 
