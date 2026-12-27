@@ -194,7 +194,7 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
         nodes = model.sections.map { section in
             SectionNode(section, health: healthText(for: section.account?.accountId))
         }
-        for section in model.sections where section.account?.kind == .proton || section.account?.kind == .graph {
+        for section in model.sections where Self.showsHealthRow(for: section.account?.kind) {
             healthTextCache[section.id] = healthText(for: section.account?.accountId)
         }
         outlineView.reloadData()
@@ -223,7 +223,9 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
     private func updateHealthRows() {
         var changed: [String] = []
         for section in model.sections {
-            guard let account = section.account, account.kind == .proton || account.kind == .graph else { continue }
+            guard let account = section.account, Self.showsHealthRow(for: account.kind) else {
+                continue
+            }
             let text = healthText(for: account.accountId)
             if healthTextCache[account.accountId] != text {
                 healthTextCache[account.accountId] = text
@@ -246,6 +248,14 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
     /// The health row's entry id, stable across reloads.
     nonisolated static func healthEntryID(_ accountId: String) -> String {
         "\(accountId)/health"
+    }
+
+    /// Whether an account kind can show a health row in the sidebar.
+    nonisolated static func showsHealthRow(for kind: AccountKind?) -> Bool {
+        switch kind {
+        case .proton, .graph, .imap: true
+        case .local, nil: false
+        }
     }
 
     /// The health row's text for `accountId`: the breaker summary when
@@ -774,7 +784,7 @@ private final class SectionNode: NSObject {
             byID[entry.id] = node
             if let parent { parent.children.append(node) } else { entries.append(node) }
         }
-        if let text, section.account?.kind == .proton || section.account?.kind == .graph {
+        if let text, SidebarViewController.showsHealthRow(for: section.account?.kind) {
             entries.insert(EntryNode.health(accountId: section.id, text: text), at: 0)
         }
         self.entries = entries

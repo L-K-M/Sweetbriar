@@ -33,6 +33,14 @@ struct SidebarHealthRowTests {
         #expect(text == "Disconnected")
     }
 
+    @Test func syncingAccountsShowHealthRowsButTheLocalArchiveDoesNot() {
+        #expect(SidebarViewController.showsHealthRow(for: .proton))
+        #expect(SidebarViewController.showsHealthRow(for: .graph))
+        #expect(SidebarViewController.showsHealthRow(for: .imap))
+        #expect(!SidebarViewController.showsHealthRow(for: .local))
+        #expect(!SidebarViewController.showsHealthRow(for: nil))
+    }
+
     @Test func openEventsSumTheirDisappearedMessages() {
         let events = [
             AccountBreakerEvent(eventId: "a", mailboxId: nil, disappeared: 1, detectedAt: now),
