@@ -90,7 +90,7 @@ final class ImportFlowTests: XCTestCase {
             evaluatedWith: rows
         )
         wait(for: [listed], timeout: Self.timeout)
-        rows.element(boundBy: 0).click()
+        clickRow(rows.element(boundBy: 0))
         let body = window.textViews["readerBody"]
         XCTAssertTrue(body.waitForExistence(timeout: Self.timeout))
         let read = expectation(

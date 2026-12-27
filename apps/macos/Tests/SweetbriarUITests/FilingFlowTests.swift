@@ -85,7 +85,7 @@ final class FilingFlowTests: XCTestCase {
         let sidebar = window.outlines["sidebar"]
 
         select(Self.archived, in: window)
-        row(Self.trashed, in: window).rightClick()
+        rightClickRow(row(Self.trashed, in: window))
         let open = window.menuItems["Open in New Window"]
         XCTAssertTrue(open.waitForExistence(timeout: Self.timeout))
         for title in ["Reply", "Reply All", "Forward"] {
@@ -100,7 +100,7 @@ final class FilingFlowTests: XCTestCase {
         waitUntil(message, "exists == false")
         XCTAssertTrue(row(Self.archived, in: window).isSelected)
 
-        row(Self.trashed, in: window).rightClick()
+        rightClickRow(row(Self.trashed, in: window))
         let archive = window.menuItems["Archive"]
         XCTAssertTrue(archive.waitForExistence(timeout: Self.timeout))
         archive.click()
@@ -163,7 +163,7 @@ final class FilingFlowTests: XCTestCase {
         let row = row(subject, in: window)
         XCTAssertTrue(row.waitForExistence(timeout: Self.timeout))
         XCTAssertTrue(mailbox.waitForExistence(timeout: Self.timeout))
-        row.click(forDuration: Self.dragPress, thenDragTo: mailbox)
+        dragRow(row, for: Self.dragPress, to: mailbox)
     }
 
     @MainActor
@@ -186,7 +186,7 @@ final class FilingFlowTests: XCTestCase {
     private func select(_ subject: String, in window: XCUIElement) {
         let row = row(subject, in: window)
         XCTAssertTrue(row.waitForExistence(timeout: Self.timeout))
-        row.click()
+        clickRow(row)
     }
 
     @MainActor
