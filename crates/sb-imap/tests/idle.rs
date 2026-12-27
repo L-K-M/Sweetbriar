@@ -285,7 +285,7 @@ fn closed<T: Debug>(result: Result<T, ImapError>) {
 }
 
 /// The NOTIFY command as the fake server matches it.
-const NOTIFY: &str = "NOTIFY SET (selected (MessageNew MessageExpunge FlagChange)) \
+const NOTIFY: &str = "NOTIFY SET STATUS (selected (MessageNew MessageExpunge FlagChange)) \
                       (personal (MessageNew MessageExpunge FlagChange))";
 
 /// A session whose server advertises NOTIFY, already EXAMINE-ing INBOX.
