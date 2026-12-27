@@ -4135,6 +4135,21 @@ Fix: include the Out Box and Drafts row heights in the same
 measured-text-extents work, or at minimum add a note to that entry so
 the fix covers all three lists.
 
+### Skip the new-mail banner while Sweetbriar is in front
+
+Ideas — nice-to-have; needs a product decision
+
+Mail for the Inbox on screen posts nothing. Mail for any other Inbox
+still shows a banner over the app the user is working in; PR #789 only
+silences its sound. Leaving just the Notification Center entry would be
+calmer, but a banner is also the quickest way to that Inbox, which is
+why `userNotificationCenter(_:willPresent:)`
+(`apps/macos/Sweetbriar/AppDelegate.swift:738`) shows it today.
+
+Fix: Decide that first. Then answer with `.list` alone for a new-mail
+notification while the app is active, keep the banner for the Out Box
+and reminders, and say so in spec/10 "Notifications". Builds on #789.
+
 ### A "quiet hours" schedule for notifications
 
 Ideas — nice-to-have
