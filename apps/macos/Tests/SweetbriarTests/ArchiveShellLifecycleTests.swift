@@ -613,13 +613,13 @@ struct ArchiveShellLifecycleTests {
                 try await Task.sleep(for: .milliseconds(100))
                 #expect(controller.outBox?.view.isHidden == false)
                 #expect(controller.sidebar?.chosenEntry?.id == SidebarModel.unifiedOutBoxID)
-                await controller.retireContent()
+                await controller.retireContent(.drop)
                 await appearance.reset()
                 controller.window?.close()
             } catch {
                 await openGate.open()
                 await defaultGate.open()
-                await controller.retireContent()
+                await controller.retireContent(.drop)
                 await appearance.reset()
                 controller.window?.close()
                 throw error
@@ -661,13 +661,13 @@ struct ArchiveShellLifecycleTests {
                 try await Task.sleep(for: .milliseconds(100))
                 #expect(controller.drafts?.view.isHidden == false)
                 #expect(controller.sidebar?.chosenEntry?.id == SidebarModel.unifiedDraftsID)
-                await controller.retireContent()
+                await controller.retireContent(.drop)
                 await appearance.reset()
                 controller.window?.close()
             } catch {
                 await openGate.open()
                 await defaultGate.open()
-                await controller.retireContent()
+                await controller.retireContent(.drop)
                 await appearance.reset()
                 controller.window?.close()
                 throw error
@@ -703,12 +703,12 @@ struct ArchiveShellLifecycleTests {
                 try await Task.sleep(for: .milliseconds(100))
                 #expect(controller.drafts?.view.isHidden == false)
                 #expect(controller.sidebar?.chosenEntry?.id == SidebarModel.unifiedDraftsID)
-                await controller.retireContent()
+                await controller.retireContent(.drop)
                 await appearance.reset()
                 controller.window?.close()
             } catch {
                 await gate.open()
-                await controller.retireContent()
+                await controller.retireContent(.drop)
                 await appearance.reset()
                 controller.window?.close()
                 throw error
@@ -744,12 +744,12 @@ struct ArchiveShellLifecycleTests {
                 try await Task.sleep(for: .milliseconds(100))
                 #expect(controller.outBox?.view.isHidden == false)
                 #expect(controller.sidebar?.chosenEntry?.id == SidebarModel.unifiedOutBoxID)
-                await controller.retireContent()
+                await controller.retireContent(.drop)
                 await appearance.reset()
                 controller.window?.close()
             } catch {
                 await gate.open()
-                await controller.retireContent()
+                await controller.retireContent(.drop)
                 await appearance.reset()
                 controller.window?.close()
                 throw error
@@ -781,12 +781,12 @@ struct ArchiveShellLifecycleTests {
                 try await Task.sleep(for: .milliseconds(100))
                 #expect(controller.sidebar?.chosenEntry?.id == SidebarModel.unifiedInboxID)
                 #expect(controller.messageList?.view.isHidden == false)
-                await controller.retireContent()
+                await controller.retireContent(.drop)
                 await appearance.reset()
                 controller.window?.close()
             } catch {
                 await gate.open()
-                await controller.retireContent()
+                await controller.retireContent(.drop)
                 await appearance.reset()
                 controller.window?.close()
                 throw error
