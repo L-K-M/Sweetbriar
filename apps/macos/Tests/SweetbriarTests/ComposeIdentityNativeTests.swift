@@ -1036,6 +1036,27 @@ struct ComposeIdentityNativeTests {
         }
     }
 
+    @Test func signatureChoiceCanBeCancelledWithoutChangingFrom() async throws {
+        try await withNativeIdentity(undoEvents: .explicitTestTransactions) { c, _ in
+            let ready = await identityEventually { c.identityControls.popup.isEnabled }
+            try #require(ready)
+            try chooseNative("b", on: c)
+            let deciding = await identityEventually { c.window?.attachedSheet != nil }
+            try #require(deciding)
+            #expect(c.statusLabel.stringValue ==
+                "Choose Keep Text, Append Signature, or Cancel. From has not changed.")
+            let cancel = try signatureButton("Cancel", on: c)
+            #expect(cancel.keyEquivalent == "\u{1b}")
+            cancel.performClick(nil)
+            let cancelled = await identityEventually {
+                c.window?.attachedSheet == nil && !c.identityControls.isDeciding
+            }
+            try #require(cancelled)
+            #expect(c.model.content?.identityId == "a")
+            #expect(c.textView.string == "User text")
+        }
+    }
+
     @Test func aSignatureSheetPausesAutosaveAndCloseCancelsOnlyItsProposal() async throws {
         try await withNativeIdentity { c, source in
             let ready = await identityEventually { c.identityControls.popup.isEnabled }

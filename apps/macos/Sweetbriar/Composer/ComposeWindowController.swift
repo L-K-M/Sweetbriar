@@ -1659,7 +1659,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
                 ? "Couldn't load the draft: \(failure.localizedDescription) Retry Draft, or close this window."
                 : "Draft error: \(failure.localizedDescription) Try Save again, keep editing, or explicitly close without saving."
         } else if identityControls.isDeciding {
-            statusLabel.stringValue = "Choose Keep Text or Append Signature. From has not changed."
+            statusLabel.stringValue = "Choose Keep Text, Append Signature, or Cancel. From has not changed."
         } else if let problem = identityControls.model.problem ?? identityControls.problem {
             statusLabel.stringValue = problem
         } else if case .failed(let error) = identityControls.model.readState {

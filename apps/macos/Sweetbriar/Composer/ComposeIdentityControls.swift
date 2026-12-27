@@ -130,9 +130,11 @@ final class ComposeIdentityControls: NSObject {
         let alert = NSAlert()
         alert.messageText = "Keep your text or append the signature?"
         alert.informativeText =
-            "From will change to \(decision.identity.email). Your current text is not an unchanged signature inserted by this editor."
+            "From will change to \(decision.identity.email). Keep the message text as written, or add the new signature."
         alert.addButton(withTitle: "Keep Text")
         alert.addButton(withTitle: "Append Signature")
+        let cancel = alert.addButton(withTitle: "Cancel")
+        cancel.keyEquivalent = "\u{1b}"
         self.alert = alert
         changed(.decision)
         alert.beginSheetModal(for: window) { [weak self] response in
