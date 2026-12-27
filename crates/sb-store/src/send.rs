@@ -1984,10 +1984,9 @@ pub fn out_box(tx: &Transaction, now: Timestamp) -> Result<OutBox, StoreError> {
             },
         ));
     }
-    let recipients = out_box_recipients(tx, &candidates)?;
+    let mut recipients = out_box_recipients(tx, &candidates)?;
     for (_, row) in &mut candidates {
-        let attempt_id = row.attempt_id.clone();
-        row.recipients = recipients.get(&attempt_id).cloned().unwrap_or_default();
+        row.recipients = recipients.remove(&row.attempt_id).unwrap_or_default();
     }
     let mut live: Vec<OutBoxRow> = Vec::new();
     let mut history: Vec<OutBoxRow> = Vec::new();
@@ -2017,11 +2016,8 @@ fn out_box_recipients(
 ) -> Result<HashMap<String, Vec<OutBoxRecipient>>, StoreError> {
     let err = |e| classify(e, "read the out box's recipients");
     let mut by_attempt: HashMap<String, Vec<OutBoxRecipient>> = HashMap::new();
-    let attempt_ids: Vec<String> = candidates
-        .iter()
-        .map(|(_, row)| row.attempt_id.clone())
-        .collect();
-    for chunk in attempt_ids.chunks(OUT_BOX_RECIPIENT_CHUNK) {
+    for chunk in candidates.chunks(OUT_BOX_RECIPIENT_CHUNK) {
+        let attempt_ids = chunk.iter().map(|(_, row)| row.attempt_id.as_str());
         let placeholders = vec!["?"; chunk.len()].join(",");
         let sql = format!(
             "SELECT attempt_id, address, kind, state, scheme FROM send_recipients
@@ -2029,7 +2025,7 @@ fn out_box_recipients(
         );
         let mut statement = tx.prepare(&sql).map_err(err)?;
         let rows = statement
-            .query_map(params_from_iter(chunk), |row| {
+            .query_map(params_from_iter(attempt_ids), |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,

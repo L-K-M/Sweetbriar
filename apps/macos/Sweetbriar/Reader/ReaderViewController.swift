@@ -161,6 +161,11 @@ final class ReaderViewController: NSViewController {
             let ticket = model.navigationTicket
             reads.run { await self.activateLink(url, ticket: ticket) }
         }
+        plainText.linkActivated = { [weak self] url in
+            guard let self else { return }
+            let ticket = model.navigationTicket
+            reads.run { await self.activateWrittenLink(url, ticket: ticket) }
+        }
         if appearance != nil { observeAppearance() }
     }
 
@@ -1000,7 +1005,18 @@ final class ReaderViewController: NSViewController {
             model.manifest != nil || (model.showsReadingView && model.readingDocument != nil),
             let manifest = model.manifest ?? Self.emptyManifest
         else { return }
-        switch ReaderLinkDecision.decide(url, manifest: manifest) {
+        await follow(ReaderLinkDecision.decide(url, manifest: manifest), ticket: ticket)
+    }
+
+    /// The same for an address the plain-text body spells out. No manifest
+    /// lists it; the text on screen is its record.
+    func activateWrittenLink(_ url: URL, ticket: UInt64) async {
+        guard ticket == model.navigationTicket, plainText.mode == .text else { return }
+        await follow(ReaderLinkDecision.decide(writtenOut: url), ticket: ticket)
+    }
+
+    private func follow(_ decision: ReaderLinkDecision, ticket: UInt64) async {
+        switch decision {
         case .refuse: return
         case .open(let destination):
             openDestination(destination, ticket: ticket)

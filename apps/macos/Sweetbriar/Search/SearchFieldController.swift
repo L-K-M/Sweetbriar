@@ -166,6 +166,7 @@ final class SearchFieldController: NSViewController {
             ),
         ])
         view = strip
+        observeScopes()
         applyModel()
         observeModel()
     }
@@ -187,7 +188,6 @@ final class SearchFieldController: NSViewController {
         withObservationTracking {
             _ = model.text
             _ = model.clauses
-            _ = model.scope
             _ = model.sort
             _ = model.failure
             _ = model.errorRange
@@ -195,7 +195,6 @@ final class SearchFieldController: NSViewController {
             _ = model.queryJSON
             _ = model.isParsing
             _ = model.canEditClauses
-            _ = scopes()
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 self?.applyModel()
@@ -209,7 +208,6 @@ final class SearchFieldController: NSViewController {
         // Native composition owns its text and presentation until commit.
         guard !model.isComposing else { return }
         syncText()
-        refreshScopeMenu()
         sortPopup.selectItem(at: (model.sort == .date ? SortItem.date : .relevance).rawValue)
         saveButton.isEnabled = model.queryJSON != nil
         // A new query replaces the last failed save's message.
@@ -263,18 +261,29 @@ final class SearchFieldController: NSViewController {
 
     // MARK: - Scope and sort
 
+    /// Enumerating all mailboxes belongs to sidebar and scope changes,
+    /// independent of text edits and parser replies.
+    private func observeScopes() {
+        let entries = withObservationTracking {
+            _ = model.scope
+            return scopes()
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.observeScopes() }
+        }
+        refreshScopeMenu(entries)
+    }
+
     /// Missing display names must not silently broaden a chosen scope.
-    private func refreshScopeMenu() {
+    private func refreshScopeMenu(_ entries: [(label: String, scope: SearchScope)]) {
         guard !scopeMenuTracking else { return }
         guard let menu = scopePopup.menu else { return }
-        let entries = scopes()
         menu.removeAllItems()
         var options: [(String, SearchScope)] = [("All accounts", .all)]
-        for entry in entries where entry.scope != .all
-            && !options.contains(where: { $0.1 == entry.scope }) {
+        var seen: Set<SearchScope> = [.all]
+        for entry in entries where seen.insert(entry.scope).inserted {
             options.append((entry.label, entry.scope))
         }
-        if !options.contains(where: { $0.1 == model.scope }) {
+        if !seen.contains(model.scope) {
             switch model.scope {
             case .all: break
             case .account(let id): options.append(("Account \(id)", model.scope))
@@ -554,7 +563,7 @@ extension SearchFieldController: NSSearchFieldDelegate {
 extension SearchFieldController: NSMenuDelegate {
     /// Sidebar scopes can arrive after the strip: rebuild on open.
     func menuNeedsUpdate(_ menu: NSMenu) {
-        if menu === scopePopup.menu { refreshScopeMenu() }
+        if menu === scopePopup.menu { refreshScopeMenu(scopes()) }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -564,7 +573,7 @@ extension SearchFieldController: NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) {
         guard menu === scopePopup.menu else { return }
         scopeMenuTracking = false
-        refreshScopeMenu()
+        refreshScopeMenu(scopes())
     }
 }
 

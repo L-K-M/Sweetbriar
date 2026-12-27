@@ -183,6 +183,37 @@ struct SearchFieldTests {
         #expect(editor.string == "aに")
     }
 
+    @Test("typing and sorting leave the mailbox menu alone")
+    func scopeMenuSurvivesTyping() async throws {
+        let parser = ParserStub(parse: { _ in flagJSON }, format: { _ in "is:read" })
+        let model = SearchFieldModel(parser: parser)
+        let entries = ScopeChoices([
+            ("All accounts", .all), ("Archive", .mailbox(9)), ("Duplicate", .mailbox(9)),
+            ("Archive", .mailbox(10)),
+        ])
+        var reads = 0
+        let controller = SearchFieldController(model: model, scopes: {
+            reads += 1
+            return entries.values
+        })
+        let window = hostedWindow(controller)
+        defer { model.close(); window.close() }
+        let popup = try #require(find(in: controller.view, identifier: "search.scope") as? NSPopUpButton)
+        let sort = try #require(find(in: controller.view, identifier: "search.sort") as? NSPopUpButton)
+        let first = try #require(popup.item(at: 1))
+        #expect(popup.itemArray.map(\.title) == ["All accounts", "Archive", "Archive"])
+        let initialReads = reads
+        model.updateText("is:read")
+        try #require(await until(.seconds(2)) { model.canEditClauses })
+        model.chooseSort(.date)
+        try #require(await until(.seconds(2)) { sort.indexOfSelectedItem == 1 })
+        #expect(popup.item(at: 1) === first)
+        #expect(reads == initialReads)
+
+        entries.values = [("Renamed", .mailbox(9))]
+        #expect(await until(.seconds(2)) { popup.itemArray.map(\.title) == ["All accounts", "Renamed"] })
+    }
+
     @Test("an open scope menu retains its items until tracking ends")
     func scopeMenuTracking() async throws {
         let parser = ParserStub(parse: { _ in flagJSON }, format: { _ in "is:read" })
