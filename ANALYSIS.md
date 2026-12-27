@@ -102,6 +102,14 @@ setup and a password change for IMAP accounts. PRs #749 to #754 and the
 `stack-20261226` ones carry them, so the entries they settle have left
 this file. Its remaining finding is the macOS 27 UI tests below.
 
+The Mistral Vibe pass of `fdcbd569` (2026-12-27) read the AppKit shell,
+the Swift bridge models and the Rust hot paths. Its notification-sound
+and filing-toast accessibility fixes are open as PRs #789 and #790, so
+those entries have left this file. Its remaining findings are the
+NetworkRoute gateway comparison, the HangWatch `print` diagnostics, the
+IntegrityBanner re-measure, the monogram empty-id fallback, the Out Box
+and Drafts row heights, and the ideas below.
+
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
 
@@ -2795,6 +2803,150 @@ Ideas — nice-to-have
 
 Fix: Specify privacy and semantics before any of them.
 
+### `NetworkRoute` equality compares gateway `debugDescription`
+
+Bugs — nice-to-have
+
+`apps/macos/Sweetbriar/NetworkWatch.swift`: `NetworkRoute.init(_:
+NWPath)` builds `way` from `path.gateways.map(\.debugDescription)`.
+`debugDescription` is a debugging string, not a stable identifier; its
+format can change between macOS releases or include ephemeral details,
+causing `reconnects(after:)` to report a route change (and trigger
+`retry_connections`) when nothing actually changed, or miss a real
+change.
+
+Fix: compare gateways by a stable property (interface name plus
+`path.status`, or a hash of the gateway addresses), and add a test
+that two `NWPath`s describing the same route compare equal.
+
+### `MessageRowFormatter.monogram` returns "?" for an empty account id
+
+Bugs — nice-to-have
+
+`apps/macos/Sweetbriar/MessageRowPresentation.swift`:
+`monogram(for:)` splits the account id on "-" and takes the first
+character of the last component. An empty string yields "?". Account
+ids come from the core and should never be empty, but a defensive
+fallback would cover this too.
+
+Fix: extend the existing monogram fix ("Account rail colours collide
+and monograms can be digits" above) to also handle the empty id case,
+falling back to "?" only when there is genuinely no letter anywhere.
+
+### `HangWatch` reports through `print` on failure, which itself can hang
+
+Performance — nice-to-have
+
+`apps/macos/Sweetbriar/AppDelegate.swift` `observeHangs()`: the
+`HangWatch` callback does `print("report_hang: ...")` on error. `print`
+to stderr is a synchronous write that can block; on a hung main thread
+this adds a second stall. The same pattern exists in `observeNetwork()`
+(`retry_connections`) and `reportAppActive()` (`set_app_active`).
+
+Fix: route these diagnostics through the core's own event log (the
+`report_hang` FFI call already logs) or a non-blocking logger, rather
+than `print` on the main actor.
+
+### `IntegrityBannerAccessory.measure()` calls `sizeThatFits` on every observation change
+
+Performance — nice-to-have
+
+`apps/macos/Sweetbriar/IntegrityBanner.swift`:
+`IntegrityBannerAccessory.observe()` re-runs `measure()` on every
+change to `model.isClosed`, `model.health` or `model.healthError`.
+`measure()` calls `banner.sizeThatFits(in:)` with a height of 10,000,
+which lays out the entire SwiftUI banner. During a backup or restore
+the health model can change frequently, each change triggering a full
+layout pass on the main actor.
+
+Fix: debounce the re-measure (coalesce onto the next run-loop tick),
+or only re-measure when the banner's visible content actually changes.
+
+### No keyboard shortcut for "Mark All as Read" (needs spec first)
+
+Missing features — nice-to-have
+
+`MarkAllRead.swift` defines which account the command acts on, and
+`MainMenu.swift` has the `markAllRead` command id, but the menu item
+has no key equivalent. spec/08 does not name the command, so the spec
+changes first. A natural shortcut extends "Mark as Read" (⇧⌘U) with
+Option: ⌥⇧⌘U.
+
+Fix: add a spec line, then assign the shortcut in `MainMenu.swift`,
+add it to `ShortcutCatalog`, and cover it in `MainMenuTests`.
+
+### No selection summary for accessibility
+
+Missing features — nice-to-have
+
+The list's VoiceOver label covers one row at a time. With a multi-row
+selection there is no way to hear a summary ("9,990 messages, 3
+unread"). `ContextClickTarget.targetSummary(count:)` already formats
+the count for the context-menu header.
+
+Fix: add an accessibility announcement (or a status-line update) when
+the selection changes to more than one row, using the existing
+`targetSummary` formatter. Test with VoiceOver.
+
+### Welcome screen buttons lack a default-button treatment
+
+Visual and layout — nice-to-have
+
+`apps/macos/Sweetbriar/WelcomeEmptyState.swift`: the two prominent
+buttons ("Add Proton Account…", "Import Mail…") and the two link-style
+buttons below them have no explicit default-button treatment. On first
+launch, pressing Return does nothing obvious.
+
+Fix: make "Add Proton Account…" the default button (responds to
+Return) when the welcome is showing. Test keyboard-only navigation.
+
+### `HangWatch` threshold is a hardcoded 1 second with no way to tune it
+
+Usability — nice-to-have
+
+`apps/macos/Sweetbriar/HangWatch.swift`: `init(threshold: Duration =
+.seconds(1))`. On a slow machine or under heavy load a 1-second
+threshold may produce noisy logs. There is no user default or debug
+setting to adjust it.
+
+Fix: read the threshold from a user default (e.g.
+`hangReportThresholdMs`) defaulting to 1000, so the owner can tune it
+without a code change. Keep the default unchanged.
+
+### Out Box and Drafts rows use a fixed 74 pt height that clips larger text
+
+Usability — nice-to-have
+
+`apps/macos/Sweetbriar/OutBoxViewController.swift` sets
+`tableView.rowHeight = 74`; `DraftsListViewController` does the same.
+The main list's fixed 56 pt pitch is tracked above ("Row heights can't
+follow larger text"); the same issue exists independently in these two
+panes and is not called out there.
+
+Fix: include the Out Box and Drafts row heights in the same
+measured-text-extents work, or at minimum add a note to that entry so
+the fix covers all three lists.
+
+### Suppress the new-mail banner when the user is already looking at the inbox
+
+Ideas — nice-to-have
+
+Beyond silencing the sound when the app is active (PR #789), skip the
+notification entirely when the user is viewing that account's inbox
+(the `NewMailInboxState.showsInbox` check already exists for
+withdrawal). The natural extension is to also skip the banner when the
+app is active but showing a different mailbox, leaving only the
+Notification Center entry.
+
+### A "quiet hours" schedule for notifications
+
+Ideas — nice-to-have
+
+`NewMailNotifier` has per-account unseen counts and a global previews
+setting. A simple quiet-hours window (e.g. 22:00–07:00 local) during
+which notifications are held and delivered as a single summary at the
+end would be a small, self-contained addition. Spec first (spec/10).
+
 ---
 
 ## Verified non-bugs (do not re-report)
@@ -2882,6 +3034,18 @@ Fix: Specify privacy and semantics before any of them.
   (`crates/sb-mime/src/extract.rs:64-70`) without angle brackets, and
   `sb-mime` is workspace-internal. Stricter checks in `compose` would
   only be defence in depth.
+- `DisplayLinkClock`'s `@unchecked Sendable` is sound: the waiters list
+  is behind a lock and the link is only touched on the main thread
+  (2026-12-27 pass).
+- `FrameBatcher.post` hopping to the main actor via `Task` is correct;
+  the batcher is `@MainActor` and all mutable state is isolated
+  (2026-12-27 pass).
+- `HangMeter` using `CLOCK_UPTIME_RAW` is intentional: the clock stops
+  during sleep, so a sleeping Mac does not register a false hang
+  (2026-12-27 pass).
+- `ShortcutHelpTests.theCatalogAndTheMenuBarGiveTheSameKeys` already
+  enforces that the shortcut catalog and the menu bar give the same
+  keys, so the catalog cannot drift silently (2026-12-27 pass).
 
 ## Notes for agents working on this Mac
 
