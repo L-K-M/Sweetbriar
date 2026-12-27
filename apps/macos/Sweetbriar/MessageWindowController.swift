@@ -148,6 +148,10 @@ final class MessageWindowController: NSWindowController, NSWindowDelegate {
         reader.close()
         onClose?(self)
     }
+
+    /// What the closed window had begun, a saved attachment or note, is
+    /// done.
+    func finishClosing() async { await reader.closeAndWait() }
 }
 
 // MARK: - View commands (spec/08 "Reader")
@@ -202,6 +206,8 @@ extension MessageWindowController: ReaderCommands, NSMenuItemValidation {
 @MainActor
 final class MessageWindows {
     private(set) var controllers: [Int64: MessageWindowController] = [:]
+    /// Closed windows whose last work still runs.
+    private var closing: [UUID: Task<Void, Never>] = [:]
     /// Where the next new window's top left goes, so one doesn't hide
     /// the last; zero leaves the first one centered.
     private var cascade = NSPoint.zero
@@ -221,7 +227,9 @@ final class MessageWindows {
         if let window = controller.window { cascade = window.cascadeTopLeft(from: cascade) }
         controllers[occurrenceId] = controller
         controller.onClose = { [weak self] closed in
-            guard let self, controllers[closed.occurrenceId] === closed else { return }
+            guard let self else { return }
+            finish(closed)
+            guard controllers[closed.occurrenceId] === closed else { return }
             controllers[closed.occurrenceId] = nil
         }
         controller.load()
@@ -241,5 +249,18 @@ final class MessageWindows {
         let open = Array(controllers.values)
         controllers = [:]
         for controller in open { controller.close() }
+    }
+
+    private func finish(_ closed: MessageWindowController) {
+        let id = UUID()
+        closing[id] = Task { [weak self] in
+            await closed.finishClosing()
+            self?.closing[id] = nil
+        }
+    }
+
+    /// The closed windows' work is done, so the archive may close.
+    func waitUntilClosed() async {
+        for task in Array(closing.values) { await task.value }
     }
 }
