@@ -580,6 +580,221 @@ struct ArchiveShellLifecycleTests {
     }
 
     @Test
+    func aMissedSendRevealBeforeInstallSurvivesStartup() async throws {
+        try await withShellBridge { bridge in
+            let appearance = SharedAppearance()
+            let openGate = ShellGate()
+            let defaultGate = ShellGate()
+            let state = ShellWaitState()
+            let controller = MainWindowController(
+                session: CoreSession {
+                    await openGate.wait()
+                    return bridge
+                },
+                appearance: appearance,
+                backups: SharedBackups(didRestore: {}, didClose: {}),
+                readingViewMemory: SharedReadingViewMemory()
+            )
+            controller.beforeDefaultChoice = {
+                state.entered = true
+                await defaultGate.wait()
+                state.finished = true
+            }
+            do {
+                controller.start()
+                controller.showOutBox()
+                try await Task.sleep(for: .milliseconds(50))
+                #expect(controller.sidebar == nil)
+                await openGate.open()
+                try #require(await shellEventually { state.entered })
+                #expect(controller.outBox?.view.isHidden == false)
+                await defaultGate.open()
+                try #require(await shellEventually { state.finished })
+                try await Task.sleep(for: .milliseconds(100))
+                #expect(controller.outBox?.view.isHidden == false)
+                #expect(controller.sidebar?.chosenEntry?.id == SidebarModel.unifiedOutBoxID)
+                await controller.retireContent()
+                await appearance.reset()
+                controller.window?.close()
+            } catch {
+                await openGate.open()
+                await defaultGate.open()
+                await controller.retireContent()
+                await appearance.reset()
+                controller.window?.close()
+                throw error
+            }
+        }
+    }
+
+    @Test
+    func aLaterUserChoiceCancelsAnEarlierPendingOutBoxReveal() async throws {
+        try await withShellBridge { bridge in
+            let appearance = SharedAppearance()
+            let openGate = ShellGate()
+            let defaultGate = ShellGate()
+            let state = ShellWaitState()
+            let controller = MainWindowController(
+                session: CoreSession {
+                    await openGate.wait()
+                    return bridge
+                },
+                appearance: appearance,
+                backups: SharedBackups(didRestore: {}, didClose: {}),
+                readingViewMemory: SharedReadingViewMemory()
+            )
+            controller.beforeDefaultChoice = {
+                state.entered = true
+                await defaultGate.wait()
+                state.finished = true
+            }
+            do {
+                controller.start()
+                controller.showOutBox()
+                let drafts = NSMenuItem()
+                drafts.representedObject = SidebarModel.unifiedDraftsID
+                controller.goToMailbox(drafts)
+                await openGate.open()
+                try #require(await shellEventually { state.entered })
+                await defaultGate.open()
+                try #require(await shellEventually { state.finished })
+                try await Task.sleep(for: .milliseconds(100))
+                #expect(controller.drafts?.view.isHidden == false)
+                #expect(controller.sidebar?.chosenEntry?.id == SidebarModel.unifiedDraftsID)
+                await controller.retireContent()
+                await appearance.reset()
+                controller.window?.close()
+            } catch {
+                await openGate.open()
+                await defaultGate.open()
+                await controller.retireContent()
+                await appearance.reset()
+                controller.window?.close()
+                throw error
+            }
+        }
+    }
+
+    @Test
+    func draftsCommandDuringStartupBeatsTheDefaultInbox() async throws {
+        try await withShellBridge { bridge in
+            let appearance = SharedAppearance()
+            let gate = ShellGate()
+            let state = ShellWaitState()
+            let controller = MainWindowController(
+                session: CoreSession { bridge }, appearance: appearance,
+                backups: SharedBackups(didRestore: {}, didClose: {}),
+                readingViewMemory: SharedReadingViewMemory()
+            )
+            controller.beforeDefaultChoice = {
+                state.entered = true
+                await gate.wait()
+                state.finished = true
+            }
+            do {
+                controller.start()
+                try #require(await shellEventually { state.entered })
+                let item = NSMenuItem()
+                item.representedObject = SidebarModel.unifiedDraftsID
+                controller.goToMailbox(item)
+                #expect(controller.drafts?.view.isHidden == false)
+                await gate.open()
+                try #require(await shellEventually { state.finished })
+                try await Task.sleep(for: .milliseconds(100))
+                #expect(controller.drafts?.view.isHidden == false)
+                #expect(controller.sidebar?.chosenEntry?.id == SidebarModel.unifiedDraftsID)
+                await controller.retireContent()
+                await appearance.reset()
+                controller.window?.close()
+            } catch {
+                await gate.open()
+                await controller.retireContent()
+                await appearance.reset()
+                controller.window?.close()
+                throw error
+            }
+        }
+    }
+
+    @Test
+    func outBoxCommandDuringStartupBeatsTheDefaultInbox() async throws {
+        try await withShellBridge { bridge in
+            let appearance = SharedAppearance()
+            let gate = ShellGate()
+            let state = ShellWaitState()
+            let controller = MainWindowController(
+                session: CoreSession { bridge }, appearance: appearance,
+                backups: SharedBackups(didRestore: {}, didClose: {}),
+                readingViewMemory: SharedReadingViewMemory()
+            )
+            controller.beforeDefaultChoice = {
+                state.entered = true
+                await gate.wait()
+                state.finished = true
+            }
+            do {
+                controller.start()
+                try #require(await shellEventually { state.entered })
+                let item = NSMenuItem()
+                item.representedObject = SidebarModel.unifiedOutBoxID
+                controller.goToMailbox(item)
+                #expect(controller.outBox?.view.isHidden == false)
+                await gate.open()
+                try #require(await shellEventually { state.finished })
+                try await Task.sleep(for: .milliseconds(100))
+                #expect(controller.outBox?.view.isHidden == false)
+                #expect(controller.sidebar?.chosenEntry?.id == SidebarModel.unifiedOutBoxID)
+                await controller.retireContent()
+                await appearance.reset()
+                controller.window?.close()
+            } catch {
+                await gate.open()
+                await controller.retireContent()
+                await appearance.reset()
+                controller.window?.close()
+                throw error
+            }
+        }
+    }
+
+    @Test
+    func theDefaultInboxStillAppearsWhenNoPaneWasChosen() async throws {
+        try await withShellBridge { bridge in
+            let appearance = SharedAppearance()
+            let gate = ShellGate()
+            let state = ShellWaitState()
+            let controller = MainWindowController(
+                session: CoreSession { bridge }, appearance: appearance,
+                backups: SharedBackups(didRestore: {}, didClose: {}),
+                readingViewMemory: SharedReadingViewMemory()
+            )
+            controller.beforeDefaultChoice = {
+                state.entered = true
+                await gate.wait()
+                state.finished = true
+            }
+            do {
+                controller.start()
+                try #require(await shellEventually { state.entered })
+                await gate.open()
+                try #require(await shellEventually { state.finished })
+                try await Task.sleep(for: .milliseconds(100))
+                #expect(controller.sidebar?.chosenEntry?.id == SidebarModel.unifiedInboxID)
+                #expect(controller.messageList?.view.isHidden == false)
+                await controller.retireContent()
+                await appearance.reset()
+                controller.window?.close()
+            } catch {
+                await gate.open()
+                await controller.retireContent()
+                await appearance.reset()
+                controller.window?.close()
+                throw error
+            }
+        }
+    }
+
+    @Test
     func aRealRestoreRecreatesMainContentEvenWhenTheListGenerationDecreases() async throws {
         try await withShellBridge { bridge in
             let originalMailbox = try await shellImport(bridge, label: "Original")
