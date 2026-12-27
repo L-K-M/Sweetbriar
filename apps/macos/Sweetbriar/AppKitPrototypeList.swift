@@ -845,10 +845,10 @@ final class MessageRowCellView: NSTableCellView {
             field.maximumNumberOfLines = 1
             addSubview(field)
         }
-        subjectField.font = .systemFont(ofSize: 13)
-        snippetField.font = .systemFont(ofSize: 12)
+        subjectField.font = .systemFont(ofSize: MessageRowMetrics.subjectLine.fontSize)
+        snippetField.font = .systemFont(ofSize: MessageRowMetrics.snippetLine.fontSize)
         snippetField.textColor = .secondaryLabelColor
-        dateField.font = .systemFont(ofSize: 12)
+        dateField.font = .systemFont(ofSize: MessageRowMetrics.dateLine.fontSize)
         dateField.textColor = .secondaryLabelColor
         dateField.alignment = .right
         accountField.font = .systemFont(ofSize: 11, weight: .semibold)
@@ -945,8 +945,8 @@ final class MessageRowCellView: NSTableCellView {
         accountField.isHidden = !accountLabelWanted
 
         senderField.stringValue = content.sender
-        senderField.font = content.unread
-            ? .boldSystemFont(ofSize: 13) : .systemFont(ofSize: 13)
+        senderField.font = .systemFont(
+            ofSize: MessageRowMetrics.senderLine.fontSize, weight: content.unread ? .bold : .medium)
         dateField.stringValue = content.date
         reservedDateWidth = Self.dateColumnWidth(
             for: content.date, font: dateField.font ?? .systemFont(ofSize: 12))
@@ -1052,25 +1052,24 @@ final class MessageRowCellView: NSTableCellView {
             y: (bounds.height - metrics.monogramSize) / 2,
             width: metrics.monogramSize, height: metrics.monogramSize
         )
-        let contentX = showsMarker
+        let gutterX = showsMarker
             ? rail.frame.maxX + metrics.innerGap + metrics.monogramSize + metrics.innerGap
             : metrics.innerGap
+        let contentX = gutterX + metrics.unreadGutter
 
         // Top line: [dot] sender … [flag] [paperclip] date. The sender
         // keeps a floor; the account label gives up its width, then
         // hides, before the sender collapses to nothing.
-        var leading = contentX
-        if !unreadDot.isHidden {
-            unreadDot.frame = NSRect(
-                x: leading, y: 11.5,
-                width: metrics.unreadDotSize, height: metrics.unreadDotSize
-            )
-            leading += metrics.unreadDotSize + metrics.markerSpacing
-        }
+        let leading = contentX
+        unreadDot.frame = NSRect(
+            x: gutterX,
+            y: metrics.senderLine.top + (metrics.senderLine.height - metrics.unreadDotSize) / 2,
+            width: metrics.unreadDotSize, height: metrics.unreadDotSize
+        )
         var trailing = width - metrics.trailingPadding
         dateField.frame = NSRect(
-            x: trailing - reservedDateWidth, y: 7,
-            width: reservedDateWidth, height: 16
+            x: trailing - reservedDateWidth, y: metrics.dateLine.top,
+            width: reservedDateWidth, height: metrics.dateLine.height
         )
         trailing = dateField.frame.minX - metrics.markerSpacing
         let markerCount = [attachmentMarker, flagMarker].filter { !$0.isHidden }.count
@@ -1080,7 +1079,9 @@ final class MessageRowCellView: NSTableCellView {
                 trailing - leading - metrics.senderMinWidth - markersWidth - metrics.markerSpacing
             let labelWidth = min(100, max(0, available), accountField.intrinsicContentSize.width)
             if labelWidth >= 24 {
-                accountField.frame = NSRect(x: trailing - labelWidth, y: 7, width: labelWidth, height: 16)
+                accountField.frame = NSRect(
+                    x: trailing - labelWidth, y: metrics.dateLine.top, width: labelWidth,
+                    height: metrics.dateLine.height)
                 accountField.isHidden = false
                 trailing = accountField.frame.minX - metrics.markerSpacing
             } else {
@@ -1093,21 +1094,21 @@ final class MessageRowCellView: NSTableCellView {
         // flag left of it — visually [flag] [paperclip] date.
         for marker in [attachmentMarker, flagMarker] where !marker.isHidden {
             marker.frame = NSRect(
-                x: trailing - metrics.markerSize, y: 8.5,
+                x: trailing - metrics.markerSize, y: metrics.senderLine.top + 1.5,
                 width: metrics.markerSize, height: metrics.markerSize
             )
             trailing = marker.frame.minX - metrics.markerSpacing
         }
         senderField.frame = NSRect(
-            x: leading, y: 7,
-            width: max(0, trailing - leading), height: 16
+            x: leading, y: metrics.senderLine.top,
+            width: max(0, trailing - leading), height: metrics.senderLine.height
         )
 
         // Subject, one line.
         subjectField.frame = NSRect(
-            x: contentX, y: 26,
+            x: contentX, y: metrics.subjectLine.top,
             width: max(0, width - contentX - metrics.trailingPadding),
-            height: 15
+            height: metrics.subjectLine.height
         )
 
         // Snippet with right-aligned tag chips. The chips stop at
@@ -1140,7 +1141,7 @@ final class MessageRowCellView: NSTableCellView {
             }
             chip.isHidden = false
             chip.frame = NSRect(
-                x: chipTrail - chipWidth, y: 40.5,
+                x: chipTrail - chipWidth, y: metrics.snippetLine.top + 0.5,
                 width: chipWidth, height: 14
             )
             chipTrail = chip.frame.minX - metrics.markerSpacing
@@ -1152,7 +1153,7 @@ final class MessageRowCellView: NSTableCellView {
             let chipWidth = overflowChip.fittingWidth()
             if chipTrail - chipWidth >= contentX {
                 overflowChip.frame = NSRect(
-                    x: chipTrail - chipWidth, y: 40.5,
+                    x: chipTrail - chipWidth, y: metrics.snippetLine.top + 0.5,
                     width: chipWidth, height: 14
                 )
                 overflowChip.isHidden = false
@@ -1164,9 +1165,9 @@ final class MessageRowCellView: NSTableCellView {
             }
         }
         snippetField.frame = NSRect(
-            x: contentX, y: 41,
+            x: contentX, y: metrics.snippetLine.top,
             width: max(0, chipTrail - contentX - metrics.markerSpacing),
-            height: 13
+            height: metrics.snippetLine.height
         )
     }
 }
