@@ -268,6 +268,28 @@ duplicated entries already here or work already open. A duplicate
 attachment mouse-up branch was not opened because #805 already carries
 that behavior.
 
+The independent step-5-3 pass of `c4719c3b` (2026-12-27) reviewed the
+native shell, reader, composer, search, account, notification, backup and
+import surfaces, the Swift bridge models, and the Rust list, search, MIME,
+Proton and Microsoft Graph paths. Helper reviews were attempted through
+the approved MiniMax, Devin and Step routes but produced no findings
+because of provider limits or non-interactive permission refusals. The
+desktop lease was held by another agent, so no screenshot or rendered
+visual claim is made; the UX source scan found only two false positives.
+Its fixes are open as PRs #840 (the answered scheduled-send notification
+title), #873 (a horizontal scroller for every reader tag) and #885
+(typing-driven HTML Find debouncing with immediate keyboard navigation).
+The tag-picker and Find entries have therefore left this file; the Find
+entry's separate eager-web-view performance item remains below. The
+pass's other observations duplicated existing backlog entries, including
+Proton write-budget and restore races, hostile-CSS limits, search and
+list scalability, reader layout, attachment handling and missing mail
+features, so no duplicate entries were added. Local verification included
+a Debug macOS build, focused and full SavedViewUITests and HTML Find
+suites from an internal-disk test copy, and the Rust gate. One parallel
+FFI test hit a shared-host SQLite lock and passed when rerun serially;
+hosted CI remains the authority for the three open pull requests.
+
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
 
@@ -1140,16 +1162,6 @@ Fix: Keep `KeyUnlock` typed in `restore_session`, settle the restore with
 `mark_session_refused` at once and revoke the refreshed session best
 effort. Test that only one `/auth/v4/refresh` follows the relaunch
 (`FakeProtonServer::requests`).
-
-### Reader tag chips past 240 pt are clipped and unreachable
-
-Bugs — nice-to-have
-
-`apps/macos/Sweetbriar/Reader/ReaderMetadataViews.swift:53` caps the chip
-stack with no wrap, scroll or overflow control, so trailing chips cannot
-be reached by mouse, keyboard or VoiceOver.
-
-Fix: Wrap them, or add a trailing "+N" chip that lists every tag.
 
 ### Give failed reminder delivery another chance
 
@@ -2120,19 +2132,18 @@ Fix: Measure with a 100k mailbox and Select All during a sync first; if
 it shows, keep the reverse index across generations and patch it from
 the invalidation's changed ids.
 
-### HTML Find runs per keystroke, and every reader builds a web view
+### Every reader builds a web view before any HTML is shown
 
 Performance — nice-to-have
 
-A second helper confirmed both: HTML Find runs a WebKit find on every
-keystroke (`apps/macos/Sweetbriar/Reader/ReaderFindBar.swift:100`), and
-every reader, message windows included, creates its `WKWebView` before
+Every reader, message windows included, creates its `WKWebView` before
 any HTML is shown
-(`apps/macos/Sweetbriar/Reader/ReaderViewController.swift:94`).
+(`apps/macos/Sweetbriar/Reader/ReaderViewController.swift:94`). Plain-text
+messages and closed message windows pay web-process setup they never use.
 
-Fix: Debounce Find while typing and keep Return and ⌘G immediate;
-create the web view on the first HTML render. Measure a message
-window's open time before and after.
+Fix: Create the web view on the first HTML render. Measure a message
+window's open time before and after. Typing-driven HTML Find debouncing is
+carried by PR #885 and is no longer part of this entry.
 
 ### One-row filing makes several whole-index passes on the main actor
 
