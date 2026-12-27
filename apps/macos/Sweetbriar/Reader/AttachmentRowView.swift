@@ -56,9 +56,10 @@ struct AttachmentRowViewModel: Equatable {
 
 /// A full-width attachment row: type symbol, truncating name, trailing
 /// size and a hover wash. The whole row is one accessibility element
-/// with a button role; clicking it opens the attachment.
+/// with a button role; clicking it opens the attachment, and its context
+/// menu saves it.
 @MainActor
-final class AttachmentRowView: NSView {
+final class AttachmentRowView: NSView, NSMenuItemValidation {
     private let icon = NSImageView()
     private let name = NSTextField(labelWithString: "")
     private let size = NSTextField(labelWithString: "")
@@ -71,6 +72,8 @@ final class AttachmentRowView: NSView {
     private(set) var attachmentPartID = ""
     /// Opens the attachment through the reader's lease path.
     var onOpen: (() -> Void)?
+    /// Asks where to save the attachment.
+    var onSave: (() -> Void)?
 
     init() {
         super.init(frame: .zero)
@@ -111,6 +114,10 @@ final class AttachmentRowView: NSView {
             size.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
 
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Open", action: #selector(openFromMenu), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Save As…", action: #selector(saveFromMenu), keyEquivalent: "").target = self
+        self.menu = menu
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
     }
@@ -167,8 +174,31 @@ final class AttachmentRowView: NSView {
         NSSize(width: NSView.noIntrinsicMetric, height: 30)
     }
 
-    override func mouseDown(with event: NSEvent) {
+    /// As a button does: a press that leaves the row before it ends is a
+    /// change of mind.
+    override func mouseDown(with event: NSEvent) {}
+
+    override func mouseUp(with event: NSEvent) {
+        guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
         onOpen?()
+    }
+
+    @objc private func openFromMenu() { onOpen?() }
+    @objc private func saveFromMenu() { onSave?() }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        menuItem.action == #selector(saveFromMenu) ? onSave != nil : onOpen != nil
+    }
+
+    /// VoiceOver's way to the context menu's second item.
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        guard let onSave else { return nil }
+        return [
+            NSAccessibilityCustomAction(name: "Save As…") {
+                onSave()
+                return true
+            }
+        ]
     }
 
     override func updateTrackingAreas() {

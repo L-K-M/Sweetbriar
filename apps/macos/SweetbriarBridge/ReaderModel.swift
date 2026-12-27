@@ -171,6 +171,41 @@ public final class ReaderModel {
         return URL(fileURLWithPath: lease.filePath)
     }
 
+    /// Copy an attachment to `destination`, which the user chose and may
+    /// replace. The copy keeps the lease file's quarantine mark, so
+    /// Gatekeeper checks it as it would a download. It finishes after the
+    /// user moved on to another message: they asked for the file.
+    public func saveAttachment(partID: String, to destination: URL) async throws {
+        guard !closed, let message = currentMessage,
+              manifest?.attachments.contains(where: { $0.partID == partID }) == true else {
+            throw CoreFailure.unavailable(reason: "The message of this attachment is no longer shown.")
+        }
+        let source = source
+        let lease = try await source.openAttachment(messageID: message.messageId, partID: partID)
+        defer { source.releaseLease(lease.leaseId) }
+        let file = URL(fileURLWithPath: lease.filePath)
+        try await Task.detached { try Self.copy(file, to: destination) }.value
+    }
+
+    /// A whole file or none: the copy is made beside `destination` and
+    /// then takes its place, so a full disk never leaves half of one or
+    /// harms the file being replaced.
+    nonisolated static func copy(_ file: URL, to destination: URL) throws {
+        let files = FileManager.default
+        let directory = try files.url(
+            for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination,
+            create: true)
+        defer { try? files.removeItem(at: directory) }
+        let copy = directory.appendingPathComponent(destination.lastPathComponent)
+        try files.copyItem(at: file, to: copy)
+        try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: copy.path)
+        if files.fileExists(atPath: destination.path) {
+            _ = try files.replaceItemAt(destination, withItemAt: copy, options: .usingNewMetadataOnly)
+        } else {
+            try files.moveItem(at: copy, to: destination)
+        }
+    }
+
     /// The pane's switch for the shown message. Both renditions are
     /// already held, so switching fetches nothing; the choice lasts until
     /// another message is shown.

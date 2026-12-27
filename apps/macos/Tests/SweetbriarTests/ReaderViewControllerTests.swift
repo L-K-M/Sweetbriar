@@ -278,6 +278,76 @@ func readerHeaderChipAttachmentsAndSourceToggle() async throws {
     controller.close()
 }
 
+/// A press that leaves the row opens nothing, as with any button.
+@Test @MainActor
+func anAttachmentOpensWhenTheButtonIsLetGoInsideItsRow() throws {
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 300, height: 100), styleMask: [.titled],
+        backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let row = AttachmentRowView()
+    row.frame = NSRect(x: 0, y: 40, width: 300, height: 30)
+    window.contentView?.addSubview(row)
+    var opens = 0
+    row.onOpen = { opens += 1 }
+    func mouse(_ type: NSEvent.EventType, _ y: CGFloat) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(
+            with: type, location: NSPoint(x: 20, y: y), modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+    row.mouseDown(with: try mouse(.leftMouseDown, 50))
+    #expect(opens == 0)
+    row.mouseUp(with: try mouse(.leftMouseUp, 5))
+    #expect(opens == 0)
+    row.mouseDown(with: try mouse(.leftMouseDown, 50))
+    row.mouseUp(with: try mouse(.leftMouseUp, 50))
+    #expect(opens == 1)
+    window.close()
+}
+
+@Test @MainActor
+func saveAsCopiesTheAttachmentToTheChosenPlace() async throws {
+    let source = try PresentationSource()
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer {
+        try? FileManager.default.removeItem(at: source.directory)
+        try? FileManager.default.removeItem(at: folder)
+    }
+    let controller = ReaderViewController(model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    await controller.show(selection: [42])
+    let original = source.directory.appendingPathComponent("attachment.txt")
+    let destination = folder.appendingPathComponent("saved.txt")
+    var offered: [String] = []
+    controller.chooseDestination = {
+        offered.append($0)
+        return nil
+    }
+    await controller.saveAttachment("1.2", named: "a/b.txt")
+    #expect(offered == ["a-b.txt"])
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty, "cancelled")
+
+    controller.chooseDestination = { _ in destination }
+    try Data("older".utf8).write(to: destination)
+    await controller.saveAttachment("1.2", named: "saved.txt")
+    #expect(controller.status.isHidden, "\(controller.status.stringValue)")
+    #expect(try Data(contentsOf: destination) == Data(contentsOf: original))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["saved.txt"])
+
+    controller.chooseDestination = { _ in folder.appendingPathComponent("missing/saved.txt") }
+    await controller.saveAttachment("1.2", named: "saved.txt")
+    #expect(!controller.status.isHidden, "a refused place is said")
+    controller.close()
+}
+
+@Test @MainActor
+func aSenderCantHideOrMoveASavedFile() {
+    #expect(ReaderViewController.fileName("Report.pdf") == "Report.pdf")
+    #expect(ReaderViewController.fileName("../../.profile") == "-..-.profile")
+    #expect(ReaderViewController.fileName(" .hidden") == "hidden")
+    #expect(ReaderViewController.fileName("...") == "Attachment")
+}
+
 @Test(arguments: [false, true]) @MainActor
 func readerUsesPlainPaneForPlainBodyOrUnavailableRules(plainOnly: Bool) async throws {
     let source = try PresentationSource(plainOnly: plainOnly)

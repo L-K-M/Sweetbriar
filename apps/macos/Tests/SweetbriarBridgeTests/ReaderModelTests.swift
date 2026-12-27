@@ -415,6 +415,35 @@ func handedAttachmentsSurviveSelectionClearCloseAndDeinit() async throws {
     #expect(!fake.released.contains("attachment-4"))
 }
 
+/// The copy is a file of its own: whole, still marked as downloaded, and
+/// its lease goes back at once.
+@Test @MainActor
+func readerSavesAnAttachmentAndReleasesItsLease() async throws {
+    let file = try readerFile()
+    let manifest = try attachmentManifestFile(for: file)
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer {
+        for url in [file, manifest, folder] { try? FileManager.default.removeItem(at: url) }
+    }
+    let mark = Array("0083;00000000;Sweetbriar;".utf8)
+    #expect(setxattr(file.path, "com.apple.quarantine", mark, mark.count, 0, 0) == 0)
+    let fake = FakeReaderSource(path: file.path)
+    let model = ReaderModel(source: fake, preferred: .sanitizedHtml)
+    await model.show(occurrenceID: 1)
+    let destination = folder.appendingPathComponent("copy.txt")
+    for _ in 0..<2 {
+        try await model.saveAttachment(partID: "1.2", to: destination)
+        #expect(try Data(contentsOf: destination) == Data(contentsOf: file))
+        #expect(getxattr(destination.path, "com.apple.quarantine", nil, 0, 0, 0) > 0)
+    }
+    #expect(fake.released.filter { $0 == "attachment-1" }.count == 2)
+    await #expect(throws: CoreFailure.self) {
+        try await model.saveAttachment(partID: "unknown", to: destination)
+    }
+    model.close()
+}
+
 @Test(arguments: [false, true]) @MainActor
 func readerReleasesLateAttachmentWithoutHandingOutFile(close: Bool) async throws {
     let file = try readerFile()
