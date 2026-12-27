@@ -61,7 +61,8 @@ The main window is laid out as Mail's on macOS 26:
   command the menus also carry, under the same identifier, and is
   enabled exactly when that command is: a group validates each of its
   items. Read and Star show what a click does ("Mark as Unread",
-  "Unstar"). The toolbar is customizable, its configuration and the
+  "Unstar"). Help tags name the command and its keys ("Archive (⌃⌘A)").
+  The toolbar is customizable, its configuration and the
   window's frame and split positions are saved, and a narrow window
   collapses the search field to a button and moves the items that don't
   fit into the overflow menu.

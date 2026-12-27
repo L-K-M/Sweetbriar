@@ -1427,7 +1427,7 @@ extension MainWindowController: NSMenuItemValidation, NSToolbarItemValidation {
         if item.action == #selector(toggleSidebar(_:)) { return split != nil }
         guard let action = item.action, let state = flagCommandState(action) else { return true }
         item.label = state.title
-        item.toolTip = state.title
+        item.toolTip = MainToolbar.tip(for: state.title)
         // The symbol says what the click does, as the label does.
         let symbol = MainToolbar.flagSymbol(for: state.title)
         if let symbol, item.image?.accessibilityDescription != state.title {
