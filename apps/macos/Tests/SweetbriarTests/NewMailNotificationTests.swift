@@ -294,7 +294,7 @@ struct NewMailNotificationTests {
 
     @Test func aTapWhileTheNextArrivalIsReadRestartsItsCount() async throws {
         let source = FakeNewMailSource(
-            settings: Self.previews("off"), accounts: [Self.account()], message: nil)
+            settings: Self.previews("on"), accounts: [Self.account()], message: Self.message())
         let poster = FakePoster()
         let notifier = NewMailNotifier(source: source, poster: poster)
 
@@ -305,7 +305,8 @@ struct NewMailNotificationTests {
         await notifier.handle(Self.mail(count: 1))
 
         let posted = try #require(await poster.notifications.last)
-        #expect(posted.body == "1 new message")
+        #expect(posted.userInfo["count"] == "1")
+        #expect(posted.title.contains(Self.subject), "one unseen message has its preview")
     }
 
     @Test func aTappedNotificationWithdrawsAndRestartsTheCount() async throws {
