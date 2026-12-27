@@ -270,6 +270,46 @@ struct NewMailNotificationTests {
         #expect(posted.userInfo["count"] == "1")
     }
 
+    @Test func anInboxShownDuringReadsSuppressesThePendingNotification() async {
+        let source = FakeNewMailSource(
+            settings: Self.previews("off"), accounts: [Self.account()], message: nil)
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        await source.setAccountsGate(gate)
+        let poster = FakePoster()
+        let notifier = NewMailNotifier(source: source, poster: poster)
+
+        let handling = Task { await notifier.handle(Self.mail(count: 1)) }
+        #expect(await waitForAccountsRead(source))
+        await notifier.updateInboxState(
+            NewMailInboxState(isActive: true, shownAccountIds: ["proton-1"]))
+        release.yield()
+        await handling.value
+        #expect(await poster.notifications.isEmpty)
+
+        await notifier.updateInboxState(NewMailInboxState(isActive: false))
+        await notifier.handle(Self.mail(count: 1))
+        let posted = await poster.notifications.last
+        #expect(posted?.userInfo["count"] == "1", "the suppressed read spent no count")
+    }
+
+    @Test func stoppingDuringReadsSuppressesThePendingNotification() async {
+        let source = FakeNewMailSource(
+            settings: Self.previews("off"), accounts: [Self.account()], message: nil,
+            stream: FakeNewMailStream(mails: [Self.mail(count: 1)]))
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        await source.setAccountsGate(gate)
+        let poster = FakePoster()
+        let notifier = NewMailNotifier(source: source, poster: poster)
+
+        notifier.start()
+        #expect(await waitForAccountsRead(source))
+        let stopping = Task { await notifier.stop() }
+        release.yield()
+        await stopping.value
+
+        #expect(await poster.notifications.isEmpty)
+    }
+
     @Test func aTappedNotificationWithdrawsAndRestartsTheCount() async throws {
         let source = FakeNewMailSource(
             settings: Self.previews("off"), accounts: [Self.account()], message: nil)
@@ -498,6 +538,7 @@ private actor FakeNewMailSource: NewMailSource {
     private var settingsList: [Setting]
     private var settingsError: (any Error)?
     private var accountsList: [Account]
+    private var accountsGate: AsyncStream<Void>?
     private var message: ReaderMessage?
     private var messageError: (any Error)?
     private let stream: (any NewMailStream)?
@@ -514,6 +555,7 @@ private actor FakeNewMailSource: NewMailSource {
 
     func setSettingsError(_ error: (any Error)?) { settingsError = error }
     func setMessageError(_ error: (any Error)?) { messageError = error }
+    func setAccountsGate(_ gate: AsyncStream<Void>?) { accountsGate = gate }
 
     /// How often each read was asked for, so a test can see that a
     /// denied authorization costs none of them.
@@ -536,6 +578,10 @@ private actor FakeNewMailSource: NewMailSource {
 
     func accounts() async throws -> [Account] {
         accountsReads += 1
+        if let gate = accountsGate {
+            accountsGate = nil
+            for await _ in gate { break }
+        }
         return accountsList
     }
 
@@ -545,6 +591,15 @@ private actor FakeNewMailSource: NewMailSource {
         guard let message else { throw CoreFailure.notFound(what: "message") }
         return message
     }
+}
+
+private func waitForAccountsRead(_ source: FakeNewMailSource) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while await source.accountsReads == 0 {
+        if ContinuousClock.now >= deadline { return false }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    return true
 }
 
 private actor FakePoster: NewMailPoster {

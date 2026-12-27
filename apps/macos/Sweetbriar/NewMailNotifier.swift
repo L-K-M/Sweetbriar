@@ -262,19 +262,28 @@ final class NewMailNotifier {
             // prompt isn't delayed behind them.
             authorized = await poster.requestAuthorization()
         }
-        guard authorized else { return }
+        guard authorized, stillNeedsNotification(mail.accountId) else { return }
         let unseen = Self.adding(mail.count, to: unseenCounts[mail.accountId] ?? 0)
         let previewEnabled = await previewsEnabled()
+        guard stillNeedsNotification(mail.accountId) else { return }
         var preview: MessagePreview?
         if previewEnabled, unseen == 1, mail.messageIds.count == 1 {
             preview = await loadPreview(messageId: mail.messageIds[0])
+            guard stillNeedsNotification(mail.accountId) else { return }
         }
         let accountName = await accountName(for: mail.accountId)
+        guard stillNeedsNotification(mail.accountId) else { return }
         unseenCounts[mail.accountId] = unseen
         countsCaughtUp.remove(mail.accountId)
         let text = NewMailNotificationText.make(
             accountName: accountName, mail: mail, unseen: unseen, preview: preview)
         await poster.post(text)
+    }
+
+    /// A read under way must not post after the reader reached the Inbox
+    /// or the archive stopped.
+    private func stillNeedsNotification(_ accountId: String) -> Bool {
+        !Task.isCancelled && !inboxState.showsInbox(accountId)
     }
 
     /// Take what the app shows of the accounts' Inboxes (spec/10) and
