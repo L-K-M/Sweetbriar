@@ -99,16 +99,24 @@ struct MessageRowPresentationTests {
         let formatter = MessageRowFormatter()
         let now = Date(timeIntervalSince1970: 1_760_000_000)
         let content = formatter.present(
-            sender: "  ", subject: "Subject", snippet: "",
+            sender: "\n\t", subject: "Subject", snippet: "",
             dateMilliseconds: 1_760_000_000_000,
             unread: true, flagged: false, hasAttachments: true,
             tags: ["tag"], accountID: "synthetic-a", now: now
         )
-        #expect(content.sender == "(no sender)")
+        #expect(content.sender == "No Sender")
         #expect(content.subject == "Subject")
+        #expect(
+            formatter.present(
+                sender: "Sender", subject: " \n\t", snippet: "",
+                dateMilliseconds: 1_760_000_000_000,
+                unread: false, flagged: false, hasAttachments: false,
+                tags: [], accountID: "synthetic-a", now: now
+            ).subject == "No Subject"
+        )
         #expect(content.snippet == "")
         #expect(content.unread && content.hasAttachments)
-        #expect(content.accessibilityLabel.hasPrefix("(no sender), Subject, "))
+        #expect(content.accessibilityLabel.hasPrefix("No Sender, Subject, "))
         #expect(content.accessibilityLabel.hasSuffix(", unread, attachment"))
         #expect(content.tags == ["tag"])
         #expect(content.monogram == "A")

@@ -853,7 +853,7 @@ final class ReaderViewController: NSViewController {
             }
         }
         let subject = message.headers.subject?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        append(subject.isEmpty ? "(No Subject)" : subject, title, primary)
+        append(subject.isEmpty ? MessagePlaceholderCopy.subject : subject, title, primary)
         line("From:", message.headers.from, names: bold)
         if let recipientLimit {
             let to = message.headers.to

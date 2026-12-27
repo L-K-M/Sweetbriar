@@ -559,7 +559,8 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   - Rows have one height per list: production heights vary with the
     preview mode and font, not per row (research 08).
 - **Rows:**
-  - sender, subject, snippet, date;
+  - sender, subject, snippet, date; a missing or blank sender or subject
+    reads "No Sender" or "No Subject";
   - unread, flagged, attachment and tag markers;
   - the account marker, a 4 pt colored rail plus monogram, in unified
     and search views.

@@ -85,6 +85,14 @@ enum MessageRowMetrics {
     }
 }
 
+/// Missing sender and subject copy shared by the list, reader and message
+/// window (spec/08 "Rows"). Bridge-owned draft and Out Box rows keep their
+/// own public constants because they are part of that module's surface.
+enum MessagePlaceholderCopy {
+    static let sender = "No Sender"
+    static let subject = "No Subject"
+}
+
 /// Everything a row draws, precomputed once per row so both lists show
 /// identical strings in identical order (plan M0.10).
 struct MessageRowContent: Equatable {
@@ -209,8 +217,8 @@ final class MessageRowFormatter {
         accountID: String,
         now: Date = Date()
     ) -> MessageRowContent {
-        let shownSender = Self.display(sender, fallback: "(no sender)")
-        let shownSubject = Self.display(subject, fallback: "(no subject)")
+        let shownSender = Self.display(sender, fallback: MessagePlaceholderCopy.sender)
+        let shownSubject = Self.display(subject, fallback: MessagePlaceholderCopy.subject)
         let shownSnippet = Self.singleLine(snippet)
         let date = dateString(dateMilliseconds, now: now)
         return MessageRowContent(
@@ -309,7 +317,7 @@ final class MessageRowFormatter {
     /// A trimmed-empty field draws as `fallback`, so a row never
     /// renders a blank line.
     private static func display(_ value: String, fallback: String) -> String {
-        value.trimmingCharacters(in: .whitespaces).isEmpty ? fallback : value
+        value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallback : value
     }
 }
 
