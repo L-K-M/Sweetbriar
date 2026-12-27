@@ -79,7 +79,8 @@ final class OutBoxNotifier {
         {
             return Self.notification(
                 "answered-send.\(row.attemptId)", row, title: "A scheduled message wasn't sent",
-                body: "Someone replied first. The message is back in Drafts.")
+                body: "Someone replied first. The message scheduled for "
+                    + "\(Self.formatted(row.sendAtMs)) is back in Drafts.")
         }
         return nil
     }
