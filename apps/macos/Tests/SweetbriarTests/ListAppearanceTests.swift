@@ -240,6 +240,47 @@ struct ListAppearanceTests {
         #expect(HoverRowView.fillAlpha(increaseContrast: true) == 0.14)
     }
 
+    /// Selected rows use the system's selection foreground for every
+    /// label, not the dark-mode label colors under a blue highlight.
+    @Test func selectedRowTextUsesTheSelectionForeground() throws {
+        let row = HoverRowView(frame: NSRect(x: 0, y: 0, width: 320, height: MessageRowMetrics.pitch))
+        let cell = MessageRowCellView(showsAccountMarker: true)
+        cell.frame = row.bounds
+        cell.contrastOptions = { (false, false) }
+        row.addSubview(cell)
+        cell.configure(content: content, account: account, accountLabel: "Work", usesAppearance: true)
+        let fields = cell.subviews.compactMap { $0 as? NSTextField }
+        let sender = try #require(fields.first { $0.stringValue == content.sender })
+        let subject = try #require(fields.first { $0.stringValue == content.subject })
+        let snippet = try #require(fields.first { $0.stringValue == content.snippet })
+        let date = try #require(fields.first { $0.stringValue == content.date })
+        let accountLabel = try #require(fields.first { $0.stringValue == "Work" })
+
+        for name: NSAppearance.Name in [
+            .aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua,
+        ] {
+            row.appearance = NSAppearance(named: name)
+            row.isSelected = true
+            row.isEmphasized = true
+            let expected = try #require(
+                NSColor.alternateSelectedControlTextColor.usingColorSpace(.sRGB))
+            for field in [sender, subject, snippet, date, accountLabel] {
+                let shown = try #require(field.textColor?.usingColorSpace(.sRGB))
+                #expect(shown.redComponent == expected.redComponent, "\(name) \(field.stringValue)")
+                #expect(shown.greenComponent == expected.greenComponent, "\(name) \(field.stringValue)")
+                #expect(shown.blueComponent == expected.blueComponent, "\(name) \(field.stringValue)")
+            }
+
+            row.isSelected = false
+            row.isEmphasized = false
+            #expect(sender.textColor == .labelColor)
+            #expect(subject.textColor == .labelColor)
+            #expect(accountLabel.textColor == .labelColor)
+            #expect(snippet.textColor == .secondaryLabelColor)
+            #expect(date.textColor == .secondaryLabelColor)
+        }
+    }
+
     @Test func accessibilityRefreshUpdatesAnExistingRowWithoutReconfiguringIt() throws {
         let cell = MessageRowCellView(showsAccountMarker: true)
         cell.frame = NSRect(x: 0, y: 0, width: 300, height: MessageRowMetrics.pitch)

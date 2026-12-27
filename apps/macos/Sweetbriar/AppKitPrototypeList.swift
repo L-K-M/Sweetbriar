@@ -902,7 +902,28 @@ final class MessageRowCellView: NSTableCellView {
 
     func accessibilityOptionsChanged() {
         applyLayerColors()
+        applyContentColors()
         needsDisplay = true
+    }
+
+    /// A selection changes the surface under every label. Resolve the
+    /// foregrounds explicitly because these cells also set fixed colors
+    /// for the normal hierarchy.
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet {
+            if oldValue != backgroundStyle {
+                applyContentColors()
+            }
+        }
+    }
+
+    override func viewWillDraw() {
+        applyContentColors()
+        super.viewWillDraw()
+    }
+
+    func selectionStyleChanged() {
+        applyContentColors()
     }
 
     /// Layout math runs in `bounds`, top-first.
@@ -939,6 +960,7 @@ final class MessageRowCellView: NSTableCellView {
             at: content.accountColorIndex
         )
         applyLayerColors()
+        applyContentColors()
         monogram.title = account?.monogram ?? content.monogram
         accountLabelWanted = showsAccountMarker && account?.collides == true
         accountField.stringValue = accountLabel ?? ""
@@ -986,6 +1008,39 @@ final class MessageRowCellView: NSTableCellView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyLayerColors()
+        applyContentColors()
+    }
+
+    /// Foregrounds for the row's current surface. A normal row keeps its
+    /// three-level hierarchy; an emphasized selection uses the system's
+    /// high-contrast selected text color across all of its content.
+    private func applyContentColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let row = superview as? NSTableRowView
+            let emphasized = backgroundStyle == .emphasized || row?.interiorBackgroundStyle == .emphasized
+            let primary: NSColor = emphasized
+                ? (NSColor.alternateSelectedControlTextColor.usingColorSpace(.sRGB)
+                    ?? NSColor.alternateSelectedControlTextColor)
+                : .labelColor
+            let secondary: NSColor = emphasized ? primary : .secondaryLabelColor
+            senderField.textColor = primary
+            subjectField.textColor = primary
+            accountField.textColor = primary
+            dateField.textColor = secondary
+            snippetField.textColor = secondary
+            attachmentMarker.contentTintColor = secondary
+            flagMarker.contentTintColor = emphasized ? primary : .systemOrange
+            let chipFill: NSColor = emphasized
+                ? NSColor.black.withAlphaComponent(0.18)
+                : .quaternaryLabelColor
+            let chipTitle: NSColor = emphasized ? primary : .secondaryLabelColor
+            for chip in tagChips {
+                chip.fillColor = chipFill
+                chip.titleColor = chipTitle
+            }
+            overflowChip.fillColor = chipFill
+            overflowChip.titleColor = chipTitle
+        }
     }
 
     /// The rail and the placeholder fill, resolved for this cell's
@@ -1301,7 +1356,24 @@ final class HoverRowView: NSTableRowView {
     /// as a bug, and AppKit's highlight is the stronger signal.
     override var isSelected: Bool {
         didSet {
-            if oldValue != isSelected { animateHover() }
+            if oldValue != isSelected {
+                animateHover()
+                refreshCellColors()
+            }
+        }
+    }
+
+    override var isEmphasized: Bool {
+        didSet {
+            if oldValue != isEmphasized {
+                refreshCellColors()
+            }
+        }
+    }
+
+    private func refreshCellColors() {
+        for case let cell as MessageRowCellView in subviews {
+            cell.selectionStyleChanged()
         }
     }
 
