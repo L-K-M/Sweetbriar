@@ -360,6 +360,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         signIn?.begin(signingInAgain: account)
     }
 
+    /// Renew `account`'s sign-in the way its kind does (spec/08): from the
+    /// sidebar, Activity or Settings.
+    func signInAgain(_ account: Account) {
+        switch account.kind {
+        case .proton: beginProtonSignIn(signingInAgain: account)
+        case .graph: beginGraphAccountSetup(signingInAgain: account)
+        case .imap: beginImapPasswordChange(for: account)
+        case .local: break
+        }
+    }
+
     /// File → Add Microsoft 365 Account…, or Sign In Again for `account`,
     /// whose address the sheet and Microsoft's page then name.
     func beginGraphAccountSetup(signingInAgain account: Account? = nil) {
@@ -460,7 +471,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let appearanceModel = appearance.model(source: bridge)
         let sidebar = SidebarViewController(
             model: sidebarModel, appearance: appearanceModel, activity: activity)
-        sidebar.onSignInAgain = { [weak self] account in self?.beginProtonSignIn(signingInAgain: account) }
+        sidebar.onSignInAgain = { [weak self] account in self?.signInAgain(account) }
         sidebar.onOpenActivity = { [weak self] in self?.onOpenActivity?() }
         let policy = backups
         sidebar.canWrite = { policy.canWrite }

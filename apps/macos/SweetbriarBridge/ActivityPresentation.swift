@@ -52,7 +52,12 @@ public struct ActivityPresentation: Sendable {
     public func condition(
         _ condition: AccountCondition, lastSync: Date?, now: Date, kind: AccountKind? = nil
     ) -> ActivityLine {
-        let service = kind == .graph ? "Microsoft 365" : "Proton"
+        let service =
+            switch kind {
+            case .graph: "Microsoft 365"
+            case .imap: "The mail server"
+            case .proton, .local, nil: "Proton"
+            }
         switch condition {
         case .paused:
             return ActivityLine(title: "Paused")
@@ -176,7 +181,7 @@ public struct ActivityPresentation: Sendable {
     public static func offersSignInAgain(_ condition: AccountCondition, for account: Account) -> Bool {
         switch condition {
         case .signInAgain, .administratorApproval, .disconnected:
-            return account.kind != .imap || account.changesPassword
+            return account.signsInAgain
         case .secretStore:
             return account.changesPassword
         default:

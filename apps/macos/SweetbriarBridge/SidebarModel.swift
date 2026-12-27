@@ -121,14 +121,14 @@ public final class SidebarModel {
         }?.id
     }
 
-    /// The Proton account a section heading or entry belongs to, which
-    /// "Sign in again" opens the sign-in sheet for (spec/08); `nil` for
+    /// The account a section heading or entry belongs to, when it can
+    /// sign in again or change its password here (spec/08); `nil` for
     /// every other row.
-    public func protonAccount(forRow rowId: String) -> Account? {
+    public func signInAccount(forRow rowId: String) -> Account? {
         let section = sections.first { section in
             section.id == rowId || section.entries.contains { $0.id == rowId }
         }
-        guard let account = section?.account, account.kind == .proton else { return nil }
+        guard let account = section?.account, account.signsInAgain else { return nil }
         return account
     }
 
