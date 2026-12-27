@@ -75,6 +75,57 @@ pub(crate) fn unavailable(reason: impl Into<String>) -> StoreError {
     }
 }
 
+/// The longest stem a generated attachment lease name keeps. The
+/// extension adds at most a dot and twelve ASCII characters.
+const MAX_ATTACHMENT_STEM_CHARS: usize = 48;
+const MAX_ATTACHMENT_EXTENSION_CHARS: usize = 12;
+
+/// A recognizable lease filename generated from the MIME reader's already
+/// sanitized display name, which is never trusted as a path component: stems
+/// keep only ASCII alphanumerics, with every other run collapsed to a
+/// dash; a final extension is lowercased and kept only when it is a short
+/// ASCII alphanumeric. Unicode-only and empty stems fall back to `attachment`.
+fn attachment_file_name(display_name: &str) -> String {
+    let display_name = display_name.trim();
+    let (stem, extension) = match display_name.rsplit_once('.') {
+        Some((stem, extension))
+            if !extension.is_empty()
+                && extension.len() <= MAX_ATTACHMENT_EXTENSION_CHARS
+                && extension.bytes().all(|byte| byte.is_ascii_alphanumeric()) =>
+        {
+            (stem, Some(extension.to_ascii_lowercase()))
+        }
+        _ => (display_name, None),
+    };
+
+    let mut generated = String::new();
+    let mut separator = false;
+    for c in stem.chars() {
+        if c.is_ascii_alphanumeric() {
+            if generated.len() == MAX_ATTACHMENT_STEM_CHARS {
+                break;
+            }
+            generated.push(c);
+            separator = false;
+        } else if !generated.is_empty() && !separator && generated.len() < MAX_ATTACHMENT_STEM_CHARS
+        {
+            generated.push('-');
+            separator = true;
+        }
+    }
+    while generated.ends_with('-') {
+        generated.pop();
+    }
+    if generated.is_empty() {
+        generated.push_str("attachment");
+    }
+    if let Some(extension) = extension {
+        generated.push('.');
+        generated.push_str(&extension);
+    }
+    generated
+}
+
 fn path_text(path: &Path) -> Result<String, StoreError> {
     path.to_str()
         .map(str::to_owned)
@@ -194,8 +245,9 @@ impl Resources {
         let mut files = cache
             .reserve(&[decoded.len() as u64])
             .map_err(cache_error)?;
+        let file_name = attachment_file_name(descriptor.display_name());
         let path = files
-            .publish(0, &decoded, RenditionProtection::Quarantine)
+            .publish_named(0, &file_name, &decoded, RenditionProtection::Quarantine)
             .map_err(cache_error)?;
         Ok(PublishedAttachment {
             lease: AttachmentLease {
@@ -376,5 +428,42 @@ impl Resources {
         let bytes = self.acquired_body(message)?;
         mail_document(&bytes, &Limits::default())
             .map_err(|error| unavailable(format!("cannot build reading document: {error:?}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::attachment_file_name;
+
+    #[test]
+    fn attachment_file_names_are_generated_and_recognizable() {
+        for (display_name, generated) in [
+            ("Lease agreement.pdf", "Lease-agreement.pdf"),
+            ("forward.eml", "forward.eml"),
+            ("archive.tar.gz", "archive-tar.gz"),
+            (".pdf", "attachment.pdf"),
+            ("", "attachment"),
+            ("   ", "attachment"),
+            ("notes", "notes"),
+            ("\u{53d1}\u{7968}.pdf", "attachment.pdf"),
+            ("report.PDF", "report.pdf"),
+            ("unsafe!.ext!", "unsafe-ext"),
+        ] {
+            assert_eq!(attachment_file_name(display_name), generated);
+        }
+    }
+
+    #[test]
+    fn attachment_file_names_are_bounded_ascii_components() {
+        let long = attachment_file_name(&format!("{}.PDF", "x".repeat(200)));
+        assert!(long.len() <= 48 + 1 + 12);
+        assert!(long.starts_with(&"x".repeat(48)));
+        assert!(long.ends_with(".pdf"));
+        assert!(
+            long.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte))
+        );
+        assert!(!long.starts_with('.'));
+        assert!(!long.contains(".."));
     }
 }
