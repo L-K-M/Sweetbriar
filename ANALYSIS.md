@@ -147,6 +147,20 @@ password change), #813 (legacy automatic-reply headers), #816 (stale
 IMAP server fields) and #818 (Import Accounts row clipping). Its
 remaining findings are below.
 
+The deepseek-3 pass of `dee13ea3` (2026-12-27) read the Microsoft 365
+sync and send paths, compose send state, the AppKit list/sidebar/search
+shell, account sheets, notifications, settings, and the HTML and IMAP
+edge paths, and rendered a private Debug build over `fixtures/fidelity`
+in Dark Mode. Its fixes are open as PRs #794 (Microsoft 365 `@removed`),
+#796 (committed compose sends), #809 (selected-row text), #810 (nested
+folder paths), #812 (IMAP Activity labels), #814 (gone chosen folders),
+#815 (answered-send time) and #819 (sheet admission), so those entries
+have left this file. The GLM 5.3 review workflow failed at startup for
+these PRs, so no automated review findings were posted. Its remaining
+fresh findings are the Microsoft 365 folder-delta, send-queue and
+legacy-sender entries, the HTML fallback, immediate AUTHENTICATE
+classification, the Settings minimum, and three ideas below.
+
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
 
@@ -879,23 +893,6 @@ account and prefill the toggle, tenant ID and client ID when
 reauthorizing. Never expose the refresh token; these IDs are public
 metadata. Test that an organization registration round-trips into the
 sheet and a shared registration stays the default.
-
-### A failed reminder after scheduling leaves the queued compose window editable
-
-Bugs — nice-to-have
-
-`ComposeSendModel.swift:136` sets `.failed("The message is
-scheduled…")` after `scheduleSend` succeeds and `setReplyReminder`
-fails, then returns without closing. Because `isBusy` is false and the
-local draft still looks `.editing`, the editor stays editable and Send
-appears available although the core draft is already queued; another
-save or Send refuses against the queued draft.
-
-Fix: Represent scheduled-without-reminder separately from a failed
-send, close or freeze the editor, and report the reminder failure
-without making the queued draft look resendable. Test with a source
-whose schedule succeeds and reminder refuses; assert the window closes
-or freezes and no second queue is attempted.
 
 ### Failed Archive or Move to Trash still records the visible latency span
 
@@ -3510,6 +3507,163 @@ Ideas — nice-to-have
 setting. A simple quiet-hours window (e.g. 22:00–07:00 local) during
 which notifications are held and delivered as a single summary at the
 end would be a small, self-contained addition. Spec first (spec/10).
+
+### Microsoft 365 folder deltas are re-listed from scratch on every sync
+
+Performance — nice-to-have
+
+`crates/sb-engine/src/graph.rs:445-475` starts `api.folders` with
+`cursor = None` on every sync and walks the whole folder inventory,
+while only per-mailbox message cursors are persisted
+(`crates/sb-store/src/graph.rs:300-355`). Every five-minute pass
+therefore re-fetches the folder delta and can page through it again,
+adding avoidable latency and Microsoft Graph throttling exposure even
+when neither folders nor messages changed.
+
+Fix: Persist the account's last folder delta link beside
+`graph_accounts`, with schema, restore, reauthorization and expired-link
+reset semantics. Follow next links to the final delta link, and keep the
+folder cursor and mailbox cursor advances in separate transactions so
+one failure does not lose the other. Continue handling `@removed`
+folders, hidden folders and search-folder conversion. Test an unchanged
+sync making no folder-listing request, a rename, an added or removed
+folder, an expired cursor, and restore/reauthorization.
+
+### A large Microsoft 365 send queue waits one poll interval after sixteen attempts
+
+Performance — nice-to-have
+
+`crates/sb-engine/src/graph/send.rs:78-83` drains at most 16 attempts
+per call. `sync` then uses `send::delay`/`POLL` (300 seconds when no
+hold applies), so the 17th due message after an offline burst or
+reauthorization can wait five minutes. `send::delay` (`:14-24`) sees
+only the earliest undo-window deadline, not a claimable queue.
+
+Fix: Have `drain` report whether claimable attempts remain, or wake the
+worker when it reaches the cap, and make `delay` treat a ready queued
+attempt as an immediate retry after yielding to mail sync and filing.
+Test more than 16 due attempts draining without a poll wait while
+incoming mail and filing still get a turn.
+
+### Older read-only Microsoft 365 accounts look healthy despite no sender
+
+Usability — nice-to-have
+
+`restore` checks stored filing and sending grants
+(`crates/sb-engine/src/graph.rs:364-386`), but the Mac account DTO
+carries only `graphCanFile`
+(`apps/macos/SweetbriarBridge/Types.swift:290-324`) and
+`AccountsSettingsView.swift:111-120` shows “Microsoft 365 · Login
+keychain” when the account has no validated default sending identity.
+An account connected before Mail.Send was required otherwise appears
+fully connected until Send is unavailable.
+
+Fix: Expose whether a Graph account has a validated default sender (or
+whether its current grant includes Mail.Send), then show a specific
+“Sign in again to enable sending” state in Settings and Activity with a
+direct reauthorization action. Keep an account intentionally configured
+read-only distinguishable from one with no verified From identity. Test
+legacy read-only and current sendable accounts in the bridge and
+Settings presentation.
+
+### Over-complex HTML can leak hidden text in the plain rendition
+
+Correctness / security — nice-to-have
+
+`crates/sb-mime/src/search_document.rs:16-19` falls back to
+`mail_parser::decoders::html::html_to_text` when the bounded HTML5
+walker exceeds `MAX_NODES`/`MAX_WORK`
+(`crates/sb-mime/src/search_document/html.rs`). That upstream reducer
+ignores `hidden`, `display:none` and `visibility:hidden`, so a large
+newsletter's hidden preheader can reappear in the reader's plain
+rendition although the normal HTML and plain paths omit it.
+
+Fix: Make the fallback preserve hidden-element semantics, or use an
+explicit visible-body-only or content-unavailable fallback for
+`HiddenText::LeftOut` instead of raw upstream text. Add a boundary test
+just over the 10,000-node/tree-work limit with a hidden preheader and a
+visible body.
+
+### Immediate AUTHENTICATE PLAIN refusal is reported as unusable IMAP
+
+Usability — nice-to-have
+
+`crates/sb-imap/src/exchange.rs:240-249` turns a tagged NO before the
+server's AUTHENTICATE continuation into a generic `Command` error, and
+`classify_imap_probe` (`crates/sb-resources/src/accounts.rs:225-258`)
+maps that to `ServerProtocol`, telling the user the server's replies
+were not usable IMAP. This is a valid pre-credential refusal, not a
+protocol fault; `spec/04-sync-imap.md` also says a refusal before the
+credential response is not about the credentials, so mapping it to
+`LoginRefused` would wrongly ask for another password.
+
+Fix: Introduce a typed pre-credential authentication refusal and map it
+to a specific “server did not accept password sign-in” message that asks
+the user to check the server or ask its provider; keep tagged NO after
+credentials as a password refusal and BAD as a protocol fault. Cover
+both immediate-NO and continuation-then-NO sequences.
+
+### Resizable Settings has no minimum content size
+
+Visual and layout — nice-to-have; needs rendered confirmation
+
+`AppearanceSettingsWindow.init`
+(`apps/macos/Sweetbriar/AppearanceSettingsWindow.swift:25-39`) creates
+a resizable 780 × 680 window without setting `contentMinSize`, and the
+hosted tabs set only maximum sizes. The Appearance preview, Accounts
+folder picker and Sending signature editor include fixed-width controls,
+so the window can be shrunk below a usable layout.
+`ShortcutHelpWindowController` already gives its SwiftUI content a
+minimum size.
+
+Fix: Measure every tab, including long localized labels and the Accounts
+list, then set the smallest usable `contentMinSize`. Cover it with an
+offscreen `NSHostingView` sizing test and verify the compact layout
+before choosing the exact bound.
+
+### Drag a message onto a compose window
+
+Ideas — nice-to-have
+
+The list already exposes drag promises, and the composer accepts file
+attachments, but dropping a message on an open compose window does
+nothing. Let the drop preview offer the original `.eml` attachment or a
+quoted excerpt, reusing the attachment safety checks and recipient
+validation.
+
+Fix: Add the message pasteboard type and a visible composer drop target,
+previewing the two actions and refusing the same unsafe attachment paths
+as Attach Files. Test accepted and cancelled drops and the blocked-path
+case.
+
+### A “Later” shelf for scheduled sends
+
+Ideas — nice-to-have
+
+Send Later currently lives behind status words in the Out Box. A compact
+upcoming-send strip above the list, or a quiet sidebar count for the
+next scheduled message, would make the queue visible and complement the
+existing reminder notifications.
+
+Fix: Prototype one placement at 320 and 600 pt in both appearances, with
+the next scheduled time, sender and direct scroll/select/cancel for the
+exact attempt. Keep it absent when the queue is empty and respect
+previews.
+
+### Render calendar invitations as native event cards
+
+Ideas — nice-to-have
+
+Messages carrying `text/calendar` are flattened into prose. Once the
+core exposes a safe, explicit calendar-action contract, summary, when,
+where and organizer can appear as a compact reader card with Accept,
+Maybe and Decline.
+
+Fix: Specify consent, attendee identity and durable action semantics
+before implementing. Route choices through the existing send flow,
+never invoke Calendar access without user consent, preserve the
+original body, and do not claim an action landed until the core
+confirms it.
 
 ---
 
