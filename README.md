@@ -40,9 +40,10 @@ Choose **File → Add Microsoft 365 Account…** for a work or school
 mailbox in the Microsoft public cloud. Sweetbriar connects to Exchange Online
 directly through Microsoft Graph, including when IMAP is disabled.
 
-Choose **Sign In** and pick your account on Microsoft’s page. This pilot
-saves the refresh token in the Mac’s login keychain under a separate
-Microsoft 365 service. Access tokens stay in memory.
+Choose **Sign In** and pick your account on Microsoft’s page. It opens in
+your default browser. If the browser then asks whether to open Sweetbriar,
+allow it. This pilot saves the refresh token in the Mac’s login keychain
+under a separate Microsoft 365 service. Access tokens stay in memory.
 
 **If Microsoft asks for an administrator’s approval**, send your
 administrator [this approval link](https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=b27154b6-7506-48c5-896c-29df2a123f97&redirect_uri=ch.lkmc.sweetbriar://auth&scope=offline_access%20https://graph.microsoft.com/User.Read%20https://graph.microsoft.com/Mail.ReadWrite%20https://graph.microsoft.com/Mail.Send).
