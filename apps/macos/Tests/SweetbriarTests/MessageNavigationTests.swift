@@ -14,6 +14,10 @@ private struct ImmediateClock: FrameClock {
     func nextFrame() async {}
 }
 
+private struct SettingsFrames: FrameClock {
+    func nextFrame() async { await Task.yield() }
+}
+
 /// A window of `count` messages, rank 0 first.
 private actor RowsSource: ListWindowSource, WindowEventSource {
     private let count: Int
@@ -115,6 +119,57 @@ struct MessageNavigationTests {
             #expect(!list.moveSelection(.previous))
             #expect(table.selectedRow == -1)
         }
+    }
+
+    /// The main window answers the menu items' validation: both are off
+    /// while an editable text view has the keyboard and on a list
+    /// without a row (spec/08 "Message list" Keyboard).
+    @Test func theWindowTurnsBothOffWhileTextIsEditedAndOnAnEmptyList() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sb-navigation-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bridge = try await CoreBridge.open(
+            config: CoreConfig(dataRoot: root.appendingPathComponent("data").path,
+                               cacheRoot: root.appendingPathComponent("cache").path),
+            snapshots: FrameBatcher<[Setting]>(clock: SettingsFrames()) { _ in })
+        let appearance = SharedAppearance()
+        let controller = MainWindowController(
+            session: CoreSession { bridge }, appearance: appearance,
+            backups: SharedBackups(didRestore: {}, didClose: {}),
+            readingViewMemory: SharedReadingViewMemory())
+        controller.start()
+        let deadline = ContinuousClock.now + .seconds(10)
+        while controller.messageList == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let window = try #require(controller.window)
+        let builder = MainMenuBuilder(
+            onFillSynthetic: {}, onShowPrototype: {}, onImplementationChanged: { _ in },
+            onRunBenchmark: {}, onRunStoreBenchmark: {}, onRunSearchBenchmark: {},
+            isBenchmarkEnabled: { false }, onShowComposerProbe: {}, onImport: {}
+        )
+        let message = try #require(
+            builder.makeMainMenu().items.compactMap(\.submenu).first { $0.title == "Message" })
+        let next = try #require(message.items.first { $0.title == "Next Message" })
+        let previous = try #require(message.items.first { $0.title == "Previous Message" })
+
+        // A fresh archive: no row to move to.
+        #expect(!controller.validateMenuItem(next))
+        #expect(!controller.validateMenuItem(previous))
+
+        // An editable text view with the keyboard: nothing is offered
+        // that would take ⌘↓ from it.
+        let editor = NSTextView()
+        editor.isEditable = true
+        window.contentView?.addSubview(editor)
+        #expect(window.makeFirstResponder(editor))
+        #expect(!controller.validateMenuItem(next))
+        #expect(!controller.validateMenuItem(previous))
+
+        await controller.retireContent()
+        await appearance.reset()
+        window.close()
+        await bridge.shutdown()
     }
 }
 #endif

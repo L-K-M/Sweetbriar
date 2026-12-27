@@ -428,8 +428,10 @@ final class AppKitPrototypeList: NSView {
 
     /// Message → Next Message and Previous Message (⌘↓ and ⌘↑): one row
     /// on from the first selected row, and no further than the ends.
-    /// With nothing selected, the row an arrow would take (spec/08
-    /// "Message list" Keyboard). False when the list has no row.
+    /// With nothing selected, the row an arrow would continue from
+    /// after a filing, else the first for Next and the last for
+    /// Previous (spec/08 "Message list" Keyboard). False when the list
+    /// has no row.
     @discardableResult
     func moveSelection(_ step: MessageTableView.Step) -> Bool {
         guard model.count > 0 else { return false }

@@ -577,9 +577,11 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
     page the reader (Message window, below);
   - `⌘↓` and `⌘↑` (Message → Next Message and Previous Message) select
     the row below or above the first selected one from wherever the
-    keyboard is, the reader included, and leave the keyboard there; with
-    nothing selected they take the row an arrow would. They are disabled
-    while text is edited and outside a message list;
+    keyboard is, the reader included, and leave the keyboard there. With
+    nothing selected, `⌘↓` takes the first row and `⌘↑` the last, or the
+    row an arrow would continue from after a filing. They are disabled
+    while text is edited, when the list has no row, while the list pane
+    shows Drafts (local) or the Out Box, and in a message window;
   - `⌘⌫` delete to trash, `⌃⌘A` archive (Keyboard filing, below);
   - `⇧⌘U` mark read or unread, `⇧⌘L` star or unstar (M3.2). Each
     toggles the selection: when any selected row is unread (unstarred)
