@@ -371,6 +371,85 @@ fn a_refused_folder_leaves_the_others_syncing() {
     assert_eq!((archived.inbox, archived.unfetched), ((0, 0), 0));
 }
 
+/// A folder removed from the folder delta becomes gone and is not queried
+/// again, while its archived messages remain in the local archive.
+#[test]
+fn a_removed_folder_becomes_gone() {
+    let root = ScratchDir::new("graph-removed-folder");
+    let engine = block_on(Engine::open_with_secrets(
+        &root.path().join("store"),
+        Arc::new(FakeSecrets::new()),
+    ))
+    .unwrap();
+    let threads = engine.imports().threads().clone();
+    let id = engine.resources().new_uuid_string();
+    block_on(engine.account_jobs().stop_account(&id));
+    let account = move |id: &str| GraphAccount {
+        account_id: id.to_owned(),
+        tenant: "tenant".into(),
+        client: "client".into(),
+        object_id: "object".into(),
+    };
+    let own = id.clone();
+    block_on(engine.command(move |worker| async move {
+        register(
+            &worker,
+            "receipt".into(),
+            account(&own),
+            "Synthetic".into(),
+            sender(),
+            Secret::new(b"opaque".to_vec()),
+            true,
+        )
+        .await?;
+        let (_send, mut stop) = watch::channel(false);
+        let first = vec![
+            (INBOX, Ok(NAME)),
+            (ROOT, Ok(QUIET)),
+            (
+                "/v1.0/me/mailFolders/delta",
+                Ok(
+                    r#"{"value":[{"id":"x","displayName":"Projects"}],"@odata.deltaLink":"https://graph.microsoft.com/v1.0/folders"}"#,
+                ),
+            ),
+            (
+                "/v1.0/me/mailFolders/x/messages/delta?$select=id,isRead,isDraft,flag",
+                Ok(QUIET),
+            ),
+        ];
+        let mut api = Some(Client::scripted(first));
+        sync(&worker, &account(&own), &mut api, &threads, &mut stop)
+            .await
+            .unwrap();
+
+        let removed = vec![
+            (INBOX, Ok(NAME)),
+            ("/v1.0/after", Ok(QUIET)),
+            (
+                "/v1.0/me/mailFolders/delta",
+                Ok(
+                    r#"{"value":[{"id":"x","@removed":{"reason":"deleted"}}],"@odata.deltaLink":"https://graph.microsoft.com/v1.0/folders"}"#,
+                ),
+            ),
+        ];
+        let mut api = Some(Client::scripted(removed));
+        sync(&worker, &account(&own), &mut api, &threads, &mut stop)
+            .await
+            .unwrap();
+        Ok(())
+    }))
+    .unwrap();
+
+    let mailboxes = block_on(engine.mailboxes(&id)).unwrap().mailboxes;
+    assert_eq!(mailboxes.len(), 2);
+    assert!(
+        mailboxes
+            .iter()
+            .any(|mailbox| mailbox.name == "Projects" && mailbox.gone)
+    );
+    block_on(engine.shutdown()).unwrap();
+}
+
 /// A search folder shows messages that live elsewhere, and an archived
 /// message has one place. One that an earlier version synced as a folder
 /// gives its messages back; a hidden folder is not asked about.

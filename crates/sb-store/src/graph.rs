@@ -363,6 +363,44 @@ pub fn leave_search_folder(tx: &Transaction, id: &str, key: &str) -> Result<(), 
     list_rows::advance_generation(tx).map(drop)
 }
 
+/// A folder the folder delta removed is gone for future syncs. Its archived
+/// occurrences stay available, while records of messages it could not
+/// deliver no longer describe missing mail.
+pub fn mark_mailbox_gone(
+    tx: &Transaction,
+    account_id: &str,
+    key: &str,
+) -> Result<bool, StoreError> {
+    let Some(mailbox_id) = tx
+        .query_row(
+            "SELECT mailbox_id FROM mailboxes WHERE account_id=?1 AND provider_key=?2",
+            params![account_id, key],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(sql)?
+    else {
+        return Ok(false);
+    };
+    let changed = tx
+        .execute(
+            "UPDATE mailboxes SET graph_cursor=NULL,sync_state='gone',revision=revision+1
+             WHERE mailbox_id=?1 AND sync_state<>'gone'",
+            [mailbox_id],
+        )
+        .map_err(sql)?;
+    let dropped = tx
+        .execute(
+            "DELETE FROM graph_unfetched WHERE mailbox_id=?1",
+            [mailbox_id],
+        )
+        .map_err(sql)?;
+    if changed > 0 {
+        list_rows::advance_generation(tx)?;
+    }
+    Ok(changed + dropped > 0)
+}
+
 pub fn graph_checkpoint(
     tx: &Transaction,
     mailbox: i64,

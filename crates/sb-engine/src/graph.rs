@@ -449,7 +449,18 @@ async fn sync(
         let (next, done) = page.checkpoint()?;
         cursor = Some(next.to_owned());
         for entry in page.value {
-            if entry.removed.is_some() || entry.id == inbox_key || entry.is_hidden() {
+            if entry.id == inbox_key || entry.is_hidden() {
+                continue;
+            }
+            if entry.removed.is_some() {
+                let account = id.clone();
+                let key = entry.id.clone();
+                worker
+                    .resources()
+                    .write(WritePriority::Sync, move |tx| {
+                        graph::mark_mailbox_gone(tx, &account, &key)
+                    })
+                    .await?;
                 continue;
             }
             if entry.is_search() {

@@ -7,8 +7,9 @@ pub use sb_graph::{Client, Edit, Error, Folder, Grant, Location, Message, Page};
 pub use sb_store::graph::{
     GraphAccount, GraphMailbox, GraphMessage, UnfetchedReason, commit_submission, connect_graph,
     due_unfetched, filing_account, filing_grant, forget_unfetched, graph_accounts, graph_attention,
-    graph_checkpoint, graph_id, graph_mailbox, has_sender, leave_search_folder, note_unfetched,
-    recover_submissions, set_sender, special_folder, unfetched_count, update_graph_message,
+    graph_checkpoint, graph_id, graph_mailbox, has_sender, leave_search_folder, mark_mailbox_gone,
+    note_unfetched, recover_submissions, set_sender, special_folder, unfetched_count,
+    update_graph_message,
 };
 
 /// Run on the engine's counted blocking pool. Publish before committing

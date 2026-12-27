@@ -246,3 +246,76 @@ fn graph_filing_keeps_one_occurrence_through_delta_and_undo() {
         Ok(())
     });
 }
+
+#[test]
+fn graph_removed_mailbox_is_gone_and_keeps_its_archive() {
+    let (_scratch, paths) = scratch_paths("graph-removed-mailbox");
+    let store = crate::open(&paths, &test_seams(real_fs())).unwrap();
+    let now = Timestamp::from_millis(1000);
+    let object = store
+        .objects()
+        .publish(&b"Subject: Archive\r\n\r\nKeep this copy"[..])
+        .unwrap();
+    writing(&store, move |tx| {
+        let account = GraphAccount {
+            account_id: "a".into(),
+            tenant: "t".into(),
+            client: "c".into(),
+            object_id: "o".into(),
+        };
+        connect_graph(tx, &account, "Example", now)?;
+        let mailbox = graph_mailbox(tx, "a", "projects", "Projects", false)?;
+        insert_graph_message(
+            tx,
+            &GraphMessage {
+                account: "a".into(),
+                mailbox: mailbox.id,
+                key: "stored".into(),
+                read: Some(false),
+                starred: Some(false),
+                draft: Some(false),
+            },
+            &object,
+            &ImportSummary {
+                parser_version: 2,
+                ..Default::default()
+            },
+            now,
+        )?;
+        note_unfetched(
+            tx,
+            &GraphMessage {
+                account: "a".into(),
+                mailbox: mailbox.id,
+                key: "missing".into(),
+                read: None,
+                starred: None,
+                draft: None,
+            },
+            UnfetchedReason::TooLarge,
+            now,
+        )?;
+        assert_eq!(unfetched_count(tx, "a")?, 1);
+        assert!(mark_mailbox_gone(tx, "a", "projects")?);
+        assert!(!mark_mailbox_gone(tx, "a", "projects")?);
+        assert_eq!(unfetched_count(tx, "a")?, 0);
+        let state: String = tx
+            .query_row(
+                "SELECT sync_state FROM mailboxes WHERE mailbox_id=?1",
+                [mailbox.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "gone");
+        assert_eq!(
+            tx.query_row(
+                "SELECT count(*) FROM d_list_rows WHERE mailbox_id=?1",
+                [mailbox.id],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap(),
+            1
+        );
+        Ok(())
+    });
+}
