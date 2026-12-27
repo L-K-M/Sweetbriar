@@ -18,6 +18,9 @@ use crate::{Engine, EngineError};
 
 const COMMAND: &str = "connect_graph";
 const POLL: u64 = 300;
+/// The first wait after the account store cannot be read; it doubles
+/// up to the normal poll interval.
+const ACCOUNT_READ_RETRY: Duration = Duration::from_secs(1);
 /// How many refused messages one sync asks for again.
 const MAX_RETRIES_PER_SYNC: usize = 50;
 const KEYCHAIN: &str = "Unlock the Keychain and sign in to Microsoft 365 again.";
@@ -256,14 +259,64 @@ async fn run(
     worker: &Worker,
     id: &str,
     threads: &Arc<ThreadRebuilds>,
-    mut stop: watch::Receiver<bool>,
+    stop: watch::Receiver<bool>,
     poll: &mut watch::Receiver<()>,
 ) {
+    run_with(worker, id, threads, stop, poll, |resources| {
+        resources.read(graph::graph_accounts)
+    })
+    .await;
+}
+
+async fn run_with<F>(
+    worker: &Worker,
+    id: &str,
+    threads: &Arc<ThreadRebuilds>,
+    mut stop: watch::Receiver<bool>,
+    poll: &mut watch::Receiver<()>,
+    read_accounts: F,
+) where
+    F: Fn(&sb_resources::Resources) -> Result<Vec<GraphAccount>, StoreError>
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
     let mut last_sync_ms = None;
     let mut api = None;
+    let mut read_backoff = ACCOUNT_READ_RETRY;
     while !*stop.borrow() {
-        let Ok(Ok(active)) = worker.blocking(|r| r.read(graph::graph_accounts)).await else {
+        let read = read_accounts.clone();
+        let accounts = worker.blocking(move |r| read(r)).await;
+        if *stop.borrow() {
             return;
+        }
+        let active = match accounts {
+            Ok(Ok(active)) => {
+                read_backoff = ACCOUNT_READ_RETRY;
+                active
+            }
+            Ok(Err(_)) | Err(_) => {
+                let wait = read_backoff;
+                let seconds = wait.as_secs();
+                read_backoff = (read_backoff * 2).min(Duration::from_secs(POLL));
+                let now = worker.resources().now().as_millis();
+                worker.statuses().set(
+                    id,
+                    LiveStatus {
+                        last_sync_ms,
+                        condition: LiveCondition::NotAnswering {
+                            next_retry_ms: now + seconds as i64 * 1000,
+                        },
+                    },
+                );
+                tokio::select! {
+                    _ = stop.changed() => return,
+                    _ = poll.changed() => {},
+                    _ = tokio::time::sleep(wait) => {},
+                }
+                continue;
+            }
         };
         let Some(account) = active.into_iter().find(|a| a.account_id == id) else {
             return;
