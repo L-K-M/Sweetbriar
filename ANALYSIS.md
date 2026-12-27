@@ -227,6 +227,32 @@ polling, the silent rename, the Microsoft 365 sheet's size and the
 Graph page-with-both-links lead below. MiniMax M4's route answered
 "Token Plan usage limit reached" that day.
 
+The DeepSeek V4.1 Flash pass (`deepseek-2`) of `fdcbd569` (2026-12-27)
+reviewed the IMAP, Proton, Graph, send, reconstruction, notification,
+settings and composer paths, built the Debug arm64 app, and drove it in
+Dark Mode at 1316 × 700 pt and at the 800 × 420 minimum. The welcome,
+import, list, reader, Settings, composer and Activity surfaces rendered
+without new clipping; the pass recorded the tall Appearance colour
+column and Activity's stale `0 of 0` coverage, and left Light Mode,
+VoiceOver and real-provider qualification for later work. Its fixes are
+open as PRs #811 (Proton retry halt), #824 (IMAP COPYUID), #826
+(`mailto:` identity), #828 (committed reader metadata), #829 (IMAP
+health wording), #831 (IMAP sidebar health), #833 (IMAP manual flags),
+#836 (scheduled-send key), #839 (Drafts selection), #842 (Graph read
+retry), #843 (Search selection), #844 (startup pane choice), #846
+(OAuth scope), #847 (scheduled reminder freeze), #856 (external-editor
+settle), #858 (IME autosave), #859 (Graph send boundaries), #860
+(Graph removals), #861 (redacted sign-in URL), #862 (send queue time),
+#864 (Graph connect replay), #865 (new-mail race), #866 (Reduce Motion
+hover), #868 (Activity refresh), #869 (read-only Diagnostics), #871
+(Out Box VoiceOver time), #872 (palette overflow), #874 (fence plate),
+#876 (reconstruction preflight), #877 (Out Box notification
+withdrawal), #878 (saved-view save race) and #879 (account settings
+stale reads), so those entries have left this file. Its remaining
+findings are below, including detailed IMAP/Proton robustness work,
+Graph/IMAP notifications, settings refresh failures and composer
+polish.
+
 No blocking finding is open. The earlier cargo-deny failure on
 RUSTSEC-2026-0620 is no longer failing current CI.
 
@@ -650,6 +676,263 @@ existing body-acquisition rules. Test a cached message and a header-only
 message side by side in a fake paused or offline account, plus retry
 after recovery.
 
+### Failed identity-mismatch fencing can let IMAP intents mutate a reused UID
+
+Bugs (important)
+
+On a body/provider-id mismatch, `acquire_one` discards the write that
+quarantines the occurrence's intents (`account_sync/bodies.rs:224-239`).
+The periodic identity check also discards the `apply_identity_check`
+write result before marking the check complete
+(`account_sync/pass.rs:441-452,580-598`). The queue drains intents
+before bodies. A transient writer failure can therefore leave the old
+occurrence `present` and let a later flag or move act on the server
+UID's replacement message.
+
+Fix: Propagate both write failures. Mark the identity check complete
+only after `apply_identity_check` commits, leave it due and block header
+checkpoint progress otherwise, and do not drain that occurrence's
+intents until mismatch quarantine is durable.
+
+Tests: Seed a pending generic-IMAP intent, return a mismatched body and
+provider id, inject a `Busy` failure into the first quarantine or
+identity write, and assert no remote mutation is sent, the check is
+retried, and the intent is durably quarantined before work resumes.
+
+### A crash or failed write can lose the multi-mailbox epoch-change breaker
+
+Bugs (important)
+
+`resolve_epoch_change` commits each mailbox's new epoch before
+`open_epoch_change_event` runs for the whole account
+(`account_sync/pass.rs:240-280`). The event write is discarded with
+`let _ =`, and the changed-mailbox list is only in memory
+(`sync/epoch.rs:56-129,200-236`). A crash or store failure between
+epoch resolution and the event insert leaves epochs advanced with no
+breaker event, so the user never sees the whole-account rebuild
+explanation.
+
+Fix: Persist pending epoch changes durably and create the breaker event
+atomically with, or through a recoverable state machine from, epoch
+resolution. Propagate event-write failure so the pass stays retryable.
+
+Tests: Change UIDVALIDITY on two mailboxes, crash or inject a failure
+after both resolutions before event insertion, reopen, and assert
+exactly one open `epoch_change` event exists. Inject `Busy` on the event
+write and assert retry.
+
+### Proton queueing can adopt a newer identity generation than preflight
+
+Bugs (important)
+
+`queue_draft` validates the identity, composes and publishes MIME, then
+queues (`send.rs:243-259,300-342`). `hold_draft` reads the account's
+current `config_generation` and stamps it on the new attempt
+(`sb-store/src/send.rs:460-505,793-849`). If an identity refresh during
+publication makes the selected identity unavailable or changes its
+route, the attempt can adopt the newer generation and bypass the
+required confirmation step.
+
+Fix: Capture the selected identity's generation during preflight and
+pass it into the queue transaction. Keep that generation when the
+account changed so the attempt waits for confirmation, or refuse
+queueing; ensure confirmation rechecks the frozen `envelope_from`.
+
+Tests: Gate `compose_and_publish`, refresh Proton identities so the
+chosen identity becomes unavailable and bumps the generation, release,
+and assert the attempt is not claimable, `waits_for_confirmation` is
+true, and no send request is sent.
+
+### IMAP inventory, epoch resolution and breaker Accept are unbounded writer transactions
+
+Performance (important)
+
+Inventory materialises every server UID and stored occurrence and
+updates all missing occurrences in one writer transaction
+(`account_sync/pass.rs:423-432`,
+`sb-store/src/sync/inventory.rs:74-153,197-210`). Epoch resolution
+rewrites every old-epoch occurrence, and breaker Accept applies every
+held occurrence atomically (`sync/epoch.rs:83-128`). This violates the
+250-occurrence / 2 MiB sync transaction bound and can stall or
+permanently retry a large mailbox.
+
+Fix: Make inventory, epoch resolution and breaker Accept resumable,
+keyset-phased operations that commit at most 250 rows / 2 MiB per turn,
+advance list generations per committed chunk, and preserve current
+second-inventory and breaker semantics across chunks.
+
+Tests: Seed at least 5,000 occurrences and run an empty inventory, a
+UIDVALIDITY change and breaker Accept. Assert every transaction stays
+inside the row and byte budgets, cancellation between chunks preserves
+progress, and the final state matches the atomic result.
+
+### The IMAP IDLE watcher resets reconnect backoff after every bare login
+
+Bugs (important)
+
+`Reconnector::retry` resets `next_delay` whenever `connect()` returns a
+connection (`sb-imap/src/reconnect.rs:110-135`). `watch_inbox` then
+performs `EXAMINE`, `NOTIFY` and `IDLE` (`account_sync/idle.rs:153-241`).
+If one of those fails repeatedly, every successful login resets the
+backoff to one second, producing a fast login/reconnect loop that never
+reaches five minutes.
+
+Fix: Reset backoff only after the IDLE session reaches a stable usable
+state, or expose a `Reconnector::proven()` hook called once the watcher
+is running. Keep network nudges resetting the delay.
+
+Tests: Make the connector authenticate but always fail
+`EXAMINE`/`NOTIFY`/`IDLE`; assert delays grow 1, 2, 4, ... seconds and a
+network nudge resets them.
+
+### Transient IMAP store reads permanently quarantine valid intents
+
+Bugs (important)
+
+`run_one` maps any failure of the generation/target read, or a `None`
+target, to quarantine `ambiguous_match`; `file` does the same for any
+destination-read failure
+(`account_sync/intents.rs:75-87,213-223`). A transient `Busy` or I/O
+failure is therefore treated as definitive evidence about the target.
+
+Fix: Distinguish `StoreError::NotFound` and proven precondition
+mismatches from transient store errors. Propagate transient failures,
+leave the intent pending, and quarantine only definitive evidence.
+
+Tests: Inject `Busy` into the target and destination reads; assert no
+quarantine and no remote command, then let the next pass succeed and
+complete the intent.
+
+### IMAP filing phase-evidence writes are best effort
+
+Bugs (important)
+
+`record` silently discards both evidence-read and evidence-write
+failures (`account_sync/intents.rs:355-383,239-260,282-289`). The
+pre-command `Sent` marker and post-command `Copied`, `Flagged` and
+`Expunged` phases are not guaranteed durable before the next remote
+mutation. A failure can allow a COPY/MOVE without proof or lose the
+receipt needed to resume safely.
+
+Fix: Make `record` return `Result<(), StoreError>`. Stop before the
+remote command when `Phase::Sent` cannot commit. If a post-command
+evidence write fails, fail closed and retain the intent for
+reconciliation instead of continuing.
+
+Tests: Fail `Phase::Sent` and assert no COPY/MOVE. Fail `Phase::Copied`
+after a fake `COPYUID`, recover, and assert no second COPY or source
+deletion; reconcile from the destination.
+
+### Every IMAP header batch rescans the account's lifetime filing intents
+
+Performance (important)
+
+`commit_header_batch` calls `filed_messages` for every 250-header batch
+(`sb-store/src/sync/headers.rs:160`,
+`sync/intents.rs:615-644`, `schema/v1.sql:257`). That query scans all
+intents for the account and applies JSON extraction to destination
+mailbox, UIDVALIDITY and UID; completed intents are retained. Cost grows
+with lifetime filing history times batch count.
+
+Fix: Normalize filing receipts into a table keyed by
+`(account_id, destination_mailbox_id, uid_validity, destination_uid)`
+or add a matching expression index and query only the current batch's
+UIDs.
+
+Tests: Seed 10,000 historical intents and 100 header batches; inspect
+`EXPLAIN QUERY PLAN` or row work and require indexed lookup without an
+account-wide scan while preserving COPYUID-to-message mapping.
+
+### New-mail notifications are never emitted for Graph or generic IMAP
+
+Missing features (important)
+
+Only the Proton event loop calls `new_mail_arrived`
+(`proton_sync.rs:1468-1471`). Graph sync
+(`graph.rs:522-528`) and generic IMAP sync (`account_sync.rs:830-865`)
+never feed `subscribe_new_mail`, so new mail in those Inboxes never
+posts a notification even when the app is inactive and that Inbox is
+not shown.
+
+Fix: Feed the stream from both sync workers using Proton's arrival
+rules: only a newly created logical message that lands in the Inbox
+during a live sync, never a bootstrap, full resync or account resume.
+Graph should return newly inserted logical message ids from the Inbox
+pass only when that folder had a prior cursor or synced state and call
+`new_mail_arrived` after the page commits. IMAP should return new ids
+from `commit_header_batch` only for Inbox occurrences whose cursor was
+already `synced`; first passes after launch or resume stay silent.
+
+Tests: For both providers, a bootstrap creates messages without
+emitting; a later live Inbox delta emits one id and count; moves into
+Inbox, moves out and deletes emit none; a restored or resumed first
+pass emits none. Verify the notifier still produces one notification
+per account and respects previews and withdrawal.
+
+### Query-only writes leave Search, threads and seen-address work stale
+
+Bugs (important)
+
+Tags, notes and `carry` change query sources without advancing
+`search_generation` (`sb-store/src/tags.rs:16-125`). Body and header
+commits advance Search, thread and seen-address inputs only when a list
+row changed (`proton/bodies.rs:155-168`, `sync/bodies.rs:288-299`,
+`proton/listing.rs:267-278,640-661`,
+`imports/messages.rs:527-541`). An open Search window can keep cached
+counts and results and never reset its cursor after a tag/note edit or a
+query-only header/body change.
+
+Fix: Advance a shared query-domain generation for actual tag, note and
+carry changes, and independently advance thread and received-address
+inputs when headers or body references change even if `d_list_rows`
+did not. Reuse the pattern in `sb-store/src/activation.rs:804-819`.
+
+Tests: Add/remove a tag and set/remove a note; assert one Search
+generation advance and stale cursors. Commit a body whose list
+projection is unchanged and assert coverage advances. Update an existing
+Proton message's To/Cc/References without changing its list row and
+assert Search, thread and seen inputs advance once.
+
+### Selection commands resolve stale windows before replaying a receipt
+
+Bugs (important)
+
+`set_flags`, filing, tag and note commands resolve
+`MessageSelection::Window` before entering `run_once`
+(`flags.rs:198-218`, `filing.rs:121-144`,
+`tags.rs:42-52,127-175`). If the window closed or its generation moved,
+a repeated idempotency key returns `NotFound` or `ResetRequired` instead
+of the stored receipt, violating the replay contract.
+
+Fix: Preflight the stored receipt for the key inside the counted command
+before resolving any selection, returning the stored result when the
+command and key match; keep the in-transaction `run_once` recheck. A
+key reused for another command still conflicts.
+
+Tests: Commit flag, move, trash, label and tag commands with a window
+selection; advance its generation or close it; replay each same key and
+assert the original receipt or token returns with no new writes or
+intents.
+
+### Proton JSON requests get two separate 30-second deadlines
+
+Performance (important)
+
+`send_classified` applies `REQUEST_TIMEOUT` only while waiting for
+response headers (`sb-proton/src/client.rs:453,670-672,758-769,789-796`).
+`collect_json` and error-body collection start a fresh 30-second
+deadline. A peer can hold headers for 29 seconds and body for another
+30 while retaining the in-flight permit, exceeding the request's stated
+30-second contract.
+
+Fix: Carry one absolute request deadline from `send_classified` into JSON
+and error-body collection. Keep the separate scaled download deadline
+only for successful message and attachment downloads.
+
+Tests: A fake server delays headers 29 seconds and body 2 seconds; the
+JSON request must time out near 30 seconds total. A successful message
+download still gets its scaled deadline.
+
 ---
 
 ## Nice-to-have
@@ -670,19 +953,6 @@ spin on core reads and delay cancellation or quit.
 Fix: Add cancellable bounded backoff after reset-required, preserving
 the requirement to subscribe before reading the new store. Test repeated
 resets and assert minimum spacing.
-
-### A failed Save as View message is cleared by unrelated model updates
-
-Bugs — nice-to-have
-
-`SearchFieldController.applyModel()` unconditionally sets `saveError = nil`
-(`apps/macos/Sweetbriar/Search/SearchFieldController.swift:202`), although
-the comment says a new query should clear it. Changing scope or sort, or
-a late clause-format completion, can erase the only visible save failure.
-
-Fix: Clear the error only when the query/name attempt changes or a save
-starts, not on every observed model publication. Add a controller test
-that fails a save, changes sort, and keeps the failure visible.
 
 ### Imported account completion is keyed only by email address
 
@@ -802,17 +1072,6 @@ save had committed and only its answer failed.
 
 Fix: Keep the save's idempotency key, replay it once, and discard only
 if the replay fails too. Test with a source that commits and then throws.
-
-### Settings reads can overwrite a newer command's result
-
-Bugs — nice-to-have
-
-`AccountsSettingsModel.load()` and `loadPreviews()` store what they read
-although a rename, a pause or a new previews setting may have finished
-while they waited, so the old value comes back until the next read.
-
-Fix: Count finished commands and drop a read that began before the
-latest one. Test with a held read.
 
 ### Snippets stored before block-aware HTML text still join blocks
 
@@ -3837,17 +4096,6 @@ Fix: include the Out Box and Drafts row heights in the same
 measured-text-extents work, or at minimum add a note to that entry so
 the fix covers all three lists.
 
-### Suppress the new-mail banner when the user is already looking at the inbox
-
-Ideas — nice-to-have
-
-Beyond silencing the sound when the app is active (PR #789), skip the
-notification entirely when the user is viewing that account's inbox
-(the `NewMailInboxState.showsInbox` check already exists for
-withdrawal). The natural extension is to also skip the banner when the
-app is active but showing a different mailbox, leaving only the
-Notification Center entry.
-
 ### A "quiet hours" schedule for notifications
 
 Ideas — nice-to-have
@@ -4029,7 +4277,298 @@ Fix: Specify consent, attendee identity and durable action semantics
 before implementing. Route choices through the existing send flow,
 never invoke Calendar access without user consent, preserve the
 original body, and do not claim an action landed until the core
-confirms it.
+confirms it. A lightweight agenda strip of upcoming invites is a separate
+optional prototype once that contract exists.
+
+### Post-commit worker wakes sit outside the counted command boundary
+
+Bugs (nice-to-have)
+
+`command` counts only its supplied work body, but post-commit
+`account_jobs().wake()` calls, and some direct send writes, run outside
+it (`engine.rs:993-1027`, `flags.rs:161-163,283-285`,
+`filing.rs:219-220`, `send.rs:162-171,332-350`). If a caller drops its
+future after the write commits but before the outer wake, the durable
+command succeeds without nudging the worker.
+
+Fix: Move post-commit wakes and `rows_changed` inside the counted
+command worker after a committed non-replayed effect. Route direct send
+queue writes through that boundary or an eager detached task. Do not
+wake on replay.
+
+Tests: Hold the writer, poll an accepted send or intent command once,
+drop its future, release, and assert the worker poll or fake-server
+request still runs. A same-key replay must not wake again.
+
+### Async lifecycle FFI calls bypass the mandatory cancellation boundary
+
+Bugs (nice-to-have)
+
+`retry_connections`, `report_hang` and `set_app_active` are async FFI
+exports with no `CancelToken` (`sb-ffi/src/accounts.rs:701-731`). They
+wait directly on `service.read()`, although spec/07 requires every async
+FFI call except `shutdown` and `close_window` to stop at the next await
+when cancelled.
+
+Fix: Add `Arc<CancelToken>` to all three, acquire the lifecycle read
+lock through the existing `until_cancelled` helper, regenerate Swift
+bindings, and update `CoreBridge` call sites.
+
+Tests: Hold the core write lock, start each signal with a fresh token,
+cancel it and require `Cancelled`; a pre-cancelled call must deliver no
+signal.
+
+### Shell menu commands remain enabled when they can only beep or no-op
+
+Usability (nice-to-have)
+
+Search Mail, Show Sidebar, Command Palette and Window -> Activity have
+no readiness predicates in menu validation, or enable solely on window
+visibility (`MainWindowController.swift:884-901,1396-1435`,
+`AppDelegate.swift:261,294-300`, `MainMenu.swift:949-976`). On Drafts,
+Out Box, before sidebar installation, and after archive close they look
+enabled but beep or do nothing. Toolbar variants already check some of
+these conditions.
+
+Fix: Validate each menu item with the same predicate as its action or
+toolbar item: search enabled, split exists, sidebar and model ready,
+Activity model and bridge current. Inject Activity availability into
+`MainWindowBuilder`.
+
+Tests: Assert these items are disabled on Drafts and Out Box, before
+sidebar installation and after archive closure, and enabled in a ready
+message window.
+
+### Appearance settings keeps a stale account list after adds and renames
+
+Bugs (nice-to-have)
+
+`AccountAppearanceSettings` loads `bridge.accounts()` once in `.task`
+(`AppearanceSettingsWindow.swift:223-235,332-343`). The shared
+`AccountsRefresh` only drives the Accounts tab. After a rename or add,
+the Appearance picker and page preview keep old names or omit the new
+account until Settings is reopened.
+
+Fix: Observe the account-list revision from Accounts or a shared model,
+reload while preserving the selected account id, and fall back when
+that account vanished.
+
+Tests: Keep the Appearance view alive, add and rename an account, and
+assert the picker and cue preview update without reopening Settings.
+
+### Account read failures have no visible retry path
+
+Usability (nice-to-have)
+
+Sidebar keeps `lastError` but never surfaces it
+(`SidebarViewController.swift:191-204`). Accounts shows `loadError`
+without Retry and later success does not clear it
+(`AccountsSettingsView.swift:36-39`). Activity shows an account-read
+error with no Retry and can still render "No accounts"; a failed name
+read also removes the Sign in Again action
+(`ActivityWindow.swift:143-177,193-233`).
+
+Fix: Add inline error rows with Retry, preserve the last good data,
+clear stale errors after successful reads, and distinguish Activity's
+loading, failed and empty states. Keep Sign in Again available from an
+account id or retry before hiding it.
+
+Tests: Fail a reload after success and assert stale rows plus visible
+Retry; succeed and assert cleared error. For Activity, fail `accounts()`
+while health has a `signInAgain` row, assert Retry is offered, and
+assert no "No accounts" message appears alongside an error.
+
+### History reminder status in Out Box never updates while only History is shown
+
+Bugs (nice-to-have)
+
+Out Box polling runs only while `hasLiveRows`
+(`OutBoxViewController.swift:203-211`,
+`OutBoxModel.swift:69-72,295-300`). An accepted history row with a
+future reminder shows "Sent, reminder <time> if nobody replies"; when
+that time passes, core `unanswered` flips but no reload occurs because
+only history rows remain.
+
+Fix: Add a `needsPolling` or pending-reminder predicate for history
+rows with `remindAtMs != nil`, `answeredAtMs == nil` and
+`unanswered == false`, and poll while either live rows or pending
+history reminders exist. Stop once the reminder resolves.
+
+Tests: Fake Out Box with only an accepted history row and a future
+reminder; assert polling and reload occur, status becomes "Sent, no
+reply yet", and polling stops after resolution.
+
+### Graph accounts have no Sign In Again in the sidebar context menu
+
+Usability (nice-to-have)
+
+`protonAccount(forRow:)` returns only `.proton`
+(`SidebarModel.swift:126-133`), and `MainWindowController` wires the
+context-menu callback directly to `beginProtonSignIn`
+(`MainWindowController.swift:463`, `AppDelegate.swift:415-425`). Graph
+accounts support Sign In Again in Activity and Settings, but the
+sidebar context menu hides it.
+
+Fix: Generalize the lookup to accounts that require sign-in, including
+Proton and Graph; IMAP uses Change Password. Dispatch in
+`MainWindowController` by account kind and reuse
+`beginGraphAccountSetup(signingInAgain:)`.
+
+Tests: A Graph account's heading or mailbox row shows enabled Sign In
+Again and invokes the Graph setup closure. Local and IMAP rows stay
+hidden, and a read-only archive disables it.
+
+### Appearance settings stacks account colors in a tall single column
+
+Visual and layout (nice-to-have)
+
+The Account color picker uses `.pickerStyle(.radioGroup)` for every
+palette preset (`AppearanceSettingsWindow.swift:270-297`), rendering one
+tall column of circles and names in the left third of the 780 x 764
+Settings pane. Most of the pane is empty and the custom color, letter,
+logo and theme previews are pushed below the fold.
+
+Fix: Present presets as a compact three or four column swatch grid, or
+a popup with colored circles and names, keeping each color's
+accessibility label and visible selection state. Keep previews and Logo
+controls within the first viewport where width allows.
+
+Tests: Render at 780 x 764 and narrower widths: all presets are
+reachable, selected state is visible without relying on color alone,
+and light/dark previews remain reachable without excessive scrolling.
+
+### Undo Send countdown starts late and restarts after a failed cancellation
+
+Bugs (nice-to-have)
+
+`beginHold` starts a local integer countdown only after awaiting
+reminder and settings work (`ComposeSendModel.swift:151-154,205-234`),
+although the core hold began at queue time. On a failed cancel,
+`hold(attemptId, for: remaining)` restores the old integer
+(`:238-263`), restarting the displayed countdown even though the core
+deadline advanced.
+
+Fix: Track an absolute hold deadline, preferring `hold_until` from the
+queued attempt or a monotonic capture before post-queue awaits.
+Recompute remaining time after every await and after cancel failure, and
+never increase it.
+
+Tests: Advance a manual clock during reminder/settings work and a
+failed cancel; assert displayed remaining time decreases and expires on
+the core deadline.
+
+### Recipient-fence banners retain stale appearance and dark-mode colors
+
+Bugs (nice-to-have)
+
+Banner content equality excludes appearance, and banners are rebuilt
+only when content changes (`RecipientFenceBanners.swift:53-70`,
+`ComposeWindowController.swift:1125-1155`). Account chips hold the
+appearance snapshot captured at construction (`AccountChip.swift:90-104`).
+If appearance arrives after a fence banner or the user changes account
+colors or Dark Mode, the strip updates but banner chips stay neutral or
+stale.
+
+Fix: Update chip appearance when appearance changes, or include an
+appearance revision in the rebuild key while preserving keyboard focus.
+
+Tests: Show a fence banner without appearance, install appearance,
+change account color and toggle Dark Mode; assert chips update in place.
+
+### Compose-cue previews clip long or large identity labels
+
+Visual and layout (nice-to-have)
+
+The preview fixes its height at 68 pt and pins the real strip to 32 pt
+(`ComposeCuePreview.swift:9-12,44-66`,
+`IdentityStripView.swift:214-231`). Long account or address labels and
+larger Dynamic Type wrap in the real strip but clip in Settings
+previews, misrepresenting the chosen appearance.
+
+Fix: Derive preview height from the strip's intrinsic content height
+plus titlebar and editor insets; invalidate layout on content, font or
+width changes.
+
+Tests: Render each mode with a long address and 26 pt font; assert strip
+height equals intrinsic height and all lines remain visible at narrow
+and wide Settings widths.
+
+### Recipient-fence and cross-account "Use" can route to an unsendable IMAP identity
+
+Bugs (nice-to-have)
+
+`isSelectable` includes IMAP identities
+(`ComposeIdentityModel.swift:319-321`), so recipient-fence and
+cross-account "Use" suggestions offer an IMAP account. The composer's
+Send admission requires Proton or Graph because generic IMAP has no
+SMTP worker yet (`CrossAccountBannerModel.swift:98-106`,
+`RecipientFenceBanners.swift:35-38`,
+`ComposeWindowController.swift:1422-1423`), so the suggested recovery
+action leads to a route where Send stays disabled.
+
+Fix: Separate "can be stored on a draft" from "can send now"; filter Use
+suggestions to identities whose account kind can send now, or mark them
+unavailable with an explanation. Keep intentional local draft routing.
+
+Tests: A catalog with IMAP and Proton identities offers only Proton for
+a blocked fence; selecting an existing IMAP route still displays it but
+does not claim Send works, and Send admission is unchanged.
+
+### Pasting a TIFF image decodes and re-encodes synchronously on the main actor
+
+Performance (nice-to-have)
+
+`pastedImage(from:)` calls `NSBitmapImageRep(data:)` and PNG
+representation inline during paste (`ComposeAttachmentControls.swift:143-168`,
+`ComposerTextView.swift:290-308`). A large TIFF screenshot or scan blocks
+the main actor, freezing typing and spiking memory.
+
+Fix: Move TIFF decoding and PNG encoding off the main actor, bound pixel
+and byte counts before conversion, and report oversized or undecodable
+images in the attachment row.
+
+Tests: Paste a large synthetic TIFF while sampling a main-actor
+heartbeat; assert responsiveness, bounded memory and an actionable error
+for oversized input.
+
+### Add Next and Previous Unread navigation commands
+
+Ideas (nice-to-have)
+
+The message list has no standard Next/Previous Unread or Flagged command.
+Users with a long Unified Inbox must scan or search manually, and there
+is no "next unread in this mailbox" or "next unread across accounts"
+affordance (`MainMenu.swift`, `MainWindowController.swift`,
+`AppKitPrototypeList.swift`).
+
+Fix: Add Message -> Next Unread and Previous Unread, optionally Next
+Flagged, with equivalents such as Option-Command-Down/Up. Jump selection
+to the nearest matching row, wrap once with a status announcement, and
+enable only when a message list with a searchable index is shown. Keep
+reader text navigation untouched.
+
+Tests: Search a synthetic index for matching rows, assert selection
+moves and scrolls to the row, announcements name the destination, wrap
+and no-match states are explicit, and Drafts and Out Box disable the
+commands.
+
+### Date-group separators in long message lists (experimental)
+
+Ideas (nice-to-have)
+
+Rows show individual dates but no persistent grouping, so a long mailbox
+has no visual rhythm or quick "where am I" landmark
+(`AppKitPrototypeList.swift`, `ListWindowModel.swift`).
+
+Fix: Prototype a dense, optional date separator row (Today, Yesterday,
+Earlier this week, Older) driven by row sort dates in the view layer, not
+the core index. Keep row pitch and selection mapping exact, hide
+separators in relevance/search mode unless requested, and measure scroll
+performance on the 500k benchmark before shipping.
+
+Tests: Synthetic rows around day and week boundaries produce stable
+separators under scroll, selection and new-mail invalidation; benchmark
+stays within budget; a preference disables them.
 
 ---
 
@@ -4134,9 +4673,10 @@ confirms it.
 - Overlapping HTML finds don't mix their results: each find carries
   `findRequest` (`HTMLReaderView.swift:613`) and an older completion is
   dropped (2026-12-27 pass).
-- A 401 after a token refresh doesn't loop the Microsoft 365 worker:
-  `cached` is false on the second try, so the account pauses and asks for
-  a sign-in (2026-12-27 pass).
+- A 401 after a token refresh or from a cached token doesn't loop the
+  Microsoft 365 worker: the cached retry clears `api`, and the second
+  try has `cached == false`, so another 401 pauses the account and asks
+  for a sign-in after one immediate retry (2026-12-27 pass).
 - Graph PKCE uses 32 random bytes, S256, a fresh state, strict callback
   shape validation, constant-time state comparison, and no server text
   in user errors (2026-12-27 DeepSeek V4 pass).
@@ -4192,6 +4732,17 @@ confirms it.
   preparation have focused tests for ordering, selection, anchor
   restoration, cancellation and lease release; no new correctness bug was
   found there (2026-12-27 deepseek-1 pass).
+- The new-mail notifier does not hold a stale bridge after restore:
+  `CoreSession.bridge()` returns the same `CoreBridge`, the subscription
+  remains on the same engine, and `retireContent` or a new install calls
+  `reconcileNewMailNotifications` (2026-12-27 deepseek-2 pass).
+- Automatic read marking for Graph is current behavior; manual IMAP
+  flags must not silently change the reader's auto-mark policy
+  (2026-12-27 deepseek-2 pass).
+- The new-mail notifier already suppresses a banner when the active app
+  is showing that account's Inbox; PR #865 closes the remaining race
+  where an Inbox appears while preview or account reads are in flight
+  (2026-12-27 deepseek-2 pass).
 
 ## Notes for agents working on this Mac
 
@@ -4203,6 +4754,14 @@ confirms it.
   passed in isolation. Distinguish this shared-host lock failure from
   a product regression, and do not weaken the test's busy handling to
   hide it.
+
+- The deepseek-2 baseline on `fdcbd569` passed formatting, clippy and
+  640 workspace tests, then failed
+  `received_tests::repair::real_worker_repairs_activates_and_populates_one_hundred_thousand_shared_messages`
+  after about 23 minutes under a load average near 30. A later full gate
+  also stalled in that test while three other gates ran. Treat it as a
+  shared-host load failure unless it fails when run alone on an idle
+  machine; hosted CI remains the authority.
 
 - `cargo` is not on PATH: put rustup's proxies first,
   `PATH=$CARGO_HOME/bin:$PATH` with the real `CARGO_HOME` below. They
