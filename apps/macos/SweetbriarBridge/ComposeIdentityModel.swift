@@ -36,6 +36,7 @@ public final class ComposeIdentityModel {
     private let draft: DraftModel
     private let source: any ComposeCatalogSource
     private let preferredAccountId: String?
+    private let appliesNewMessageDefault: Bool
     private let canApply: @MainActor (Transition) -> Bool
     private var stopped = false
     private var explicitChoice = false
@@ -60,11 +61,13 @@ public final class ComposeIdentityModel {
     public init(
         draft: DraftModel, source: any ComposeCatalogSource, preferredAccountId: String? = nil,
         quotesOriginal: Bool = false,
+        appliesNewMessageDefault: Bool = false,
         canApply: @escaping @MainActor (Transition) -> Bool = { _ in true }
     ) {
         self.draft = draft
         self.source = source
         self.preferredAccountId = preferredAccountId
+        self.appliesNewMessageDefault = appliesNewMessageDefault
         self.quotesOriginal = quotesOriginal
         self.canApply = canApply
     }
@@ -231,9 +234,12 @@ public final class ComposeIdentityModel {
     private func applyDefaultIfNeeded() {
         guard !defaultDecided, !explicitChoice, editable else { return }
         defaultDecided = true
-        // A saved nil route is intentional, including a receipt arriving while
-        // the catalog was loading. Browsing never reroutes a resumed draft.
-        guard draft.baseRevisionId == nil, draft.content?.identityId == nil,
+        // A saved nil route on a stored draft is intentional, including a
+        // receipt arriving while the catalog was loading. A new-message
+        // window (including a mailto link's first revision) still takes the
+        // catalog's default once; browsing never reroutes a resumed draft.
+        guard draft.baseRevisionId == nil || appliesNewMessageDefault,
+            draft.content?.identityId == nil,
             let id = catalog?.defaultIdentityId,
             let identity = choices.first(where: { Self.same($0.identityId, id) })
         else { return }
