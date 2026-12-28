@@ -272,6 +272,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     private var crossAccountConfirmation: (
         alert: NSAlert, continuation: CheckedContinuation<Bool, Never>)?
     private var crossAccountConfirmationResumed = false
+    /// The open question about a missing attachment, and its answer: this
+    /// window doesn't ask again.
+    private(set) var attachmentQuestion: NSAlert?
+    private var sendsWithoutAttachment = false
     var isClosing: Bool { closeIntent != nil }
     private var finished = false
     /// A quit waits for this window's send and takes no questions.
@@ -825,7 +829,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         // The menu and keyboard reach this too: admit exactly what the
         // button's enabled state admits.
         guard canSendNow else { return }
-        Task { [self] in _ = await sendModel?.send() }
+        Task { [self] in
+            guard await hasWhatItAnnounces() else { return }
+            _ = await sendModel?.send()
+        }
     }
 
     @objc private func scheduleSend(_ sender: NSMenuItem) {
@@ -835,7 +842,42 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
 
     private func schedule(at time: Date) {
         guard canSendNow else { return }
-        Task { [self] in _ = await sendModel?.schedule(at: time) }
+        Task { [self] in
+            guard await hasWhatItAnnounces() else { return }
+            _ = await sendModel?.schedule(at: time)
+        }
+    }
+
+    /// Ask once when the text says that a file is attached and none is
+    /// (spec/08 "Sending"). True goes on with the send.
+    private func hasWhatItAnnounces() async -> Bool {
+        guard !sendsWithoutAttachment, let content = model.content, content.attachments.isEmpty,
+            AttachmentMention.isIn(
+                content.bodySource,
+                signature: identityControls.model.selectedIdentity?.signatureSource)
+        else { return true }
+        guard attachmentQuestion == nil, let window, window.attachedSheet == nil else { return false }
+        let alert = NSAlert()
+        alert.messageText = "Send without an attachment?"
+        alert.informativeText = "Your message mentions one, but no file is attached."
+        alert.addButton(withTitle: "Attach…")
+        alert.addButton(withTitle: "Send Anyway")
+        alert.addButton(withTitle: "Cancel")
+        attachmentQuestion = alert
+        let answer = await alert.beginSheetModal(for: window)
+        attachmentQuestion = nil
+        // The sheet is gone, but the message may have changed under it.
+        guard !isClosing, !finished else { return false }
+        switch answer {
+        case .alertFirstButtonReturn:
+            attachmentControls.chooseFiles()
+            return false
+        case .alertSecondButtonReturn:
+            sendsWithoutAttachment = true
+            return canSendNow
+        default:
+            return false
+        }
     }
 
     @objc private func undoSend() {
@@ -975,6 +1017,9 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         if let closing { return closing }
         guard !finished else { return nil }
         cancelCrossAccountConfirmation()
+        if let question = attachmentQuestion {
+            window?.endSheet(question.window, returnCode: .alertThirdButtonReturn)
+        }
         if mode == .save {
             identityControls.cancelDecision()
             autosave.suspendDebounce()
