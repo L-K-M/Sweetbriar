@@ -2418,7 +2418,10 @@ fn a_hint_about_another_mailbox_brings_the_look_at_them() {
         Reply::untagged("STATUS Archive (MESSAGES 1 UIDNEXT 13 UIDVALIDITY 4100)"),
     ]);
     script.steps.extend([
-        Step::on(Expect::command("NOTIFY SET"), vec![Reply::ok("notifying")]),
+        Step::on(
+            Expect::command("NOTIFY SET STATUS"),
+            vec![Reply::ok("notifying")],
+        ),
         Step::on(
             Expect::command("UNSELECT"),
             vec![Reply::ok("UNSELECT completed")],
