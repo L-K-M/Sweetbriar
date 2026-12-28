@@ -23,6 +23,10 @@ enum ComposeOpening: Equatable {
 
     var startsInRecipients: Bool { self == .newMessage || self == .forward }
     var quotesOriginal: Bool { self == .reply || self == .forward }
+    /// A mailto link writes its fields as the draft's first revision
+    /// before the window opens; that new-message revision still takes
+    /// the catalog's default route once, unlike a stored draft.
+    var appliesNewMessageDefault: Bool { self == .newMessage }
 }
 
 /// One draft's text editor. Other revision fields remain owned by DraftModel;
@@ -172,7 +176,9 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         guard let window else { preconditionFailure("the compose window is installed before its controls") }
         return ComposeIdentityControls(
             draft: model, source: catalogSource, preferredAccountId: preferredAccountId,
-            quotesOriginal: opening.quotesOriginal, textView: textView, window: window,
+            quotesOriginal: opening.quotesOriginal,
+            appliesNewMessageDefault: opening.appliesNewMessageDefault,
+            textView: textView, window: window,
             editable: { [weak self] in self?.canChangeIdentity == true },
             inputReady: { [weak self] in self?.identityInputReady == true },
             prepareInput: { [weak self] in await self?.prepareIdentityInput() ?? false },
