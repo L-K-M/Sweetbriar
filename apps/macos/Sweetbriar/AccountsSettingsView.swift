@@ -34,8 +34,13 @@ struct AccountsSettingsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Accounts").font(.title2.bold())
                 if let loadError = model.loadError {
-                    Text(loadError).foregroundStyle(.red)
-                        .accessibilityIdentifier("accountLoadError")
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(loadError).foregroundStyle(.red)
+                            .accessibilityIdentifier("accountLoadError")
+                        Button("Retry") { Task { await model.load() } }
+                            .disabled(model.isLoading)
+                            .accessibilityIdentifier("accountLoadRetry")
+                    }
                 }
                 if model.isLoading && model.accounts.isEmpty {
                     ProgressView("Loading accounts…")
@@ -149,6 +154,17 @@ struct AccountsSettingsView: View {
                 Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
                     folderRow("Archive folder", .archive, of: account, in: mailboxes)
                     folderRow("Trash folder", .trash, of: account, in: mailboxes)
+                }
+            }
+            if let mailboxError = model.mailboxErrors[account.accountId] {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Folder list: \(mailboxError)")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .accessibilityIdentifier("accountMailboxError-\(account.accountId)")
+                    Button("Retry") { Task { await model.load() } }
+                        .disabled(model.isLoading)
+                        .accessibilityIdentifier("accountMailboxRetry-\(account.accountId)")
                 }
             }
             HStack(spacing: 8) {
