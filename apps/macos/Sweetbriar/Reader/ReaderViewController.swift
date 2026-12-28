@@ -87,6 +87,10 @@ final class ReaderViewController: NSViewController {
     /// The tint the header shows, if any.
     private(set) var headerTint: MessageWindowTint?
     private let reads = ArchiveViewTasks()
+    /// Asks where Save As… puts a file; tests answer for the user.
+    lazy var chooseDestination: @MainActor (String) async -> URL? = { [weak self] in
+        await self?.askForDestination($0)
+    }
     private let memory: ReadingViewMemory
     private let opener: @MainActor (URL) -> Bool
     /// Tests answer a warned link themselves; nil asks the user with a
@@ -981,6 +985,11 @@ final class ReaderViewController: NSViewController {
                 guard let self else { return }
                 self.reads.run { await self.activateAttachment(partID) }
             }
+            let name = attachment.displayName
+            row.onSave = { [weak self] in
+                guard let self else { return }
+                Task { await self.saveAttachment(partID, named: name) }
+            }
         }
         attachments.isHidden = attachments.arrangedSubviews.isEmpty
     }
@@ -994,6 +1003,39 @@ final class ReaderViewController: NSViewController {
             guard ticket == model.navigationTicket else { return }
             showError(error)
         }
+    }
+
+    /// Save As…: ask where, then copy the attachment there. Only the
+    /// copy belongs to `reads`: a quit waits for it, never for the panel.
+    func saveAttachment(_ partID: String, named name: String) async {
+        let ticket = model.navigationTicket
+        guard let destination = await chooseDestination(Self.fileName(name)),
+            ticket == model.navigationTicket
+        else { return }
+        await reads.run { [self] in
+            do {
+                try await model.saveAttachment(partID: partID, to: destination)
+            } catch {
+                // Said even when another message is shown by now.
+                showError(error)
+            }
+        }.value
+    }
+
+    /// The sender's name for a file, as the save panel can offer it: no
+    /// path separators, and not hidden by a leading dot.
+    static func fileName(_ name: String) -> String {
+        let flat = name.map { "/:".contains($0) ? "-" : String($0) }.joined()
+        let shown = String(flat.drop { $0 == "." || $0.isWhitespace })
+        return shown.isEmpty ? "Attachment" : shown
+    }
+
+    private func askForDestination(_ name: String) async -> URL? {
+        guard let window = view.window, window.attachedSheet == nil else { return nil }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = name
+        panel.canCreateDirectories = true
+        return await panel.beginSheetModal(for: window) == .OK ? panel.url : nil
     }
 
     /// Called only by a pane's current, user-activated link policy.
