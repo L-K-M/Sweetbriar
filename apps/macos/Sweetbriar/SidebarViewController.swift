@@ -951,7 +951,7 @@ private final class SidebarEntryCellView: NSTableCellView {
             symbol.alphaValue = 0.4
             toolTip = note
         }
-        setAccessibilityLabel(count > 0 ? "\(entry.title), \(count) unread" : entry.title)
+        setAccessibilityLabel(count > 0 ? "\(entry.path), \(count) unread" : entry.path)
     }
 }
 

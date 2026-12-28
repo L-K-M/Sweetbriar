@@ -7,7 +7,7 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-sb-resources = { version = "0.0.1", path = "../sb-resources" }
+sb-resources = { version = "0.1.0", path = "../sb-resources" }
 # spec/01 crate table: OKLCH conversion and gamut math for the account
 # appearance tokens (research 15 "Derived tokens"). Color math only:
 # `libm` without the defaults — no named colors, serde, rand or std.
@@ -32,9 +32,9 @@ test-seams = ["sb-resources/test-seams"]
 # The held-answer unit test reads back what it stored, through
 # `ExposeSecret`; production code never does.
 secrecy = "=0.10.3"
-sb-test-support = { version = "0.0.1", path = "../sb-test-support" }
+sb-test-support = { version = "0.1.0", path = "../sb-test-support" }
 # The import crash-cut suite opens the engine on `CutFs` (spec/11).
-sb-resources = { version = "0.0.1", path = "../sb-resources", features = ["test-seams"] }
+sb-resources = { version = "0.1.0", path = "../sb-resources", features = ["test-seams"] }
 # The M1.6q search timing report (spec/11); already pinned by sb-store.
 serde_json = "=1.0.157"
 # The poll wait's deadline on tokio's paused clock (plan M4.3e2a); the

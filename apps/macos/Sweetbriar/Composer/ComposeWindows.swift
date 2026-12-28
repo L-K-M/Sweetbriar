@@ -25,11 +25,16 @@ final class ComposeWindows {
     private let reportError: @MainActor (Action, any Error) -> Void
     private var pending: [UUID: Task<Void, Never>] = [:]
     private(set) var windows: [String: ComposeWindowController] = [:]
+    /// Where the next new compose window's top left goes. The first is
+    /// centered; later ones step down and across instead of covering it.
+    private var cascade = NSPoint.zero
     /// Stored drafts being opened, by draft id.
     private var opening: [String: Task<ComposeWindowController?, Never>] = [:]
     /// A compose window opened or closed, or an open found its draft gone:
     /// the Drafts list reloads.
     var onWindowsChanged: (@MainActor () -> Void)?
+    /// Bring the main window's Out Box forward from a scheduled compose window.
+    var onOpenOutBox: (@MainActor () -> Void)?
     private var quitting: Task<Bool, Never>?
     private var isQuitting = false
     /// spec/08's `open_compose` span, from the command to the editor
@@ -240,11 +245,15 @@ final class ComposeWindows {
             },
             replyAccountSource: source as? any ReplyAccountSource,
             fenceSource: source as? any RecipientFenceSource,
-            opening: opening)
+            opening: opening,
+            onOpenOutBox: { [weak self] in self?.onOpenOutBox?() })
+        if windows.isEmpty { cascade = .zero }
+        if let window = controller.window { cascade = window.cascadeTopLeft(from: cascade) }
         windows[draftId] = controller
         controller.onClosed = { [weak self] in
             guard let self else { return }
             windows[draftId] = nil
+            if windows.isEmpty { cascade = .zero }
             backups.endCompose()
             onWindowsChanged?()
         }
@@ -253,6 +262,16 @@ final class ComposeWindows {
         if !isQuitting { controller.showWindow(nil) }
         onWindowsChanged?()
         return controller
+    }
+
+    /// Every send that has begun is in the Out Box, or was given up: a
+    /// quit asks about unsent mail after this.
+    func finishQueueing() async {
+        for controller in Array(windows.values) { await controller.finishQueueing() }
+    }
+
+    func quitRefused() {
+        for controller in windows.values { controller.quitRefused() }
     }
 
     /// Called before Backups/Core shutdown. A failure leaves the owner usable
