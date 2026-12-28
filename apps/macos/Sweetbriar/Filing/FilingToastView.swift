@@ -77,6 +77,10 @@ final class FilingToastView: NSVisualEffectView {
     func show(_ toast: FilingToast?, stubs: [Stub] = []) {
         shown = toast?.id
         message.stringValue = toast?.message ?? ""
+        // The field truncates visually (.byTruncatingMiddle); VoiceOver
+        // must still read the whole message, so the accessibility label
+        // carries the full text rather than the truncated display.
+        message.setAccessibilityLabel(toast?.message)
         message.toolTip = toast?.message
         undoButton.isHidden = toast?.canUndo != true
         let (first, more) = FilingFlight.stubs(stubs)
