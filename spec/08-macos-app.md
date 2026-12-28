@@ -72,6 +72,9 @@ The main window is laid out as Mail's on macOS 26:
 
 ## Settings
 
+Single-line settings editors commit with Return through the same validation
+and write path as their action button.
+
 **Accounts: folders.** An IMAP account's row carries an Archive folder and
 a Trash folder menu once its folders are listed: where Archive and Move
 to Trash file its messages. "Automatic" follows the server's marks and

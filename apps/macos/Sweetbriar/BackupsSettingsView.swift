@@ -93,6 +93,7 @@ struct BackupsSettingsView: View {
             TextField("Backup destination", text: $model.destinationDraft)
                 .disabled(!model.canSaveDestination)
                 .accessibilityIdentifier("backupDestination")
+                .onSubmit { model.saveDestination() }
             Text("Empty uses the default backups folder inside the data root.")
                 .font(.footnote).foregroundStyle(.secondary)
             HStack(spacing: 12) {
