@@ -274,15 +274,21 @@ struct AccountImportView: View {
     ) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: email).fontWeight(.medium)
+                Text(verbatim: email)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(email)
                 if !name.isEmpty && name != email {
-                    Text(verbatim: name)
+                    Text(verbatim: name).lineLimit(1).help(name)
                 }
-                Text(verbatim: server).foregroundStyle(.secondary)
+                Text(verbatim: server)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help(server)
             }
-            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .textSelection(.enabled)
-            Spacer()
             action()
         }
         .padding(.vertical, 4)
