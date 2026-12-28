@@ -25,6 +25,10 @@ accepted = [
 [private]
 ignore = true
 
+# The bindings tool exception is versioned in deny.toml (spec/01).
+[target-lexicon]
+accepted = ["Apache-2.0 WITH LLVM-exception"]
+
 # proton-srp's crates.io metadata carries no SPDX licence field, only a
 # licence file; the file is MIT (spec/01's Crates table).
 [proton-srp.clarify]
