@@ -1,7 +1,10 @@
 // The message list's table: AppKit's own, except that an arrow pressed
 // with nothing selected may continue from where a selection left
 // (spec/08 "Keyboard filing": "Afterwards"), Return opens the selected
-// message, and Space pages the reader (spec/08 "Message window").
+// message, and Space pages the reader (spec/08 "Message window"). With
+// Separate Accounts each row's cell sits in its account's lane: the lane
+// alone takes the row's clicks, and each lane's spine runs under its
+// rows.
 
 import AppKit
 import Carbon.HIToolbox
@@ -24,6 +27,40 @@ final class MessageTableView: NSTableView {
 
     /// Offered Return, Enter, Space and ⇧Space; true when handled.
     var perform: (@MainActor (Command) -> Bool)?
+
+    /// Separate Accounts (spec/08): where a row's cell goes, given where
+    /// it goes in one list; nil while the row is in one list.
+    var laneFrame: (@MainActor (Int, NSRect) -> NSRect?)?
+
+    /// One lane's spine: where it runs and its colors in each appearance.
+    struct Spine: Equatable {
+        var x: CGFloat
+        var colors: (light: NSColor, dark: NSColor)
+
+        static func == (lhs: Spine, rhs: Spine) -> Bool {
+            lhs.x == rhs.x && lhs.colors.light == rhs.colors.light && lhs.colors.dark == rhs.colors.dark
+        }
+    }
+
+    var spines: [Spine] = [] {
+        didSet { if spines != oldValue { showSpines() } }
+    }
+
+    var spineOpacity: CGFloat = 0 {
+        didSet { if spineOpacity != oldValue { showSpines() } }
+    }
+
+    /// The spines run under the rows, drawn by each row view across the
+    /// list's width: a layer-backed table leaves its background to its
+    /// clip view, so it never draws them itself.
+    private func showSpines() {
+        enumerateAvailableRowViews { rowView, _ in showSpines(in: rowView) }
+    }
+
+    /// Give a row view the spines, as it is added or they change.
+    func showSpines(in rowView: NSTableRowView) {
+        (rowView as? HoverRowView)?.spines = (spines, spineOpacity)
+    }
 
     private static let commandModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
 
@@ -50,6 +87,38 @@ final class MessageTableView: NSTableView {
         default:
             return nil
         }
+    }
+
+    /// Where a row's cell goes in one list, whatever its lane.
+    func baseFrameOfCell(row: Int) -> NSRect {
+        super.frameOfCell(atColumn: 0, row: row)
+    }
+
+    override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
+        let base = super.frameOfCell(atColumn: column, row: row)
+        return laneFrame?(row, base) ?? base
+    }
+
+    /// Whether `event` lands in a row but beside its lane.
+    private func besideLane(_ event: NSEvent) -> Bool {
+        let point = convert(event.locationInWindow, from: nil)
+        let row = row(at: point)
+        guard row >= 0, let lane = laneFrame?(row, super.frameOfCell(atColumn: 0, row: row)) else {
+            return false
+        }
+        return point.x < lane.minX || point.x >= lane.maxX
+    }
+
+    /// A click beside a row's lane acts as one below the last row: it
+    /// takes the keyboard and clears the selection, and starts no drag.
+    override func mouseDown(with event: NSEvent) {
+        guard besideLane(event) else { return super.mouseDown(with: event) }
+        window?.makeFirstResponder(self)
+        deselectAll(nil)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        besideLane(event) ? nil : super.menu(for: event)
     }
 
     private static func step(_ event: NSEvent) -> Step? {
