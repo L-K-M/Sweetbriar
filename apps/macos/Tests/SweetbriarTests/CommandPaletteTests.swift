@@ -318,6 +318,20 @@ struct CommandPaletteTests {
         #expect(command.accessibilityLabel() == "Reply, Message, ⌘R")
     }
 
+    @Test func aLongCommandPathKeepsItsFullValue() throws {
+        let path = "Message > Move > Projects > 2026 > Client correspondence"
+        let palette = CommandPalette(entries: [command("Move Message…", path, "⌘M")])
+        let cell = try #require(
+            palette.tableView(palette.table, viewFor: nil, row: 0) as? CommandPaletteCell)
+        let pathLabel = try #require(
+            cell.subviews.compactMap { $0 as? NSTextField }
+                .first { $0.stringValue == path })
+
+        #expect(pathLabel.lineBreakMode == .byTruncatingMiddle)
+        #expect(pathLabel.toolTip == path)
+        #expect(cell.accessibilityLabel()?.contains(path) == true)
+    }
+
     /// Return and Escape end the sheet with the chosen row and with none.
     @Test func returnChoosesAndEscapeDoesNot() async throws {
         for (command, expected) in [
@@ -345,6 +359,31 @@ struct CommandPaletteTests {
             try #require(ended)
             #expect(chosen == expected)
         }
+    }
+
+    @Test func escapeStillCancelsWhenTheTableHasFocus() async throws {
+        let parent = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 420),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        parent.isReleasedWhenClosed = false
+        defer { parent.close() }
+        let palette = palette()
+        var ended = false
+        var chosen = -1
+        palette.begin(on: parent) { row in
+            ended = true
+            chosen = row ?? -1
+        }
+
+        #expect(palette.panel.makeFirstResponder(palette.table))
+        #expect(palette.panel.firstResponder === palette.table)
+        #expect(palette.panel.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: nil))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !ended, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(ended)
+        #expect(chosen == -1)
     }
 }
 

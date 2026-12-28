@@ -150,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 self?.retireActivityWindow()
                 self?.composeCues?.freezeForRestore()
                 self?.settingsWindow?.retireEditor()
-                self?.mainWindow?.retireWritersForRestore()
+                self?.mainWindow?.retireWritersForRestore(.drop)
             },
             prepareRestore: { [weak self] in await self?.composeCues?.waitForRetirement() },
             didKeepArchive: { [weak self] in await self?.composeCues?.reset() },
@@ -166,6 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 switch action {
                 case .create: self?.presentError("Couldn't create a draft", error)
                 case .open: self?.presentError("Couldn't open the draft", error)
+                case .delete: self?.presentError("Couldn't delete the draft", error)
                 }
             })
         if let composeWindows { ComposeRestorer.shared.attach(composeWindows) }
@@ -174,12 +175,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                                               readingViewMemory: readingViewMemory,
                                               openBackups: { [weak self] in self?.showSettings(tab: .backups) },
                                               openDraft: { [weak self] in self?.composeWindows?.open(draftId: $0) },
+                                              deleteDraft: { [weak self] in self?.composeWindows?.delete(draftId: $0) },
                                               composeCommands: menuBuilder)
         composeWindows?.onWindowsChanged = { [weak mainWindow] in mainWindow?.draftsChanged() }
         self.mainWindow = mainWindow
+        composeWindows?.onOpenOutBox = { [weak self] in
+            guard let self, let mainWindow = self.mainWindow else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            mainWindow.showWindow(nil)
+            mainWindow.showOutBox()
+        }
         mainWindow.onOpenActivity = { [weak self] in self?.showActivity() }
         mainWindow.onAccountAdded = { [weak self] in self?.settingsWindow?.reloadAccounts() }
         mainWindow.onComposeFromMessage = { [weak self] in self?.composeFromMessage($0) }
+        mainWindow.onNoteSaveFailure = { [weak self] error in
+            guard let self else { return }
+            presentError("Couldn't save the note", error, blocking: terminating)
+        }
         mainWindow.onInboxStateChanged = { [weak self] in
             self?.reconcileNewMailNotifications(isActive: NSApplication.shared.isActive)
         }
@@ -240,6 +252,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             onAddImapAccount: { [weak self] in self?.addImapAccount() },
             onAddGraphAccount: { [weak self] in self?.addGraphAccount() },
             onImportAccounts: { [weak self] in self?.importAccounts() },
+            onGetNewMail: { [weak self] in
+                Task { @MainActor in await self?.checkForNewMail() }
+            },
             onSettings: { [weak self] in self?.showSettings() },
             onShowActivity: { [weak self] in self?.showActivity() },
             onShowShortcuts: { [weak self] in self?.showShortcutHelp() },
@@ -400,6 +415,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         Task { @MainActor in await notifier.updateInboxState(state) }
     }
 
+    /// Mailbox → Get New Mail (spec/07 `check_for_new_mail`): a
+    /// lifecycle signal like the active state, so a failure is only
+    /// logged; the accounts' own health shows what their sync does.
+    private func checkForNewMail() async {
+        guard let session else { return }
+        do {
+            let bridge = try await session.bridge()
+            try await bridge.checkForNewMail()
+        } catch {
+            print("check_for_new_mail: \(error.localizedDescription)")
+        }
+    }
+
     private func reportAppActive(_ active: Bool) async {
         guard let session else { return }
         do {
@@ -425,20 +453,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func signInAgain(_ account: Account) {
-        switch account.kind {
-        case .graph:
-            addGraphAccount(signingInAgain: account)
-        case .imap:
-            mainWindow?.showWindow(nil)
-            mainWindow?.beginImapPasswordChange(for: account)
-        default:
-            mainWindow?.beginProtonSignIn(signingInAgain: account)
-        }
+        mainWindow?.showWindow(nil)
+        mainWindow?.signInAgain(account)
     }
 
-    private func addGraphAccount(signingInAgain account: Account? = nil) {
+    private func addGraphAccount() {
         mainWindow?.showWindow(nil)
-        mainWindow?.beginGraphAccountSetup(signingInAgain: account)
+        mainWindow?.beginGraphAccountSetup()
     }
 
     /// File → Import Accounts… and Settings → Accounts → Add Account →
@@ -643,7 +664,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         await composeCues?.reset()
         await prototypeController?.closeAndAwaitModel()
         prototypeController = nil
-        await mainWindow?.retireContent()
+        await mainWindow?.retireContent(.drop)
         await appearance.reset()
         readingViewMemory.reset()
         if !terminating { await mainWindow?.rebuildAfterRestore() }
@@ -670,14 +691,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         readingViewMemory.reset()
     }
 
-    /// Debug failures surface as an alert — a sheet when a window can
-    /// host it, modal otherwise.
-    private func presentError(_ title: String, _ error: any Error) {
+    /// A sheet when a window can host it. During quit, show the error
+    /// before replying to AppKit's termination request.
+    private func presentError(_ title: String, _ error: any Error, blocking: Bool = false) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = error.localizedDescription
         alert.alertStyle = .warning
-        if let keyWindow = NSApplication.shared.keyWindow {
+        if !blocking, let keyWindow = NSApplication.shared.keyWindow {
             alert.beginSheetModal(for: keyWindow, completionHandler: nil)
         } else {
             _ = alert.runModal()
@@ -727,9 +748,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         terminating = true
         let asksAboutMail = !UnsentMailCheck.isSystemQuit
         Task { @MainActor in
+            if asksAboutMail { await composeWindows?.finishQueueing() }
             let mayQuit = asksAboutMail ? await unsentMail?.mayQuit() : nil
             guard mayQuit != false, await composeWindows?.closeForQuit() != false else {
                 terminating = false
+                composeWindows?.quitRefused()
                 NSApplication.shared.reply(toApplicationShouldTerminate: false)
                 return
             }
@@ -744,7 +767,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             hangWatch?.stop()
             await newMailNotifier?.stop()
             await outBoxNotifier?.stop()
-            await mainWindow?.retireContent()
+            await mainWindow?.retireContent(.save)
             await appearance.reset()
             await session.shutdown()
             removePrivateRoots()
@@ -753,17 +776,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return .terminateLater
     }
 
+    /// The presentation options for a notification that arrives while
+    /// the app is in the given active state. While Sweetbriar is
+    /// frontmost the banner still shows (so a tap can reach the inbox
+    /// it names) and the entry lands in Notification Center, but no
+    /// sound plays: the user is already looking at the app.
+    static func notificationPresentationOptions(
+        appActive: Bool
+    ) -> UNNotificationPresentationOptions {
+        appActive ? [.banner, .list] : [.banner, .list, .sound]
+    }
+
     /// Show new-mail banners while Sweetbriar is frontmost too, so a
-    /// tap can always reach the inbox it names. These are the
+    /// tap can always reach the inbox it names, but without a sound:
+    /// the user is already looking at the app. These are the
     /// completion-handler `UNUserNotificationCenterDelegate` methods;
     /// the Objective-C runtime only exposes those selectors, and they
     /// arrive off the main actor.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
-        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+        withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler([.banner, .list, .sound])
+        DispatchQueue.main.async {
+            completionHandler(Self.notificationPresentationOptions(
+                appActive: NSApplication.shared.isActive))
+        }
     }
 
     /// A tapped banner opens the account it names and takes its
@@ -776,8 +814,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     ) {
         let userInfo = response.notification.request.content.userInfo
         let tapped = response.actionIdentifier == UNNotificationDefaultActionIdentifier
-        if tapped, userInfo[OutBoxNotifier.outBoxKey] != nil {
+        if tapped, let attemptId = userInfo[OutBoxNotifier.outBoxKey] as? String {
             Task { @MainActor in
+                await self.outBoxNotifier?.withdraw(attemptId: attemptId)
                 NSApp.activate(ignoringOtherApps: true)
                 self.mainWindow?.showWindow(nil)
                 self.mainWindow?.showOutBox()

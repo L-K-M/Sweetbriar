@@ -185,7 +185,7 @@ impl Connection {
             true,
         )
         .map_err(|_| ImapError::command("UID COPY", "invalid destination mailbox"))?;
-        self.copy_receipt(body, ReadKind::UidCopy).await
+        self.copy_receipt(body, ReadKind::UidCopy, uid).await
     }
 
     /// `UID MOVE <uid> <destination>`: the server removes the source
@@ -208,7 +208,7 @@ impl Connection {
             mailbox,
             uid: true,
         };
-        self.copy_receipt(body, ReadKind::UidMove).await
+        self.copy_receipt(body, ReadKind::UidMove, uid).await
     }
 
     /// `UID EXPUNGE <uid>`: remove exactly the one message the intent
@@ -234,8 +234,10 @@ impl Connection {
         &mut self,
         body: CommandBody<'static>,
         kind: ReadKind,
+        source_uid: NonZeroU32,
     ) -> Result<ReadObservation<Option<CopyReceipt>>, ImapError> {
         let mut receipt = None;
+        let mut malformed = false;
         let notices = self
             .read_metadata(body, kind, |response| {
                 // A COPY's receipt is in its tagged OK (RFC 4315), a
@@ -247,25 +249,33 @@ impl Connection {
                 };
                 if let Some(Code::CopyUid {
                     uid_validity,
+                    source,
                     destination,
-                    ..
                 }) = &body.code
-                    && let Some(first) = destination.clone().0.into_inner().first()
                 {
-                    // One explicit UID was copied, so the destination
-                    // set names the UID it was assigned.
-                    let destination_uid = match first {
-                        UidElement::Single(uid) => uid.get(),
-                        UidElement::Range(first, _) => first.get(),
-                    };
-                    receipt = Some(CopyReceipt {
-                        uid_validity: *uid_validity,
-                        destination_uid,
-                    });
+                    let source_uids = source.clone().0.into_inner();
+                    let destination_uids = destination.clone().0.into_inner();
+                    match (source_uids.as_slice(), destination_uids.as_slice()) {
+                        ([UidElement::Single(uid)], [UidElement::Single(destination_uid)])
+                            if *uid == source_uid =>
+                        {
+                            receipt = Some(CopyReceipt {
+                                uid_validity: *uid_validity,
+                                destination_uid: destination_uid.get(),
+                            });
+                        }
+                        _ => malformed = true,
+                    }
                 }
                 Ok(())
             })
             .await?;
+        if malformed {
+            return Err(ImapError::command(
+                "UID COPY/MOVE",
+                "COPYUID did not name the one source and destination UID",
+            ));
+        }
         Ok(ReadObservation {
             observation: receipt,
             notices,

@@ -123,6 +123,39 @@ func htmlReaderInstallsItsRuleListOnce() async throws {
     #expect(pane.rulesAddedCount == 1)
 }
 
+/// WebKit ends a page's process when memory is short. The message comes
+/// back by itself; a body that ends it again is reported instead.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func htmlReaderShowsABodyAgainAfterItsProcessEnds() async throws {
+    var ticket: UInt64 = 1
+    let pane = HTMLReaderView(currentTicket: { ticket })
+    let body = try htmlFixture("<html><body>Body</body></html>")
+    defer { try? FileManager.default.removeItem(at: body.directory) }
+    var failures: [any Error] = []
+    pane.loadFailed = { _, error in failures.append(error) }
+    pane.webViewWebContentProcessDidTerminate(pane.webView)
+    #expect(pane.showCount == 0, "nothing was shown")
+
+    await pane.show(body, ticket: ticket)
+    try #require(await waitForHTML { !pane.webView.isHidden })
+    pane.webViewWebContentProcessDidTerminate(pane.webView)
+    try #require(await waitForHTML { pane.showCount == 2 && !pane.webView.isHidden })
+    #expect(failures.isEmpty)
+
+    pane.webViewWebContentProcessDidTerminate(pane.webView)
+    #expect(pane.webView.isHidden)
+    #expect(failures.count == 1 && failures[0] is HTMLReaderView.BodyProcessEnded)
+    #expect(pane.showCount == 2)
+
+    // Another message still shows, and has its own second chance.
+    ticket = 2
+    await pane.show(body, ticket: ticket)
+    try #require(await waitForHTML { !pane.webView.isHidden })
+    pane.webViewWebContentProcessDidTerminate(pane.webView)
+    try #require(await waitForHTML { pane.showCount == 4 && !pane.webView.isHidden })
+    #expect(failures.count == 1)
+}
+
 private final class ConnectionCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
@@ -345,6 +378,19 @@ func htmlReaderCanvasMatchesTheWindowSurface() throws {
     #expect(darkStyle.contains(":root{color-scheme:dark}"))
     #expect(darkStyle.contains("html,body{background:\(surface)}body{color:\(text);"))
     #expect(surface != text)
+}
+
+/// The body begins where the reader's header does: the pane insets it
+/// already, so WebKit's default 8 px body margin adds nothing, on
+/// either canvas (spec/08 "Reader", "Canvas").
+@Test @MainActor
+func htmlReaderBodyAddsNoMarginOfItsOwn() {
+    typealias View = HTMLReaderView
+    for paint in [View.CanvasPaint.adaptive, .page] {
+        let style = View.canvasStyle(NSApp.effectiveAppearance, paint: paint)
+        #expect(style.contains("body{color:#"), "\(paint)")
+        #expect(style.contains(";margin:0;padding:0}"), "\(paint)")
+    }
 }
 
 /// Only a colour, background colour or background image the sanitizer
@@ -672,6 +718,22 @@ func htmlFindBarKeysStepTheBodyAndAHiddenPaneLetsGo() async throws {
     #expect(pane.findBar.performKeyEquivalent(with: try command("f")))
     #expect(editor.selectedRange() == NSRange(location: 0, length: 4))
 
+    // Marked text belongs to the input method. Find must neither search
+    // its intermediate bytes nor consume the keys that commit or cancel it.
+    editor.setMarkedText(
+        "に", selectedRange: NSRange(location: 1, length: 0),
+        replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+    #expect(editor.hasMarkedText())
+    pane.findBar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    #expect(!pane.findBar.performKeyEquivalent(with: try command("g")))
+    #expect(!pane.findBar.control(
+        pane.findBar.field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+    #expect(!pane.findBar.control(
+        pane.findBar.field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+    #expect(steps == [false, true, false])
+    #expect(pane.isShowingFindBar)
+    editor.unmarkText()
+
     // A new message keeps the bar open and clears the old result.
     find("absent", false)
     #expect(await waitForHTML { pane.lastFindFound == false })
@@ -730,4 +792,108 @@ func clearingHTMLFindIgnoresAnOutstandingResult() async throws {
     try await waitForFindRequest()
     #expect(pane.lastFindFound == nil)
     #expect(pane.findBar.statusText.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func typingHTMLFindWaitsForAQuietPeriod() async {
+    let bar = ReaderFindBar()
+    var searches: [(String, Bool)] = []
+    bar.onFind = { string, backwards in searches.append((string, backwards)) }
+    bar.field.stringValue = "beta"
+    bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+
+    #expect(searches.isEmpty, "typing must not start a WebKit find immediately")
+    #expect(await waitForHTML { searches.count == 1 })
+    #expect(searches.map(\.0) == ["beta"])
+    #expect(searches.map(\.1) == [false])
+}
+
+private actor FindSleepGate {
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private(set) var delays: [Duration] = []
+
+    func sleep(_ delay: Duration) async {
+        delays.append(delay)
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func releaseNext() {
+        guard !waiters.isEmpty else { return }
+        waiters.removeFirst().resume()
+    }
+}
+
+@MainActor
+private func waitForFindSleeps(_ gate: FindSleepGate, count: Int) async {
+    let deadline = ContinuousClock.now + .seconds(1)
+    while await gate.delays.count < count, ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func typingHTMLFindCoalescesAndImmediateNavigationCancelsPending() async {
+    let gate = FindSleepGate()
+    let bar = ReaderFindBar(debounce: .milliseconds(150), sleep: {
+        await gate.sleep($0)
+    })
+    var searches: [(String, Bool)] = []
+    bar.onFind = { string, backwards in searches.append((string, backwards)) }
+
+    bar.field.stringValue = "a"
+    bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    bar.field.stringValue = "ab"
+    bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    await waitForFindSleeps(gate, count: 2)
+    #expect(await gate.delays == [.milliseconds(150), .milliseconds(150)])
+
+    await gate.releaseNext()
+    await Task.yield()
+    #expect(searches.isEmpty, "a superseded typing search must not run")
+    await gate.releaseNext()
+    #expect(await waitForHTML { searches.count == 1 })
+    #expect(searches.map(\.0) == ["ab"])
+
+    bar.field.stringValue = "abc"
+    bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    await waitForFindSleeps(gate, count: 3)
+    bar.findAgain(backwards: true)
+    #expect(searches.map(\.0) == ["ab", "abc"])
+    #expect(searches.map(\.1) == [false, true])
+    await gate.releaseNext()
+    await Task.yield()
+    #expect(searches.count == 2, "immediate navigation owns the pending search")
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func clearingAndClosingHTMLFindCancelPendingSearches() async {
+    let gate = FindSleepGate()
+    let bar = ReaderFindBar(debounce: .milliseconds(150), sleep: {
+        await gate.sleep($0)
+    })
+    var searches: [String] = []
+    var clears = 0
+    var closes = 0
+    bar.onFind = { string, _ in searches.append(string) }
+    bar.onClearQuery = { clears += 1 }
+    bar.onClose = { closes += 1 }
+
+    bar.field.stringValue = "a"
+    bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    await waitForFindSleeps(gate, count: 1)
+    bar.field.stringValue = ""
+    bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    #expect(clears == 1)
+    await gate.releaseNext()
+    #expect(searches.isEmpty)
+
+    bar.field.stringValue = "b"
+    bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    await waitForFindSleeps(gate, count: 2)
+    #expect(bar.control(
+        bar.field, textView: NSTextView(),
+        doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+    #expect(closes == 1)
+    await gate.releaseNext()
+    #expect(searches.isEmpty)
 }

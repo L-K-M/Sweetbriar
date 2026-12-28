@@ -39,7 +39,9 @@ enum ShortcutCatalog {
             ShortcutCatalogRow(action: "Save", keys: "⌘S"),
             ShortcutCatalogRow(action: "Attach Files…", keys: "⇧⌘A"),
             ShortcutCatalogRow(action: "Add Proton Account…", keys: ""),
+            ShortcutCatalogRow(action: "Add Microsoft 365 Account…", keys: ""),
             ShortcutCatalogRow(action: "Add IMAP Account…", keys: ""),
+            ShortcutCatalogRow(action: "Import Accounts…", keys: ""),
             ShortcutCatalogRow(action: "Import…", keys: "⇧⌘I"),
         ]),
         ShortcutCatalogSection(title: "Edit", rows: [
@@ -65,6 +67,7 @@ enum ShortcutCatalog {
         ShortcutCatalogSection(title: "View", rows: [
             ShortcutCatalogRow(action: "Go to or Run…", keys: "⌘K"),
             ShortcutCatalogRow(action: "Show or Hide Sidebar", keys: "⌃⌘S"),
+            ShortcutCatalogRow(action: "Separate Accounts", keys: "⌥⌘S"),
             ShortcutCatalogRow(action: "Message Source", keys: "⌥⌘U"),
             ShortcutCatalogRow(action: "Reading View", keys: "⌥⌘R"),
             ShortcutCatalogRow(action: "Bigger Text", keys: "⌘+"),
@@ -74,6 +77,7 @@ enum ShortcutCatalog {
             ShortcutCatalogRow(action: "Enter Full Screen", keys: "⌃⌘F"),
         ]),
         ShortcutCatalogSection(title: "Mailbox", rows: [
+            ShortcutCatalogRow(action: "Get New Mail", keys: "⇧⌘N"),
             ShortcutCatalogRow(action: "Inbox", keys: "⌘1"),
             ShortcutCatalogRow(action: "Flagged", keys: "⌘2"),
             ShortcutCatalogRow(action: "Drafts (local)", keys: "⌘3"),
@@ -83,6 +87,8 @@ enum ShortcutCatalog {
             ShortcutCatalogRow(action: "Send", keys: "⇧⌘D"),
             ShortcutCatalogRow(action: "Send Later…", keys: ""),
             ShortcutCatalogRow(action: "Open in New Window", keys: "⌘O"),
+            ShortcutCatalogRow(action: "Next Message", keys: "⌘↓"),
+            ShortcutCatalogRow(action: "Previous Message", keys: "⌘↑"),
             ShortcutCatalogRow(action: "Reply", keys: "⌘R"),
             ShortcutCatalogRow(action: "Reply All", keys: "⇧⌘R"),
             ShortcutCatalogRow(action: "Forward", keys: "⇧⌘F"),

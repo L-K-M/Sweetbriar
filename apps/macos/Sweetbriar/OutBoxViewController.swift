@@ -16,6 +16,7 @@ final class OutBoxViewController: NSViewController, NSTableViewDataSource, NSTab
     let errorLabel = NSTextField(wrappingLabelWithString: "")
     let retryButton = NSButton(title: "Retry", target: nil, action: nil)
     private let errorRow = NSStackView()
+    private let pane = ErrorTopPane()
     private let emptyLabel = NSTextField(labelWithString: "The Out Box is empty")
     private let detailsStack = NSStackView()
     private let detailsScroll = NSScrollView()
@@ -141,7 +142,8 @@ final class OutBoxViewController: NSViewController, NSTableViewDataSource, NSTab
             emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
             emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
         ])
-        view = stack
+        view = pane
+        pane.fill(with: stack)
     }
 
     override func viewDidLoad() {
@@ -230,6 +232,7 @@ final class OutBoxViewController: NSViewController, NSTableViewDataSource, NSTab
         } else {
             errorRow.isHidden = true
         }
+        pane.showsError = !errorRow.isHidden
         emptyLabel.isHidden = !model.rows.isEmpty || model.lastError != nil || model.isRetired
         renderDetails(selected)
     }
@@ -535,11 +538,12 @@ final class OutBoxRowView: NSTableCellView {
         recipients.isHidden = row.recipients.isEmpty
         // A scheduled row's status holds the time that matters.
         let scheduled = row.row.state == .held && row.row.sendAtMs != nil
-        detail.stringValue =
-            scheduled ? row.status : "\(row.status) · \(row.updated.formatted(Self.updated))"
-        setAccessibilityLabel(
-            [row.subject, "From \(row.from)", row.status, row.recipients].filter { !$0.isEmpty }
-                .joined(separator: ", "))
+        let updated = row.updated.formatted(Self.updated)
+        detail.stringValue = scheduled ? row.status : "\(row.status) · \(updated)"
+        var spoken = [row.subject, "From \(row.from)", row.status]
+        if !scheduled { spoken.append("Updated \(updated)") }
+        spoken.append(row.recipients)
+        setAccessibilityLabel(spoken.filter { !$0.isEmpty }.joined(separator: ", "))
     }
 }
 

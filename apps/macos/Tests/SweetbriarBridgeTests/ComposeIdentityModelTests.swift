@@ -115,6 +115,7 @@ private func identityEventually(_ predicate: @MainActor () async -> Bool) async 
 private func withIdentityFixture(
     content: DraftContent? = nil, state: DraftState = .editing,
     catalog: ComposeCatalog = identityCatalog(), preferred: String? = nil, quotesOriginal: Bool = false,
+    appliesNewMessageDefault: Bool = false,
     canApply: @escaping @MainActor (ComposeIdentityModel.Transition) -> Bool = { _ in true },
     body: @MainActor (DraftModel, ComposeIdentityModel, IdentityCatalogFixture) async throws -> Void
 ) async throws {
@@ -124,6 +125,7 @@ private func withIdentityFixture(
     let source = IdentityCatalogFixture(catalog)
     let model = ComposeIdentityModel(
         draft: draft, source: source, preferredAccountId: preferred, quotesOriginal: quotesOriginal,
+        appliesNewMessageDefault: appliesNewMessageDefault,
         canApply: canApply)
     let result: Result<Void, any Error>
     do {
@@ -236,6 +238,29 @@ struct ComposeIdentityModelTests {
                 #expect(!model.choices.contains { $0.identityId == "c" || $0.identityId == "local" })
                 #expect(!draft.isDirty)
             }
+        }
+    }
+
+    @Test func aMailtoFirstRevisionStillTakesTheDefaultRoute() async throws {
+        var content = DraftContent.empty()
+        content.subject = "From a mailto link"
+        try await withIdentityFixture(
+            content: content, appliesNewMessageDefault: true
+        ) { draft, model, _ in
+            await model.reload()
+            #expect(draft.content?.identityId == "a")
+            #expect(draft.content?.bodySource == "\n\nSignature A")
+            #expect(draft.content?.subject == "From a mailto link")
+        }
+    }
+
+    @Test func aStoredFirstRevisionStillKeepsItsSavedNilRoute() async throws {
+        var content = DraftContent.empty()
+        content.subject = "Stored without a route"
+        try await withIdentityFixture(content: content) { draft, model, _ in
+            await model.reload()
+            #expect(draft.content?.identityId == nil)
+            #expect(draft.content?.bodySource == "")
         }
     }
 

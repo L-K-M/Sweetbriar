@@ -128,7 +128,12 @@ final class SignatureSettingsModel {
         outcome = nil
         defer { isSaving = false }
         func fail(_ error: String) { outcome = Outcome(identityId: identityId, error: error) }
-        func succeed(_ status: String) { outcome = Outcome(identityId: identityId, status: status) }
+        func succeed(_ status: String) {
+            // The editor stays live through both the write and the reload.
+            let current = IdentitySignatureRequest.stored(text(for: identityId))
+            guard Self.same(current, request.signature) else { return }
+            outcome = Outcome(identityId: identityId, status: status)
+        }
         do {
             _ = try await source.setIdentitySignature(request: request)
         } catch is CancellationError {

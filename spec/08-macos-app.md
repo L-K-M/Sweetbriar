@@ -61,7 +61,8 @@ The main window is laid out as Mail's on macOS 26:
   command the menus also carry, under the same identifier, and is
   enabled exactly when that command is: a group validates each of its
   items. Read and Star show what a click does ("Mark as Unread",
-  "Unstar"). The toolbar is customizable, its configuration and the
+  "Unstar"). Help tags name the command and its keys ("Archive (⌃⌘A)").
+  The toolbar is customizable, its configuration and the
   window's frame and split positions are saved, and a narrow window
   collapses the search field to a button and moves the items that don't
   fit into the overflow menu.
@@ -71,6 +72,9 @@ The main window is laid out as Mail's on macOS 26:
 
 ## Settings
 
+Single-line settings editors commit with Return through the same validation
+and write path as their action button.
+
 **Accounts: folders.** An IMAP account's row carries an Archive folder and
 a Trash folder menu once its folders are listed: where Archive and Move
 to Trash file its messages. "Automatic" follows the server's marks and
@@ -78,7 +82,10 @@ the usual names and says which folder that is (All Mail for a Gmail
 account's archive); below it are the
 account's folders that play no other role. The choice applies at once and
 moves nothing (07 `choose_folder`). Accounts whose provider fixes its
-folders don't show the menus.
+folders don't show the menus. A failed account-list read keeps the last
+list and shows Retry beside its error. A failed folder read stays on
+that account's row with Retry, keeps its last good folders and does not
+discard another account's successful read.
 
 ### Signatures
 
@@ -228,7 +235,9 @@ conversation; the Bridge account sheet is no longer offered.
   link to Proton's 2FA settings page in the default browser.
 - **Signing in again** (from the account's health row, "Sign in again",
   and the account's sidebar context menu, "Sign In Again…") opens the
-  same sheet for that account, with the username fixed.
+  same sheet for that account, with the username fixed. The context menu
+  offers it for a Microsoft 365 account too, and "Change Password…" for an
+  IMAP one that signs in here.
 - **Verifying during sync** (04-sync-proton "Human verification during
   sync"): while the engine holds Proton's challenge, the account's
   health row offers "Verify…", which opens the human-verification sheet
@@ -296,9 +305,12 @@ welcome's two actions open the same sheets.
   and on the health row of an account whose password was refused or
   isn't stored, opens a sheet on the main window with one password
   field. It names the account and its username, which stay as they are.
-  It drives 07's `update_imap_password`, so the server has to accept the
-  password first; a refusal shows under the field and changes nothing.
-  A Bridge account has no such button: its password comes from Bridge.
+  It resolves the provider from the account's primary address, with
+  its username as fallback, and applies the same provider note and
+  pasted-app-password rule as setup. It drives 07's
+  `update_imap_password`, so the server has to accept the password
+  first; a refusal shows under the field and changes nothing. A Bridge
+  account has no such button: its password comes from Bridge.
 
 ### Importing account settings (M2.19)
 
@@ -410,6 +422,17 @@ is up. Choosing any other entry brings its message list back.
   during quit or restore and while archive writes are unavailable). A
   draft that has since been sent or discarded opens nothing; the list
   reloads.
+- **Deleting:** Delete, or "Delete Draft…" in a row's context menu, asks
+  and then calls `discard_draft` (07). An open window of that draft closes
+  without saving first. If the deleted row was the chosen one, the next is
+  chosen. A queued draft can't be deleted here: the Out Box cancels its
+  send first.
+- **Nothing written:** when a new message closes with no recipient,
+  subject, file or text besides its own signature, its draft is discarded
+  without asking, also at quit. So is one that never was saved, after
+  Close Without Saving.
+- **Selection** follows the draft, not the row number: a save moves a
+  draft to the top.
 - **Refresh:** the list reloads when chosen, when a compose window opens
   or closes, and on Retry. One reload runs at a time; a reload asked
   for meanwhile runs once after it. A failed reload keeps the previous
@@ -491,7 +514,11 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   takes over a minute, it asks again. **Quit Anyway** leaves it in the Out
   Box until the next launch. The question belongs to no window: a compose
   window closes by itself when its undo window ends. A scheduled message, one that waits for the
-  user, and a logout, restart or shutdown don't ask.
+  user, and a logout, restart or shutdown don't ask. A Send that was
+  just clicked reaches the Out Box before the quit looks there, and a
+  compose window that closes waits for the same; one that waits for the
+  user's confirmation stays a draft. While Quit When Sent waits, an Out Box
+  that can't be read is read again.
 
 ## Message list
 
@@ -563,14 +590,16 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   - Rows have one height per list: production heights vary with the
     preview mode and font, not per row (research 08).
 - **Rows:**
-  - sender, subject, snippet, date;
+  - sender, subject, snippet, date; a missing or blank sender or subject
+    reads "No Sender" or "No Subject";
   - three lines: the sender (medium, bold while unread) with the date,
     then the subject, then the snippet in the secondary color. Each has
     its font's full height. More room separates two rows than two lines;
   - unread, flagged, attachment and tag markers. The unread dot has its
     own column in every row, so the lines share one edge;
   - the account marker, a 4 pt colored rail plus monogram, in unified
-    and search views.
+    and search views. Rows in lanes keep the rail and drop the
+    monogram and the account label (Separate Accounts, below).
 - **Selection:**
   - native selection colors; the account color never replaces them;
   - selection is held by `occurrence_id`;
@@ -583,6 +612,13 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
 - **Keyboard:**
   - arrows, Return to open the message in its own window, Space to
     page the reader (Message window, below);
+  - `⌘↓` and `⌘↑` (Message → Next Message and Previous Message) select
+    the row below or above the first selected one from wherever the
+    keyboard is, the reader included, and leave the keyboard there. With
+    nothing selected, `⌘↓` takes the first row and `⌘↑` the last, or the
+    row an arrow would continue from after a filing. They are disabled
+    while text is edited, when the list has no row, while the list pane
+    shows Drafts (local) or the Out Box, and in a message window;
   - `⌘⌫` delete to trash, `⌃⌘A` archive (Keyboard filing, below);
   - `⇧⌘U` mark read or unread, `⇧⌘L` star or unstar (M3.2). Each
     toggles the selection: when any selected row is unread (unstarred)
@@ -599,6 +635,43 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
     rows leaves both commands disabled;
   - type-to-file (below);
   - every command is also in a menu.
+- **Separate Accounts** (docs/design/postmark.md, "Strands"): the
+  Unified Inbox can lay its accounts side by side.
+  - View → Separate Accounts (⌥⌘S), or a pinch out over the list,
+    moves each row sideways into its account's lane; the command again,
+    or a pinch in, joins the lanes into one list. Lanes follow the
+    sidebar's account order. Rows keep their order and their height
+    down the list, so mail that arrived together sits side by side and
+    a long gap shows an account that went quiet.
+  - Behind each lane's rows a spine in the account's marker color
+    runs the lane's length. A header above the rows names each lane
+    with its account chip (Account chips, below); clicking the chip
+    opens that account's Inbox.
+  - Each lane needs 220 pt, so lanes are for two to four accounts.
+    When the list is too narrow, separating widens it into the reader,
+    keeping the reader's minimum width; joining gives that width back
+    unless the panes were resized in between. When even that leaves no
+    room, or the Unified Inbox gathers fewer than two or more than four
+    accounts, the command is disabled and its help tag says why.
+  - The choice persists. The Unified Inbox shows its lanes whenever its
+    list is wide enough; narrowed below that, the lanes join until it
+    is wide enough again. No other list separates.
+  - Each row slides for 0.24 s, and each row further from where it
+    started begins 12 ms after its neighbor: the row under the pointer,
+    else the first selected row on screen, else the middle one. The
+    header and the spines fade in and out with the rows. A pinch moves
+    the rows with the fingers, the nearest first; let go before 35% of
+    the way and they spring back. Reduce Motion replaces the slide with
+    a 150 ms dissolve.
+  - In lanes, Up and Down still move in time order. Left and Right
+    select the row nearest in time in the next lane over that has one
+    among the rows the list has loaded, skipping lanes with none, and
+    beep when no lane has one. Only a row's own lane takes its clicks,
+    double-clicks, context menu and drags; a click beside it acts as a
+    click below the last row does. Row swipes are off in lanes.
+  - VoiceOver hears "Separated into 3 lanes: Work, Personal and Club."
+    and "Accounts joined in one list." Rows keep their labels, which
+    name the account.
 - **Performance budget:** switching mailbox shows the first rows within
   100 ms at p95. Scrolling a 500k-row mailbox spends < 5 ms of main-thread
   work per update. Selection feedback takes under 50 ms at p95.
@@ -616,7 +689,8 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   negation, explicit timezone/clock and ids. Complex Boolean groups remain
   editable text, never flattened into a different query. No Swift parser.
 - Scope controls choose All accounts, one account or one mailbox; default
-  All accounts. Names are presentation only, ids are sent to the core.
+  All accounts. Names are presentation only, ids are sent to the core. A
+  nested mailbox uses its full path so equal leaf names stay distinct.
   Sort is Relevance (default) or Date. A scope chip is distinct from an
   `in:` membership clause; show both when both constrain the query.
 - Debounce committed text by 30 ms; marked text is not submitted. An invalid
@@ -649,10 +723,12 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   closing a window never cancels the job. When
   Search is unavailable because its extractor target is newer than the
   app supports, show standalone coverage's blocked state and the required
-  app update, rather than a queue that appears to run forever. On a
-  read-only archive (07's `ReadOnly` index state) say that indexing
-  stopped and why, with a stopped rebuild's phase, and offer no index
-  control: none can work until a restore.
+  app update, rather than a queue that appears to run forever. The
+  coverage summary wraps to two lines; if it still doesn't fit, its full
+  text stays in VoiceOver and the tooltip. On a read-only archive (07's
+  `ReadOnly` index state) say that indexing stopped and why, with a
+  stopped rebuild's phase, and offer no index control: none can work
+  until a restore.
 - Show "Attachment contents are not searched; CJK word search is limited"
   in search coverage details even with complete indexing. Empty scopes show
   zero messages, never a misleading incomplete percentage. No automatic
@@ -678,7 +754,10 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   - a navigation generation counter drops responses for a previously
     shown message: every selection change takes a new ticket, and
     every body, resource, link and error completion checks it before
-    it shows anything; a stale lease is released.
+    it shows anything; a stale lease is released;
+  - when WebKit's process for the body ends, the body is loaded again
+    once. One that ends it again within 30 s is reported, with View →
+    Message Source as the way to read it.
 - **Canvas:** the rendition is a body fragment, so the reader paints
   what WebKit's defaults would leave to chance. A body that declares no
   colour or background of its own (no `color`, `background-color` or
@@ -688,8 +767,10 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   drew it, on a white page in a light colour scheme, in either
   appearance: half a design on a dark canvas can leave dark text on a
   dark surface. Either way the base font is the system font at the
-  plain-text reader's size, which any font the sender sets overrides.
-  The overscroll area uses the same canvas colour.
+  plain-text reader's size, which any font the sender sets overrides,
+  and the body begins at the header's leading edge: the pane's own
+  insets stand alone, and WebKit's default body margin adds nothing
+  to them. The overscroll area uses the same canvas colour.
 - **Remote content** (images, CSS, fonts that would load automatically)
   is always blocked in the pilot. A "Load remote content" option, per
   message or per sender, is *later*: it needs a separate rendition and
@@ -705,7 +786,14 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   model destruction therefore release body leases, not attachment files
   already handed out. Stale attachment completions are released before
   handoff. The normal lease quotas (07) still apply; no untracked copies
-  or timed eviction are used.
+  or timed eviction are used. A click opens an attachment when the button
+  is let go inside its row.
+- **Saving an attachment:** "Save As…" in the row's context menu asks for
+  a place and copies the lease's file there, then releases the lease. The
+  copy keeps the quarantine mark (10). It appears whole or not at all, and
+  replaces a file only after the save panel asked. A quit or a restore
+  waits for a copy that has begun, also a message window's, not for the
+  save panel.
 - **Plain text** renders natively in an `NSTextView` (TextKit 2):
   literal, no Markdown interpretation, with quotes styled by depth.
   An address written out with `http://`, `https://` or `mailto:` is a
@@ -742,7 +830,8 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
     another is prepared, any message is selected or the pane closes. After five minutes,
     or once the message's headers changed, the body is opened again.
 - **Marking read (M3.2):** when the reader shows one unread message of
-  a Proton account, it marks that occurrence read through `set_flags`
+  an account whose flags can change (07 "Flags"), it marks that
+  occurrence read through `set_flags`
   as `reader.mark_read` (02) says: at once, after that many seconds
   while the same message stays shown, or never (`manual`). Another
   selection, a multi-row selection, a closed pane or marking the shown
@@ -861,7 +950,8 @@ A message window is the reader for one message on its own, with its own
     actionable status and an explicit save retry; never discard unsaved
     text or retry conflicts automatically. Close Without Saving requires
     explicit confirmation: it drops only unsaved editor changes, keeps
-    the last saved revision, and does not call `discard_draft`. It must
+    the last saved revision, and does not call `discard_draft`, except for
+    a new message that never was saved ("Nothing written"). It must
     await any begun save before closing; an acknowledged save is not
     rolled back. Its confirmation pauses the quiet-period timer and
     must not trigger a blur save itself; Keep Editing restarts the timer.
@@ -982,6 +1072,12 @@ A message window is the reader for one message on its own, with its own
     ("Discard External Edits" or Cancel). Close Without Saving drops
     the external edits with the other unsaved changes. Files left by a
     crash are deleted at the next launch, unread.
+- **A missing attachment:** Send and Send Later ask first when nothing is
+  attached and the author's own text announces a file, in English, German
+  or French: "Send without an attachment?" with **Attach…**, **Send
+  Anyway** and **Cancel**. Quoted and forwarded text and the identity's
+  signature don't count. A window asks until the answer is Send Anyway.
+  The text is only read on this Mac.
 - **Sending** shows the Out Box entry. During the undo window (default
   7 s, set in settings) **Undo Send** cancels it.
   - **The send-off** (docs/design/postmark.md). A held send with a
@@ -1037,7 +1133,7 @@ A message window is the reader for one message on its own, with its own
   it, and "Remind Me If Nobody Replies" with never, 1 day, 3 days or 1 week
   after sending, which Send uses too. The send bar repeats what is chosen.
   A reminder that can't be set never holds the message back; the bar says
-  so.
+  so. A scheduled message's window then stays open for it, frozen.
 - **Composer probes (M0):** CJK marked text, right-to-left text, and undo
   across formatting. Pasted HTML, inline images and the external editor
   came in M4.4e.
@@ -1087,7 +1183,8 @@ Implements [15-account-colors](../research/15-account-colors.md):
     guess signature delimiters in saved/user-edited text. Replace or remove
     only an exact insertion this editor owns and which has not been edited
     since. Otherwise offer Keep Text as the safe default or explicit append;
-    fence that decision against intervening editor changes. Existing saved
+    Cancel leaves the previous From route and text unchanged. Fence that
+    decision against intervening editor changes. Existing saved
     nil/unavailable routes remain; only a fresh draft without an explicit
     route choice may take its captured account/global default;
   - prepare displayed input before the explicit choice and refuse marked
@@ -1292,8 +1389,8 @@ Implements [15-account-colors](../research/15-account-colors.md):
 
 An account chip names the account a surface acts for (research 15's P1
 list): the reader's "Received in <account>", each account's row in
-Settings → Accounts and in Activity, and the move picker's
-destinations.
+Settings → Accounts and in Activity, the move picker's destinations
+and the lanes of Separate Accounts.
 
 - It shows the account's monogram in the marker color, or its logo
   (Identity strip), and its label in the foreground color, on the strip
@@ -1346,7 +1443,39 @@ and the undo toast offers **Undo** for 10 s.
   its Undo, also Edit → Undo in the list, calls `undo` with every
   token the action got. It is offered for 10 s or until the next
   filing action replaces it. Adding or removing a label offers no
-  Undo.
+  Undo. When more than one account was filed, the toast leads with a
+  stub per account, its monogram on the account's marker and its
+  count (at most four stubs; more accounts show three and "+N"), and
+  the announcement names each share: "Archived 5 messages: 3 from
+  Work and 2 from Personal."
+- **Bundles** (docs/design/postmark.md) show where the messages go.
+  Archive and Move to Trash, from any of their commands, and Move to…
+  once its palette files:
+  - The filed rows on screen lift out as cards and gather in 120 ms
+    into one bundle per account, at most three cards each, side by
+    side over the list in the order the selection names the accounts.
+    A band in the account's colors ties each bundle and carries its
+    monogram and its share of the selection, offscreen rows included.
+  - Each bundle flies a 220 ms arc into its destination's row in the
+    sidebar (the account's Archive or Trash, or the chosen folder) as
+    soon as its account's call is answered and not sooner than 40 ms
+    after the bundle before. The row pulses once as it lands. The row
+    is looked up as the bundle leaves; when it isn't on screen the
+    bundle lands on its account's heading, else fades at the sidebar's
+    edge toward it, or at the list's leading edge with the sidebar
+    hidden.
+  - A refused account's bundle falls back toward the list and fades
+    with no reason written on it; the sheet then explains as before. A
+    refusal before any call drops every bundle. A bundle whose answer
+    takes over 1 s fades where it waits. At most four bundles fly; the
+    cards left over fade where they lifted.
+  - The flight is a picture over the window. It takes no clicks, is no
+    accessibility element and delays nothing: rows leave the list, and
+    the toast, its announcement and the sheets come, exactly as
+    without it. A new filing command, resizing the window or its
+    panes, showing another list or retiring the archive ends it at
+    once. Labels have none (their rows stay), nor do drags (they carry
+    their own image), nor does Reduce Motion.
 - **The rows leave the list** as the command starts, in the windows it
   takes them out of: the Unified Inbox, and a folder other than the
   destination. A refusal puts them back, selected if nothing else is.
@@ -1418,13 +1547,15 @@ another sheet.
     Next and Previous through the HTML body's own find bar (a search
     field, Previous and Next, "Not found", Done; Escape closes it), which
     stays open across messages;
-  - **View:** Show or Hide Sidebar (⌃⌘S), Go to or Run… (⌘K), Message
+  - **View:** Show or Hide Sidebar (⌃⌘S), Separate Accounts (⌥⌘S), Go to or Run… (⌘K), Message
     Source (⌥⌘U), Reading View (⌥⌘R), the toolbar items and Enter Full
     Screen;
-  - **Mailbox:** Inbox, Flagged, Drafts (local) and Out Box (⌘1–⌘4),
+  - **Mailbox:** Get New Mail (⇧⌘N, 07 `check_for_new_mail`), then
+    Inbox, Flagged, Drafts (local) and Out Box (⌘1–⌘4),
     chosen as a sidebar click chooses them;
   - **Message:** Send (⇧⌘D), Send Later…, Open in New Window (⌘O),
-    Reply (⌘R), Reply All (⇧⌘R), Forward (⇧⌘F), then the flag and filing commands;
+    Next Message (⌘↓), Previous Message (⌘↑), Reply (⌘R), Reply All
+    (⇧⌘R), Forward (⇧⌘F), then the flag and filing commands;
   - **Format:** Make Plain Text or Make Markdown (⇧⌘T), Bold, Italic;
   - **Window:** Minimize, Zoom, Message Viewer (⌘0, the main window
     again once it was closed, as Mail's), Activity (⌥⌘0), Bring All to
@@ -1433,7 +1564,9 @@ another sheet.
   Save, Attach Files…, Send and the format command act on the key
   compose window and are enabled exactly when its own controls are.
   Message Source and Reading View act on the key main or message
-  window's reader, checked while that rendition shows.
+  window's reader, checked while that rendition shows. Separate
+  Accounts acts on the main window's list, checked while it shows
+  lanes.
 - **Versioning:** the persisted intent and query formats are versioned
   now (research debate/04, resolution change 15). The scripting surfaces (AppleScript, App Intents, a CLI) are
   *later* and will attach to these commands.

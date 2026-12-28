@@ -65,6 +65,36 @@ struct ActivityModelTests {
     }
 
     @Test
+    func refreshReadsAgainAndCoalescesWhileReading() async throws {
+        let source = FakeActivitySource()
+        await source.setHealth([activityHealthRow("acct-1")])
+        let model = ActivityModel(source: source)
+        model.start()
+        try #require(await eventually { await source.calls.count == 4 })
+
+        await source.setHealth([activityHealthRow("acct-2")])
+        model.refresh()
+        for _ in 0..<500 where model.accounts.first?.accountId != "acct-2" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.accounts.first?.accountId == "acct-2")
+        #expect(await source.healthReads == 2)
+
+        let gate = Gate()
+        await source.holdHealth(gate)
+        model.refresh()
+        try #require(await eventually { await source.healthReads == 3 })
+        model.refresh()
+        model.refresh()
+        await source.holdHealth(nil)
+        await gate.open()
+        try #require(await eventually { await source.healthReads == 4 })
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await source.healthReads == 4, "presentation refreshes coalesce")
+        model.stop()
+    }
+
+    @Test
     func aFailedSectionKeepsTheOthersAndTheErrorIsVisible() async throws {
         let source = FakeActivitySource()
         await source.setHealth([activityHealthRow()])
@@ -235,6 +265,64 @@ struct ActivityModelTests {
         try #require(await eventually { await model.acting.isEmpty })
         #expect(await source.cancelCalls.count == 1)
         model.stop()
+    }
+
+    @Test(arguments: [false, true])
+    func anOlderFullReadDoesNotOverrideTheCancelRefresh(refreshFails: Bool) async throws {
+        let source = FakeActivitySource()
+        let model = ActivityModel(source: source)
+        defer { model.stop() }
+        await source.setIntents(IntentPage(rows: [activityIntentRow()], after: nil, hasMore: true))
+        model.start()
+        try #require(await eventually { await model.intents.count == 1 })
+
+        // The next full read captures the old page but finishes after Cancel.
+        let gate = Gate()
+        await source.holdIntents(gate)
+        await source.setRecovery(RecoveryPage(rows: [activityRecoveryRow()], after: nil, hasMore: false))
+        let feed = try #require(await source.feeds.first)
+        await feed.emit()
+        try #require(await eventually { await source.intentReads == 2 })
+        await source.holdIntents(nil)
+        await source.setIntents(IntentPage(rows: [], after: nil, hasMore: false))
+        let failure = CoreFailure.unavailable(reason: "could not refresh")
+        if refreshFails { await source.failIntents(failure) }
+        model.cancel(intentIds: ["intent-1"])
+        try #require(await eventually { await model.acting.isEmpty })
+        await gate.open()
+        try #require(await eventually { await model.recovery.count == 1 })
+
+        if refreshFails {
+            #expect(model.loadError as? CoreFailure == failure)
+        } else {
+            #expect(model.intents.isEmpty)
+            #expect(!model.intentsTruncated)
+            #expect(model.loadError == nil)
+        }
+    }
+
+    @Test
+    func aNewerFullPageWinsOverAnOlderCommandRefresh() async throws {
+        let source = FakeActivitySource()
+        let model = ActivityModel(source: source)
+        defer { model.stop() }
+        await source.setIntents(IntentPage(rows: [activityIntentRow()], after: nil, hasMore: true))
+        model.start()
+        try #require(await eventually { await model.intents.count == 1 })
+
+        let gate = Gate()
+        await source.holdIntents(gate)
+        model.release(intentIds: ["intent-1"])
+        try #require(await eventually { await source.intentReads == 2 })
+        await source.holdIntents(nil)
+        await source.setIntents(IntentPage(rows: [], after: nil, hasMore: false))
+        let feed = try #require(await source.feeds.first)
+        await feed.emit()
+        try #require(await eventually { await model.intents.isEmpty })
+        await gate.open()
+        try #require(await eventually { await model.acting.isEmpty })
+        #expect(model.intents.isEmpty)
+        #expect(!model.intentsTruncated)
     }
 
     @Test

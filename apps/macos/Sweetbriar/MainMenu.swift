@@ -84,6 +84,8 @@ final class MainMenuBuilder: NSObject {
     private let onAddGraphAccount: @MainActor () -> Void
     /// File → Import Accounts… (spec/08 "Importing account settings").
     private let onImportAccounts: @MainActor () -> Void
+    /// Mailbox → Get New Mail (spec/07 `check_for_new_mail`).
+    private let onGetNewMail: @MainActor () -> Void
     private let onSettings: @MainActor () -> Void
     private let onShowActivity: @MainActor () -> Void
     private let onShowViewer: @MainActor () -> Void
@@ -121,6 +123,8 @@ final class MainMenuBuilder: NSObject {
         static let importAccounts = command("importAccounts")
         /// File → Import… (spec/09).
         static let importMail = command("importMail")
+        /// Mailbox → Get New Mail (spec/07 `check_for_new_mail`).
+        static let getNewMail = command("getNewMail")
         /// File → Save: the key compose window's draft (spec/08 "Saving").
         static let saveDraft = command("saveDraft")
         /// File → Attach Files… (spec/08 "Attachments").
@@ -137,6 +141,8 @@ final class MainMenuBuilder: NSObject {
         static let messageSource = command("messageSource")
         /// View → Reading View.
         static let readingView = command("readingView")
+        /// View → Separate Accounts (spec/08 "Message list").
+        static let separateAccounts = command("separateAccounts")
         /// Message → Mark All as Read.
         static let markAllRead = command("markAllRead")
         /// View → Bigger Text.
@@ -159,6 +165,9 @@ final class MainMenuBuilder: NSObject {
         static let italic = command("italic")
         /// Message → Open in New Window (spec/08 "Message window").
         static let openMessage = command("openMessage")
+        /// Message → Next Message (⌘↓) and Previous Message (⌘↑).
+        static let nextMessage = command("nextMessage")
+        static let previousMessage = command("previousMessage")
         /// Message → Reply (spec/08 "Cross-account check").
         static let reply = command("reply")
         /// Message → Reply All.
@@ -234,6 +243,8 @@ final class MainMenuBuilder: NSObject {
     ///     M2.14b; the Bridge sheet is no longer offered, spec/08).
     ///   - onAddImapAccount: File → Add IMAP Account… (plan M2.18).
     ///   - onImportAccounts: File → Import Accounts… (plan M2.19).
+    ///   - onGetNewMail: Mailbox → Get New Mail: every account syncs
+    ///     now (spec/07 `check_for_new_mail`).
     ///   - onReply: Message → Reply, from the message list's single
     ///     selection (spec/08 "Cross-account check").
     ///   - onReplyAll: Message → Reply All.
@@ -256,6 +267,7 @@ final class MainMenuBuilder: NSObject {
         onAddImapAccount: @escaping @MainActor () -> Void = {},
         onAddGraphAccount: @escaping @MainActor () -> Void = {},
         onImportAccounts: @escaping @MainActor () -> Void = {},
+        onGetNewMail: @escaping @MainActor () -> Void = {},
         onSettings: @escaping @MainActor () -> Void = {},
         onShowActivity: @escaping @MainActor () -> Void = {},
         onShowShortcuts: @escaping @MainActor () -> Void = {},
@@ -293,6 +305,7 @@ final class MainMenuBuilder: NSObject {
         self.onAddImapAccount = onAddImapAccount
         self.onAddGraphAccount = onAddGraphAccount
         self.onImportAccounts = onImportAccounts
+        self.onGetNewMail = onGetNewMail
         self.onSettings = onSettings
         self.onShowActivity = onShowActivity
         self.onShowShortcuts = onShowShortcuts
@@ -476,7 +489,7 @@ final class MainMenuBuilder: NSObject {
         return item
     }
 
-    /// View: the command palette, the window's sidebar and toolbar, the
+    /// View: the command palette, the window's sidebar, lanes and toolbar, the
     /// reader's renditions (spec/08 "Reader") and full screen. AppKit's
     /// own items retitle themselves (Show or Hide Sidebar, Show or Hide
     /// Toolbar).
@@ -490,6 +503,10 @@ final class MainMenuBuilder: NSObject {
         menu.addItem(Self.item(
             "Show Sidebar", action: #selector(NSSplitViewController.toggleSidebar(_:)), key: "s",
             modifiers: [.control, .command]))
+        // Nil-target: the key main window's list answers.
+        menu.addItem(Self.item(
+            "Separate Accounts", action: #selector(ListLayoutCommands.toggleSeparateAccounts(_:)), key: "s",
+            modifiers: [.option, .command], id: ItemID.separateAccounts))
         menu.addItem(.separator())
         // Nil-target: the key main or message window's reader answers.
         menu.addItem(Self.item(
@@ -524,11 +541,16 @@ final class MainMenuBuilder: NSObject {
         return item
     }
 
-    /// Mailbox: go to the unified mailboxes with ⌘1–⌘4, as Mail's
-    /// favorites do; the key main window's sidebar answers.
+    /// Mailbox: Get New Mail (⇧⌘N, Mail's Get All New Mail), then go
+    /// to the unified mailboxes with ⌘1–⌘4, as Mail's favorites do; the
+    /// key main window's sidebar answers.
     private func makeMailboxMenu() -> NSMenuItem {
         let item = NSMenuItem()
         let menu = NSMenu(title: "Mailbox")
+        menu.addItem(Self.item(
+            "Get New Mail", action: #selector(getNewMail(_:)), key: "N", target: self,
+            id: ItemID.getNewMail))
+        menu.addItem(.separator())
         for (index, destination) in MailboxDestination.allCases.enumerated() {
             let goTo = Self.item(
                 destination.title, action: #selector(MailboxCommands.goToMailbox(_:)),
@@ -584,6 +606,19 @@ final class MainMenuBuilder: NSObject {
             key: "o")
         open.identifier = ItemID.openMessage
         menu.addItem(open)
+        // ⌘↓ and ⌘↑, nil-target: the main window moves its list's
+        // selection from wherever the keyboard is, the reader included
+        // (spec/08 "Message list" Keyboard).
+        let next = Self.item(
+            "Next Message", action: #selector(MessageNavigationCommands.nextMessage(_:)),
+            key: "\u{f701}")
+        next.identifier = ItemID.nextMessage
+        menu.addItem(next)
+        let previous = Self.item(
+            "Previous Message", action: #selector(MessageNavigationCommands.previousMessage(_:)),
+            key: "\u{f700}")
+        previous.identifier = ItemID.previousMessage
+        menu.addItem(previous)
         menu.addItem(.separator())
         let reply = Self.item("Reply", action: #selector(reply(_:)), key: "r", target: self)
         reply.identifier = ItemID.reply
@@ -863,6 +898,7 @@ final class MainMenuBuilder: NSObject {
     private func importAccounts(_ sender: NSMenuItem) {
         onImportAccounts()
     }
+    @objc func getNewMail(_ sender: Any?) { onGetNewMail() }
 
     @objc func newMessage(_ sender: Any?) { onNewMessage() }
 
@@ -1036,6 +1072,13 @@ extension MainMenuBuilder: NSMenuItemValidation {
     func focusSearch(_ sender: Any?)
 }
 
+/// View → Separate Accounts (⌥⌘S), answered by the key main window for
+/// its list (spec/08 "Message list").
+@MainActor
+@objc protocol ListLayoutCommands {
+    func toggleSeparateAccounts(_ sender: Any?)
+}
+
 /// Mailbox → the unified mailboxes, answered by the key main window's
 /// sidebar; the item's represented object is the entry's id.
 @MainActor
@@ -1175,6 +1218,15 @@ enum StandardTextMenus {
 @MainActor
 @objc protocol MessageWindowCommands {
     func openMessage(_ sender: Any?)
+}
+
+/// The main window's Next Message and Previous Message, named here so
+/// the menu's nil-target items reach it down the responder chain from
+/// the reader as from the list (spec/08 "Message list" Keyboard).
+@MainActor
+@objc protocol MessageNavigationCommands {
+    func nextMessage(_ sender: Any?)
+    func previousMessage(_ sender: Any?)
 }
 
 /// The main window's read and star commands, named here so the menu's

@@ -171,6 +171,41 @@ public final class ReaderModel {
         return URL(fileURLWithPath: lease.filePath)
     }
 
+    /// Copy an attachment to `destination`, which the user chose and may
+    /// replace. The copy keeps the lease file's quarantine mark, so
+    /// Gatekeeper checks it as it would a download. It finishes after the
+    /// user moved on to another message: they asked for the file.
+    public func saveAttachment(partID: String, to destination: URL) async throws {
+        guard !closed, let message = currentMessage,
+              manifest?.attachments.contains(where: { $0.partID == partID }) == true else {
+            throw CoreFailure.unavailable(reason: "The message of this attachment is no longer shown.")
+        }
+        let source = source
+        let lease = try await source.openAttachment(messageID: message.messageId, partID: partID)
+        defer { source.releaseLease(lease.leaseId) }
+        let file = URL(fileURLWithPath: lease.filePath)
+        try await Task.detached { try Self.copy(file, to: destination) }.value
+    }
+
+    /// A whole file or none: the copy is made beside `destination` and
+    /// then takes its place, so a full disk never leaves half of one or
+    /// harms the file being replaced.
+    nonisolated static func copy(_ file: URL, to destination: URL) throws {
+        let files = FileManager.default
+        let directory = try files.url(
+            for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination,
+            create: true)
+        defer { try? files.removeItem(at: directory) }
+        let copy = directory.appendingPathComponent(destination.lastPathComponent)
+        try files.copyItem(at: file, to: copy)
+        try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: copy.path)
+        if files.fileExists(atPath: destination.path) {
+            _ = try files.replaceItemAt(destination, withItemAt: copy, options: .usingNewMetadataOnly)
+        } else {
+            try files.moveItem(at: copy, to: destination)
+        }
+    }
+
     /// The pane's switch for the shown message. Both renditions are
     /// already held, so switching fetches nothing; the choice lasts until
     /// another message is shown.
@@ -204,11 +239,38 @@ public final class ReaderModel {
         let key = UUID().uuidString
         let selection = MessageSelection.occurrenceIds([occurrenceID])
         if applied {
-            _ = try await source.addTag(idempotencyKey: key, selection: selection, tag: name)
+            let receipt = try await source.addTag(
+                idempotencyKey: key, selection: selection, tag: name)
+            if let message = currentMessage, message.messageId == messageID,
+                !message.tags.contains(where: { $0.name == name }),
+                let tagId = Self.tagId(from: receipt.resultJson)
+            {
+                var updated = message
+                updated.tags.append(ReaderTag(tagId: tagId, name: name, colorSrgb: nil))
+                replaceCurrentMessage(messageID, updated)
+            }
         } else {
             _ = try await source.removeTag(idempotencyKey: key, selection: selection, tag: name)
+            if let message = currentMessage, message.messageId == messageID {
+                var updated = message
+                updated.tags.removeAll { $0.name == name }
+                replaceCurrentMessage(messageID, updated)
+            }
         }
-        try await refreshMessage(messageID)
+        await refreshMessage(messageID)
+    }
+
+    /// The write that saves a note as the reader closes. It holds the
+    /// source rather than this model: the close commits a note still
+    /// being edited and then closes the model at once, before the
+    /// commit's task runs, and `setNote` would then skip the write
+    /// without a word. There is nothing left to refresh after a close.
+    public func closingNoteWrite(
+        _ text: String, messageID: Int64
+    ) -> @Sendable () async throws -> Void {
+        let source = self.source
+        let key = UUID().uuidString
+        return { _ = try await source.setNote(idempotencyKey: key, messageId: messageID, text: text) }
     }
 
     /// Save the note of the message it was edited on; empty text
@@ -218,14 +280,24 @@ public final class ReaderModel {
         _ = try await source.setNote(
             idempotencyKey: UUID().uuidString, messageId: messageID, text: text
         )
-        try await refreshMessage(messageID)
+        if let message = currentMessage, message.messageId == messageID {
+            var updated = message
+            updated.note = text.isEmpty ? nil : text
+            replaceCurrentMessage(messageID, updated)
+        }
+        await refreshMessage(messageID)
     }
 
     /// Re-read the message's metadata after a write, if it is still the
-    /// shown one.
-    private func refreshMessage(_ messageID: Int64) async throws {
+    /// shown one. A read failure keeps the committed optimistic metadata:
+    /// the write already succeeded and must not be reported as lost.
+    private func refreshMessage(_ messageID: Int64) async {
         guard currentMessage?.messageId == messageID else { return }
-        let fresh = try await source.getMessage(messageId: messageID)
+        guard let fresh = try? await source.getMessage(messageId: messageID) else { return }
+        replaceCurrentMessage(messageID, fresh)
+    }
+
+    private func replaceCurrentMessage(_ messageID: Int64, _ fresh: ReaderMessage) {
         guard currentMessage?.messageId == messageID else { return }
         switch state {
         case .plainText(_, let text):
@@ -237,6 +309,13 @@ public final class ReaderModel {
         default:
             break
         }
+    }
+
+    private static func tagId(from resultJson: String) -> String? {
+        guard let data = resultJson.data(using: .utf8),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return object["tag_id"] as? String
     }
 
     private func invalidate() {

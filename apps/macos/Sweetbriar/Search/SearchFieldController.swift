@@ -38,6 +38,10 @@ final class SearchFieldController: NSViewController {
     private var scopeMenuTracking = false
     /// The last failed Save as View write, shown in the status line.
     private var saveError: (any Error)?
+    /// One save at a time; a second name cannot duplicate the view.
+    private var saveInFlight = false
+    private var savedQueryJSON: String?
+    private var savedSort: SearchSort?
 
     /// The app's save: the search's current query and sort cross the
     /// bridge, and the new view is selected in the sidebar (spec/08).
@@ -203,15 +207,20 @@ final class SearchFieldController: NSViewController {
         }
     }
 
-    private func applyModel() {
+    func applyModel() {
         updateChipEnablement()
         // Native composition owns its text and presentation until commit.
         guard !model.isComposing else { return }
         syncText()
         sortPopup.selectItem(at: (model.sort == .date ? SortItem.date : .relevance).rawValue)
-        saveButton.isEnabled = model.queryJSON != nil
-        // A new query replaces the last failed save's message.
-        saveError = nil
+        saveButton.isEnabled = model.queryJSON != nil && !saveInFlight
+        // A different query or sort replaces the last failed save's
+        // message; unrelated model updates leave it visible.
+        if savedQueryJSON != model.queryJSON || savedSort != model.sort {
+            saveError = nil
+            savedQueryJSON = model.queryJSON
+            savedSort = model.sort
+        }
         rebuildChips()
         refreshStatus()
         refreshErrorMarking()
@@ -449,16 +458,26 @@ final class SearchFieldController: NSViewController {
 
     /// Ask for a name, then hand it to the app's save (spec/08 Search).
     @objc private func saveAsView(_ sender: NSButton) {
-        guard model.queryJSON != nil else { return }
+        guard model.queryJSON != nil, !saveInFlight else { return }
         saveError = nil
         refreshStatus()
         let confirm: (@MainActor (String?) -> Void) = { [weak self] name in
             guard let self,
                 let name,
-                !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                !self.saveInFlight
             else { return }
+            self.saveInFlight = true
+            self.saveButton.isEnabled = false
+            self.saveError = nil
+            self.refreshStatus()
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                defer {
+                    self.saveInFlight = false
+                    self.saveButton.isEnabled = self.model.queryJSON != nil
+                    self.refreshStatus()
+                }
                 do {
                     try await self.onSaveAsView?(name)
                 } catch {

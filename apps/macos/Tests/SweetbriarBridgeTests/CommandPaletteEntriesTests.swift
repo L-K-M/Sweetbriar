@@ -56,6 +56,17 @@ struct CommandPaletteEntriesTests {
         #expect(ranked.map(\.title) == ["In a Box", "Inbox"])
     }
 
+    @Test func aMixedListPreservesSourceOrderWithinEveryRank() {
+        let entries = [
+            command("Minimize", "Window"), place("Pinned"), command("Insert", "Edit"),
+            place("Inbox"), command("Zoom", "Window"), place("Receipts", "Finance"),
+            command("New", "Insert"), place("Sent", "Índigo"), place("Trash"),
+        ]
+        #expect(CommandPaletteEntries.ranked(entries, query: "in").map(\.title) == [
+            "Inbox", "Sent", "Insert", "New", "Pinned", "Receipts", "Minimize", "Zoom",
+        ])
+    }
+
     @Test func matchingIgnoresCaseAndDiacritics() {
         let entries = [place("Zürich", "Büro"), command("Zoom", "Window")]
         let titles = { CommandPaletteEntries.ranked(entries, query: $0).map(\.title) }

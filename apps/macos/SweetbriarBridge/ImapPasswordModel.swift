@@ -32,18 +32,29 @@ public final class ImapPasswordModel {
     public let idempotencyKey: String
 
     private let source: any ImapPasswordSource
+    /// The provider the account's primary address names, or its
+    /// username's domain when no identity address is known.
+    private let provider: ImapProvider?
 
     public init(
         source: any ImapPasswordSource, account: Account,
-        idempotencyKey: String = UUID().uuidString
+        address: String? = nil, idempotencyKey: String = UUID().uuidString
     ) {
         self.source = source
         self.account = account
+        let primary = address?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let username = account.username?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        provider = ImapProviders.provider(forAddress: primary.isEmpty ? username : primary)
         self.idempotencyKey = idempotencyKey
     }
 
-    /// A pasted password carries no line break or outer space.
-    private var cleaned: String { password.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// The provider's one-sentence setup note, or `nil` when none is
+    /// needed.
+    public var providerNote: String? { provider?.note }
+
+    /// A pasted password carries no line break or outer space; a
+    /// provider's grouped app password also loses its inner spaces.
+    private var cleaned: String { ImapProviders.cleanedPassword(password, for: provider) }
 
     public var canSubmit: Bool { phase == .editing && !cleaned.isEmpty }
 

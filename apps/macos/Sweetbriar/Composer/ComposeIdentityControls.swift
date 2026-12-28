@@ -13,7 +13,7 @@ final class ComposeIdentityControls: NSObject {
     private(set) lazy var model: ComposeIdentityModel = {
         let model = ComposeIdentityModel(
             draft: draft, source: catalogSource, preferredAccountId: preferredAccountId,
-            quotesOriginal: quotesOriginal,
+            quotesOriginal: quotesOriginal, appliesNewMessageDefault: appliesNewMessageDefault,
             canApply: { [weak self] in self?.admit($0) ?? false })
         model.onTransition = { [weak self] _ in self?.changed(.route) }
         return model
@@ -31,6 +31,7 @@ final class ComposeIdentityControls: NSObject {
     private let catalogSource: any ComposeCatalogSource
     private let preferredAccountId: String?
     private let quotesOriginal: Bool
+    private let appliesNewMessageDefault: Bool
     private let textView: ComposerTextView
     private weak var window: NSWindow?
     private let editable: @MainActor () -> Bool
@@ -48,7 +49,8 @@ final class ComposeIdentityControls: NSObject {
 
     init(
         draft: DraftModel, source: any ComposeCatalogSource, preferredAccountId: String?,
-        quotesOriginal: Bool, textView: ComposerTextView, window: NSWindow,
+        quotesOriginal: Bool, appliesNewMessageDefault: Bool = false,
+        textView: ComposerTextView, window: NSWindow,
         editable: @escaping @MainActor () -> Bool, inputReady: @escaping @MainActor () -> Bool,
         prepareInput: @escaping @MainActor () async -> Bool,
         changed: @escaping @MainActor (Event) -> Void
@@ -57,6 +59,7 @@ final class ComposeIdentityControls: NSObject {
         catalogSource = source
         self.preferredAccountId = preferredAccountId
         self.quotesOriginal = quotesOriginal
+        self.appliesNewMessageDefault = appliesNewMessageDefault
         self.textView = textView
         self.window = window
         self.editable = editable
@@ -130,9 +133,11 @@ final class ComposeIdentityControls: NSObject {
         let alert = NSAlert()
         alert.messageText = "Keep your text or append the signature?"
         alert.informativeText =
-            "From will change to \(decision.identity.email). Your current text is not an unchanged signature inserted by this editor."
+            "From will change to \(decision.identity.email). Keep the message text as written, or add the new signature."
         alert.addButton(withTitle: "Keep Text")
         alert.addButton(withTitle: "Append Signature")
+        let cancel = alert.addButton(withTitle: "Cancel")
+        cancel.keyEquivalent = "\u{1b}"
         self.alert = alert
         changed(.decision)
         alert.beginSheetModal(for: window) { [weak self] response in

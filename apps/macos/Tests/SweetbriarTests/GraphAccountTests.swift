@@ -30,6 +30,11 @@ struct GraphAccountTests {
         #expect(GraphAuth.canonicalUUID("") == nil)
     }
 
+    @Test func reauthorizationNamesTheExistingMailboxFlow() {
+        #expect(GraphAccountSheet.title(signingInAgain: false) == "Add Microsoft 365 Account")
+        #expect(GraphAccountSheet.title(signingInAgain: true) == "Sign In to Microsoft 365")
+    }
+
     @Test func theAuthorizeURLAsksForDelegatedMailAccess() throws {
         let url = try #require(GraphAuth.authorizeURL(
             tenant: Self.tenant, client: Self.client, state: Self.state, challenge: GraphAuth.challenge(for: Self.verifier)
@@ -60,6 +65,15 @@ struct GraphAccountTests {
         #expect(url.host() == "login.microsoftonline.com")
         #expect(url.path() == "/organizations/oauth2/v2.0/authorize")
         #expect(url.query()?.contains("client_id=\(GraphAuth.client)&") == true)
+    }
+
+    @Test func ownRegistrationHelpNamesEveryRequiredGrant() {
+        let help = GraphAuth.ownRegistrationHelp
+        for permission in ["User.Read", "Mail.ReadWrite", "Mail.Send", "offline_access"] {
+            #expect(help.contains(permission))
+        }
+        #expect(help.localizedCaseInsensitiveContains("no client secret"))
+        #expect(GraphAuth.redirectURI == "ch.lkmc.sweetbriar://auth")
     }
 
     /// An imported account's address reaches Microsoft whole: a plus
@@ -229,5 +243,24 @@ struct GraphAccountTests {
             }
             #expect(!error.localizedDescription.contains("nope"))
         }
+    }
+
+    @Test func aConnectRefusalExplainsWhyNothingConnected() {
+        #expect(
+            GraphSetupError.archiveReadOnly.localizedDescription
+                == "The archive is read-only or closed, so nothing was connected. Reopen it for writing, then try again.")
+        #expect(
+            GraphSetupError.archiveChanged.localizedDescription
+                == "The archive changed while Microsoft sign-in was in progress, so nothing was connected. Close this sheet and try again.")
+        #expect(
+            GraphAccountSheet.connectFailureMessage(GraphSetupError.archiveChanged)
+                .contains("Close this sheet and try again."))
+        #expect(
+            GraphAccountSheet.connectFailureMessage(CancellationError())
+                == "Sign-in stopped before the mailbox connected. Close this sheet and try again.")
+        let keychain = NSError(
+            domain: "test", code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "The login keychain is locked."])
+        #expect(GraphAccountSheet.connectFailureMessage(keychain) == "The login keychain is locked.")
     }
 }

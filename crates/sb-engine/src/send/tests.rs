@@ -4,7 +4,12 @@
 //! refusal and the frozen bytes.
 
 use sb_resources::{StoreError, WritePriority};
-use sb_test_support::{ScratchDir, block_on};
+use std::sync::{
+    Arc,
+    atomic::{AtomicI64, Ordering},
+};
+
+use sb_test_support::{ScratchDir, block_on, real_fs};
 
 use super::*;
 use crate::{
@@ -18,6 +23,24 @@ fn scratch_engine(label: &str) -> (ScratchDir, Engine) {
     let scratch = ScratchDir::new(label);
     let engine = block_on(Engine::open(scratch.path().join("store"))).expect("the engine opens");
     (scratch, engine)
+}
+
+struct SendClock(AtomicI64);
+
+impl sb_resources::Clock for SendClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_millis(self.0.load(Ordering::SeqCst))
+    }
+}
+
+impl SendClock {
+    fn new(at: i64) -> Arc<Self> {
+        Arc::new(Self(AtomicI64::new(at)))
+    }
+
+    fn set(&self, at: i64) {
+        self.0.store(at, Ordering::SeqCst);
+    }
 }
 
 /// A Proton account with one validated identity.
@@ -71,6 +94,17 @@ fn save(engine: &Engine, draft_id: &str, base: Option<&str>) -> crate::DraftSave
 
 fn send(engine: &Engine, draft_id: &str, revision_id: &str) -> Result<SendQueued, EngineError> {
     block_on(engine.send_draft(&engine.new_idempotency_key(), draft_id, revision_id, &[]))
+}
+
+fn clocked_engine(label: &str, clock: Arc<SendClock>) -> (ScratchDir, Engine) {
+    let scratch = ScratchDir::new(label);
+    let engine = block_on(Engine::open_with_clock(
+        &scratch.path().join("store"),
+        real_fs(),
+        clock,
+    ))
+    .expect("the engine opens");
+    (scratch, engine)
 }
 
 fn cancel(engine: &Engine, attempt_id: &str) -> Result<Receipt, EngineError> {
@@ -1169,5 +1203,58 @@ fn a_scheduled_send_keeps_its_time_and_can_go_out_early() {
     let row = block_on(engine.out_box()).unwrap().live.remove(0);
     assert_eq!(row.state, AttemptState::Queued);
     assert_eq!(row.send_at, Some(send_at), "the choice stays on record");
+    block_on(engine.shutdown()).unwrap();
+}
+
+#[test]
+fn a_slow_publication_does_not_consume_the_undo_window() {
+    let clock = SendClock::new(10_000);
+    let (_scratch, engine) = clocked_engine("engine-send-undo-clock", Arc::clone(&clock));
+    seed(&engine);
+    sql(
+        &engine,
+        "UPDATE accounts SET state = 'paused' WHERE account_id = 'acct-1';",
+    );
+    let draft = create(&engine);
+    let saved = save(&engine, draft.draft_id(), None);
+    *engine.send_publish_hook.lock().unwrap() = Some(Box::new(move || clock.set(100_000)));
+
+    send(&engine, draft.draft_id(), saved.revision_id()).unwrap();
+
+    let row = block_on(engine.out_box()).unwrap().live.remove(0);
+    assert_eq!(row.hold_until, Some(Timestamp::from_millis(107_000)));
+    block_on(engine.shutdown()).unwrap();
+}
+
+#[test]
+fn a_scheduled_send_that_elapses_during_publication_is_refused() {
+    let clock = SendClock::new(1_000);
+    let (_scratch, engine) = clocked_engine("engine-send-schedule-clock", Arc::clone(&clock));
+    seed(&engine);
+    sql(
+        &engine,
+        "UPDATE accounts SET state = 'paused' WHERE account_id = 'acct-1';",
+    );
+    let draft = create(&engine);
+    let saved = save(&engine, draft.draft_id(), None);
+    *engine.send_publish_hook.lock().unwrap() = Some(Box::new(move || clock.set(12_000)));
+
+    let error = block_on(engine.schedule_send(
+        &engine.new_idempotency_key(),
+        draft.draft_id(),
+        saved.revision_id(),
+        &[],
+        SendSchedule {
+            at: Timestamp::from_millis(6_000),
+            unless_answered: false,
+        },
+    ))
+    .unwrap_err();
+
+    assert!(
+        matches!(error, EngineError::InvalidInput { .. }),
+        "{error:?}"
+    );
+    assert_eq!(count(&engine, "SELECT count(*) FROM send_attempts"), 0);
     block_on(engine.shutdown()).unwrap();
 }

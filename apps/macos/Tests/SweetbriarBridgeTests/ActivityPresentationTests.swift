@@ -77,6 +77,12 @@ struct ActivityPresentationTests {
                     title: "Proton isn't answering", detail: "Next retry in 1 minute"))
         #expect(
             p.condition(
+                .notAnswering(nextRetry: now.addingTimeInterval(90)), lastSync: nil, now: now,
+                kind: .imap)
+                == ActivityLine(
+                    title: "The mail server isn't answering", detail: "Next retry in 1 minute"))
+        #expect(
+            p.condition(
                 .rateLimited(until: now.addingTimeInterval(120)), lastSync: nil, now: now)
                 == ActivityLine(
                     title: "Proton asked Sweetbriar to slow down",

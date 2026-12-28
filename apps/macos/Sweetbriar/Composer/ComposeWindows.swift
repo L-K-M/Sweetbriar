@@ -19,17 +19,24 @@ final class ComposeWindows {
     private let openCore: @MainActor () async throws -> any ComposeSource
     /// What failed, for the error's title.
     enum Action {
-        case create, open
+        case create, open, delete
     }
 
     private let reportError: @MainActor (Action, any Error) -> Void
     private var pending: [UUID: Task<Void, Never>] = [:]
     private(set) var windows: [String: ComposeWindowController] = [:]
+    /// Where the next new compose window's top left goes. The first is
+    /// centered; later ones step down and across instead of covering it.
+    private var cascade = NSPoint.zero
     /// Stored drafts being opened, by draft id.
     private var opening: [String: Task<ComposeWindowController?, Never>] = [:]
+    /// Drafts being deleted; none of them opens meanwhile.
+    private var deleting: Set<String> = []
     /// A compose window opened or closed, or an open found its draft gone:
     /// the Drafts list reloads.
     var onWindowsChanged: (@MainActor () -> Void)?
+    /// Bring the main window's Out Box forward from a scheduled compose window.
+    var onOpenOutBox: (@MainActor () -> Void)?
     private var quitting: Task<Bool, Never>?
     private var isQuitting = false
     /// spec/08's `open_compose` span, from the command to the editor
@@ -136,12 +143,45 @@ final class ComposeWindows {
     /// Open a stored draft from the Drafts list. Its window comes forward if
     /// it is open or opening; a failure is reported.
     func open(draftId: String) {
+        guard !deleting.contains(draftId) else { return }
         if let controller = windows[draftId] {
             controller.showWindow(nil)
             return
         }
         guard opening[draftId] == nil else { return }
         _ = openStored(draftId, reportsErrors: true)
+    }
+
+    /// Delete a draft from the Drafts list, once the user agreed: its
+    /// window, if open, closes without saving first.
+    func delete(draftId: String) {
+        guard !isQuitting, opening[draftId] == nil, !deleting.contains(draftId), backups.beginCompose()
+        else { return NSSound.beep() }
+        deleting.insert(draftId)
+        let request = UUID()
+        pending[request] = Task { [self] in
+            defer {
+                pending[request] = nil
+                deleting.remove(draftId)
+                backups.endCompose()
+                onWindowsChanged?()
+            }
+            do {
+                let core = try await openCore()
+                // It may have been sent while the question was open.
+                switch try await core.draft(id: draftId).state {
+                case .editing: break
+                case .queued:
+                    throw CoreFailure.unavailable(
+                        reason: "It is being sent. Cancel it in the Out Box first.")
+                default: return
+                }
+                if let window = windows[draftId], !(await window.closeForDeletionAndWait()) { return }
+                _ = try await core.discardDraft(idempotencyKey: request.uuidString, draftId: draftId)
+            } catch {
+                if !isQuitting { reportError(.delete, error) }
+            }
+        }
     }
 
     /// AppKit restoration (spec/08 "Windows"): the same admission and
@@ -156,7 +196,7 @@ final class ComposeWindows {
     private func openStored(
         _ draftId: String, reportsErrors: Bool
     ) -> Task<ComposeWindowController?, Never>? {
-        guard !isQuitting, backups.beginCompose() else { return nil }
+        guard !isQuitting, !deleting.contains(draftId), backups.beginCompose() else { return nil }
         let task = Task { [self] () -> ComposeWindowController? in
             defer { opening[draftId] = nil }
             do {
@@ -240,11 +280,15 @@ final class ComposeWindows {
             },
             replyAccountSource: source as? any ReplyAccountSource,
             fenceSource: source as? any RecipientFenceSource,
-            opening: opening)
+            opening: opening,
+            onOpenOutBox: { [weak self] in self?.onOpenOutBox?() })
+        if windows.isEmpty { cascade = .zero }
+        if let window = controller.window { cascade = window.cascadeTopLeft(from: cascade) }
         windows[draftId] = controller
         controller.onClosed = { [weak self] in
             guard let self else { return }
             windows[draftId] = nil
+            if windows.isEmpty { cascade = .zero }
             backups.endCompose()
             onWindowsChanged?()
         }
@@ -253,6 +297,16 @@ final class ComposeWindows {
         if !isQuitting { controller.showWindow(nil) }
         onWindowsChanged?()
         return controller
+    }
+
+    /// Every send that has begun is in the Out Box, or was given up: a
+    /// quit asks about unsent mail after this.
+    func finishQueueing() async {
+        for controller in Array(windows.values) { await controller.finishQueueing() }
+    }
+
+    func quitRefused() {
+        for controller in windows.values { controller.quitRefused() }
     }
 
     /// Called before Backups/Core shutdown. A failure leaves the owner usable
