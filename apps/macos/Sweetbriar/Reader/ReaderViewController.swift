@@ -9,6 +9,17 @@ enum ReaderPage: Equatable {
     case up
 }
 
+/// What closing a reader does with a note still being edited.
+enum PendingNotes {
+    /// Saved, and awaited where the close awaits: the archive the note
+    /// was typed against stays, as on a quit.
+    case save
+    /// Dropped: a restore was admitted or swapped the archive the note
+    /// was typed against, or the core closed, and no replaced-store
+    /// content may be saved back (spec/08 "Backups and restore").
+    case drop
+}
+
 @MainActor
 final class ReaderViewController: NSViewController {
     let model: ReaderModel
@@ -33,6 +44,13 @@ final class ReaderViewController: NSViewController {
 
     /// A note save `close` started, awaited by `closeAndWait`.
     private var closingNote: Task<Void, Never>?
+    /// Whether a restore is under way, from its admission to its
+    /// outcome. A close then saves no note: the save could wait out the
+    /// swap on the core's lock and land in the restored archive (spec/08
+    /// "Backups and restore"). Not `canWrite`, which a quit also clears
+    /// before its retirement saves the notes still being edited.
+    private let isRestoring: @MainActor () -> Bool
+    private let reportClosingNoteError: @MainActor (any Error) -> Void
     /// Which commit owns `closingNote`: a commit made while one is in
     /// flight must not be cleared by the older task finishing.
     private var closingGeneration: UInt = 0
@@ -87,6 +105,10 @@ final class ReaderViewController: NSViewController {
     /// The tint the header shows, if any.
     private(set) var headerTint: MessageWindowTint?
     private let reads = ArchiveViewTasks()
+    /// Asks where Save As… puts a file; tests answer for the user.
+    lazy var chooseDestination: @MainActor (String) async -> URL? = { [weak self] in
+        await self?.askForDestination($0)
+    }
     private let memory: ReadingViewMemory
     private let opener: @MainActor (URL) -> Bool
     /// Tests answer a warned link themselves; nil asks the user with a
@@ -110,9 +132,13 @@ final class ReaderViewController: NSViewController {
         ),
         appearance: AppearanceModel? = nil,
         latency: LatencyRecorder = .shared,
-        mailComposer: (@MainActor (URL) -> Bool)? = nil
+        mailComposer: (@MainActor (URL) -> Bool)? = nil,
+        isRestoring: @escaping @MainActor () -> Bool = { false },
+        reportClosingNoteError: @escaping @MainActor (any Error) -> Void = { _ in }
     ) {
         self.model = model
+        self.isRestoring = isRestoring
+        self.reportClosingNoteError = reportClosingNoteError
         self.appearance = appearance
         self.latency = latency
         self.mailComposer = mailComposer
@@ -574,9 +600,23 @@ final class ReaderViewController: NSViewController {
         readingNote.isHidden = false
     }
 
+    private var closeRequested = false
+
     func close() {
+        guard !closeRequested else { return }
         cancelBodyPresentationAction()
-        commitNoteDraft()
+        prepareNoteForClose()
+        closeRequested = true
+        tearDown()
+    }
+
+    /// Drop a note still being edited, so neither a close nor the
+    /// editor's end of editing saves it (`PendingNotes.drop`).
+    func dropNoteDraft() {
+        noteDraft = nil
+    }
+
+    private func tearDown() {
         if let textSizeObserver {
             NotificationCenter.default.removeObserver(textSizeObserver)
             self.textSizeObserver = nil
@@ -602,28 +642,29 @@ final class ReaderViewController: NSViewController {
     /// `closeAndWait` commits and awaits the save before the teardown,
     /// because a task created inside `close` does not start until
     /// `close` has already closed the model.
-    private func commitNoteDraft() {
-        guard let noteDraft, noteEditor.isEditing else { return }
+    func prepareNoteForClose() {
+        guard !closeRequested, let noteDraft, noteEditor.isEditing, !isRestoring() else { return }
         let messageID = noteDraft.messageId
         let text = noteEditor.text
         let confirmed = noteDraft.note ?? ""
         guard text != confirmed else { return }
-        // Captured before the task: `close` tears the model down as this
-        // close proceeds, and reaching through `self` afterwards would
-        // write to a closed model.
-        let model = self.model
+        // Made before the task: `close` closes the model before the task
+        // runs, and a write through the closed model would be skipped.
+        let write = model.closingNoteWrite(text, messageID: messageID)
         noteSent = (messageID, text)
         // The editor's own end-editing saves through `saveNote`; this
         // covers a first responder that does not resign at all, and is
-        // idempotent so a second call — `closeAndWait` commits before it
-        // tears down, `close` commits again — writes nothing.
+        // idempotent so a second call — the retirement's `close`, then
+        // its `closeAndWait` — writes nothing.
         self.noteDraft?.note = text
         closingGeneration &+= 1
         let generation = closingGeneration
+        let reportClosingNoteError = reportClosingNoteError
         closingNote = Task { @MainActor [weak self] in
             do {
-                try await model.setNote(text, messageID: messageID)
+                try await write()
             } catch {
+                if !Task.isCancelled { reportClosingNoteError(error) }
                 // The pane is on its way out; put the last note the
                 // store confirmed back, so a later open does not show
                 // text the store never took. Only for the message this
@@ -639,13 +680,23 @@ final class ReaderViewController: NSViewController {
         }
     }
 
+    /// The note save a close started, while it runs: a message window
+    /// goes away at once, and `MessageWindows` keeps its save for the
+    /// retirement to await or restore admission to cancel.
+    var noteSaveInFlight: Task<Void, Never>? { closingNote }
+
     func closeAndWait() async {
+        cancelBodyPresentationAction()
         // Commit and await the save before the teardown below: a task
         // created in `close` does not start until this returns, by
-        // which time `model.close()` has already run.
-        commitNoteDraft()
+        // which time `model.close()` has already run. The teardown
+        // doesn't commit again: a save that failed has put the
+        // confirmed note back, and another commit would start a write
+        // nothing awaits.
+        prepareNoteForClose()
+        closeRequested = true
         await closingNote?.value
-        close()
+        tearDown()
         await reads.waitForRetirement()
     }
 
@@ -981,6 +1032,11 @@ final class ReaderViewController: NSViewController {
                 guard let self else { return }
                 self.reads.run { await self.activateAttachment(partID) }
             }
+            let name = attachment.displayName
+            row.onSave = { [weak self] in
+                guard let self else { return }
+                Task { await self.saveAttachment(partID, named: name) }
+            }
         }
         attachments.isHidden = attachments.arrangedSubviews.isEmpty
     }
@@ -994,6 +1050,39 @@ final class ReaderViewController: NSViewController {
             guard ticket == model.navigationTicket else { return }
             showError(error)
         }
+    }
+
+    /// Save As…: ask where, then copy the attachment there. Only the
+    /// copy belongs to `reads`: a quit waits for it, never for the panel.
+    func saveAttachment(_ partID: String, named name: String) async {
+        let ticket = model.navigationTicket
+        guard let destination = await chooseDestination(Self.fileName(name)),
+            ticket == model.navigationTicket
+        else { return }
+        await reads.run { [self] in
+            do {
+                try await model.saveAttachment(partID: partID, to: destination)
+            } catch {
+                // Said even when another message is shown by now.
+                showError(error)
+            }
+        }.value
+    }
+
+    /// The sender's name for a file, as the save panel can offer it: no
+    /// path separators, and not hidden by a leading dot.
+    static func fileName(_ name: String) -> String {
+        let flat = name.map { "/:".contains($0) ? "-" : String($0) }.joined()
+        let shown = String(flat.drop { $0 == "." || $0.isWhitespace })
+        return shown.isEmpty ? "Attachment" : shown
+    }
+
+    private func askForDestination(_ name: String) async -> URL? {
+        guard let window = view.window, window.attachedSheet == nil else { return nil }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = name
+        panel.canCreateDirectories = true
+        return await panel.beginSheetModal(for: window) == .OK ? panel.url : nil
     }
 
     /// Called only by a pane's current, user-activated link policy.
