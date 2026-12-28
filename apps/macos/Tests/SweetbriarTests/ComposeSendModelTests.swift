@@ -381,6 +381,28 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
         #expect(keys.count == 3 && keys[0] == keys[1] && keys[1] != keys[2])
     }
 
+    /// The scheduled condition is part of the action: retrying with a
+    /// different "unless someone replies" choice cannot replay the old
+    /// success receipt and keep the old condition.
+    @Test func changingUnlessAnsweredStartsANewScheduledAction() async throws {
+        let source = FakeSendSource()
+        await source.configure(error: CoreFailure.unavailable(reason: "not now"))
+        let model = makeModel(
+            source, FakeSendSettingsSource(), GatedSleep(), SettleSpy(), CloseSpy())
+        let time = Date(timeIntervalSince1970: 1_900_000_000)
+
+        #expect(await !model.schedule(at: time))
+        model.unlessAnswered = true
+        #expect(await !model.schedule(at: time))
+        #expect(await !model.schedule(at: time))
+
+        let sends = await source.sends
+        #expect(sends.count == 3)
+        #expect(sends[0].key != sends[1].key)
+        #expect(sends[1].key == sends[2].key)
+        #expect(sends.map(\.unlessAnswered) == [false, true, true])
+    }
+
     @Test func anUnacknowledgedNoticeAsksAndSendPassesItsAck() async throws {
         let source = FakeSendSource()
         await source.configure(notice: makeNotice(ack: "ack-1"))

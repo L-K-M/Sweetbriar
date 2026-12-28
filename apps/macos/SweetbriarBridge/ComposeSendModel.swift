@@ -64,12 +64,14 @@ public final class ComposeSendModel {
     private let holdNow: @Sendable () -> ContinuousClock.Instant
     private let sleep: @Sendable (Duration) async throws -> Void
 
-    /// The action's key, revision and time: a retry of the same action
-    /// replays the key, a new saved revision or another time starts a new
-    /// action (spec/07).
+    /// The action's key, revision, time and scheduled condition: a retry
+    /// of the same action replays the key, while a new saved revision,
+    /// another time or a changed "unless someone replies" choice starts a
+    /// new action (spec/07).
     private var sendKey: String?
     private var sendRevision: String?
     private var sendTime: Date?
+    private var sendUnlessAnswered: Bool?
     private var cancelKey: String?
     private var cancelAttemptId: String?
     private var holdTask: Task<Void, Never>?
@@ -148,9 +150,13 @@ public final class ComposeSendModel {
             fail(with: error)
             return false
         }
-        if sendRevision != revision || sendTime != time {
+        let condition = time == nil ? nil : unlessAnswered
+        if sendRevision != revision || sendTime != time
+            || sendUnlessAnswered != condition
+        {
             sendRevision = revision
             sendTime = time
+            sendUnlessAnswered = condition
             sendKey = UUID().uuidString
         }
         guard let key = sendKey else {
@@ -322,6 +328,7 @@ public final class ComposeSendModel {
         sendKey = nil
         sendRevision = nil
         sendTime = nil
+        sendUnlessAnswered = nil
         cancelKey = nil
         cancelAttemptId = nil
     }
