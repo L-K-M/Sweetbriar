@@ -20,6 +20,21 @@ enum GraphAuthError: LocalizedError, Equatable {
     }
 }
 
+/// Why a sign-in that already reached Microsoft could not connect its
+/// mailbox. These are not user cancellations and must say what to do.
+enum GraphSetupError: LocalizedError, Equatable {
+    case archiveReadOnly, archiveChanged
+
+    var errorDescription: String? {
+        switch self {
+        case .archiveReadOnly:
+            "The archive is read-only or closed, so nothing was connected. Reopen it for writing, then try again."
+        case .archiveChanged:
+            "The archive changed while Microsoft sign-in was in progress, so nothing was connected. Close this sheet and try again."
+        }
+    }
+}
+
 /// The flow's rules, free of windows and sessions so tests can check them.
 enum GraphAuth {
     /// Sweetbriar's registration with Microsoft for work and school
@@ -347,6 +362,15 @@ struct GraphAccountSheet: View {
     /// The page is open in a browser that won't tell when it closes.
     private var waitsForLink: Bool { session?.opensAsLink == true && !connecting }
 
+    /// Keep a setup refusal actionable, and give an unexpected cancellation
+    /// a human recovery path rather than a raw Cocoa error string.
+    nonisolated static func connectFailureMessage(_ error: any Error) -> String {
+        if error is CancellationError {
+            return "Sign-in stopped before the mailbox connected. Close this sheet and try again."
+        }
+        return error.localizedDescription
+    }
+
     private func signIn() {
         var tenantID: String?
         var clientID = GraphAuth.client
@@ -387,7 +411,7 @@ struct GraphAccountSheet: View {
                         try await connect(tenant, client, Data(code.utf8), Data(verifier.utf8))
                         dismiss()
                     } catch {
-                        message = error.localizedDescription
+                        message = Self.connectFailureMessage(error)
                     }
                 }) {
                     connecting = false

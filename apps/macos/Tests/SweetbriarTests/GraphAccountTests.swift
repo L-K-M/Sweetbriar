@@ -235,4 +235,23 @@ struct GraphAccountTests {
             #expect(!error.localizedDescription.contains("nope"))
         }
     }
+
+    @Test func aConnectRefusalExplainsWhyNothingConnected() {
+        #expect(
+            GraphSetupError.archiveReadOnly.localizedDescription
+                == "The archive is read-only or closed, so nothing was connected. Reopen it for writing, then try again.")
+        #expect(
+            GraphSetupError.archiveChanged.localizedDescription
+                == "The archive changed while Microsoft sign-in was in progress, so nothing was connected. Close this sheet and try again.")
+        #expect(
+            GraphAccountSheet.connectFailureMessage(GraphSetupError.archiveChanged)
+                .contains("Close this sheet and try again."))
+        #expect(
+            GraphAccountSheet.connectFailureMessage(CancellationError())
+                == "Sign-in stopped before the mailbox connected. Close this sheet and try again.")
+        let keychain = NSError(
+            domain: "test", code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "The login keychain is locked."])
+        #expect(GraphAccountSheet.connectFailureMessage(keychain) == "The login keychain is locked.")
+    }
 }
