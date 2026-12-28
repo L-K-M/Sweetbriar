@@ -188,7 +188,10 @@ user-granted permission path.
   problems are shown before confirmation: each source's mailbox name,
   message count and size, the first eight in inventory order and then
   how many more. An ambiguous source needs its own variant choice.
-  Progress is polled with at most one request in flight. Closing the
+  Progress is polled with at most one request in flight. The sheet's
+  actions sit at the trailing edge, as a macOS sheet's do: Import, then
+  Done once it finishes, is the default button, and the non-destructive
+  Close or Later button answers Escape. Closing the
   progress sheet leaves the job running; Cancel waits for `cancel_job`'s
   receipt. The shell keeps its active job's id and reattaches after a
   restart. A failed or cancelled job says so, and its committed messages

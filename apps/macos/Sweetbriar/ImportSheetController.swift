@@ -88,7 +88,14 @@ final class ImportSheetController: NSViewController {
 
         // The default button sits rightmost: Import before it starts,
         // Done once it finished (Return), Close in between (Escape).
-        let buttons = NSStackView(views: [cancelButton, showReportButton, closeButton, confirmButton])
+        // The spacer takes the row's slack so the actions keep a macOS
+        // sheet's trailing edge.
+        let actionSpacer = NSView()
+        actionSpacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        actionSpacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        let buttons = NSStackView(views: [
+            actionSpacer, cancelButton, showReportButton, closeButton, confirmButton,
+        ])
         buttons.orientation = .horizontal
         buttons.spacing = 8
         let report = NSStackView(views: [reportStatus, retryButton])
@@ -147,6 +154,7 @@ final class ImportSheetController: NSViewController {
             inventory.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40),
             problems.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40),
             choicesScroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40),
+            buttons.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40),
         ])
         view = content
         observe()
