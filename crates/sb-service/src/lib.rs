@@ -14,9 +14,9 @@ mod appearance;
 mod bodies;
 pub use accounts::{
     AddressMode, BeginProtonSignIn, BreakerResolution, BridgeAccountAdded, BridgeAccountParams,
-    BridgeIdentity, CredentialPause, EndpointSecurity, IdentitySendable, ImapAccountParams,
-    ProtonSignInParams, ProtonSignInStep, ProtonVerificationAnswer, ProtonVerificationChallenge,
-    SignInState, certificate_fingerprint_from_pem,
+    BridgeIdentity, CredentialPause, EndpointSecurity, FolderRole, IdentitySendable,
+    ImapAccountParams, ProtonSignInParams, ProtonSignInStep, ProtonVerificationAnswer,
+    ProtonVerificationChallenge, SignInState, certificate_fingerprint_from_pem,
 };
 pub use appearance::{
     AccountAppearance, AccountAppearanceChange, AccountColor, Appearance, AppearanceAssignment,
@@ -32,8 +32,9 @@ mod compose;
 pub use compose::{ComposeCatalog, ComposeIdentity, MarkdownPaste, PasteLoss};
 mod diagnostics;
 pub use diagnostics::{
-    DiagnosticsAccount, DiagnosticsCoverage, DiagnosticsIntegrity, DiagnosticsPackage,
-    DiagnosticsProton, DiagnosticsRefusal, ProtonListingState,
+    DiagnosticsAccount, DiagnosticsCoverage, DiagnosticsEvent, DiagnosticsEventValue,
+    DiagnosticsIntegrity, DiagnosticsPackage, DiagnosticsProton, DiagnosticsRefusal,
+    ProtonListingState,
 };
 mod drafts;
 mod error;

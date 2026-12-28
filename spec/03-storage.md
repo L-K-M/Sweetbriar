@@ -29,7 +29,12 @@ Rests on research [04-data-safety](../research/04-data-safety.md),
   renditions/<lease token>/       one private directory per body or
                                   attachment lease (07); removed on
                                   release, at shutdown, and at open by
-                                  the core that took the lock
+                                  the core that took the lock. Nothing
+                                  here outlives a power cut: files are
+                                  written under a temporary name and
+                                  renamed, but only an attachment's
+                                  file is flushed first, so that its
+                                  quarantine mark lands with it
 ```
 
 A writable open first creates any missing ancestors of the data root,
@@ -1006,8 +1011,9 @@ The process holds `<data root>.lock` throughout.
    - mark every `pending`, `in_flight` or `parked` intent `quarantined`
      with `quarantine_reason='restore'`;
    - mark every send attempt in `held`, `queued` or `submitting` as
-     `outcome_unknown`. Their outcome after the backup is unknown, and
-     they are never resent automatically;
+     `outcome_unknown`, and its `pending` or `rcpt_accepted` recipients
+     `unknown` (05 "On `outcome_unknown`"). Their outcome after the
+     backup is unknown, and they are never resent automatically;
    - rewrite each `backup_generations.location` inside the data root to
      point into the preserved root, where it will be after the swap.
      Locations outside the data root stay as they are;

@@ -395,7 +395,7 @@ fn repaired_null_empty_and_header_precedence_keep_the_five_distinct_rules() {
     let (_scratch, resources) = published(b"Subject:\r\n\r\n", 1);
     edit(
         &resources,
-        "INSERT INTO message_headers(message_id,raw_fields,subject,from_json,header_message_id,references_json,date_header,fetched_at) VALUES(1,x'','','[{\"name\":\"HEADER SENDER\",\"address\":\"header@x.test\"}]','<header@x.test>','[]',17,0)",
+        "INSERT INTO message_headers(message_id,raw_fields,subject,from_json,header_message_id,references_json,date_header,fetched_at) VALUES(1,x'','','[{\"name\":\"HEADER SENDER\",\"address\":\"header@x.test\"}]','<header@x.test>','[]',7,0)",
     );
     refresh(&resources);
     let before = generations(&resources);
@@ -412,7 +412,7 @@ fn repaired_null_empty_and_header_precedence_keep_the_five_distinct_rules() {
     assert_eq!(
         number(
             &resources,
-            "SELECT count(*) FROM d_list_rows WHERE subject='' AND sender='HEADER SENDER' AND sort_date=17 AND has_attachments=0"
+            "SELECT count(*) FROM d_list_rows WHERE subject='' AND sender='HEADER SENDER' AND sort_date=7 AND has_attachments=0"
         ),
         1
     );
@@ -688,17 +688,17 @@ fn eligible_without_observation_is_corrupt_and_unready_or_current_inputs_are_qui
     assert_eq!(state(&resources), before);
     edit(
         &resources,
-        "UPDATE d_message_summary SET parser_version=2,parse_state='ok'",
+        "UPDATE d_message_summary SET parser_version=3,parse_state='ok'",
     );
     assert!(block_on(resources.begin_activation(1)).unwrap().is_none());
     edit(
         &resources,
-        "UPDATE d_message_summary SET parser_version=3,parse_state='failed'; UPDATE acquisitions SET object_state='missing'",
+        "UPDATE d_message_summary SET parser_version=4,parse_state='failed'; UPDATE acquisitions SET object_state='missing'",
     );
     assert!(block_on(resources.begin_activation(1)).unwrap().is_none());
     edit(
         &resources,
-        "UPDATE store_meta SET value='3' WHERE key='mime_repair_target'",
+        "UPDATE store_meta SET value='4' WHERE key='mime_repair_target'",
     );
     assert!(matches!(
         block_on(resources.begin_activation(1)),

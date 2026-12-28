@@ -15,6 +15,7 @@ use mail_parser::{
 use sb_types::time::Timestamp;
 
 use crate::limits::SNIPPET_BYTES;
+use crate::search_document::{HiddenText, html_to_plain_text};
 use crate::summary::{MailboxAddress, MessageSummary};
 use crate::walk::{Cte, Region, TextExtent};
 
@@ -22,6 +23,13 @@ use crate::walk::{Cte, Region, TextExtent};
 fn x_original_to() -> HeaderName<'static> {
     HeaderName::from("x-original-to")
 }
+
+/// The headers that mark an automatic message: RFC 3834's field, and
+/// what responders older than it send.
+const AUTO_SUBMITTED: &str = "auto-submitted";
+const X_AUTOREPLY: &str = "x-autoreply";
+const X_AUTORESPOND: &str = "x-autorespond";
+const PRECEDENCE: &str = "precedence";
 
 /// Parser for the summary's header fields (and only those). Used on the
 /// bounded root header block in the partial path; the admitted path's
@@ -34,6 +42,10 @@ pub(crate) fn summary_parser() -> MessageParser {
         .header_id(HeaderName::ListId)
         .header_address(HeaderName::DeliveredTo)
         .header_address(x_original_to())
+        .header_text(HeaderName::from(AUTO_SUBMITTED))
+        .header_text(HeaderName::from(X_AUTOREPLY))
+        .header_text(HeaderName::from(X_AUTORESPOND))
+        .header_text(HeaderName::from(PRECEDENCE))
         .default_header_ignore()
 }
 
@@ -102,6 +114,28 @@ fn date_of(headers: &[Header<'_>]) -> Option<Timestamp> {
     ))
 }
 
+/// Whether a program sent the message by itself, such as an
+/// out-of-office reply or a delivery report (RFC 3834). Every
+/// `Auto-Submitted` value but `no` says so, whatever parameters or
+/// comment follow it; `X-Autoreply` and `X-Autorespond` say so by
+/// presence, whatever their value; of `Precedence` only `auto_reply`
+/// does, since mailing lists carry the others.
+fn is_automatic(headers: &[Header<'_>]) -> bool {
+    let first_word = |name: &'static str| {
+        let text = text_of(headers, HeaderName::from(name))?;
+        let word = text
+            .trim_start()
+            .split(|c: char| c == ';' || c == '(' || c.is_whitespace())
+            .next()?;
+        (!word.is_empty()).then(|| word.to_ascii_lowercase())
+    };
+    first_word(AUTO_SUBMITTED).is_some_and(|word| word != "no")
+        || [X_AUTOREPLY, X_AUTORESPOND]
+            .into_iter()
+            .any(|name| field(headers, HeaderName::from(name)).is_some())
+        || first_word(PRECEDENCE).is_some_and(|word| word == "auto_reply")
+}
+
 /// Fill a summary's header fields from any parsed header block —
 /// `message.parts[0].headers` on the admitted path, or a bounded
 /// re-parse of the root block on the partial path.
@@ -122,6 +156,7 @@ pub(crate) fn extract_headers(headers: &[Header<'_>], summary: &mut MessageSumma
             .collect(),
     );
     summary.set_list_id(id_of(headers, HeaderName::ListId));
+    summary.set_automatic(is_automatic(headers));
     let mut delivered = Vec::new();
     for name in [HeaderName::DeliveredTo, x_original_to()] {
         for value in fields(headers, name) {
@@ -143,7 +178,7 @@ fn plain_preview(text: &str) -> Option<String> {
 }
 
 fn html_preview(html: &str) -> Option<String> {
-    plain_preview(&crate::search_document::html_to_plain_text(html))
+    plain_preview(&html_to_plain_text(html, HiddenText::Kept))
 }
 
 /// Preview the body part upstream `Message::body_preview` would choose,

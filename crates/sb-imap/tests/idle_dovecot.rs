@@ -86,6 +86,9 @@ async fn dovecot_idle_renews_stops_and_keeps_the_message_unseen() {
         .unwrap();
     drop(operation);
 
+    // Dovecot speaks NOTIFY; asking must leave the session as it was.
+    assert!(client.notify_others().await.unwrap());
+
     let after = client.flag_sweep().await.unwrap().observation;
     assert_eq!(after.coverage, FlagCoverage::Complete);
     assert_eq!(after.inventory, before.inventory);

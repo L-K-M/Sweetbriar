@@ -196,6 +196,12 @@ impl SendBackoff {
         self.next.remove(attempt_id);
     }
 
+    /// The network may answer again: every attempt is worth claiming
+    /// now, and its waits start over.
+    pub(crate) fn reset(&mut self) {
+        self.next.clear();
+    }
+
     /// The earliest backoff deadline, so the worker's poll wait wakes
     /// for it (spec/05 step 7).
     pub(crate) fn earliest_deadline(&self) -> Option<Timestamp> {

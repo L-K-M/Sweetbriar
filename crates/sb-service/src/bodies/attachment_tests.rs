@@ -94,8 +94,14 @@ fn service_attachment_fields_and_generated_names() {
         assert_eq!(lease.media_type, "application/pdf");
         assert_eq!(lease.byte_length, 8);
         assert_eq!(fs::read(&lease.file_path).unwrap(), b"%PDF-1.4");
-        // The leased name is generated; sender names never enter a path.
-        assert_eq!(Path::new(&lease.file_path).file_name().unwrap(), "file-0");
+        // The leased name comes from the sanitized display name, not the
+        // sender-controlled spelling: both of these lose their path syntax.
+        let expected = if sender_name == "../x" {
+            "x"
+        } else {
+            "etc-passwd"
+        };
+        assert_eq!(Path::new(&lease.file_path).file_name().unwrap(), expected);
         assert_eq!(
             directory(&lease).file_name().unwrap().to_str().unwrap(),
             lease.lease_id
@@ -185,7 +191,7 @@ fn service_dropped_attachment_open_cleans_after_publication() {
     wait(|| {
         fs::read_dir(cache.join("renditions"))
             .unwrap()
-            .any(|entry| entry.unwrap().path().join("file-0").exists())
+            .any(|entry| entry.unwrap().path().join("x").exists())
     });
     drop(future);
     wait(|| fs::read_dir(cache.join("renditions")).unwrap().count() == 0);

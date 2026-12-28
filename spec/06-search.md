@@ -178,7 +178,10 @@ timers, receipts and rebuild orchestration remain in their later steps.
 
 ### Runtime publication worker (M1.6e1b)
 
-- One counted engine worker coalesces startup and committed-import wakeups.
+- One counted engine worker coalesces startup and committed-work wakeups.
+  The writer tells it after every commit that queued index work, whichever
+  producer made it: an import, any account's sync, a repair or a rebuild. A
+  producer needs no wake of its own.
   A wake arriving during a pass or just before parking is retained. Capture,
   object reads and extraction use the blocking pool outside the writer;
   publication uses Index priority and retains the 200-document/2,000,000-byte
@@ -581,6 +584,7 @@ Nodes have these shapes:
 | Shape | Operands |
 |---|---|
 | `{"text": string}` | literal term or phrase, never raw MATCH syntax |
+| `{"prefix": string}` | the same, its last token matching every term it starts |
 | `{"field": field, "op": op, "value": string}` | fields/operators from the table above |
 | `{"flag": flag}` | `seen`, `flagged`, `answered`, `draft` |
 | `{"tag": uuid}`, `{"has": kind}` | tag id; `attachment` or `note` |
@@ -622,7 +626,7 @@ and_expr:= unary (("AND")? unary)*
 unary   := ("-" | "NOT") unary | "(" query ")" | atom
 atom    := value | key ":" value
 key     := [a-z]+ ("." [a-z]+)?
-value   := bare | '"' quoted '"'
+value   := (bare | '"' quoted '"') "*"?
 ```
 
 - Whitespace is Unicode whitespace. Uppercase `AND`, `OR`, `NOT` are
@@ -651,7 +655,7 @@ value   := bare | '"' quoted '"'
   serialize ids. `size.lt`, `size.eq`, `size.gt` take decimal bytes.
 - `before`, `after`, `on` take `YYYY-MM-DD@IANA-zone`; `within` takes
   `days@IANA-zone@clock-ms`. The parser also accepts a date without `@zone`
-  or days without context using its required `ParseContext { tz, clock }`.
+  or days without context using its required `ParseContext`'s zone and clock.
   The canonical formatter always emits explicit context, so reopening never
   changes relative dates. Validate zone names and dates; never use the
   machine's timezone implicitly. `before` is strictly before local day
@@ -661,9 +665,28 @@ value   := bare | '"' quoted '"'
   date or arithmetic overflow is invalid input. Predicates use sort_date.
 - Each text value is one literal token sequence; multiple tokens in one
   value are a phrase. Thus punctuation identifiers and quoted phrases use
-  the same unicode61 tokenization as the index. No implicit prefix, fuzzy
-  match or raw FTS operators in v1; `*` is punctuation, not an operator.
-  The prefix index remains reserved for a later explicit prefix contract.
+  the same unicode61 tokenization as the index. No fuzzy match or raw FTS
+  operators in v1.
+- **Turkish `i` and `ı`:** the tokenizer folds the capitals `I` and `İ` to
+  `i` and keeps the small `ı`, so the capitals don't say which letter was
+  meant. A value matches with either letter in every place: `ısparta`,
+  `isparta` and `ISPARTA` find the same mail, and so do `diyarbakır` and
+  `DİYARBAKIR`. One with more than four of these letters matches as it is,
+  with every `ı` as `i` and with every `i` as `ı`. The index and the
+  parsed query stay as they are; only the match expression names the
+  other spellings.
+- **Prefixes:** a `*` right after a bare or quoted text value (`invo*`,
+  `"tax invo"*`) makes its last token match every term it starts; the
+  tokens before it stay whole. It is part of `text` and `contains` values
+  only: elsewhere it is an `invalid_value`. Anywhere else in a value `*`
+  is punctuation. In JSON a prefix is `{"prefix": string}`, or a field with
+  the op `prefix`; canonical text always quotes the value.
+- **Text still being typed:** the last word of a search field may be
+  unfinished. With `ParseContext.typing`, a bare text value that ends the
+  input is a prefix once its last token has three characters, so results
+  appear before the word is complete. A quoted value, a word followed by a
+  space and a negated word stay whole. The parsed query says what matched:
+  its JSON, and a view saved from it, hold the prefix.
 - Canonical formatting preserves tree order and groups expressions as
   needed; parsing it reconstructs the same tree modulo flattened AND/OR
   groups, singleton AND/OR and `is:unread`'s NOT spelling. Chips edit this
@@ -876,7 +899,7 @@ An invalid consumed context is an invalid value at that input value token.
   to its key). A malformed key prefix points to that prefix; whitespace before
   a colon fails at the colon, whitespace after it
   leaves a missing value at the following token/EOF.
-- All twelve JSON node forms have text spellings. Canonical flags use is:read,
+- All thirteen JSON node forms have text spellings. Canonical flags use is:read,
   is:flagged, is:answered and is:draft; NOT seen may also parse from is:unread.
   Known field stems with unsupported suffixes, and size without lt/eq/gt,
   are invalid_operator. Other well-formed unknown keys are unknown_key.

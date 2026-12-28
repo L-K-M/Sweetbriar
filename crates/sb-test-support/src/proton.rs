@@ -338,6 +338,22 @@ impl FakeMessage {
         self
     }
 
+    pub fn with_subject(mut self, subject: &str) -> Self {
+        self.subject = subject.to_owned();
+        self
+    }
+
+    pub fn from_address(mut self, address: &str) -> Self {
+        self.sender = json!({"Name": "", "Address": address});
+        self
+    }
+
+    /// Sets the flag Proton gives its own autoresponder's messages.
+    pub fn autoresponse(mut self) -> Self {
+        self.flags |= 1 << 4;
+        self
+    }
+
     /// Replaces the stored header block (M2.16a).
     pub fn with_header(mut self, block: &str) -> Self {
         self.header = block.to_owned();
@@ -522,6 +538,14 @@ pub enum Fault {
     OnceAt {
         path: String,
         fault: Box<Fault>,
+    },
+    /// Holds every request for `path`, or below it if it ends in `/`,
+    /// until the test replaces the fault, then serves it as if it had
+    /// just come; other requests pass meanwhile. The request is in
+    /// [`FakeProtonServer::requests`] while it waits, so a test can
+    /// order what it does against it without a timed stall.
+    HoldAt {
+        path: String,
     },
     /// Applies to the next send (`POST /mail/v4/messages/{id}`) only,
     /// then clears itself; a draft creation (`POST
@@ -1174,6 +1198,17 @@ impl FakeProtonServer {
         self.log.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// Forgets the requests so far and every event but the last, for a
+    /// run too long to keep them. The client must have read the events.
+    pub fn forget_history(&self) {
+        self.log.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        for account in state.accounts.values_mut() {
+            let old = account.events.len().saturating_sub(1);
+            account.events.drain(..old);
+        }
+    }
+
     /// How many flag mutation calls the server has handled (plan
     /// M3.1a). A fault answered before the route, or a refused
     /// connection, does not count: nothing reached the handler.
@@ -1584,6 +1619,17 @@ fn header_str(headers: &hyper::HeaderMap, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// How often a held request ([`Fault::HoldAt`]) looks whether it may go.
+const HOLD_TICK: Duration = Duration::from_millis(5);
+
+fn holds(faults: &Mutex<Option<Fault>>, path: &str) -> bool {
+    matches!(
+        &*faults.lock().unwrap_or_else(|e| e.into_inner()),
+        Some(Fault::HoldAt { path: at })
+            if at == path || at.ends_with('/') && path.starts_with(at.as_str())
+    )
+}
+
 async fn dispatch(
     request: Request<Incoming>,
     state: &Arc<Mutex<State>>,
@@ -1593,6 +1639,9 @@ async fn dispatch(
     path: &str,
     query: Option<&str>,
 ) -> Result<Response<Full<Bytes>>, io::Error> {
+    while holds(faults, path) {
+        tokio::time::sleep(HOLD_TICK).await;
+    }
     // Read and clear a one-shot fault under one lock, so two concurrent
     // requests can't both take it.
     let fault = {
@@ -1694,6 +1743,8 @@ async fn dispatch(
             // One-shot faults are unwrapped into their inner fault
             // before the match.
             Fault::Once(_) | Fault::OnceAt { .. } | Fault::OnceSend(_) | Fault::Then(..) => {}
+            // Another path's hold, or one set after the check above.
+            Fault::HoldAt { .. } => {}
         }
     }
 

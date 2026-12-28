@@ -29,7 +29,7 @@ settings:
     CODE_SIGN_IDENTITY: "-"
     CODE_SIGN_STYLE: Manual
     DEVELOPMENT_TEAM: ""
-    MARKETING_VERSION: "0.0.1"
+    MARKETING_VERSION: "0.1.0"
     # Linker warnings fail the build too, like the compilers' (spec/08
     # strictness): an object built for a newer macOS than the app's
     # minimum, say.
@@ -105,6 +105,15 @@ targets:
         CFBundleVersion: "1"
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSPrincipalClass: NSApplication
+        CFBundleURLTypes:
+          - CFBundleURLName: ch.lkmc.sweetbriar.microsoft
+            CFBundleURLSchemes:
+              - ch.lkmc.sweetbriar
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: ch.lkmc.sweetbriar.mailto
+            CFBundleURLSchemes:
+              - mailto
+        NSAppleEventsUsageDescription: Sweetbriar reads account settings from Apple Mail when you choose to import accounts. It does not request passwords or messages.
 
   SweetbriarCoreTests:
     type: bundle.unit-test

@@ -130,7 +130,9 @@ where Proton differs.
   upload from the draft (05 step 3). Network errors back off
   exponentially from 1 s
   to 5 min, and, as for IMAP, a session that hasn't completed a pass
-  doesn't reset the backoff. A request that may have reached Proton (a
+  doesn't reset the backoff. `retry_connections` (07) ends a wait after
+  a network or server error, a queued send's included, and starts the
+  backoff over; it never shortens a `Retry-After`. A request that may have reached Proton (a
   timeout, or a connection lost after it was sent) is retried only when
   its method is idempotent; a sign-in or refresh is never replayed. A
   request holds its in-flight slot until its body has been read.
@@ -180,7 +182,8 @@ its label id appended, as in "Travel (l1)" for the label with id
       the pending cursor becomes the event cursor in the same
       transaction that records the listing complete.
 2. **Events:** poll the cursor every 30 s while the app is active and
-   every 2 min otherwise, and immediately after a local mutation. Fetch
+   every 2 min otherwise, and immediately after a local mutation or Get
+   New Mail (07 `check_for_new_mail`). Fetch
    until `More` is 0, applying each response in one transaction with
    its new cursor. A response past the write budget (03) is applied in
    chunks, the cursor moving with the last; each change carries the
@@ -208,6 +211,13 @@ its label id appended, as in "Travel (l1)" for the label with id
 3. **Acquire bodies.** A queue fetches full messages for logical
    messages without an acquisition: messages the user opened first,
    then newest first.
+   - The queue runs in batches of 20. While it holds more, the next
+     batch follows at once, at the background pace below, and stops for
+     an event poll that is due, a send, or anything that wakes the worker;
+     two of these stops never follow each other without a body between them.
+   - A message the user opened, or one an intent is about to move, is
+     fetched as an interactive request. While the bootstrap listing runs,
+     only opened messages are fetched, between two of its pages.
    - `GET /mail/v4/messages/{id}`, then each attachment; decrypt with
      the address keys; reconstruct; publish (03); insert the acquisition
      linked to the logical message; refresh `message_headers` from the
@@ -291,10 +301,10 @@ A `Refresh` with the mail bit invalidates what the client knows:
      that misses it again confirms it, and the breaker classifies it as
      that listing completes. A message listed again is present again.
 4. A refresh that would make more messages disappear than the
-   breaker's thresholds allow records one `breaker_event` of kind
+   breaker's threshold allows records one `breaker_event` of kind
    `epoch_change` (a Proton refresh is that account's epoch change, 02);
    otherwise none.
-   - The thresholds apply per mailbox of the missed messages'
+   - The threshold applies per mailbox of the missed messages'
      locations; Trash and Spam don't count (retention).
    - The event holds every message that listing missed, and pauses the
      account like any other: Accept applies them, Keep keeps them
@@ -309,10 +319,10 @@ As in 04-sync-imap, with Proton's evidence:
 | **Explained** | A move or delete this client performed (matching `done` intent) | Apply |
 | **Retention** | A delete event for a message whose last location was Trash or Spam (Proton can empty them automatically) | Apply |
 | **Label change** | The message lost a label but still exists | Apply (the occurrence `vanished`, the message stays) |
-| **Unexplained disappearance** | Any other delete event, or a message absent from a complete listing | Breaker thresholds |
+| **Unexplained disappearance** | Any other delete event, or a message absent from a complete listing | Breaker threshold |
 | **Incomplete observation** | A failed request, an interrupted listing | Never counts |
 
-The thresholds, the pause, Accept, Keep and `cleared` are those of
+The threshold, the pause, Accept, Keep and `cleared` are those of
 04-sync-imap, counted per mailbox of the message's last location.
 
 A message whose last occurrence became `vanished` stays in the archive

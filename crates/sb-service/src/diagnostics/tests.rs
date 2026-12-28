@@ -98,6 +98,7 @@ fn the_document_holds_exactly_the_listed_top_level_fields() {
             "accounts",
             "app_version",
             "core_version",
+            "events",
             "integrity",
             "os_version",
             "schema_version",
@@ -108,6 +109,11 @@ fn the_document_holds_exactly_the_listed_top_level_fields() {
     assert_eq!(keys["os_version"], "macOS 15.1");
     assert!(keys["schema_version"].as_i64().unwrap() > 0);
     assert_eq!(keys["integrity"], serde_json::json!({"state": "sound"}));
+
+    let events = keys["events"].as_array().unwrap();
+    assert_eq!(events[0]["event"], "opened");
+    assert_eq!(events[0]["before"], "none");
+    assert!(events[0]["at"].as_i64().unwrap() > 0);
 
     let accounts = keys["accounts"].as_array().unwrap();
     assert_eq!(accounts.len(), 1, "the local archive");
@@ -148,6 +154,10 @@ fn the_document_holds_exactly_the_listed_top_level_fields() {
 async fn the_log_scan_finds_no_seeded_secret_address_name_or_subject() {
     let scratch = ScratchDir::new("service-diagnostics-log-scan");
     let core = open_core(config(&scratch)).await.unwrap();
+    // A refused command's text stays out of the log, whoever wrote it.
+    core.update_account("k", SECRET_CREDENTIAL, SECRET_ADDRESS)
+        .await
+        .expect_err("no such account");
     core.shutdown().await;
 
     execute_sql(
@@ -194,7 +204,12 @@ async fn the_log_scan_finds_no_seeded_secret_address_name_or_subject() {
         .diagnostics_package("app-test", "os-test")
         .await
         .unwrap();
+    let json: Value = serde_json::from_str(&text).unwrap();
 
+    let log = std::fs::read_to_string(scratch.path().join("cache/diagnostics/core-events.jsonl"))
+        .unwrap();
+    assert!(log.contains("command_failed"), "{log}");
+    let text = format!("{text}{log}");
     for forbidden in [
         SECRET_DISPLAY_NAME,
         SECRET_IDENTITY_NAME,
@@ -211,7 +226,6 @@ async fn the_log_scan_finds_no_seeded_secret_address_name_or_subject() {
         "the refusal's address is masked"
     );
 
-    let json: Value = serde_json::from_str(&text).unwrap();
     let accounts = json["accounts"].as_array().unwrap();
     let proton = accounts
         .iter()

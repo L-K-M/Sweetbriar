@@ -65,6 +65,7 @@ fn mailbox(name: &str, kind: MailboxKind, role: Option<MailboxRole>) -> Observed
         kind,
         role,
         selectable: true,
+        takes_archived: false,
     }
 }
 
@@ -76,6 +77,7 @@ fn bridge_listing() -> Vec<ObservedMailbox> {
         mailbox("Labels/Work", MailboxKind::Label, None),
         ObservedMailbox {
             selectable: false,
+            takes_archived: false,
             ..mailbox("Labels", MailboxKind::Label, None)
         },
     ]
@@ -1442,6 +1444,17 @@ fn resolve(
     }))
 }
 
+/// More messages than may disappear at once without a question.
+const TOO_MANY: u32 = 51;
+
+/// UIDs 1 to `count` in `mailbox`.
+fn many_messages(store: &Store, mailbox: i64, count: u32) {
+    let headers: Vec<SyncedHeader> = (1..=count)
+        .map(|uid| header(uid, Some(&format!("pm-{uid}")), "Mail"))
+        .collect();
+    commit(store, mailbox, None, count + 1, headers).unwrap();
+}
+
 fn three_messages(store: &Store, mailbox: i64) {
     commit(
         store,
@@ -1482,7 +1495,7 @@ fn one_inventory_only_withholds_and_the_second_decides() {
         "one observation is not a disappearance"
     );
 
-    // One of three: under every threshold, so it applies.
+    // One message is below the threshold, so it applies.
     let second = inventory(&store, inbox, &[1, 3]).unwrap();
 
     assert_eq!(second.classified, 1);
@@ -1499,10 +1512,31 @@ fn one_inventory_only_withholds_and_the_second_decides() {
 }
 
 #[test]
-fn a_mailbox_emptied_at_once_opens_an_event_and_holds_its_messages() {
+fn a_mailbox_emptied_of_up_to_50_messages_asks_nothing() {
+    for count in [1, TOO_MANY - 1] {
+        let (_scratch, store) = scratch();
+        let (inbox, _) = syncing(&store);
+        many_messages(&store, inbox, count);
+        inventory(&store, inbox, &[]).unwrap();
+
+        let second = inventory(&store, inbox, &[]).unwrap();
+
+        assert_eq!(second.opened, 0, "{count} messages");
+        assert_eq!(second.classified, count as usize);
+        assert!(
+            states(&store, inbox)
+                .iter()
+                .all(|(_, state)| state == "vanished")
+        );
+        assert!(breaker_events(&store).is_empty());
+    }
+}
+
+#[test]
+fn a_mailbox_emptied_of_more_than_50_messages_opens_an_event_and_holds_them() {
     let (_scratch, store) = scratch();
     let (inbox, _) = syncing(&store);
-    three_messages(&store, inbox);
+    many_messages(&store, inbox, TOO_MANY);
     inventory(&store, inbox, &[]).unwrap();
 
     let second = inventory(&store, inbox, &[]).unwrap();
@@ -1528,7 +1562,7 @@ fn a_mailbox_emptied_at_once_opens_an_event_and_holds_its_messages() {
     );
     let applied = resolve(&store, &events[0].0, BreakerResolution::Accept).unwrap();
 
-    assert_eq!(applied.applied, 3);
+    assert_eq!(applied.applied, TOO_MANY as usize);
     assert!(
         states(&store, inbox)
             .iter()
@@ -1538,48 +1572,127 @@ fn a_mailbox_emptied_at_once_opens_an_event_and_holds_its_messages() {
 }
 
 #[test]
-fn more_than_25_disappearances_open_an_event_even_when_the_mailbox_keeps_messages() {
-    let (_scratch, store) = scratch();
-    let (inbox, _) = syncing(&store);
-    let headers: Vec<SyncedHeader> = (1..=30)
-        .map(|uid| header(uid, Some(&format!("pm-{uid}")), "Mail"))
-        .collect();
-    commit(&store, inbox, None, 31, headers).unwrap();
-    let kept: Vec<u32> = (1..=4).collect();
-    inventory(&store, inbox, &kept).unwrap();
+fn only_more_than_50_disappearances_open_an_event_in_a_mailbox_that_keeps_messages() {
+    for (gone, opened) in [(TOO_MANY - 1, 0), (TOO_MANY, 1)] {
+        let (_scratch, store) = scratch();
+        let (inbox, _) = syncing(&store);
+        many_messages(&store, inbox, gone + 4);
+        let kept: Vec<u32> = (1..=4).collect();
+        inventory(&store, inbox, &kept).unwrap();
 
-    let second = inventory(&store, inbox, &kept).unwrap();
+        let second = inventory(&store, inbox, &kept).unwrap();
 
-    assert_eq!(second.opened, 1);
-    assert_eq!(second.classified, 0);
-    assert_eq!(
-        states(&store, inbox)
-            .iter()
-            .filter(|(_, state)| state == "vanish_pending")
-            .count(),
-        26
-    );
-    assert_eq!(breaker_events(&store)[0].1, "open");
+        assert_eq!(second.opened, opened, "{gone} gone");
+        let state = if opened == 1 {
+            "vanish_pending"
+        } else {
+            "vanished"
+        };
+        assert_eq!(
+            states(&store, inbox)
+                .iter()
+                .filter(|(_, found)| found == state)
+                .count(),
+            gone as usize
+        );
+        assert_eq!(breaker_events(&store).len(), opened);
+    }
 }
 
 #[test]
 fn messages_that_come_back_are_present_again_and_clear_their_event() {
     let (_scratch, store) = scratch();
     let (inbox, _) = syncing(&store);
-    three_messages(&store, inbox);
+    many_messages(&store, inbox, TOO_MANY);
     inventory(&store, inbox, &[]).unwrap();
     inventory(&store, inbox, &[]).unwrap();
     assert_eq!(breaker_events(&store)[0].1, "open");
 
-    let back = inventory(&store, inbox, &[1, 2, 3]).unwrap();
+    let listed: Vec<u32> = (1..=TOO_MANY).collect();
+    let back = inventory(&store, inbox, &listed).unwrap();
 
-    assert_eq!(back.reappeared, 3);
+    assert_eq!(back.reappeared, TOO_MANY as usize);
     assert!(
         states(&store, inbox)
             .iter()
             .all(|(_, state)| state == "present")
     );
     assert_eq!(breaker_events(&store)[0].1, "cleared");
+}
+
+/// The subjects of the mailbox's list rows, as the message list reads
+/// them.
+fn listed_subjects(store: &Store, mailbox: i64) -> Vec<String> {
+    writing(store, move |tx| {
+        let mut statement = tx
+            .prepare("SELECT subject FROM d_list_rows WHERE mailbox_id = ?1 ORDER BY subject")
+            .unwrap();
+        let rows = statement
+            .query_map(params![mailbox], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        Ok(rows)
+    })
+}
+
+/// A message read, filed or deleted in another mail app leaves the
+/// message list with the first inventory that misses it, and one that
+/// comes back returns to it.
+#[test]
+fn a_message_gone_from_the_server_leaves_the_list_until_it_returns() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    three_messages(&store, inbox);
+    assert_eq!(listed_subjects(&store, inbox), ["A", "B", "C"]);
+    let before = generation(&store);
+
+    inventory(&store, inbox, &[1, 3]).unwrap();
+    assert_eq!(listed_subjects(&store, inbox), ["A", "C"]);
+    assert!(generation(&store) > before, "open lists are told");
+
+    inventory(&store, inbox, &[1, 2, 3]).unwrap();
+    assert_eq!(listed_subjects(&store, inbox), ["A", "B", "C"]);
+
+    let settled = generation(&store);
+    inventory(&store, inbox, &[1, 2, 3]).unwrap();
+    assert_eq!(generation(&store), settled, "nothing changed");
+}
+
+/// A server that lost sight of a message and lists it again: within one
+/// epoch its UID still names it, so it is the same message, with the
+/// tags and notes it had.
+#[test]
+fn a_vanished_message_listed_again_is_the_same_message() {
+    let (_scratch, store) = scratch();
+    let (inbox, _) = syncing(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, None, "A"), header(2, None, "B")],
+    )
+    .unwrap();
+    let message = message_id_of(&store, inbox, 2);
+    inventory(&store, inbox, &[1]).unwrap();
+    inventory(&store, inbox, &[1]).unwrap();
+    assert_eq!(states(&store, inbox)[1].1, "vanished");
+
+    let back = inventory(&store, inbox, &[1, 2]).unwrap();
+
+    assert_eq!(back.reappeared, 1);
+    assert_eq!(
+        states(&store, inbox),
+        [(1, "present".to_owned()), (2, "present".to_owned())]
+    );
+    assert_eq!(message_id_of(&store, inbox, 2), message);
+    let known = writing(&store, move |tx| {
+        crate::sync::mailbox_cursor(tx, "a", inbox, EPOCH)
+    })
+    .current_uids;
+    assert_eq!(known, [1, 2], "nothing is fetched again");
+    assert_eq!(listed_subjects(&store, inbox), ["A", "B"]);
 }
 
 #[test]
@@ -1627,25 +1740,28 @@ fn a_message_present_in_another_mailbox_applies_as_a_move() {
 fn an_open_event_pauses_the_account_and_an_unknown_event_is_not_found() {
     let (_scratch, store) = scratch();
     let (inbox, all) = syncing(&store);
-    three_messages(&store, inbox);
+    many_messages(&store, inbox, TOO_MANY);
     inventory(&store, inbox, &[]).unwrap();
     inventory(&store, inbox, &[]).unwrap();
     let event = breaker_events(&store)[0].0.clone();
-    // While INBOX's event is open, All Mail's disappearance is
+    // While INBOX's event is open, All Mail's disappearances are
     // recorded but not decided.
-    commit(&store, all, None, 2, vec![header(1, Some("pm-9"), "Other")]).unwrap();
+    let others: Vec<SyncedHeader> = (1..=TOO_MANY)
+        .map(|uid| header(uid, Some(&format!("other-{uid}")), "Other"))
+        .collect();
+    commit(&store, all, None, TOO_MANY + 1, others).unwrap();
     inventory(&store, all, &[]).unwrap();
     let paused = inventory(&store, all, &[]).unwrap();
     assert_eq!(paused.classified, 0);
-    assert_eq!(states(&store, all), vec![(1, "vanish_pending".to_owned())]);
+    let withheld = |state: &(u32, String)| state.1 == "vanish_pending";
+    assert!(states(&store, all).iter().all(withheld));
 
     // Resolving INBOX's event lifts the pause: All Mail's own
-    // disappearance is then decided, and emptying it opens its own
-    // event.
+    // disappearances are then decided, and open an event of their own.
     let applied = resolve(&store, &event, BreakerResolution::Accept).unwrap();
-    assert_eq!(applied.applied, 3, "the event's own three");
+    assert_eq!(applied.applied, TOO_MANY as usize, "the event's own");
     assert_eq!(applied.opened, 1, "the paused mailbox emptied");
-    assert_eq!(states(&store, all), vec![(1, "vanish_pending".to_owned())]);
+    assert!(states(&store, all).iter().all(withheld));
     assert_eq!(breaker_events(&store).len(), 2);
 
     let unknown = resolve(&store, "imap-a-99", BreakerResolution::Accept);
@@ -2739,6 +2855,175 @@ fn imap_move_undo_cancels_a_move_not_yet_started() {
     assert_eq!(live, 0, "cancelling plans no inverse");
 }
 
+/// The Activity window's Cancel (spec/07 `cancel_intents`) ends a
+/// generic IMAP move, copy or delete_to_trash in each cancellable
+/// state: pending, parked and quarantined. A generic IMAP filing intent
+/// applies no local effect (spec/02), so there is nothing to revert and
+/// the message stays where the last sync saw it.
+#[test]
+fn cancel_ends_imap_filing_intents_without_a_local_revert() {
+    let (_scratch, store) = scratch();
+    reconcile(
+        &store,
+        "a",
+        vec![
+            mailbox("INBOX", MailboxKind::Folder, Some(MailboxRole::Inbox)),
+            mailbox("Archive", MailboxKind::Folder, None),
+            mailbox("Trash", MailboxKind::Folder, Some(MailboxRole::Trash)),
+        ],
+    );
+    let inbox = mailbox_id(&store, "a", "INBOX");
+    let archive = mailbox_id(&store, "a", "Archive");
+    let trash = mailbox_id(&store, "a", "Trash");
+    for mailbox in [inbox, archive, trash] {
+        writing(&store, move |tx| check_epoch(tx, "a", mailbox, EPOCH));
+    }
+    commit(
+        &store,
+        inbox,
+        None,
+        4,
+        vec![
+            header(1, Some("pm-1"), "A"),
+            header(2, Some("pm-2"), "B"),
+            header(3, Some("pm-3"), "C"),
+        ],
+    )
+    .unwrap();
+    let first = occurrence_id(&store, inbox, 1);
+    let second = occurrence_id(&store, inbox, 2);
+    let third = occurrence_id(&store, inbox, 3);
+    plan_filing(
+        &store,
+        vec![first, second],
+        Some(archive),
+        ImapFilingOp::Move,
+    )
+    .unwrap();
+    set_intent_state(&store, "filing-0", "parked");
+    set_intent_state(&store, "filing-1", "quarantined");
+    let copy = sb_test_support::block_on(store.write(crate::WritePriority::User, move |tx| {
+        plan_imap_filing(
+            tx,
+            "a",
+            &[first],
+            Some(archive),
+            ImapFilingOp::Copy,
+            IntentOrigin::User,
+            NOW_MS,
+            &mut || "filing-copy".to_owned(),
+        )
+    }))
+    .unwrap();
+    assert_eq!(copy, vec!["filing-copy".to_owned()]);
+    let trashed = sb_test_support::block_on(store.write(crate::WritePriority::User, move |tx| {
+        plan_imap_filing(
+            tx,
+            "a",
+            &[third],
+            None,
+            ImapFilingOp::DeleteToTrash,
+            IntentOrigin::User,
+            NOW_MS,
+            &mut || "filing-trash".to_owned(),
+        )
+    }))
+    .unwrap();
+    assert_eq!(trashed, vec!["filing-trash".to_owned()]);
+
+    let ids = vec![
+        "filing-0".to_owned(),
+        "filing-1".to_owned(),
+        "filing-copy".to_owned(),
+        "filing-trash".to_owned(),
+    ];
+    writing(&store, move |tx| {
+        crate::intents::cancel_intents(tx, &ids, NOW_MS + 1)
+    });
+
+    for id in ["filing-0", "filing-1", "filing-copy", "filing-trash"] {
+        assert_eq!(intent(&store, id).4, "cancelled", "{id}");
+    }
+    let present: Vec<(i64, String)> = occurrences(&store, inbox)
+        .into_iter()
+        .map(|(uid, state, _)| (uid, state))
+        .collect();
+    assert_eq!(
+        present,
+        vec![
+            (1, "present".to_owned()),
+            (2, "present".to_owned()),
+            (3, "present".to_owned())
+        ]
+    );
+    assert!(occurrences(&store, archive).is_empty());
+    assert!(occurrences(&store, trash).is_empty());
+}
+
+/// The Activity window reads parked and quarantined intents through
+/// `intents` (spec/07). A generic IMAP move or copy stores its source
+/// and destination mailboxes (spec/02), and the page reads it as a move
+/// to the destination instead of failing the whole page as `Corrupt`,
+/// which left a stuck IMAP move with no Cancel to reach.
+#[test]
+fn the_intent_page_reads_imap_filing_intents() {
+    let (_scratch, store) = scratch();
+    let (inbox, archive) = filing_account(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, Some("pm-1"), "A"), header(2, Some("pm-2"), "B")],
+    )
+    .unwrap();
+    let first = occurrence_id(&store, inbox, 1);
+    let second = occurrence_id(&store, inbox, 2);
+    plan_filing(&store, vec![first], Some(archive), ImapFilingOp::Move).unwrap();
+    sb_test_support::block_on(store.write(crate::WritePriority::User, move |tx| {
+        plan_imap_filing(
+            tx,
+            "a",
+            &[second],
+            Some(archive),
+            ImapFilingOp::Copy,
+            IntentOrigin::User,
+            NOW_MS,
+            &mut || "filing-copy".to_owned(),
+        )
+    }))
+    .unwrap();
+    set_intent_state(&store, "filing-0", "parked");
+    set_intent_state(&store, "filing-copy", "quarantined");
+
+    let page = reading(&store, |tx| {
+        crate::intents::intents(
+            tx,
+            &crate::intents::IntentFilter::default(),
+            crate::intents::IntentAnchor::Top,
+            10,
+        )
+    });
+    let crate::lists::PageRead::Ready(page) = page else {
+        panic!("the page didn't read: {page:?}");
+    };
+    let read: Vec<(String, crate::intents::IntentEffect)> = page
+        .rows
+        .into_iter()
+        .map(|row| (row.intent_id, row.effect))
+        .collect();
+    let to_archive = crate::intents::IntentEffect::ToMailbox {
+        mailbox_id: archive,
+    };
+    assert_eq!(
+        read,
+        vec![
+            ("filing-0".to_owned(), to_archive.clone()),
+            ("filing-copy".to_owned(), to_archive),
+        ]
+    );
+}
+
 #[test]
 fn imap_move_undo_plans_nothing_for_a_cancelled_move() {
     let (_scratch, store) = scratch();
@@ -2770,4 +3055,256 @@ fn imap_move_undo_ignores_a_copy_and_another_accounts_intent() {
     });
     assert!(other.is_none(), "another account's intent");
     assert!(plan_undo(&store, "missing").unwrap().is_none());
+}
+
+/// A selection from a view or a search spans folders: what can move
+/// does, and what is already there is no reason to refuse the rest.
+#[test]
+fn a_mixed_selection_files_what_can_move() {
+    let (_scratch, store) = scratch();
+    let (inbox, archive) = filing_account(&store);
+    commit(&store, inbox, None, 2, vec![header(1, None, "A")]).unwrap();
+    commit(&store, archive, None, 2, vec![header(1, None, "B")]).unwrap();
+    let moving = occurrence_id(&store, inbox, 1);
+    let settled = occurrence_id(&store, archive, 1);
+    let planned = plan_filing(
+        &store,
+        vec![settled, moving, moving],
+        Some(archive),
+        ImapFilingOp::Move,
+    )
+    .unwrap();
+    assert_eq!(planned.len(), 1, "one intent for the one message to move");
+
+    let nothing = plan_filing(&store, vec![settled], Some(archive), ImapFilingOp::Move);
+    assert!(
+        matches!(&nothing, Err(StoreError::InvalidInput { message })
+            if message == "the messages are already in Archive"),
+        "{nothing:?}"
+    );
+}
+
+/// Tag and annotate the message of an occurrence.
+fn organize(store: &Store, occurrence: i64) {
+    writing(store, move |tx| {
+        tx.execute_batch(&format!(
+            "INSERT INTO tags (tag_id, name) VALUES ('tag-1', 'Tax');
+             INSERT INTO message_tags (message_id, tag_id, added_at)
+               SELECT message_id, 'tag-1', 0 FROM occurrences WHERE occurrence_id = {occurrence};
+             INSERT INTO notes (note_id, message_id, body_source, created_at, updated_at)
+               SELECT 'note-1', message_id, 'Ask Mira', 0, 0 FROM occurrences
+               WHERE occurrence_id = {occurrence};"
+        ))
+        .unwrap();
+        Ok(())
+    });
+}
+
+/// Whether the occurrence's message carries the tag, and the note.
+fn organized(store: &Store, occurrence: i64) -> (bool, bool) {
+    writing(store, move |tx| {
+        Ok(tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM message_tags t WHERE t.message_id = o.message_id),
+                        EXISTS(SELECT 1 FROM notes n WHERE n.message_id = o.message_id)
+                 FROM occurrences o WHERE o.occurrence_id = ?1",
+                [occurrence],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap())
+    })
+}
+
+/// Finish a filing intent as the worker does.
+fn finish_filing(store: &Store, intent_id: &str) {
+    set_intent_state(store, intent_id, "in_flight");
+    let intent_id = intent_id.to_owned();
+    writing(store, move |tx| finish_imap_filing(tx, &intent_id, NOW_MS));
+}
+
+/// A generic server's copy says nothing about which message it is. The
+/// receipt of the user's own move does, so tags, the note and the fetched
+/// body stay with the message.
+#[test]
+fn a_filed_message_stays_the_same_message() {
+    let (_scratch, store) = scratch();
+    let (inbox, archive) = filing_account(&store);
+    commit(
+        &store,
+        inbox,
+        None,
+        3,
+        vec![header(1, None, "A"), header(2, None, "B")],
+    )
+    .unwrap();
+    let source = occurrence_id(&store, inbox, 1);
+    let message = message_id_of(&store, inbox, 1);
+    commit_body(&store, message, "1/7/1", b"body bytes").unwrap();
+    organize(&store, source);
+
+    plan_filing(&store, vec![source], Some(archive), ImapFilingOp::Move).unwrap();
+    set_copy_receipt(&store, "filing-0", 12);
+    finish_filing(&store, "filing-0");
+    // UID 12 is the move's copy, UID 13 another client's.
+    let stats = commit(
+        &store,
+        archive,
+        None,
+        14,
+        vec![header(12, None, "A"), header(13, None, "A")],
+    )
+    .unwrap();
+
+    assert_eq!(stats.new_messages, 1, "only UID 13 is a message of its own");
+    assert_eq!(message_id_of(&store, archive, 12), message);
+    assert_eq!(
+        organized(&store, occurrence_id(&store, archive, 12)),
+        (true, true)
+    );
+    assert_eq!(
+        organized(&store, occurrence_id(&store, archive, 13)),
+        (false, false)
+    );
+    assert!(
+        !pending(&store, &[], 10)
+            .iter()
+            .any(|body| body.message_id == message),
+        "its body is here already"
+    );
+}
+
+/// A Gmail account as its listing shows it: the archive is All Mail, and
+/// what the user made is folders to IMAP.
+fn gmail(store: &Store) -> (i64, i64, i64) {
+    let listing = vec![
+        mailbox("INBOX", MailboxKind::Folder, Some(MailboxRole::Inbox)),
+        mailbox("Work", MailboxKind::Folder, None),
+        ObservedMailbox {
+            takes_archived: true,
+            ..mailbox(
+                "[Gmail]/All Mail",
+                MailboxKind::Virtual,
+                Some(MailboxRole::All),
+            )
+        },
+    ];
+    reconcile(store, "a", listing);
+    let [inbox, work, all] =
+        ["INBOX", "Work", "[Gmail]/All Mail"].map(|name| mailbox_id(store, "a", name));
+    for mailbox in [inbox, work, all] {
+        writing(store, move |tx| check_epoch(tx, "a", mailbox, EPOCH));
+    }
+    (inbox, work, all)
+}
+
+#[test]
+fn archiving_on_gmail_moves_out_of_the_inbox_into_all_mail() {
+    let (_scratch, store) = scratch();
+    let (inbox, work, all) = gmail(&store);
+    commit(&store, inbox, None, 2, vec![header(1, None, "A")]).unwrap();
+    commit(&store, work, None, 5, vec![header(4, None, "B")]).unwrap();
+    commit(
+        &store,
+        all,
+        None,
+        10,
+        vec![header(8, None, "A"), header(9, None, "B")],
+    )
+    .unwrap();
+    let received = occurrence_id(&store, inbox, 1);
+    let labelled = occurrence_id(&store, work, 4);
+    let archived = occurrence_id(&store, all, 8);
+    organize(&store, received);
+
+    // Leaving a label is not archiving: that message is in All Mail and
+    // not in the Inbox, so there is nothing to do.
+    for already in [labelled, occurrence_id(&store, all, 9)] {
+        let refused = plan_filing(&store, vec![already], Some(all), ImapFilingOp::Move);
+        assert!(
+            matches!(&refused, Err(StoreError::InvalidInput { message })
+                if message.contains("already in [Gmail]/All Mail")),
+            "{refused:?}"
+        );
+    }
+    let copy = plan_filing(&store, vec![received], Some(all), ImapFilingOp::Copy);
+    assert!(
+        matches!(copy, Err(StoreError::InvalidInput { .. })),
+        "{copy:?}"
+    );
+    plan_filing(
+        &store,
+        vec![received, labelled],
+        Some(all),
+        ImapFilingOp::Move,
+    )
+    .unwrap();
+    assert_eq!(intent(&store, "filing-0").0, "move");
+
+    // All Mail knew the message as another one: the tag and the note go
+    // there with it.
+    set_copy_receipt(&store, "filing-0", 8);
+    finish_filing(&store, "filing-0");
+    assert_eq!(organized(&store, archived), (true, true));
+    assert_eq!(organized(&store, received), (false, false));
+
+    // All Mail keeps every message, so undoing copies it back.
+    plan_undo(&store, "filing-0").unwrap().unwrap();
+    let (op, target, args, ..) = intent(&store, "undo-filing-0");
+    assert_eq!(op, "copy");
+    assert!(target.contains(&archived.to_string()), "{target}");
+    assert!(
+        args.contains(&format!("\"destination_mailbox_id\":{inbox}")),
+        "{args}"
+    );
+    set_copy_receipt(&store, "undo-filing-0", 3);
+    finish_filing(&store, "undo-filing-0");
+    commit(&store, inbox, Some(2), 4, vec![header(3, None, "A")]).unwrap();
+    assert_eq!(
+        message_id_of(&store, inbox, 3),
+        message_id_of(&store, all, 8),
+        "one message in the Inbox and in All Mail"
+    );
+    let back = occurrence_id(&store, inbox, 3);
+    assert_eq!(organized(&store, back), (true, true));
+
+    // Archived again, it is the same copy in All Mail as before. Undoing
+    // that is not the undo that was already done.
+    writing(&store, |tx| {
+        tx.execute(
+            "UPDATE intents SET intent_id = 'first-' || intent_id,
+                                idempotency_key = 'first-' || idempotency_key",
+            [],
+        )
+        .unwrap();
+        Ok(())
+    });
+    plan_filing(&store, vec![back], Some(all), ImapFilingOp::Move).unwrap();
+    set_copy_receipt(&store, "filing-0", 8);
+    finish_filing(&store, "filing-0");
+    plan_undo(&store, "filing-0").unwrap().unwrap();
+    assert_conflict(&plan_undo(&store, "filing-0"), "already undone");
+    assert_conflict(&plan_undo(&store, "first-filing-0"), "already undone");
+}
+
+/// Emptied Spam and Trash go to All Mail too, and a move takes them back.
+#[test]
+fn archiving_out_of_gmails_trash_is_undone_by_a_move() {
+    let (_scratch, store) = scratch();
+    let (inbox, _, all) = gmail(&store);
+    commit(&store, inbox, None, 2, vec![header(1, None, "A")]).unwrap();
+    writing(&store, move |tx| {
+        tx.execute(
+            "UPDATE mailboxes SET role = 'trash' WHERE mailbox_id = ?1",
+            [inbox],
+        )
+        .unwrap();
+        Ok(())
+    });
+    let source = occurrence_id(&store, inbox, 1);
+    plan_filing(&store, vec![source], Some(all), ImapFilingOp::Move).unwrap();
+    set_copy_receipt(&store, "filing-0", 8);
+    finish_filing(&store, "filing-0");
+    commit(&store, all, None, 9, vec![header(8, None, "A")]).unwrap();
+    plan_undo(&store, "filing-0").unwrap().unwrap();
+    assert_eq!(intent(&store, "undo-filing-0").0, "move");
 }

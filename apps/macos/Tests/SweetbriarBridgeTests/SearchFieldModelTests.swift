@@ -22,6 +22,27 @@ struct SearchFieldModelTests {
         }
     }
 
+    /// spec/06 "Text still being typed": results come before the word is
+    /// complete, and the field keeps what was typed.
+    @Test(.timeLimit(.minutes(1)))
+    func theWordBeingTypedMatchesWhatItStarts() async throws {
+        try await withFieldCore { bridge in
+            let model = SearchFieldModel(parser: bridge, debounce: .zero)
+            defer { model.close() }
+            model.updateText("tax invo")
+            try await settled(model)
+            #expect(model.queryJSON
+                == #"{"q":{"and":[{"text":"tax"},{"prefix":"invo"}]},"v":1}"#)
+            #expect(model.text == "tax invo")
+            #expect(model.clauses.map(\.isChip) == [false, false])
+
+            model.updateText("tax invo ")
+            try await settled(model)
+            #expect(model.queryJSON
+                == #"{"q":{"and":[{"text":"tax"},{"text":"invo"}]},"v":1}"#)
+        }
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func actualCoreChipsKeepGroupsNegationNamesIdsAndExplicitDates() async throws {
         try await withFieldCore { bridge in

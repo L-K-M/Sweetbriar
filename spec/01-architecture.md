@@ -21,6 +21,7 @@ crates/
   sb-resources/            L4  one narrow, typed façade over the L5 crates
   sb-store/                L5  SQLite, migrations, object store, backups, FTS5, query AST + SQL
   sb-mime/                 L5  parsing, extraction, sanitizing, rendering, composing MIME, Markdown
+  sb-graph/                L5  Microsoft 365 OAuth exchange and Graph mail calls (04-sync-graph)
   sb-imap/                 L5  generic IMAP transport; knows no provider dialects
   sb-smtp/                 L5  SMTP submission
   sb-proton/               L5  Proton API client: sessions, SRP, events, messages, OpenPGP (04-sync-proton)
@@ -68,7 +69,7 @@ rule at compile time: a crate can name only the crates it depends on.
  L4                     sb-resources
             one narrow, typed façade over the leaves; maps leaf types and errors
                                  │
- L5   sb-store   sb-mime   sb-imap   sb-smtp   sb-proton   sb-platform
+ L5   sb-store   sb-mime   sb-imap   sb-smtp   sb-proton   sb-graph   sb-platform
                                  │
  L6                          sb-types
             plain shared data types used by more than one leaf
@@ -99,7 +100,7 @@ rule at compile time: a crate can name only the crates it depends on.
    Re-exports name items, never whole crates or modules. `sb-service`
    defines its own DTOs for the API surface and re-exports nothing from
    below, so no engine or store type crosses into L1.
-4. **Backends never write the store.** `sb-imap` and `sb-proton` return
+4. **Backends never write the store.** `sb-imap`, `sb-graph` and `sb-proton` return
    observations (mailbox lists, UID sets, labels, events, fetched headers
    and bodies). The engine
    decides what to apply and applies it through `sb-resources` → `sb-store`.
@@ -122,8 +123,8 @@ rule at compile time: a crate can name only the crates it depends on.
 
 Because every layer is made of crates, Cargo blocks skip-layer and
 upward references at compile time. `cargo xtask check-layers` checks the
-rest, using only data the Rust toolchain itself produces, so it never
-guesses at name resolution. It reads `layers.toml`, which maps each
+rest. For names it uses only data the Rust toolchain itself produces, so
+it never guesses at name resolution. It reads `layers.toml`, which maps each
 workspace crate to a layer or role (dev-only, tool) and lists the
 allowed first-party dependencies.
 
@@ -151,6 +152,11 @@ allowed first-party dependencies.
   directory or its build-script output, whether compiled or read as text
   (dep-info can't tell the two apart). Other data files read with
   `include_str!`/`include_bytes!`, such as test fixtures, are exempt.
+- **Platform differences** (rule 6): no layered crate but `sb-platform`
+  uses `cfg(target_os)` or `cfg(target_vendor)` in production code, except
+  the files `layers.toml` names in `[platform_cfg]`, each with a reason. An
+  entry that is no longer needed fails too. This check reads the source
+  text, since a `cfg` that is off leaves no trace in toolchain output.
 - **Toolchain:** rustdoc's JSON output is unstable, so it uses a pinned
   nightly (`nightly-2026-10-10`, JSON format 61). Building still uses
   the stable pin. Moving the nightly pin is its own PR.
@@ -234,20 +240,21 @@ is committed, and updates are their own PRs.
 | MIME composing | `mail-builder` | 1.0.0 | |
 | Color math | `palette` (`libm`, no default features) | 0.7.7 | OKLCH gamut mapping and quantized account appearance tokens (M1.10a); MIT OR Apache-2.0 |
 | Markdown | `pulldown-cmark` | pin at first use | Raw HTML disabled (05) |
-| HTML sanitizing | `ammonia`, `lol_html`, `markup5ever` | 4.2.5, 3.0.1, 0.40.0 | Per 10; `markup5ever` (already ammonia's) for its HTML5 character-reference table |
+| HTML sanitizing | `ammonia`, `lol_html`, `markup5ever` | 4.2.7, 3.0.1, 0.40.0 | Per 10; `markup5ever` (already ammonia's) for its HTML5 character-reference table |
 | HTML search extraction | `html5ever` | 0.40.1 | Already ammonia's parser; direct text-node traversal with a private tree sink, without sanitizing or serializing (06) |
 | Search dates | `jiff` (`std`, `tzdb-bundle-always`, no default features) | 0.2.37 | Validated explicit IANA date operands (M1.6f0); use only the bundled database, no system timezone/zoneinfo/global clock |
 | Search address domains | `idna` | 1.1.0 | Existing URL dependency reused for validity only (M1.6f0b); comparison keys never use its mapped output |
-| Query JSON | `serde`, `serde_json` (`raw_value`) | 1.0.229, 1.0.154 | Existing packages reused for strict borrowed-value validation, duplicate-key rejection and source spans (M1.6f); no handwritten JSON decoder |
-| CSS and URL parsing | `cssparser`, `url` | 0.38.0, 2.5.8 | The renderer's resource and link policy (10) |
+| Query JSON | `serde`, `serde_json` (`raw_value`) | 1.0.230, 1.0.154 | Existing packages reused for strict borrowed-value validation, duplicate-key rejection and source spans (M1.6f); no handwritten JSON decoder |
+| CSS and URL parsing | `cssparser`, `url` | 0.38.0, 2.5.9 | The renderer's resource and link policy (10) |
+| Microsoft Graph | Same HTTP and TLS pins as Proton, `url` | 2.5.9 | HTTPS, form encoding and URL validation |
 | IMAP | `io-imap` | 0.7.1 | Decided in M2.1b on spike evidence: sans-IO — the caller owns the socket, the pinned TLS and the timeouts. It handles Bridge's quirks (synchronizing literals, LIST attributes, UIDPLUS receipts) but `ImapSend` silently skips an undecodable untagged response, so the transport must run a strict gate — imap-codec's `Fragmentizer` + `ResponseCodec` over the bytes read, closing at the first undecodable message (04). LOGOUT is best effort: `ImapLogout` stops at BYE (`MissingTagged`). Direct `nom` `alloc` pin covers imap-codec's missing feature |
-| IMAP mailbox encoding | `base64` | 0.23.1 | Reuses io-imap's pinned dependency for strict RFC 3501 modified UTF-7 names (02 decoded UTF-8 names); the upstream private decoder is lossy |
+| IMAP mailbox encoding and Graph MIME submission | `base64` | 0.23.1 | Reuses io-imap's pinned dependency for strict RFC 3501 modified UTF-7 names (02 decoded UTF-8 names); the upstream private decoder is lossy |
 | SMTP | `lettre` (tokio + rustls features, no native-tls) | 0.11.23 | Raw-message submission of `mail-builder` output. Must expose enough to detect "connection lost after DATA" (05) |
 | TLS | `rustls` / `tokio-rustls` / `rustls-platform-verifier` | 0.23.46 / 0.26.6 / 0.7.1 | Pinned-certificate verifier for Bridge; platform verifier for others (10). `rustls` 0.23.46 for the RUSTSEC-2026-0346 to 0349 fixes (M2.1a) |
 | HTTP (Proton API) | `hyper` 1 client (`http1`), `hyper-util`, `http-body-util` | pin at first use (M2.11) | Over the workspace's `tokio-rustls` with the platform verifier (10). Chosen over `reqwest` to keep TLS, timeouts and pacing in Sweetbriar's hands, as for IMAP |
 | Proton auth and OpenPGP | `proton-srp`, `proton-crypto` (its `rustpgp` feature only, which uses the `proton-rpgp` crate; no default features), `proton-crypto-account` | 0.8.4 / 0.14.1 / 0.20.1 | Proton AG's MIT-licensed Rust crates, on crates.io (research/proton-api). The default `gopgp` backend links Go through cgo and is not used. `proton-rpgp` brings `pgp` (MIT OR Apache-2.0) and `rsa`: the `rsa` timing advisory (RUSTSEC-2023-0071, Marvin) gets a named `cargo deny` exception with its reasoning when the crate arrives, since Proton keys may be RSA. Their published licence metadata needs a `deny.toml` clarification against the MIT licence file |
 | Async | `tokio` | 1.54.1 | Maintenance update, including the RUSTSEC-2026-0386 fix; existing feature sets unchanged |
-| FFI | `uniffi` | 0.32.2 | Proc-macro exports, no UDL. No async foreign callback traits (07) |
+| FFI | `uniffi` | 0.33.0 | Proc-macro exports, no UDL. No async foreign callback traits (07) |
 | Template config maintenance | `askama_derive` backport, maintained `toml` | 0.16.1, 1.1.8 | RUSTSEC-2026-0374: reviewed immutable fork revision in Cargo replaces basic-toml without changing UniFFI/runtime APIs; see plan/maintenance/2026-10-basic-toml |
 | Secrets | `keyring-core` + `apple-native-keyring-store` (`protected`) + `zbus-secret-service-keyring-store` | 1.0.0 / 1.0.2 / 1.0.1 | Data-protection keychain on macOS (10); needs a signed app bundle to qualify (plan) |
 | Secrets in memory | `secrecy` | 0.10.3 | |
@@ -265,6 +272,11 @@ is committed, and updates are their own PRs.
 - **Allowed in the linked runtime:** MIT, MIT-0, Apache-2.0,
   BSD-2-Clause, BSD-3-Clause, ISC, 0BSD, Unlicense, CC0-1.0, Zlib,
   Unicode-3.0.
+- **Bindings tools only.** UniFFI's Rust source parser may use
+  `target-lexicon` 0.13.6 under `Apache-2.0 WITH LLVM-exception` in
+  `sb-bindgen` and `xtask`. This exception covers only that version and
+  dependency path. The runtime dependency trees of `sb-ffi` and `sb-cli`
+  must remain free of `target-lexicon` on every target.
 - **MPL-2.0** is allowed by **named exception per package and version**:
   UniFFI's crates, and the CSS parsing family `ammonia` and `lol_html`
   depend on (`cssparser`, `cssparser-macros`, `dtoa-short`,

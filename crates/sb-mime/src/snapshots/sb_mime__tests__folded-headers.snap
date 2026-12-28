@@ -41,6 +41,7 @@ Parsed(
         ],
         list_id: None,
         delivered_to: [],
+        automatic: false,
         has_attachments: false,
         snippet: Some(
             "Body after long folded headers.\n",

@@ -179,6 +179,39 @@ fn extracts_all_summary_fields() {
     assert!(s.snippet().is_some());
 }
 
+/// RFC 3834's field, the older spellings and `Precedence` mark a
+/// message nobody wrote; a mailing list's `Precedence` and
+/// `Auto-Submitted: no` don't.
+#[test]
+fn automatic_messages_are_told_apart() {
+    for (header, automatic) in [
+        ("Auto-Submitted: auto-replied", true),
+        (
+            "AUTO-SUBMITTED: Auto-Replied; owner-email=\"a@example.com\"",
+            true,
+        ),
+        ("Auto-Submitted: auto-generated (delivery report)", true),
+        ("Auto-Submitted: auto-notified", true),
+        ("Auto-Submitted: no", false),
+        ("Auto-Submitted: No; reason=x", false),
+        ("Auto-Submitted:", false),
+        ("X-Autoreply: yes", true),
+        ("X-Autoreply:", true),
+        ("X-Autoreply: no", true),
+        ("X-Autorespond: Re: Lunch", true),
+        ("X-Autorespond:", true),
+        ("X-Autorespond: no", true),
+        ("Precedence: auto_reply", true),
+        ("Precedence: bulk", false),
+        ("Precedence: list", false),
+        ("X-Other: auto-replied", false),
+    ] {
+        let message = format!("From: a@example.com\r\n{header}\r\n\r\nAway until Monday.\r\n");
+        let summary = assert_parsed(message.as_bytes());
+        assert_eq!(summary.automatic(), automatic, "{header}");
+    }
+}
+
 // ---- spec/10 boundaries (generated inputs) ----
 
 #[test]

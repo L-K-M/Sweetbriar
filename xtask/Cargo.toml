@@ -12,7 +12,7 @@ rust-version.workspace = true
 # toolchain output, never Rust source — and serde+toml read
 # layers.toml.
 [dependencies]
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 toml = "=1.1.8"
 # The check-ffi lint reads UniFFI's own metadata (the same
@@ -20,9 +20,13 @@ toml = "=1.1.8"
 # callback interfaces and foreign traits; pinned to the workspace's
 # uniffi version (spec/01), with `uniffi_meta` supplying the parsed
 # metadata types.
-uniffi_bindgen = { version = "=0.32.2", default-features = false }
-uniffi_meta = "=0.32.2"
+uniffi_bindgen = { version = "=0.33.0", default-features = false }
+uniffi_meta = "=0.33.0"
 # `reading-corpus` runs the reading document model over an owner's
 # mail (plan M6.3b1). An existing workspace crate, not a new external
 # dependency; the tool role is outside the layer graph.
-sb-mime = { version = "0.0.1", path = "../crates/sb-mime" }
+sb-mime = { version = "0.1.0", path = "../crates/sb-mime" }
+# `reader-fidelity` reads HTML and link addresses as `sb-mime` does, with
+# the same pinned crates; neither is new to the workspace.
+html5ever = "=0.40.1"
+url = "=2.5.9"

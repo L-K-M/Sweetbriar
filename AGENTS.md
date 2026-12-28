@@ -14,10 +14,12 @@ cargo xtask notices   # regenerate THIRD_PARTY_NOTICES.md
 cargo xtask check-layers  # the spec/01 layer-boundary checker
 cargo xtask ffi --bindings-only  # regenerate the committed Swift bindings
 cargo xtask check-ffi     # bindings drift and import check + the async-callback lint
+cargo xtask reader-fidelity <directory>  # what the reader loses of each .eml; quotes the mail
 scripts/build.sh          # macOS: build Sweetbriar.app into dist/ (--help for options)
 scripts/build.sh --install  # also replace /Applications/Sweetbriar.app
 bash scripts/test-build-install.sh  # test --install against a fake macOS toolchain
 uv run --with pillow==13.0.0 python -I scripts/app-icon.py  # regenerate the app icon
+bash scripts/send-off-sounds.sh  # regenerate the send-off sounds (needs ffmpeg)
 ```
 
 The dedicated `SweetbriarBackups` Xcode scheme runs M1.8j7's six
@@ -46,6 +48,12 @@ needs macOS.
 derives `apps/macos/Sweetbriar/Assets.xcassets/AppIcon.appiconset` from
 it; commit the master and the regenerated set together, and never edit
 the derived PNGs by hand.
+
+`media-sources/send-off` holds the CC0 recordings behind the send-off's
+sounds (spec/08 "Composer", docs/design/postmark.md), with their source
+and licence. `scripts/send-off-sounds.sh` cuts
+`apps/macos/Sweetbriar/Composer/Postmark/send-off-*.caf` from them;
+commit a changed master and the regenerated files together.
 
 `check-layers` reads rustdoc's unstable JSON output, so it needs the
 pinned nightly toolchain:
@@ -149,14 +157,16 @@ with `SB_SEARCH_TIMINGS_OUT=<file>` for the report and
   and AppKit's cold run passed its checks (SwiftUI's failures are
   findings, kept in the report's `ok` and failures; AppKit's warm run
   inherits SwiftUI's footprint on CI), and
-  the report uploads as the `list-benchmark` artifact — its numbers
-  are diagnostic (the owner's Mac decides between the two lists);
+  the report uploads as the `list-benchmark` artifact. The owner's Mac
+  decides between the two lists; AppKit's cold run must also stay
+  inside `ci/speed-limits.json` (spec/11 "Speed limits");
 - the M1.6q2 search benchmark: the `search_timings` runner seeds a
   2,000-message archive (`SB_SEARCH_TIMINGS_ROOT=<dir>`,
   `SB_SEARCH_TIMINGS_SEED_ONLY=1`), then the Release app launches with
   `-runSearchBenchmark <report.json>` over `<dir>/store`; the step
   passes when the run was functional and every last keystroke
-  rendered, and the report uploads as the `search-benchmark` artifact
+  rendered inside `ci/speed-limits.json`, and the report uploads as
+  the `search-benchmark` artifact
   (the owner's 100k run is judged against spec/08's budget);
 - anything touching `apps/` or generated bindings.
 
@@ -170,7 +180,10 @@ is advisory. The `fault-injection` job runs the sampled crash suites
 at every cut point (`SB_FAULT_SCALE=full`) and the power-loss
 simulation on both layers (spec/11). The `proptest` job runs the Proton
 sync model and the outbox model with `SB_PROPTEST_SCALE=20` times the
-cases a pull request runs. M1.1
+cases a pull request runs. The `soak` job repeats one app session for 25
+minutes and fails if its memory grew; run it for a minute with `cargo
+test -p sb-service --lib a_long_session_keeps_its_memory -- --ignored
+--nocapture`. M1.1
 enables the 60-second Linux MIME fuzz run; reproduction and its
 isolated nightly toolchain are documented in `fuzz/README.md`.
 M2.17's `go-proton-api` job runs the read-only sync lane against Proton's

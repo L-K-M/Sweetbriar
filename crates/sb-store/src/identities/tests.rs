@@ -212,6 +212,74 @@ fn identity_commands_leave_one_default_and_refuse_backend_accounts() {
     );
 }
 
+#[test]
+fn a_signature_changes_alone_and_on_a_proton_account_too() {
+    let (_scratch, store) = scratch();
+    seed(&store);
+    writing(&store, |tx| {
+        tx.execute(
+            "INSERT INTO identities (identity_id, account_id, email, display_name, is_default,
+             sendable) VALUES ('p', 'proton', 'owner@example.test', 'Owner', 1, 'validated')",
+            [],
+        )
+        .map_err(|e| StoreError::internal(e.to_string()))?;
+        Ok(())
+    });
+    let state = |id: &'static str| {
+        reading(&store, move |tx| {
+            tx.query_row(
+                "SELECT i.signature_source, i.revision, a.config_generation
+                 FROM identities i JOIN accounts a USING (account_id) WHERE identity_id = ?1",
+                params![id],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .map_err(|e| StoreError::internal(e.to_string()))
+        })
+    };
+    let set = |id: &'static str, revision: i64, text: Option<&'static str>| {
+        write_command(&store, move |tx| {
+            set_identity_signature(tx, id, revision, text)
+        })
+    };
+
+    for id in ["a", "p"] {
+        let (_, revision, generation) = state(id);
+        set(id, revision, Some("-- \nOwner\n**Example**")).unwrap();
+        assert_eq!(
+            state(id),
+            (
+                Some("-- \nOwner\n**Example**".to_owned()),
+                revision + 1,
+                generation
+            ),
+            "{id}"
+        );
+        // Another window saved first.
+        assert!(set(id, revision, Some("late")).is_err(), "{id}");
+        set(id, revision + 1, Some(" \n")).unwrap();
+        assert_eq!(state(id).0, None, "blank text clears it");
+    }
+
+    let long: &'static str = Box::leak("x".repeat(MAX_SIGNATURE_BYTES + 1).into_boxed_str());
+    let revision = state("a").1;
+    for refused in [long, "bell\u{7}", "return\r\n"] {
+        assert!(matches!(
+            set("a", revision, Some(refused)),
+            Err(IdentityError::InvalidInput {
+                field: "signature",
+                ..
+            })
+        ));
+    }
+    assert!(set("missing", 1, None).is_err());
+}
+
 /// spec/02: `config_generation` moves when an identity's route fields
 /// change, not for a signature edit or a rewrite of the same values; the
 /// local archive has no identities.

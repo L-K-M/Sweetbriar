@@ -18,12 +18,15 @@ use io_imap::types::ToStatic;
 use io_imap::types::command::{Command, CommandBody};
 use io_imap::types::core::TagGenerator;
 use io_imap::types::response::{Capability, Code, Data, Response, Status, StatusKind};
+use io_imap::types::status::StatusDataItemName;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::{Connection, write_command};
 use crate::error::ImapError;
 use crate::gate::{FrameKind, Gate};
-use crate::mailbox::{ExamineBuilder, MailboxSelection, MailboxSummary, list_row};
+use crate::mailbox::{
+    ExamineBuilder, MailboxSelection, MailboxStatus, MailboxSummary, list_row, names, status_row,
+};
 
 // Metadata remains bounded independently of b3's larger body-literal budget.
 const MAX_METADATA_BYTES: usize = 50 * 1024 * 1024;
@@ -47,6 +50,9 @@ pub enum MailboxNotice {
         /// The previous selection, or None for an unattributed update.
         mailbox: Option<MailboxContext>,
     },
+    /// A mailbox other than the selected one changed, as a server says
+    /// after [`Connection::notify_others`].
+    OtherChanged,
     /// Refresh mailbox discovery, including roles and delimiters.
     MailboxListChanged,
     /// Refresh capabilities before evaluating a provider policy.
@@ -70,9 +76,12 @@ pub struct ReadObservation<T> {
 #[derive(Clone, Copy)]
 enum ReadKind {
     List,
+    Status,
     Examine,
     Select,
     Unselect,
+    /// `EXAMINE` sent only to deselect, on a server without `UNSELECT`.
+    Leave,
     UidSearch,
     FlagSweep,
     HeaderFetch,
@@ -84,16 +93,25 @@ enum ReadKind {
     UidMove,
     UidExpunge,
     SelectedCapability,
+    Notify,
     Idle,
 }
+
+/// Asks for the selected mailbox's changes as they happen, which is what a
+/// client gets without NOTIFY, and for a STATUS of any other mailbox whose
+/// messages or flags change (RFC 5465). The codec knows no NOTIFY.
+const NOTIFY_SET: &str = "NOTIFY SET STATUS (selected (MessageNew MessageExpunge FlagChange)) \
+                          (personal (MessageNew MessageExpunge FlagChange))";
 
 impl ReadKind {
     fn operation(self) -> &'static str {
         match self {
             Self::List => "LIST",
+            Self::Status => "STATUS",
             Self::Examine => "EXAMINE",
             Self::Select => "SELECT",
             Self::Unselect => "UNSELECT",
+            Self::Leave => "EXAMINE",
             Self::UidSearch => "UID SEARCH",
             Self::FlagSweep => "UID FETCH",
             Self::HeaderFetch => "UID FETCH",
@@ -105,8 +123,24 @@ impl ReadKind {
             Self::UidMove => "UID MOVE",
             Self::UidExpunge => "UID EXPUNGE",
             Self::SelectedCapability => "CAPABILITY",
+            Self::Notify => "NOTIFY",
             Self::Idle => "IDLE",
         }
+    }
+
+    /// Whether a tagged NO leaves the session as it was. The caller
+    /// retries or parks the one intent it was running, or leaves out the
+    /// one mailbox it asked about.
+    fn survives_refusal(self) -> bool {
+        matches!(
+            self,
+            Self::Status
+                | Self::FlagStore
+                | Self::UidCopy
+                | Self::UidMove
+                | Self::UidExpunge
+                | Self::Notify
+        )
     }
 
     fn needs_selection(self) -> bool {
@@ -123,6 +157,7 @@ impl ReadKind {
                 | Self::UidMove
                 | Self::UidExpunge
                 | Self::SelectedCapability
+                | Self::Notify
                 | Self::Idle
         )
     }
@@ -163,6 +198,31 @@ impl Connection {
         Ok(capabilities)
     }
 
+    /// Ask the server to report changes in the mailboxes other than the
+    /// selected one too, while [`Connection::watch_idle`] runs. Answers
+    /// whether it will: not when it doesn't advertise `NOTIFY` or refuses.
+    pub async fn notify_others(&mut self) -> Result<bool, ImapError> {
+        let advertised = self
+            .capabilities
+            .iter()
+            .any(|capability| capability.to_string().eq_ignore_ascii_case("NOTIFY"));
+        if !advertised {
+            return Ok(false);
+        }
+        // `NOOP` stands in for the command the codec can't spell.
+        match self
+            .read_metadata(CommandBody::Noop, ReadKind::Notify, |_| Ok(()))
+            .await
+        {
+            Ok(notices) => {
+                self.pending_notices = notices;
+                Ok(true)
+            }
+            Err(ImapError::Refused { .. }) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// LIST all mailbox names. No provider roles are interpreted here.
     pub async fn list_mailboxes(
         &mut self,
@@ -191,11 +251,44 @@ impl Connection {
         })
     }
 
+    /// STATUS of a mailbox other than the selected one, which RFC 3501
+    /// section 6.3.10 leaves to the selection's own updates. A tagged NO is
+    /// [`ImapError::Refused`] and keeps the session.
+    pub async fn status(
+        &mut self,
+        name: &str,
+    ) -> Result<ReadObservation<MailboxStatus>, ImapError> {
+        const ITEMS: [StatusDataItemName; 4] = [
+            StatusDataItemName::Messages,
+            StatusDataItemName::UidNext,
+            StatusDataItemName::UidValidity,
+            StatusDataItemName::Unseen,
+        ];
+        let encoded = encoded_name(name, "STATUS")?;
+        let body = CommandBody::status(encoded.clone(), ITEMS.to_vec())
+            .map_err(|_| ImapError::command("STATUS", "invalid mailbox name"))?;
+        let mut status = None;
+        let notices = self
+            .read_metadata(body, ReadKind::Status, |response| {
+                if let Response::Data(data) = response {
+                    status = status_row(data, &encoded)?.or(status);
+                }
+                Ok(())
+            })
+            .await?;
+        let observation =
+            status.ok_or_else(|| ImapError::command("STATUS", "missing status response"))?;
+        Ok(ReadObservation {
+            observation,
+            notices,
+        })
+    }
+
     /// Establish a read-only selection with its own checked epoch. Counts
     /// describe this observation; only a later complete UID inventory can
     /// supply disappearance evidence. Missing newer codes remain unknown.
-    /// Selecting again uses UNSELECT. When it is unavailable, this closes
-    /// the session and returns [`ImapError::FreshConnectionRequired`].
+    /// Selecting again uses UNSELECT first. A server without it gets the
+    /// command twice instead, and only the second answer counts.
     pub async fn examine(
         &mut self,
         name: &str,
@@ -219,16 +312,7 @@ impl Connection {
         name: &str,
         read_only: bool,
     ) -> Result<ReadObservation<MailboxSelection>, ImapError> {
-        if name.is_empty() || name.len() > MAX_METADATA_BYTES {
-            return Err(ImapError::command("EXAMINE", "invalid mailbox name length"));
-        }
-        let encoded = crate::mailbox_codec::encode(name);
-        if encoded.len() > MAX_METADATA_BYTES {
-            return Err(ImapError::command(
-                "EXAMINE",
-                "mailbox name exceeds metadata budget",
-            ));
-        }
+        let encoded = encoded_name(name, "EXAMINE")?;
         let (body, kind) = if read_only {
             (
                 CommandBody::examine(encoded)
@@ -247,19 +331,25 @@ impl Connection {
             // A drain cannot identify old bytes still in flight. Returning
             // the server to authenticated state gives the stream an explicit
             // boundary before the next selection's epoch fields. CLOSE would
-            // risk expunging messages and is never a fallback.
-            if !self
+            // risk expunging messages and is never a fallback. EXAMINE of
+            // the next mailbox leaves the old one too, without expunging
+            // (RFC 3501, 6.3.1), and its completion is the same boundary.
+            // Its own fields may still be the old selection's, so nothing
+            // is read from them.
+            let (leave, leaving) = if self
                 .capabilities
                 .iter()
                 .any(|cap| matches!(cap, Capability::Unselect))
             {
-                self.wire = None;
-                self.selection = None;
-                return Err(ImapError::FreshConnectionRequired);
-            }
-            notices = self
-                .read_metadata(CommandBody::Unselect, ReadKind::Unselect, |_| Ok(()))
-                .await?;
+                (CommandBody::Unselect, ReadKind::Unselect)
+            } else {
+                (
+                    CommandBody::examine(encoded_name(name, "EXAMINE")?)
+                        .map_err(|_| ImapError::command("EXAMINE", "invalid mailbox name"))?,
+                    ReadKind::Leave,
+                )
+            };
+            notices = self.read_metadata(leave, leaving, |_| Ok(())).await?;
             self.selection = None;
         }
         let mut builder = ExamineBuilder::default();
@@ -290,6 +380,7 @@ impl Connection {
             name: selection.mailbox.clone(),
             uid_validity: selection.uid_validity,
         });
+        self.known_empty = selection.exists == 0;
         Ok(ReadObservation {
             observation: selection,
             notices,
@@ -317,7 +408,19 @@ impl Connection {
                 collect,
             ),
         )
-        .await?;
+        .await;
+        let observed = match observed {
+            Ok(observed) => observed,
+            Err(error) => {
+                if matches!(error, ImapError::Refused { .. }) {
+                    self.wire = Some(wire);
+                }
+                return Err(error);
+            }
+        };
+        self.known_empty &= !observed
+            .iter()
+            .any(|notice| matches!(notice, MailboxNotice::Changed { .. }));
         for notice in observed {
             if !notices.contains(&notice) {
                 notices.push(notice);
@@ -325,6 +428,35 @@ impl Connection {
         }
         self.wire = Some(wire);
         Ok(notices)
+    }
+}
+
+/// A mailbox name as it goes on the wire, within the metadata budget.
+fn encoded_name(name: &str, operation: &'static str) -> Result<String, ImapError> {
+    if name.is_empty() || name.len() > MAX_METADATA_BYTES {
+        return Err(ImapError::command(operation, "invalid mailbox name length"));
+    }
+    let encoded = crate::mailbox_codec::encode(name);
+    if encoded.len() > MAX_METADATA_BYTES {
+        return Err(ImapError::command(
+            operation,
+            "mailbox name exceeds metadata budget",
+        ));
+    }
+    Ok(encoded)
+}
+
+/// Whether a NO's response code (RFC 3501, RFC 5530) says that the same
+/// command will be refused again. A code that names a passing state
+/// (`INUSE`, `UNAVAILABLE`, `LIMIT`), an unknown one and none at all
+/// leave a later attempt worth making.
+fn lasting_refusal(code: &Code<'_>) -> bool {
+    match code {
+        Code::ReadOnly | Code::TryCreate | Code::OverQuota | Code::TooBig => true,
+        Code::Other(code) => ["NOPERM", "CANNOT", "NONEXISTENT", "OVERQUOTA"]
+            .iter()
+            .any(|name| code.inner().eq_ignore_ascii_case(name.as_bytes())),
+        _ => false,
     }
 }
 
@@ -364,7 +496,7 @@ where
         check_selected_epoch(&response, selection.as_ref(), kind)?;
         notice(&response, selection.as_ref(), &mut notices)?;
     }
-    if matches!(kind, ReadKind::Examine) {
+    if matches!(kind, ReadKind::Examine | ReadKind::Leave) {
         *selection = None;
     }
     let command = Command {
@@ -374,7 +506,10 @@ where
     // The exact encoder preserves a numeric `u32::MAX` UID that the
     // codec's sequence normalization would rewrite as '*'. Non-FETCH
     // commands delegate to the codec unchanged.
-    let bytes = crate::metadata_encoding::encode(&command)?;
+    let bytes = match kind {
+        ReadKind::Notify => format!("{} {NOTIFY_SET}\r\n", command.tag.inner()).into_bytes(),
+        _ => crate::metadata_encoding::encode(&command)?,
+    };
     if bytes.len() > MAX_METADATA_BYTES {
         return Err(ImapError::command(
             kind.operation(),
@@ -401,6 +536,12 @@ where
                 if reply.tag.inner() != command.tag.inner() {
                     return Err(ImapError::UnexpectedCompletion);
                 }
+                if reply.body.kind == StatusKind::No && kind.survives_refusal() && gate.reusable() {
+                    return Err(ImapError::Refused {
+                        operation: kind.operation(),
+                        lasting: reply.body.code.as_ref().is_some_and(lasting_refusal),
+                    });
+                }
                 if reply.body.kind != StatusKind::Ok {
                     return Err(ImapError::command(
                         kind.operation(),
@@ -420,15 +561,19 @@ where
                 collect(&response)?;
                 let owned = match (&kind, &response) {
                     (ReadKind::List, Response::Data(Data::List { .. })) => true,
+                    (ReadKind::Status, Response::Data(Data::Status { .. })) => true,
                     (ReadKind::UidSearch, Response::Data(Data::Search(..))) => true,
                     (ReadKind::FlagSweep, Response::Data(Data::Fetch { .. })) => true,
                     (ReadKind::HeaderFetch, Response::Data(Data::Fetch { .. })) => true,
                     (ReadKind::SelectedCapability, Response::Data(Data::Capability(_))) => true,
                     (
-                        ReadKind::Examine,
+                        ReadKind::Examine | ReadKind::Leave,
                         Response::Data(Data::Flags(_) | Data::Exists(_) | Data::Recent(_)),
                     ) => true,
-                    (ReadKind::Examine, Response::Status(Status::Untagged(body))) => {
+                    (
+                        ReadKind::Examine | ReadKind::Leave,
+                        Response::Status(Status::Untagged(body)),
+                    ) => {
                         body.kind == StatusKind::Ok
                             && matches!(
                                 body.code,
@@ -464,10 +609,13 @@ fn check_selected_epoch(
     selection: Option<&MailboxContext>,
     kind: ReadKind,
 ) -> Result<(), ImapError> {
-    // UNSELECT/EXAMINE establish a new boundary with fresh epoch evidence.
+    // UNSELECT and EXAMINE establish a new boundary with fresh epoch evidence.
     // Reads that retain a selection, including LIST, cannot hide a change
     // from a later UID read on this connection.
-    if matches!(kind, ReadKind::Unselect | ReadKind::Examine) {
+    if matches!(
+        kind,
+        ReadKind::Unselect | ReadKind::Leave | ReadKind::Examine
+    ) {
         return Ok(());
     }
     let Some(selection) = selection else {
@@ -504,6 +652,11 @@ fn notice(
                 list_row(data)?;
             }
             MailboxNotice::MailboxListChanged
+        }
+        Response::Data(Data::Status { mailbox, .. })
+            if context.is_some_and(|selected| !names(mailbox, &selected.name)) =>
+        {
+            MailboxNotice::OtherChanged
         }
         Response::Data(Data::Capability(_)) => MailboxNotice::CapabilitiesChanged,
         Response::Status(Status::Untagged(body)) => match (&body.code, &body.kind) {

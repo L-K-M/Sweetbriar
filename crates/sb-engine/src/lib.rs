@@ -36,10 +36,12 @@ pub use diagnostics::{
 mod drafts;
 mod engine;
 mod error;
+mod events;
 mod filing;
 mod flags;
 pub use flags::UndoToken;
-pub use sb_resources::SelectionFlags;
+pub use sb_resources::{LoggedEvent, LoggedValue, SearchInput, SelectionFlags};
+mod graph;
 mod health;
 #[cfg(test)]
 mod idempotency_tests;
@@ -70,6 +72,7 @@ mod rebuild;
 mod received;
 mod recipients;
 mod recovery;
+mod replies;
 pub use recovery::{RecoveryAnchor, RecoveryPage};
 #[cfg(test)]
 mod received_tests;
@@ -95,9 +98,9 @@ pub use sb_resources::{
 };
 pub use sb_resources::{
     AccountColor, AccountKind, AccountState, AppearanceAssignment, ExportSelection, FlagChange,
-    ImportJobCheckpoint, ImportJobState, ImportProblem, ImportProblemKind, ImportTotals,
-    IntentEffect, IntentFilter, IntentFlag, IntentKind, IntentState, MailboxKind, MailboxList,
-    MailboxRole, MboxQuoting, MboxVariant, QuarantineReason, Receipt, RecoveryState,
+    FolderRole, ImportJobCheckpoint, ImportJobState, ImportProblem, ImportProblemKind,
+    ImportTotals, IntentEffect, IntentFilter, IntentFlag, IntentKind, IntentState, MailboxKind,
+    MailboxList, MailboxRole, MboxQuoting, MboxVariant, QuarantineReason, Receipt, RecoveryState,
     SourceInventory, SourceKind, SourcePosition, StoredAccount, StoredIntent, StoredMailbox,
     StoredRecovery, Timestamp, default_cache_root, default_data_root,
 };
@@ -120,6 +123,7 @@ pub use rebuild::SearchRebuildStarted;
 pub use recipients::{BlockedRecipient, RecipientAllowance, RecipientFence};
 pub use sb_resources::ParseCode as SearchParseCode;
 pub use sb_resources::QualifiedStage;
+pub use sb_resources::SendSchedule;
 pub use sb_resources::UnknownResolution;
 pub use sb_resources::{
     BackupGeneration, BackupGenerationState, FAILED_GENERATIONS_LISTED, GenerationVerdict,

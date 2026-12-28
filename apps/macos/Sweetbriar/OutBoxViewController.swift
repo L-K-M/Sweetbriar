@@ -16,6 +16,7 @@ final class OutBoxViewController: NSViewController, NSTableViewDataSource, NSTab
     let errorLabel = NSTextField(wrappingLabelWithString: "")
     let retryButton = NSButton(title: "Retry", target: nil, action: nil)
     private let errorRow = NSStackView()
+    private let pane = ErrorTopPane()
     private let emptyLabel = NSTextField(labelWithString: "The Out Box is empty")
     private let detailsStack = NSStackView()
     private let detailsScroll = NSScrollView()
@@ -141,7 +142,8 @@ final class OutBoxViewController: NSViewController, NSTableViewDataSource, NSTab
             emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
             emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
         ])
-        view = stack
+        view = pane
+        pane.fill(with: stack)
     }
 
     override func viewDidLoad() {
@@ -230,11 +232,12 @@ final class OutBoxViewController: NSViewController, NSTableViewDataSource, NSTab
         } else {
             errorRow.isHidden = true
         }
+        pane.showsError = !errorRow.isHidden
         emptyLabel.isHidden = !model.rows.isEmpty || model.lastError != nil || model.isRetired
         renderDetails(selected)
     }
 
-    /// The selected row's recipients, Proton's reply and evidence, the
+    /// The selected row's recipients, server reply and evidence, the
     /// Sent-copy warning, the last action's failure, and the actions its
     /// state admits.
     private func renderDetails(_ id: String?) {
@@ -248,7 +251,7 @@ final class OutBoxViewController: NSViewController, NSTableViewDataSource, NSTab
             addDetail(Self.recipientLine(recipient))
         }
         if let reply = attempt.finalReply, !reply.isEmpty {
-            addDetail("Proton's reply: \(reply)")
+            addDetail("Server reply: \(reply)")
         }
         for line in attempt.evidence { addDetail(line) }
         if attempt.protonDraftId != nil,
@@ -443,6 +446,7 @@ final class OutBoxViewController: NSViewController, NSTableViewDataSource, NSTab
     /// The button title and the accessibility identifier's case name.
     private static func label(for action: OutBoxModel.Action) -> (title: String, name: String) {
         switch action {
+        case .sendNow: return ("Send Now", "sendNow")
         case .cancelSend: return ("Cancel Send", "cancelSend")
         case .confirmAndSend: return ("Confirm and Send", "confirmAndSend")
         case .markAsSent: return ("Mark as Sent", "markAsSent")
@@ -450,6 +454,8 @@ final class OutBoxViewController: NSViewController, NSTableViewDataSource, NSTab
         case .keepAsDraft: return ("Keep as Draft…", "keepAsDraft")
         case .retryRejectedRecipients:
             return ("Retry Rejected Recipients", "retryRejectedRecipients")
+        case .remindTomorrow: return ("Remind Me Tomorrow", "remindTomorrow")
+        case .removeReminder: return ("Remove Reminder", "removeReminder")
         }
     }
 
@@ -530,10 +536,14 @@ final class OutBoxRowView: NSTableCellView {
             appearance: appearance, identifier: "outBoxFrom-\(row.id)")
         recipients.stringValue = row.recipients
         recipients.isHidden = row.recipients.isEmpty
-        detail.stringValue = "\(row.status) · \(row.updated.formatted(Self.updated))"
-        setAccessibilityLabel(
-            [row.subject, "From \(row.from)", row.status, row.recipients].filter { !$0.isEmpty }
-                .joined(separator: ", "))
+        // A scheduled row's status holds the time that matters.
+        let scheduled = row.row.state == .held && row.row.sendAtMs != nil
+        let updated = row.updated.formatted(Self.updated)
+        detail.stringValue = scheduled ? row.status : "\(row.status) · \(updated)"
+        var spoken = [row.subject, "From \(row.from)", row.status]
+        if !scheduled { spoken.append("Updated \(updated)") }
+        spoken.append(row.recipients)
+        setAccessibilityLabel(spoken.filter { !$0.isEmpty }.joined(separator: ", "))
     }
 }
 

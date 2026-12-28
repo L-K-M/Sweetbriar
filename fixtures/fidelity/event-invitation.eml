@@ -1,0 +1,27 @@
+From: Jonas Weber <jonas@weber.example.invalid>
+To: Mira Lindqvist <mira@example.invalid>
+Subject: Winter walk on 2026-01-25, 10:00 at the north gate
+Date: Sun, 11 Jan 2026 12:20:00 +0100
+Message-ID: <invite-walk-2026@weber.example.invalid>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="invite-boundary"
+
+--invite-boundary
+Content-Type: text/plain; charset=utf-8
+
+Winter walk on 2026-01-25 at 10:00, north gate of the park. Bring boots.
+
+--invite-boundary
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<h2>Winter walk</h2>
+<p>Hi Mira, we are walking through the park on <strong>2026-01-25</strong>,
+meeting at <strong>10:00</strong> at the north gate. The walk takes about
+2 hours; bring boots and a thermos.</p>
+<p>Place: Stadtpark, north gate, 04109 Leipzig.</p>
+<p><a href="https://weber.example.invalid/walk/rsvp?person=mira">RSVP by 2026-01-20</a></p>
+<p><a href="mailto:jonas@weber.example.invalid">Write to Jonas</a></p>
+</body></html>
+
+--invite-boundary--

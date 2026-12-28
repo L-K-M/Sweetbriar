@@ -71,6 +71,7 @@ public final class ReaderModel {
     /// message.
     public private(set) var showsReadingView = false
     private var leaseOwner: ReaderLeaseOwner?
+    private let preparation: ReaderPreparation
 
     private let source: any ReaderSource
     private let preferred: BodyKind
@@ -84,6 +85,7 @@ public final class ReaderModel {
     public init(source: any ReaderSource, preferred: BodyKind = .plainText) {
         self.source = source
         self.preferred = preferred
+        preparation = ReaderPreparation(source: source)
     }
 
     /// Even selecting the same occurrence takes a new ticket. Callers may
@@ -100,6 +102,17 @@ public final class ReaderModel {
         self.occurrenceID = occurrenceID
         isShowingSource = false
         return await load(occurrenceID: occurrenceID)
+    }
+
+    /// Open the body of the message the user is likely to select next, so
+    /// its selection shows it at once (spec/08 "Preparing the next
+    /// message"). Nil drops what was prepared.
+    public func prepare(occurrenceID: Int64?) {
+        guard !closed, let occurrenceID, occurrenceID != self.occurrenceID else {
+            preparation.drop()
+            return
+        }
+        preparation.prepare(occurrenceID, kind: renditionKind)
     }
 
     /// One action switches between the rendition and raw acquisition.
@@ -140,6 +153,7 @@ public final class ReaderModel {
     /// Deinitialization also releases a displayed lease.
     public func close() {
         closed = true
+        preparation.drop()
         clear()
     }
 
@@ -155,6 +169,41 @@ public final class ReaderModel {
             return nil
         }
         return URL(fileURLWithPath: lease.filePath)
+    }
+
+    /// Copy an attachment to `destination`, which the user chose and may
+    /// replace. The copy keeps the lease file's quarantine mark, so
+    /// Gatekeeper checks it as it would a download. It finishes after the
+    /// user moved on to another message: they asked for the file.
+    public func saveAttachment(partID: String, to destination: URL) async throws {
+        guard !closed, let message = currentMessage,
+              manifest?.attachments.contains(where: { $0.partID == partID }) == true else {
+            throw CoreFailure.unavailable(reason: "The message of this attachment is no longer shown.")
+        }
+        let source = source
+        let lease = try await source.openAttachment(messageID: message.messageId, partID: partID)
+        defer { source.releaseLease(lease.leaseId) }
+        let file = URL(fileURLWithPath: lease.filePath)
+        try await Task.detached { try Self.copy(file, to: destination) }.value
+    }
+
+    /// A whole file or none: the copy is made beside `destination` and
+    /// then takes its place, so a full disk never leaves half of one or
+    /// harms the file being replaced.
+    nonisolated static func copy(_ file: URL, to destination: URL) throws {
+        let files = FileManager.default
+        let directory = try files.url(
+            for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination,
+            create: true)
+        defer { try? files.removeItem(at: directory) }
+        let copy = directory.appendingPathComponent(destination.lastPathComponent)
+        try files.copyItem(at: file, to: copy)
+        try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: copy.path)
+        if files.fileExists(atPath: destination.path) {
+            _ = try files.replaceItemAt(destination, withItemAt: copy, options: .usingNewMetadataOnly)
+        } else {
+            try files.moveItem(at: copy, to: destination)
+        }
     }
 
     /// The pane's switch for the shown message. Both renditions are
@@ -190,11 +239,38 @@ public final class ReaderModel {
         let key = UUID().uuidString
         let selection = MessageSelection.occurrenceIds([occurrenceID])
         if applied {
-            _ = try await source.addTag(idempotencyKey: key, selection: selection, tag: name)
+            let receipt = try await source.addTag(
+                idempotencyKey: key, selection: selection, tag: name)
+            if let message = currentMessage, message.messageId == messageID,
+                !message.tags.contains(where: { $0.name == name }),
+                let tagId = Self.tagId(from: receipt.resultJson)
+            {
+                var updated = message
+                updated.tags.append(ReaderTag(tagId: tagId, name: name, colorSrgb: nil))
+                replaceCurrentMessage(messageID, updated)
+            }
         } else {
             _ = try await source.removeTag(idempotencyKey: key, selection: selection, tag: name)
+            if let message = currentMessage, message.messageId == messageID {
+                var updated = message
+                updated.tags.removeAll { $0.name == name }
+                replaceCurrentMessage(messageID, updated)
+            }
         }
-        try await refreshMessage(messageID)
+        await refreshMessage(messageID)
+    }
+
+    /// The write that saves a note as the reader closes. It holds the
+    /// source rather than this model: the close commits a note still
+    /// being edited and then closes the model at once, before the
+    /// commit's task runs, and `setNote` would then skip the write
+    /// without a word. There is nothing left to refresh after a close.
+    public func closingNoteWrite(
+        _ text: String, messageID: Int64
+    ) -> @Sendable () async throws -> Void {
+        let source = self.source
+        let key = UUID().uuidString
+        return { _ = try await source.setNote(idempotencyKey: key, messageId: messageID, text: text) }
     }
 
     /// Save the note of the message it was edited on; empty text
@@ -204,14 +280,24 @@ public final class ReaderModel {
         _ = try await source.setNote(
             idempotencyKey: UUID().uuidString, messageId: messageID, text: text
         )
-        try await refreshMessage(messageID)
+        if let message = currentMessage, message.messageId == messageID {
+            var updated = message
+            updated.note = text.isEmpty ? nil : text
+            replaceCurrentMessage(messageID, updated)
+        }
+        await refreshMessage(messageID)
     }
 
     /// Re-read the message's metadata after a write, if it is still the
-    /// shown one.
-    private func refreshMessage(_ messageID: Int64) async throws {
+    /// shown one. A read failure keeps the committed optimistic metadata:
+    /// the write already succeeded and must not be reported as lost.
+    private func refreshMessage(_ messageID: Int64) async {
         guard currentMessage?.messageId == messageID else { return }
-        let fresh = try await source.getMessage(messageId: messageID)
+        guard let fresh = try? await source.getMessage(messageId: messageID) else { return }
+        replaceCurrentMessage(messageID, fresh)
+    }
+
+    private func replaceCurrentMessage(_ messageID: Int64, _ fresh: ReaderMessage) {
         guard currentMessage?.messageId == messageID else { return }
         switch state {
         case .plainText(_, let text):
@@ -225,16 +311,11 @@ public final class ReaderModel {
         }
     }
 
-    private func readManifest(_ lease: BodyLease) async throws -> RenditionManifest {
-        try await Task.detached {
-            guard let path = lease.manifestPath else { throw RenditionManifest.Invalid.unsafeResource }
-            let htmlFile = URL(fileURLWithPath: lease.filePath)
-            let manifestFile = URL(fileURLWithPath: path)
-            guard manifestFile.deletingLastPathComponent() == htmlFile.deletingLastPathComponent() else {
-                throw RenditionManifest.Invalid.unsafeResource
-            }
-            return try RenditionManifest.read(from: manifestFile)
-        }.value
+    private static func tagId(from resultJson: String) -> String? {
+        guard let data = resultJson.data(using: .utf8),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return object["tag_id"] as? String
     }
 
     private func invalidate() {
@@ -242,16 +323,52 @@ public final class ReaderModel {
         leaseOwner = nil
     }
 
+    /// The rendition a selection asks for.
+    private var renditionKind: BodyKind { htmlAvailable ? preferred : .plainText }
+
+    /// Take the document read with the message's rendition.
+    private func setDocument(_ document: ReadingDocument?, for message: ReaderMessage) {
+        readingDocument = document
+        documentMessageID = message.messageId
+        showsReadingView =
+            readingViewOverride
+            ?? (document != nil && prefersReadingView(Self.senderAddress(message)))
+    }
+
+    /// Show a body opened ahead, under the message's current metadata.
+    private func present(_ body: PreparedBody, message: ReaderMessage) {
+        setDocument(body.document, for: message)
+        leaseOwner = body.lease
+        manifest = body.manifest
+        if let text = body.text {
+            state = .plainText(message: message, text: text)
+            return
+        }
+        let lease = body.lease.lease
+        state = .html(
+            message: message,
+            rendition: HTMLRendition(
+                token: lease.leaseId, htmlFile: URL(fileURLWithPath: lease.filePath), manifest: body.manifest))
+    }
+
     private func load(occurrenceID: Int64) async -> Bool {
         invalidate()
         let ticket = navigationTicket
-        let kind: BodyKind = isShowingSource ? .source : (htmlAvailable ? preferred : .plainText)
+        let kind: BodyKind = isShowingSource ? .source : renditionKind
         state = .loading
         do {
+            let prepared = await preparation.take(occurrenceID, kind: kind)
+            guard ticket == navigationTicket else { return false }
             let id = try await source.messageForOccurrence(occurrenceId: occurrenceID)
             guard ticket == navigationTicket else { return false }
             let message = try await source.getMessage(messageId: id)
             guard ticket == navigationTicket else { return false }
+            // An occurrence can come to name another message, and new
+            // headers mean new content.
+            if let prepared, prepared.message.messageId == id, prepared.message.headers == message.headers {
+                present(prepared, message: message)
+                return true
+            }
             // Both renditions come back under this selection's ticket; a
             // completion for an older selection is dropped below. Source
             // never shows the semantic document, so it waits for none and
@@ -273,11 +390,7 @@ public final class ReaderModel {
                     source.releaseLease(lease.leaseId)
                     return false
                 }
-                readingDocument = document
-                documentMessageID = id
-                showsReadingView =
-                    readingViewOverride
-                    ?? (document != nil && prefersReadingView(Self.senderAddress(message)))
+                setDocument(document, for: message)
             } else if documentMessageID != id {
                 // The occurrence now names another message, whose
                 // document isn't held.
@@ -290,7 +403,7 @@ public final class ReaderModel {
                 guard htmlAvailable, lease.manifestPath != nil else {
                     throw RenditionManifest.Invalid.unsafeResource
                 }
-                let parsed = try await readManifest(lease)
+                let parsed = try await RenditionManifest.read(besideBodyOf: lease)
                 guard ticket == navigationTicket else { return false }
                 manifest = parsed
                 let rendition = HTMLRendition(
@@ -300,16 +413,11 @@ public final class ReaderModel {
                 return true
             }
             if lease.kind == .plainText, lease.manifestPath != nil {
-                let parsed = try await readManifest(lease)
+                let parsed = try await RenditionManifest.read(besideBodyOf: lease)
                 guard ticket == navigationTicket else { return false }
                 manifest = parsed
             }
-            // Source is arbitrary acquisition bytes, not necessarily UTF-8.
-            // Replacement characters keep it inspectable without interpreting it.
-            let text = try await Task.detached {
-                let data = try Data(contentsOf: URL(fileURLWithPath: lease.filePath))
-                return String(decoding: data, as: UTF8.self)
-            }.value
+            let text = try await lease.decodedText()
             guard ticket == navigationTicket else { return false }
             switch lease.kind {
             case .plainText: state = .plainText(message: message, text: text)
@@ -327,18 +435,4 @@ public final class ReaderModel {
         }
         return true
     }
-}
-
-/// Immutable ownership can be destroyed off the main actor under Swift 6.
-/// Dropping the sole owner releases synchronously, including model teardown.
-private final class ReaderLeaseOwner: Sendable {
-    let lease: BodyLease
-    private let source: any ReaderSource
-
-    init(lease: BodyLease, source: any ReaderSource) {
-        self.lease = lease
-        self.source = source
-    }
-
-    deinit { source.releaseLease(lease.leaseId) }
 }

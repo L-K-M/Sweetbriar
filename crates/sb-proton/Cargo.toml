@@ -7,7 +7,7 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-sb-types = { version = "0.0.1", path = "../sb-types" }
+sb-types = { version = "0.1.0", path = "../sb-types" }
 # M2.11's HTTP stack (spec/01's Crates table): hyper 1's http1 client
 # over the workspace's tokio-rustls, with hyper-util's pooling client and
 # http-body-util's body types. Chosen over reqwest to keep TLS, timeouts
@@ -62,8 +62,8 @@ proton-crypto-account = { version = "=0.20.1", default-features = false, feature
 ] }
 # Zeroizing in-memory secrets (spec/10): passwords, codes and tokens.
 secrecy = "=0.10.3"
-zeroize = "=1.9.1"
-serde = { version = "=1.0.229", features = ["derive"] }
+zeroize = "=1.9.2"
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 # M2.16a: an attachment's KeyPackets are base64 on the wire
 # (research/proton-api/mail-sync.md §4); the same pin sb-imap carries.
@@ -75,7 +75,7 @@ log = { version = "=0.4.34", features = ["max_level_debug"] }
 jiff = { version = "=1.0.3", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-sb-test-support = { version = "0.0.1", path = "../sb-test-support" }
+sb-test-support = { version = "0.1.0", path = "../sb-test-support" }
 secrecy = "=0.10.3"
 tokio = { version = "=1.54.1", default-features = false, features = [
     "macros",

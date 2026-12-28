@@ -105,7 +105,9 @@ public final class SearchFieldModel {
             return
         }
         onQueryEdited?(ticket)
-        launch(.text(value, context()), ticket: ticket, delay: debounce)
+        var context = context()
+        context.typing = true
+        launch(.text(value, context), ticket: ticket, delay: debounce)
     }
 
     public func clear() { updateText("") }

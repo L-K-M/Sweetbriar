@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use sb_proton::{
     ApiCode, Challenge, Client, Config, EventAction, InvalidField, LabelKind, ListingAnchor,
-    PasswordMode, ProtonError, SendError, SignInStep, Trust,
+    PasswordMode, Priority, ProtonError, SendError, SignInStep, Trust,
 };
 use sb_test_support::{
     ATTACHMENT_PLAINTEXT, FakeAttachment, FakeLabel, FakeMessage, FakeProtonServer, Fault,
@@ -1420,7 +1420,7 @@ async fn full_message_and_attachment_reads_round_trip() {
     server.add_message(USER, FakeMessage::new("msg-0").with_attachment(attachment));
 
     let full = client
-        .message(&session, "msg-0")
+        .message(&session, "msg-0", Priority::Background)
         .await
         .expect("the message");
     assert_eq!(full.metadata.id, "msg-0");
@@ -1442,7 +1442,7 @@ async fn full_message_and_attachment_reads_round_trip() {
     assert_eq!(metadata.content_id.as_deref(), Some("logo@example.test"));
     assert!(!metadata.key_packets.is_empty());
     let data = client
-        .attachment(&session, &metadata.id)
+        .attachment(&session, &metadata.id, Priority::Background)
         .await
         .expect("the data packet");
     let plaintext = keys
@@ -1469,7 +1469,7 @@ async fn a_wrong_id_in_the_response_is_refused() {
     server.add_message(USER, FakeMessage::new("msg-1"));
     server.set_wrong_message_id(USER, true);
     let error = client
-        .message(&session, "msg-0")
+        .message(&session, "msg-0", Priority::Background)
         .await
         .expect_err("the response names another message");
     assert!(matches!(error, ProtonError::UnexpectedMessage));
@@ -1567,7 +1567,7 @@ async fn unsafe_ids_and_unknown_ids_are_refused() {
     let (server, client, session, _) = read_client().await;
     for id in ["a/b", "a?b", "a#b", "a%b", "", "a b", ".", "..", "a\\b"] {
         let error = client
-            .message(&session, id)
+            .message(&session, id, Priority::Background)
             .await
             .expect_err("the id is not a path segment");
         assert!(matches!(error, ProtonError::Malformed { .. }), "{id}");
@@ -1580,7 +1580,7 @@ async fn unsafe_ids_and_unknown_ids_are_refused() {
     );
 
     let error = client
-        .message(&session, "missing-message")
+        .message(&session, "missing-message", Priority::Background)
         .await
         .expect_err("the message does not exist");
     assert!(
@@ -1594,7 +1594,7 @@ async fn unsafe_ids_and_unknown_ids_are_refused() {
         "{error:?}"
     );
     let error = client
-        .attachment(&session, "missing-attachment")
+        .attachment(&session, "missing-attachment", Priority::Background)
         .await
         .expect_err("the attachment does not exist");
     assert!(

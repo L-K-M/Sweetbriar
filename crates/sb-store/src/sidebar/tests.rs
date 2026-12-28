@@ -85,6 +85,7 @@ fn accounts_list_in_sort_order() {
         vec![
             // Equal sort orders fall back to the id.
             StoredAccount {
+                graph_can_file: false,
                 account_id: "00000000-0000-4000-8000-0000000000a0".to_owned(),
                 kind: AccountKind::Imap,
                 display_name: "Home".to_owned(),
@@ -94,6 +95,7 @@ fn accounts_list_in_sort_order() {
                 username: None,
             },
             StoredAccount {
+                graph_can_file: false,
                 account_id: "00000000-0000-4000-8000-0000000000b0".to_owned(),
                 kind: AccountKind::Imap,
                 display_name: "Work".to_owned(),
@@ -103,6 +105,7 @@ fn accounts_list_in_sort_order() {
                 username: None,
             },
             StoredAccount {
+                graph_can_file: false,
                 account_id: archive,
                 kind: AccountKind::Local,
                 display_name: "Local Archive".to_owned(),
@@ -115,10 +118,11 @@ fn accounts_list_in_sort_order() {
     );
 }
 
-/// A Proton account carries its sign-in username from its Proton row;
-/// other accounts carry none.
+/// A Proton account carries its sign-in username from its Proton row
+/// and a generic IMAP one from its endpoint; a Bridge account, whose
+/// password comes from Bridge, and the archive carry none.
 #[test]
-fn a_proton_account_lists_its_username() {
+fn accounts_that_sign_in_again_list_their_username() {
     use crate::proton::{NewProtonAccount, ProtonPasswordMode, insert_proton_account};
 
     let (mut conn, _archive) = store();
@@ -143,6 +147,22 @@ fn a_proton_account_lists_its_username() {
         },
     )
     .unwrap();
+    for (order, provider) in [(1, "generic_imap"), (2, "proton_bridge")] {
+        tx.execute(
+            "INSERT INTO accounts (account_id, kind, provider, display_name, state, sort_order,
+             created_at)
+             VALUES (?1, 'imap', ?1, 'IMAP', 'active', ?2, 0)",
+            params![provider, order],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO imap_endpoints (account_id, imap_host, imap_port, imap_security,
+             smtp_host, smtp_port, smtp_security, username, credential_ref, server_saves_sent)
+             VALUES (?1, 'imap.example.org', 993, 'tls', '', 0, 'tls', 'imap-owner', ?1, 0)",
+            params![provider],
+        )
+        .unwrap();
+    }
     let listed = accounts(&tx).unwrap();
     let usernames: Vec<(AccountKind, Option<&str>)> = listed
         .iter()
@@ -152,7 +172,9 @@ fn a_proton_account_lists_its_username() {
         usernames,
         [
             (AccountKind::Proton, Some("owner")),
-            (AccountKind::Local, None)
+            (AccountKind::Local, None),
+            (AccountKind::Imap, Some("imap-owner")),
+            (AccountKind::Imap, None),
         ]
     );
 }
@@ -218,6 +240,28 @@ fn mailboxes_carry_counts_and_their_generation() {
             ),
         ]
     );
+}
+
+/// A folder the server dropped is still listed for the mail archived from
+/// it, and says so.
+#[test]
+fn a_dropped_mailbox_is_listed_as_gone() {
+    let (mut conn, archive) = store();
+    mailbox(&conn, &archive, "Kept", "folder", None);
+    let dropped = mailbox(&conn, &archive, "Dropped", "folder", None);
+    conn.execute(
+        "UPDATE mailboxes SET sync_state = 'gone' WHERE mailbox_id = ?1",
+        [dropped],
+    )
+    .unwrap();
+    let tx = conn.transaction().unwrap();
+    let list = mailboxes(&tx, &archive).unwrap().unwrap();
+    let gone: Vec<(&str, bool)> = list
+        .mailboxes
+        .iter()
+        .map(|mailbox| (mailbox.name.as_str(), mailbox.gone))
+        .collect();
+    assert_eq!(gone, [("Dropped", true), ("Kept", false)]);
 }
 
 /// An unknown account has no mailbox list; a known one without

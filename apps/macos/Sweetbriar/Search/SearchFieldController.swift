@@ -38,6 +38,10 @@ final class SearchFieldController: NSViewController {
     private var scopeMenuTracking = false
     /// The last failed Save as View write, shown in the status line.
     private var saveError: (any Error)?
+    /// One save at a time; a second name cannot duplicate the view.
+    private var saveInFlight = false
+    private var savedQueryJSON: String?
+    private var savedSort: SearchSort?
 
     /// The app's save: the search's current query and sort cross the
     /// bridge, and the new view is selected in the sidebar (spec/08).
@@ -166,6 +170,7 @@ final class SearchFieldController: NSViewController {
             ),
         ])
         view = strip
+        observeScopes()
         applyModel()
         observeModel()
     }
@@ -187,7 +192,6 @@ final class SearchFieldController: NSViewController {
         withObservationTracking {
             _ = model.text
             _ = model.clauses
-            _ = model.scope
             _ = model.sort
             _ = model.failure
             _ = model.errorRange
@@ -195,7 +199,6 @@ final class SearchFieldController: NSViewController {
             _ = model.queryJSON
             _ = model.isParsing
             _ = model.canEditClauses
-            _ = scopes()
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 self?.applyModel()
@@ -204,16 +207,20 @@ final class SearchFieldController: NSViewController {
         }
     }
 
-    private func applyModel() {
+    func applyModel() {
         updateChipEnablement()
         // Native composition owns its text and presentation until commit.
         guard !model.isComposing else { return }
         syncText()
-        refreshScopeMenu()
         sortPopup.selectItem(at: (model.sort == .date ? SortItem.date : .relevance).rawValue)
-        saveButton.isEnabled = model.queryJSON != nil
-        // A new query replaces the last failed save's message.
-        saveError = nil
+        saveButton.isEnabled = model.queryJSON != nil && !saveInFlight
+        // A different query or sort replaces the last failed save's
+        // message; unrelated model updates leave it visible.
+        if savedQueryJSON != model.queryJSON || savedSort != model.sort {
+            saveError = nil
+            savedQueryJSON = model.queryJSON
+            savedSort = model.sort
+        }
         rebuildChips()
         refreshStatus()
         refreshErrorMarking()
@@ -263,18 +270,29 @@ final class SearchFieldController: NSViewController {
 
     // MARK: - Scope and sort
 
+    /// Enumerating all mailboxes belongs to sidebar and scope changes,
+    /// independent of text edits and parser replies.
+    private func observeScopes() {
+        let entries = withObservationTracking {
+            _ = model.scope
+            return scopes()
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.observeScopes() }
+        }
+        refreshScopeMenu(entries)
+    }
+
     /// Missing display names must not silently broaden a chosen scope.
-    private func refreshScopeMenu() {
+    private func refreshScopeMenu(_ entries: [(label: String, scope: SearchScope)]) {
         guard !scopeMenuTracking else { return }
         guard let menu = scopePopup.menu else { return }
-        let entries = scopes()
         menu.removeAllItems()
         var options: [(String, SearchScope)] = [("All accounts", .all)]
-        for entry in entries where entry.scope != .all
-            && !options.contains(where: { $0.1 == entry.scope }) {
+        var seen: Set<SearchScope> = [.all]
+        for entry in entries where seen.insert(entry.scope).inserted {
             options.append((entry.label, entry.scope))
         }
-        if !options.contains(where: { $0.1 == model.scope }) {
+        if !seen.contains(model.scope) {
             switch model.scope {
             case .all: break
             case .account(let id): options.append(("Account \(id)", model.scope))
@@ -440,16 +458,26 @@ final class SearchFieldController: NSViewController {
 
     /// Ask for a name, then hand it to the app's save (spec/08 Search).
     @objc private func saveAsView(_ sender: NSButton) {
-        guard model.queryJSON != nil else { return }
+        guard model.queryJSON != nil, !saveInFlight else { return }
         saveError = nil
         refreshStatus()
         let confirm: (@MainActor (String?) -> Void) = { [weak self] name in
             guard let self,
                 let name,
-                !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                !self.saveInFlight
             else { return }
+            self.saveInFlight = true
+            self.saveButton.isEnabled = false
+            self.saveError = nil
+            self.refreshStatus()
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                defer {
+                    self.saveInFlight = false
+                    self.saveButton.isEnabled = self.model.queryJSON != nil
+                    self.refreshStatus()
+                }
                 do {
                     try await self.onSaveAsView?(name)
                 } catch {
@@ -554,7 +582,7 @@ extension SearchFieldController: NSSearchFieldDelegate {
 extension SearchFieldController: NSMenuDelegate {
     /// Sidebar scopes can arrive after the strip: rebuild on open.
     func menuNeedsUpdate(_ menu: NSMenu) {
-        if menu === scopePopup.menu { refreshScopeMenu() }
+        if menu === scopePopup.menu { refreshScopeMenu(scopes()) }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -564,7 +592,7 @@ extension SearchFieldController: NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) {
         guard menu === scopePopup.menu else { return }
         scopeMenuTracking = false
-        refreshScopeMenu()
+        refreshScopeMenu(scopes())
     }
 }
 

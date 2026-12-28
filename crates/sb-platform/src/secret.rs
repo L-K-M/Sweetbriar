@@ -1,4 +1,4 @@
-//! The platform `SecretStore` (spec/10): macOS stores items in the
+//! The platform `SecretStore` (spec/10): by default macOS stores items in the
 //! data-protection Keychain — every query carries
 //! `kSecUseDataProtectionKeychain` (the store's `protected` backend),
 //! `cloud-sync` is configured `false` so the synchronizable flag is
@@ -95,6 +95,17 @@ impl PlatformSecrets {
             store: platform_store()?,
             write_modifiers: write_modifiers(),
             service: SERVICE,
+        })
+    }
+
+    /// Separate service for the disclosed Microsoft 365 pilot exception
+    /// (spec/10). Never probe this store on a protected Keychain failure.
+    #[cfg(target_os = "macos")]
+    pub fn graph_pilot() -> Result<Self, SecretError> {
+        Ok(Self {
+            store: apple_native_keyring_store::keychain::Store::new().map_err(classify)?,
+            write_modifiers: HashMap::new(),
+            service: "ch.lkmc.Sweetbriar.Microsoft365",
         })
     }
 
@@ -220,6 +231,21 @@ mod tests {
             }
             Err(error) => panic!("unexpected store failure: {error:?}"),
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    #[ignore = "requires an unlocked macOS login Keychain"]
+    fn graph_pilot_round_trip() {
+        let mut store = PlatformSecrets::graph_pilot().unwrap();
+        assert_ne!(store.service, SERVICE);
+        store.service = "ch.lkmc.Sweetbriar.Microsoft365.tests";
+        let id = format!("tests/{}/graph", std::process::id());
+        store.set(&id, &Secret::new(b"synthetic".to_vec())).unwrap();
+        let read = store.get(&id);
+        store.delete(&id).unwrap();
+        assert_eq!(read.unwrap().expose(), b"synthetic");
+        assert!(matches!(store.get(&id), Err(SecretError::NotFound)));
     }
 
     /// The wrapper contract over the vendor's in-memory store: ref

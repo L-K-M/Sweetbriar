@@ -48,6 +48,23 @@ pub enum EngineError {
 }
 
 impl EngineError {
+    /// The variant's name, for the event log: no error's text goes there.
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::NotFound { .. } => "not_found",
+            Self::Locked => "locked",
+            Self::Unavailable { .. } => "unavailable",
+            Self::Corrupt { .. } => "corrupt",
+            Self::NewerStore { .. } => "newer_store",
+            Self::InvalidInput { .. } => "invalid_input",
+            Self::Conflict { .. } => "conflict",
+            Self::ResetRequired { .. } => "reset_required",
+            Self::BodyUndecryptable => "body_undecryptable",
+            Self::Internal { .. } => "internal",
+            Self::SearchParse { .. } => "search_parse",
+        }
+    }
+
     pub(crate) fn invalid_input(field: &str, message: impl Into<String>) -> Self {
         Self::InvalidInput {
             field: field.to_owned(),

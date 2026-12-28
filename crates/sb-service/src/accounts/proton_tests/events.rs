@@ -57,6 +57,35 @@ pub(super) fn event_requests(server: &FakeProtonServer) -> Vec<String> {
         .collect()
 }
 
+/// spec/02 "Threads": a pass that stored a message rebuilds the threads
+/// when it ends, not at the next open.
+#[tokio::test]
+async fn new_mail_gets_its_thread_while_the_app_is_open() {
+    let h = setup(vec![TestAccount::new(USER, PASSWORD)]).await;
+    let message = |id: &str, time: i64, answers: &str| {
+        FakeMessage::new(id)
+            .with_time(time)
+            .with_header(&format!(
+                "Message-ID: <{id}@example.test>\r\n{answers}From: sender@example.test\r\n\
+                 To: owner@example.test\r\nSubject: Subject {id}\r\n\
+                 Date: Tue, 14 Nov 2023 22:13:20 +0000\r\n"
+            ))
+            .with_labels(&["0", "5"])
+    };
+    h.server.add_message(USER, message("m1", 100, ""));
+    begin(&h, "threads").await;
+    until(&h, "d_thread_members", 1).await;
+
+    let answers = "In-Reply-To: <m1@example.test>\r\n";
+    h.server.add_message(USER, message("m2", 200, answers));
+    until(
+        &h,
+        "(SELECT 1 FROM d_thread_members GROUP BY thread_id HAVING COUNT(*) = 2)",
+        1,
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn events_after_the_listing_add_change_and_delete_messages() {
     let h = setup(vec![TestAccount::new(USER, PASSWORD)]).await;

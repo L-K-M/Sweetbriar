@@ -37,6 +37,25 @@ enum MessageRowMetrics {
     /// The unread dot's diameter.
     static let unreadDotSize: CGFloat = 8
 
+    /// The dot's column, kept in every row so that reading a message
+    /// doesn't move its sender.
+    static let unreadGutter: CGFloat = unreadDotSize + markerSpacing
+
+    /// A text line of the row: where it starts, and room for its font
+    /// with ascenders and descenders.
+    struct Line {
+        let top: CGFloat
+        let height: CGFloat
+        let fontSize: CGFloat
+    }
+
+    /// The lines sit close together, with more room between rows than
+    /// inside one: the eye reads three lines as one message.
+    static let senderLine = Line(top: 3, height: 16, fontSize: 13)
+    static let dateLine = Line(top: 4, height: 15, fontSize: 12)
+    static let subjectLine = Line(top: 20, height: 15, fontSize: 12)
+    static let snippetLine = Line(top: 36, height: 15, fontSize: 12)
+
     /// The flag and paperclip marker size.
     static let markerSize: CGFloat = 13
 
@@ -83,6 +102,14 @@ enum MessageRowMetrics {
         let last = min(count, max(first, Int(ceil((top + height) / pitch))))
         return first ..< last
     }
+}
+
+/// Missing sender and subject copy shared by the list, reader and message
+/// window (spec/08 "Rows"). Bridge-owned draft and Out Box rows keep their
+/// own public constants because they are part of that module's surface.
+enum MessagePlaceholderCopy {
+    static let sender = "No Sender"
+    static let subject = "No Subject"
 }
 
 /// Everything a row draws, precomputed once per row so both lists show
@@ -146,10 +173,9 @@ struct MessageRowContent: Equatable {
 }
 
 /// Formats `ListRow` fields into `MessageRowContent` (plan M0.10):
-/// the date rule — today shows the time, this year the day and month,
-/// older a short date — the VoiceOver label, the account color index
+/// the date rule (time today, words for recent days, dates otherwise), the VoiceOver label, the account color index
 /// and monogram, and the context menu's target count. Main-actor
-/// bound: it holds the one cached `DateFormatter` and the count
+/// bound: it holds cached date and count
 /// formatter so a fast-scrolling list never re-creates them.
 @MainActor
 final class MessageRowFormatter {
@@ -158,22 +184,42 @@ final class MessageRowFormatter {
     /// rebuild the ICU formatter on every row, which is on the list's
     /// hot path (spec/08 budgets a scroll update at under 5 ms).
     private let todayFormatter = DateFormatter()
+    private let weekdayFormatter = DateFormatter()
     private let thisYearFormatter = DateFormatter()
     private let olderFormatter = DateFormatter()
-    /// Autoupdating, so a calendar or time-zone change reaches the rows
-    /// without reading `Calendar.current` per row.
-    private let calendar = Calendar.autoupdatingCurrent
+    private let currentCalendar: () -> Calendar
+    private var calendar: Calendar
 
-    init() {
+    /// The instant row dates are told from. The app leaves this as the
+    /// current time; tests replace it to pin the day, and the list uses
+    /// the same provider when it re-labels rows after a day or
+    /// time-zone change (spec/08 "Message list").
+    var now: () -> Date = { Date() }
+
+    init(currentCalendar: @escaping () -> Calendar = { .current }) {
+        self.currentCalendar = currentCalendar
+        calendar = currentCalendar()
+        refreshCalendar()
         todayFormatter.dateFormat = DateFormatter.dateFormat(
             fromTemplate: "jmm", options: 0, locale: .current
         ) ?? "HH:mm"
         thisYearFormatter.dateFormat = DateFormatter.dateFormat(
             fromTemplate: "dMMM", options: 0, locale: .current
         ) ?? "d MMM"
+        weekdayFormatter.dateFormat = DateFormatter.dateFormat(
+            fromTemplate: "EEE", options: 0, locale: .current
+        ) ?? "EEE"
         olderFormatter.dateFormat = DateFormatter.dateFormat(
             fromTemplate: "yMd", options: 0, locale: .current
         ) ?? "yyyy-MM-dd"
+    }
+
+    func refreshCalendar() {
+        calendar = currentCalendar()
+        for formatter in [todayFormatter, weekdayFormatter, thisYearFormatter, olderFormatter] {
+            formatter.calendar = calendar
+            formatter.timeZone = calendar.timeZone
+        }
     }
 
     /// One row's presentable content. `sortDate` is epoch milliseconds
@@ -190,9 +236,9 @@ final class MessageRowFormatter {
         accountID: String,
         now: Date = Date()
     ) -> MessageRowContent {
-        let shownSender = Self.display(sender, fallback: "(no sender)")
-        let shownSubject = Self.display(subject, fallback: "(no subject)")
-        let shownSnippet = Self.display(snippet, fallback: "")
+        let shownSender = Self.display(sender, fallback: MessagePlaceholderCopy.sender)
+        let shownSubject = Self.display(subject, fallback: MessagePlaceholderCopy.subject)
+        let shownSnippet = Self.singleLine(snippet)
         let date = dateString(dateMilliseconds, now: now)
         return MessageRowContent(
             sender: shownSender,
@@ -256,23 +302,41 @@ final class MessageRowFormatter {
         return String(first).uppercased()
     }
 
-    /// The shared date rule: today → time, this year → day and month,
-    /// else a short date (plan M0.10).
+    /// The shared date rule: today → time, yesterday → "Yesterday", the
+    /// five days before that → the weekday's name, this year → day and
+    /// month, else a short date. Words for the last week, as Mail's
+    /// list, so a message from yesterday evening doesn't read as a
+    /// bare date beside this morning's time.
     private func dateString(_ milliseconds: Int64, now: Date) -> String {
         let date = Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1_000)
         if calendar.isDate(date, inSameDayAs: now) {
             return todayFormatter.string(from: date)
         }
+        let today = calendar.startOfDay(for: now)
+        let days = calendar.dateComponents(
+            [.day], from: calendar.startOfDay(for: date), to: today
+        ).day ?? 0
+        if days == 1 { return "Yesterday" }
+        if days >= 2, days <= 6 { return weekdayFormatter.string(from: date) }
         if calendar.isDate(date, equalTo: now, toGranularity: .year) {
             return thisYearFormatter.string(from: date)
         }
         return olderFormatter.string(from: date)
     }
 
+    /// The snippet as one line. The core keeps a snippet's line breaks
+    /// (HTML blocks and plain-text lines stay apart), but the row draws
+    /// it in a one-line field that stops at the first break, which left
+    /// only a greeting such as "Hi Robin," on every row. Each run of
+    /// whitespace, line breaks included, becomes one space.
+    static func singleLine(_ snippet: String) -> String {
+        snippet.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
     /// A trimmed-empty field draws as `fallback`, so a row never
     /// renders a blank line.
     private static func display(_ value: String, fallback: String) -> String {
-        value.trimmingCharacters(in: .whitespaces).isEmpty ? fallback : value
+        value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallback : value
     }
 }
 
@@ -346,7 +410,7 @@ extension MessageRowFormatter {
     /// `present` straight off a bridge `ListRow` — the convenience the
     /// lists call; kept behind `canImport` so this file type-checks
     /// without the framework on Linux.
-    func present(_ row: ListRow, now: Date = Date()) -> MessageRowContent {
+    func present(_ row: ListRow) -> MessageRowContent {
         present(
             sender: row.sender,
             subject: row.subject,
@@ -357,7 +421,7 @@ extension MessageRowFormatter {
             hasAttachments: row.hasAttachments,
             tags: row.tags,
             accountID: row.accountId,
-            now: now
+            now: now()
         )
     }
 }

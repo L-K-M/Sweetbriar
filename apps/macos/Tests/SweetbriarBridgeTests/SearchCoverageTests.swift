@@ -130,7 +130,7 @@ func ownedCoverageReadsRealImportsAndDistinctMailboxScopes() async throws {
     ]
     for (scope, total, indexed, partial) in scopes {
         let value = try await bridge.coverage(scope: scope)
-        #expect(value.generation > 0 && value.extractorVersion == 2)
+        #expect(value.generation > 0 && value.extractorVersion == 3)
         #expect((value.totalMessages, value.headersSynced, value.bodiesAcquired) == (total, total, total))
         #expect((value.indexed, value.partial, value.failed) == (indexed, partial, 0))
         #expect(value.pending == 0 && value.queueLength == 0 && value.indexState == .ready)

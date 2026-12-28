@@ -19,9 +19,9 @@ use sb_resources::proton_bodies::{BodyBeforeMove, body_before_move};
 use sb_resources::{
     ClaimedIntent, FailureOutcome, FlagChange, IntentAction, IntentFlag, MOVED_ELSEWHERE,
     MessageMetadata, MessageMutation, MutationError, ProtonError, QuarantineReason,
-    STARRED_LABEL_ID, StoreError, Transaction, WaitReason, WritePriority, claim_next_intent,
-    clear_account_intents_waiting, finish_intent_done, park_intent, proton_account,
-    quarantine_if_reconfigured, quarantine_intent, quarantine_intent_because,
+    RequestPriority, STARRED_LABEL_ID, StoreError, Transaction, WaitReason, WritePriority,
+    claim_next_intent, clear_account_intents_waiting, finish_intent_done, park_intent,
+    proton_account, quarantine_if_reconfigured, quarantine_intent, quarantine_intent_because,
     record_intent_failure, recover_in_flight_intents, return_intent_to_pending,
 };
 
@@ -283,7 +283,12 @@ impl Attempt<'_> {
             .map_err(|_| Halt::Stopped)??
             .ok_or(Halt::Ended)?;
         if let Err(halt) = self
-            .acquire_one(&body, account.key_generation, account.revision)
+            .acquire_one(
+                &body,
+                account.key_generation,
+                account.revision,
+                RequestPriority::Interactive,
+            )
             .await
         {
             return self.wait(claimed, halt).await.map(Some);
@@ -355,8 +360,14 @@ impl Attempt<'_> {
     async fn mutate(&self, provider_key: &str, mutation: MessageMutation) -> Result<(), Called> {
         let mut refreshed = false;
         loop {
-            let Ok(session) = self.session().await else {
-                return Err(Called::Wait(Halt::Ended, Some(WaitReason::Auth)));
+            let session = match self.session().await {
+                Ok(session) => session,
+                Err(Halt::Stopped) => return Err(Called::Wait(Halt::Stopped, None)),
+                Err(Halt::Refresh) => return Err(Called::Wait(Halt::Refresh, None)),
+                Err(Halt::Ended) => {
+                    return Err(Called::Wait(Halt::Ended, Some(WaitReason::Auth)));
+                }
+                Err(Halt::Retry) => return Err(Called::Wait(Halt::Retry, None)),
             };
             let answer = self
                 .client

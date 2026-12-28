@@ -11,7 +11,7 @@ import Testing
 @Suite("the keyboard shortcut reference")
 @MainActor
 struct ShortcutHelpTests {
-    @Test func coversTheCoreWorkflows() {
+    @Test func coversTheCoreWorkflows() throws {
         let rows = ShortcutCatalog.sections.flatMap(\.rows)
         let actions = rows.map(\.action)
         for expected in [
@@ -23,6 +23,13 @@ struct ShortcutHelpTests {
             #expect(actions.contains(expected), "missing \(expected)")
         }
         #expect(rows.allSatisfy { !$0.action.isEmpty })
+        for accountSetup in [
+            "Add Proton Account…", "Add Microsoft 365 Account…",
+            "Add IMAP Account…", "Import Accounts…",
+        ] {
+            let row = try #require(rows.first { $0.action == accountSetup })
+            #expect(row.keys.isEmpty, "\(accountSetup) has no shortcut of its own")
+        }
         for section in ShortcutCatalog.sections {
             let titles = section.rows.map(\.action)
             #expect(Set(titles).count == titles.count, "\(section.title) repeats an action")
@@ -50,17 +57,20 @@ struct ShortcutHelpTests {
         #expect(item.action == #selector(MainMenuBuilder.showShortcuts(_:)))
     }
 
-    /// Every item the menu bar gives a key to appears in the catalog,
-    /// so a new command cannot silently miss the reference. A few
-    /// titles are AppKit's own retitlings, mapped here.
-    @Test func everyKeyBearingMenuItemIsListed() throws {
+    /// Every item the menu bar gives a key to appears in the catalog with
+    /// that key, and the catalog names no key the menu bar lacks, so
+    /// neither can change alone. A few titles are AppKit's own
+    /// retitlings, mapped here.
+    @Test func theCatalogAndTheMenuBarGiveTheSameKeys() throws {
         let builder = MainMenuBuilder(
             onFillSynthetic: {}, onShowPrototype: {}, onImplementationChanged: { _ in },
             onRunBenchmark: {}, onRunStoreBenchmark: {}, onRunSearchBenchmark: {},
             isBenchmarkEnabled: { false }, onShowComposerProbe: {}, onImport: {}
         )
         let menu = builder.makeMainMenu()
-        let listed = Set(ShortcutCatalog.sections.flatMap(\.rows).map(\.action))
+        let rows = ShortcutCatalog.sections.filter { $0.title != "Reader and lists" }.flatMap(\.rows)
+        var unmet = Dictionary(uniqueKeysWithValues: rows.map { ($0.action, $0.keys) })
+            .filter { !$0.value.isEmpty }
         let aliases = [
             "Show Sidebar": "Show or Hide Sidebar",
             "Make Plain Text": "Make Plain Text or Markdown",
@@ -75,10 +85,13 @@ struct ShortcutHelpTests {
                 }
                 guard !item.keyEquivalent.isEmpty else { continue }
                 let title = aliases[item.title] ?? item.title
-                #expect(listed.contains(title), "the catalog is missing \(item.title)")
+                let keys = CommandPaletteCommands.shortcutText(of: item)
+                #expect(unmet[title] == keys, "the catalog and the menu bar differ on \(item.title)")
+                unmet[title] = nil
             }
         }
         walk(menu)
+        #expect(unmet.isEmpty, "the menu bar lacks what the catalog lists")
     }
 }
 #endif

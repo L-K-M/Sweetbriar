@@ -13,7 +13,7 @@
 //! disconnect, which removes the session, ends it.
 
 use crate::account_health::{LiveCondition, LiveStatus};
-use crate::account_sync::AccountJobs;
+use crate::account_sync::{AccountJobs, nudged};
 use crate::engine::{Engine, Spawn, Worker, validate_idempotency_key};
 use crate::policy::proton_api;
 use crate::proton::{
@@ -23,6 +23,8 @@ use crate::proton_send::{
     DRAFTS_LABEL, Evidence, SENT_LABEL, SendBackoff, SendEvidence, submit_queued_attempts,
 };
 use crate::proton_verification::ProtonVerifications;
+use crate::replies;
+use crate::threads::schedule_threads;
 use sb_resources::proton_bodies::{
     BodyFailure, MAX_PENDING_BODIES, PendingBody, acquire_proton_body, bump_key_generation,
     pending_proton_bodies, record_body_failure,
@@ -36,14 +38,14 @@ use sb_resources::proton_sync::{
 use sb_resources::{
     APP_IDENTITY_REFUSED_REASON, AccountKind, AccountState, ApiCode, BackoffKind, EventAction,
     EventBatch, EventId, HUMAN_VERIFICATION_REASON, KeyStore, ListingAnchor, PROTON_MAX_PAGE_SIZE,
-    ProtonClient, ProtonError, Receipt, Secret, Session, StoreError, StoredAccount, Transaction,
-    WaitReason, WritePriority, accounts, clear_account_intents_waiting, earliest_hold_until,
-    mark_send_accepted, pause_for_reason, proton_account, proton_identities, queue_due_held,
-    recover_proton_submitting, resolve_account_breaker_event, run_once,
-    set_account_intents_waiting, unknown_proton_attempts,
+    ProtonAccount, ProtonClient, ProtonError, Receipt, RequestPriority, Secret, Session,
+    StoreError, StoredAccount, Transaction, WaitReason, WritePriority, accounts,
+    clear_account_intents_waiting, earliest_hold_until, mark_send_accepted, pause_for_reason,
+    proton_account, proton_identities, queue_due_held, recover_proton_submitting,
+    resolve_account_breaker_event, run_once, set_account_intents_waiting, unknown_proton_attempts,
 };
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -75,6 +77,10 @@ const CHANGES_PER_WRITE: usize = PAGE_SIZE as usize;
 /// Bodies per queue round: small enough that an event poll follows
 /// promptly (spec/04 "Sync loop" step 3: events stay timely).
 const BODY_BATCH: usize = 20;
+/// Bodies read from the store's queue at once. The read sorts every
+/// message without a body, so a long backlog doesn't pay for it each
+/// round.
+const BODY_READ: usize = 6 * BODY_BATCH;
 
 mod intents;
 
@@ -127,6 +133,40 @@ impl From<StoreError> for Halt {
     fn from(_: StoreError) -> Self {
         Self::Retry
     }
+}
+
+/// What a look for answers did (spec/05 "Answers").
+#[derive(Clone, Copy)]
+struct Replies {
+    /// A send or a reminder was settled.
+    settled: bool,
+    /// Another one waits for a body.
+    undecided: bool,
+}
+
+/// The bodies to fetch before the next event poll.
+#[derive(Default)]
+struct BodyQueue {
+    pending: VecDeque<PendingBody>,
+    /// The store had no more than was last read from it.
+    exhausted: bool,
+    /// The last hint was answered before any body was fetched, so the next
+    /// one waits for a body: hints can come faster than they are answered.
+    owes_body: bool,
+}
+
+impl BodyQueue {
+    fn has_more(&self) -> bool {
+        !(self.exhausted && self.pending.is_empty())
+    }
+}
+
+/// How one body's fetch ended, when nothing went wrong on the way.
+enum BodyOutcome {
+    /// Committed, or its failure recorded: it left the queue.
+    Settled,
+    /// Proton answered with another message.
+    OtherMessage,
 }
 
 /// Why a body's fetch stopped (spec/04 "Sync loop" step 3).
@@ -226,6 +266,15 @@ impl Engine {
         self.account_jobs().poll_wait().notify_one();
     }
 
+    /// `retry_connections()` (spec/07 "Account management"): a lifecycle
+    /// signal, not a command, for a Mac that woke or whose network
+    /// changed. Every worker connects now instead of waiting out its
+    /// backoff, and replaces a session from before; a wait the server
+    /// asked for keeps its time.
+    pub fn retry_connections(&self) {
+        self.account_jobs().retry_connections();
+    }
+
     /// `set_app_active(active)` (spec/07 "Account management"): a
     /// lifecycle signal, not a command. No key, no receipt, nothing
     /// stored. A Proton worker waits 30 s between event polls while
@@ -235,6 +284,16 @@ impl Engine {
     /// without waiting out a running 2-min wait.
     pub fn set_app_active(&self, active: bool) {
         self.account_jobs().set_app_active(active);
+    }
+
+    /// `check_for_new_mail()` (spec/07 "Account management", Mailbox →
+    /// Get New Mail): a lifecycle signal like `set_app_active`. It wakes
+    /// every account worker resting between polls, as a local change
+    /// does (spec/04), so each syncs now rather than at its next poll.
+    /// A call within 5 s of one that woke them changes nothing.
+    pub fn check_for_new_mail(&self) {
+        let now = self.resources().now().as_millis();
+        self.account_jobs().check_for_new_mail(now);
     }
 
     /// `resolve_breaker_event(key, id, resolution)` (spec/07 "Safety",
@@ -365,6 +424,7 @@ pub(crate) fn start(
         poll: jobs.poll_signal(),
         active: jobs.app_active(),
         wake: jobs.poll_wait(),
+        network: jobs.network_signal(),
     };
     let spawned = spawner.spawn_worker(move |worker| async move {
         run(
@@ -386,12 +446,14 @@ pub(crate) fn start(
 }
 
 /// What a worker's wait between event polls listens to: the poll hint,
-/// the app-active signal for the cadence (spec/04 "Sync loop" step 2)
-/// and the test wake that re-reads the clock.
+/// the app-active signal for the cadence (spec/04 "Sync loop" step 2),
+/// the test wake that re-reads the clock, and the signal that ends a
+/// backoff.
 struct PollSignals {
     poll: watch::Receiver<()>,
     active: watch::Receiver<bool>,
     wake: Arc<tokio::sync::Notify>,
+    network: watch::Receiver<()>,
 }
 
 #[allow(clippy::too_many_arguments)] // the shared Proton state, the account and its signals
@@ -433,7 +495,13 @@ async fn run_loop(
     stop: watch::Receiver<bool>,
     signals: PollSignals,
 ) {
-    let PollSignals { poll, active, wake } = signals;
+    let PollSignals {
+        poll,
+        active,
+        wake,
+        mut network,
+    } = signals;
+    let mut send_network = network.clone();
     let Ok(client) = worker.resources().proton_client() else {
         return;
     };
@@ -490,6 +558,7 @@ async fn run_loop(
             advanced: AtomicBool::new(false),
             skipped: &mut skipped,
             send_backoff: &mut send_backoff,
+            send_network: &mut send_network,
             send_evidence: evidence,
             verifications,
             restore_backoff: Mutex::new(None),
@@ -498,9 +567,18 @@ async fn run_loop(
         // submitted commits or not as a whole, and the next attempt
         // starts from what the store says.
         let mut wait = stop.clone();
-        let outcome = tokio::select! {
-            outcome = attempt.sync() => outcome,
-            () = stopped(&mut wait) => return,
+        let outcome = {
+            let mut syncing = std::pin::pin!(attempt.sync());
+            loop {
+                tokio::select! {
+                    outcome = &mut syncing => break outcome,
+                    () = nudged(&mut network) => {
+                        client.retry_now();
+                        delay = FIRST_RETRY_DELAY;
+                    }
+                    () = stopped(&mut wait) => return,
+                }
+            }
         };
         match outcome {
             Halt::Stopped | Halt::Ended => return,
@@ -521,10 +599,10 @@ async fn run_loop(
             delay = FIRST_RETRY_DELAY;
         }
         tokio::select! {
-            () = tokio::time::sleep(delay) => {}
+            () = tokio::time::sleep(delay) => delay = (delay * 2).min(MAX_RETRY_DELAY),
+            () = nudged(&mut network) => delay = FIRST_RETRY_DELAY,
             () = stopped(&mut wait) => return,
         }
-        delay = (delay * 2).min(MAX_RETRY_DELAY);
     }
 }
 
@@ -557,6 +635,9 @@ struct Attempt<'a> {
     /// The send attempts' pre-request backoff, in memory only
     /// (spec/05 step 7).
     send_backoff: &'a mut SendBackoff,
+    /// Raised when the network may answer again, which ends the send
+    /// attempts' backoff.
+    send_network: &'a mut watch::Receiver<()>,
     /// The latest Proton evidence observed per unresolved attempt,
     /// shared with the engine's `out_box()` (spec/05 step 6).
     send_evidence: &'a Arc<SendEvidence>,
@@ -580,10 +661,7 @@ impl Attempt<'_> {
         }
         loop {
             let halt = match self.bootstrap().await {
-                Ok(()) => {
-                    self.record_sync();
-                    self.follow().await
-                }
+                Ok(()) => self.follow().await,
                 Err(halt) => halt,
             };
             if !matches!(halt, Halt::Refresh) {
@@ -605,6 +683,29 @@ impl Attempt<'_> {
             })
             .await?;
         Ok(())
+    }
+
+    /// Decide the sends and reminders that depend on an answer (spec/05
+    /// "Answers"), from the mail a poll begun at `polled` brought.
+    async fn settle_replies(&self, polled: sb_resources::Timestamp) -> Result<Replies, Halt> {
+        let id = self.account_id.to_owned();
+        let decisions = self
+            .worker
+            .blocking(move |resources| resources.read(|tx| replies::decisions(tx, &id, polled)))
+            .await
+            .map_err(|_| Halt::Stopped)??;
+        let replies = Replies {
+            settled: !decisions.decided.is_empty(),
+            undecided: decisions.undecided,
+        };
+        if !replies.settled {
+            return Ok(replies);
+        }
+        let id = self.account_id.to_owned();
+        let now = self.worker.resources().now();
+        self.write(move |tx| replies::settle(tx, &id, polled, now))
+            .await?;
+        Ok(replies)
     }
 
     /// spec/05 step 6: read each unresolved Proton attempt's draft and
@@ -662,8 +763,9 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    /// One successful pass over Proton: the last sync time moves and
-    /// any retry condition clears (plan M2.7b2).
+    /// Proton answered a whole listing or event poll: the last sync time
+    /// moves and any retry condition clears (plan M2.7b2). A start that
+    /// finds the listing complete has asked nothing yet.
     fn record_sync(&self) {
         let now_ms = self.worker.resources().now().as_millis();
         self.worker.statuses().set(
@@ -695,6 +797,7 @@ impl Attempt<'_> {
         self.write(move |tx| set_account_intents_waiting(tx, &id, WaitReason::Resync, now))
             .await?;
         let mut revision = account.revision;
+        let mut asked = HashSet::new();
         let mut after = None;
         match (account.listing_state, account.pending_cursor) {
             (ProtonListingState::Listing, Some(_)) => {
@@ -778,6 +881,8 @@ impl Attempt<'_> {
                         })
                 })
                 .await?;
+            self.fetch_opened(account.key_generation, &mut asked)
+                .await?;
             let short = page.messages.len() < PAGE_SIZE as usize;
             after = Some(next);
             if short {
@@ -813,7 +918,9 @@ impl Attempt<'_> {
             finish_listing(tx, &id, &totals, revision, now)?;
             clear_account_intents_waiting(tx, &id, WaitReason::Resync, now.as_millis())
         })
-        .await
+        .await?;
+        self.record_sync();
+        Ok(())
     }
 
     /// spec/04-sync-proton "Sync loop" steps 2 and 3: poll the
@@ -827,8 +934,18 @@ impl Attempt<'_> {
         poll.mark_unchanged();
         let mut stop = self.stop.clone();
         let mut active = self.active.clone();
+        let mut owes_body = false;
         loop {
-            match self.poll_once().await {
+            let polled = self.worker.resources().now();
+            let began = std::time::Instant::now();
+            let outcome = self.poll_once().await;
+            crate::events::log_slow(
+                self.worker,
+                "slow_proton_poll",
+                self.account_id,
+                began.elapsed(),
+            );
+            match outcome {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(halt) => return halt,
@@ -843,8 +960,16 @@ impl Attempt<'_> {
             if let Err(halt) = self.queue_due_held().await {
                 return halt;
             }
+            let mut replies = match self.settle_replies(polled).await {
+                Ok(replies) => replies,
+                Err(halt) => return halt,
+            };
             // The outbox's queued attempts, one at a time, before the
             // body batch (spec/05 step 4).
+            if self.send_network.has_changed().unwrap_or(false) {
+                self.send_network.mark_unchanged();
+                self.send_backoff.reset();
+            }
             if let Err(halt) = submit_queued_attempts(
                 self.worker,
                 self.sessions,
@@ -864,35 +989,72 @@ impl Attempt<'_> {
             if let Err(halt) = self.check_proton_evidence().await {
                 return halt;
             }
-            if let Err(halt) = self.drain_bodies().await {
-                return halt;
-            }
             let start = self.worker.resources().now();
-            let held = match self.earliest_held_window().await {
-                Ok(held) => held,
-                Err(halt) => return halt,
+            let mut bodies = BodyQueue {
+                owes_body,
+                ..BodyQueue::default()
             };
-            // A send backoff that elapses sooner also ends the wait
-            // (spec/05 step 7).
-            let due = [held, self.send_backoff.earliest_deadline()]
-                .into_iter()
-                .flatten()
-                .min();
-            let now = || self.worker.resources().now();
-            if let Some(halt) = wait_for_next_poll(
-                now,
-                &mut stop,
-                &mut poll,
-                &mut active,
-                &self.wake,
-                start,
-                due,
-            )
-            .await
-            {
-                return halt;
+            loop {
+                if let Err(halt) = self.drain_bodies(&mut bodies, &poll).await {
+                    return halt;
+                }
+                if !bodies.has_more() {
+                    self.thread_new_messages();
+                    // The bodies now say who wrote what may be an answer.
+                    if replies.undecided {
+                        replies = match self.settle_replies(polled).await {
+                            Ok(replies) => replies,
+                            Err(halt) => return halt,
+                        };
+                        if replies.settled {
+                            // The next round submits what this queued.
+                            owes_body = bodies.owes_body;
+                            break;
+                        }
+                    }
+                }
+                let held = match self.earliest_held_window().await {
+                    Ok(held) => held,
+                    Err(halt) => return halt,
+                };
+                // A send backoff that elapses sooner also ends the wait
+                // (spec/05 step 7).
+                let due = [held, self.send_backoff.earliest_deadline()]
+                    .into_iter()
+                    .flatten()
+                    .min();
+                let now = || self.worker.resources().now();
+                match wait_for_next_poll(
+                    now,
+                    &mut stop,
+                    &mut poll,
+                    &mut active,
+                    &self.wake,
+                    start,
+                    due,
+                    bodies.has_more(),
+                )
+                .await
+                {
+                    Next::Poll => {
+                        // A long backlog gets its threads once a poll, not
+                        // once a batch: each rebuild reads every message.
+                        self.thread_new_messages();
+                        owes_body = bodies.owes_body;
+                        break;
+                    }
+                    Next::Bodies => {}
+                    Next::Halt(halt) => return halt,
+                }
             }
         }
+    }
+
+    /// The messages this pass stored get their threads now (spec/02
+    /// "Threads"), not at the next open. Nothing happens when it stored
+    /// none; a refusal means shutdown began.
+    fn thread_new_messages(&self) {
+        schedule_threads(self.worker, self.worker.threads());
     }
 
     /// When the account's first open undo window ends, so the wait
@@ -900,9 +1062,10 @@ impl Attempt<'_> {
     /// (spec/05 step 2).
     async fn earliest_held_window(&self) -> Result<Option<sb_resources::Timestamp>, Halt> {
         let id = self.account_id.to_owned();
+        let now = self.worker.resources().now();
         match self
             .worker
-            .blocking(move |resources| resources.read(|tx| earliest_hold_until(tx, &id)))
+            .blocking(move |resources| resources.read(|tx| earliest_hold_until(tx, &id, now)))
             .await
         {
             Ok(Ok(held)) => Ok(held),
@@ -911,45 +1074,105 @@ impl Attempt<'_> {
         }
     }
 
-    /// spec/04 "Acquire bodies": one small batch from the store's
-    /// queue, opened keys first, then newest. A content failure is
-    /// recorded and the queue moves on; a transport failure halts the
-    /// attempt for a retry.
-    async fn drain_bodies(&mut self) -> Result<(), Halt> {
-        let id = self.account_id.to_owned();
-        let account = self
-            .worker
-            .blocking({
-                let id = id.clone();
-                move |resources| resources.read(|tx| proton_account(tx, &id))
-            })
-            .await
-            .map_err(|_| Halt::Stopped)??
-            .ok_or(Halt::Ended)?;
+    /// spec/04 "Acquire bodies": one small batch of `queue`, opened keys
+    /// first, then newest, read from the store when it runs out. A
+    /// content failure is recorded and the queue moves on; a transport
+    /// failure halts the attempt for a retry. A poll hint ends the batch
+    /// before its next body: it may be a message the user just opened or
+    /// sent, and a body can take minutes. Two hints never pass without one.
+    async fn drain_bodies(
+        &mut self,
+        queue: &mut BodyQueue,
+        poll: &watch::Receiver<()>,
+    ) -> Result<(), Halt> {
+        let account = self.account().await?;
         if account.listing_state != ProtonListingState::Complete {
+            queue.exhausted = true;
             return Ok(());
         }
-        let opened = self.opened.keys(&id);
-        // Skipped messages stay in the store's queue, so ask for that
-        // many more: a run of them ahead can't fill every batch.
-        let limit = (BODY_BATCH + self.skipped.len()).min(MAX_PENDING_BODIES);
-        let pending = self
-            .worker
-            .blocking({
-                let id = self.account_id.to_owned();
-                move |resources| resources.read(|tx| pending_proton_bodies(tx, &id, &opened, limit))
-            })
-            .await
-            .map_err(|_| Halt::Stopped)??;
-        for body in pending {
+        let opened = self.opened.keys(self.account_id);
+        if queue.pending.is_empty() && !queue.exhausted {
+            // Skipped messages stay in the store's queue, so ask for that
+            // many more: a run of them ahead can't fill every batch.
+            let limit = (BODY_READ + self.skipped.len()).min(MAX_PENDING_BODIES);
+            let pending = self.pending_bodies(opened.clone(), limit).await?;
+            queue.exhausted = pending.len() < limit;
+            queue.pending = pending
+                .into_iter()
+                .filter(|body| !self.skipped.contains(&body.provider_key))
+                .collect();
+            // Nothing but skipped messages: another read says the same.
+            queue.exhausted |= queue.pending.is_empty();
+        }
+        for fetched in 0..BODY_BATCH {
+            if poll.has_changed().unwrap_or(false) && !queue.owes_body {
+                queue.owes_body = fetched == 0 && !queue.pending.is_empty();
+                break;
+            }
+            let Some(body) = queue.pending.pop_front() else {
+                break;
+            };
             if *self.stop.borrow() {
                 return Err(Halt::Stopped);
             }
-            if self.skipped.contains(&body.provider_key) {
-                continue;
-            }
-            self.acquire_one(&body, account.key_generation, account.revision)
+            let priority = if opened.contains(&body.provider_key) {
+                RequestPriority::Interactive
+            } else {
+                RequestPriority::Background
+            };
+            self.acquire_one(&body, account.key_generation, account.revision, priority)
                 .await?;
+            queue.owes_body = false;
+        }
+        Ok(())
+    }
+
+    /// The account's stored sync state.
+    async fn account(&self) -> Result<ProtonAccount, Halt> {
+        let id = self.account_id.to_owned();
+        self.worker
+            .blocking(move |resources| resources.read(|tx| proton_account(tx, &id)))
+            .await
+            .map_err(|_| Halt::Stopped)??
+            .ok_or(Halt::Ended)
+    }
+
+    async fn pending_bodies(
+        &self,
+        opened: Vec<String>,
+        limit: usize,
+    ) -> Result<Vec<PendingBody>, Halt> {
+        let id = self.account_id.to_owned();
+        Ok(self
+            .worker
+            .blocking(move |resources| {
+                resources.read(|tx| pending_proton_bodies(tx, &id, &opened, limit))
+            })
+            .await
+            .map_err(|_| Halt::Stopped)??)
+    }
+
+    /// The bodies of messages opened while the listing runs, which can
+    /// take minutes (spec/04 step 3). `asked` holds the keys already
+    /// tried during it: one that Proton answers with another message
+    /// waits for the queue, which can re-read its metadata.
+    async fn fetch_opened(
+        &self,
+        key_generation: i64,
+        asked: &mut HashSet<String>,
+    ) -> Result<(), Halt> {
+        let mut opened = self.opened.keys(self.account_id);
+        opened.retain(|key| !asked.contains(key));
+        if opened.is_empty() {
+            return Ok(());
+        }
+        let limit = opened.len();
+        for body in self.pending_bodies(opened.clone(), limit).await? {
+            if opened.contains(&body.provider_key) {
+                self.fetch_one(&body, key_generation, RequestPriority::Interactive)
+                    .await?;
+                asked.insert(body.provider_key);
+            }
         }
         Ok(())
     }
@@ -962,30 +1185,44 @@ impl Attempt<'_> {
         body: &PendingBody,
         key_generation: i64,
         revision: i64,
+        priority: RequestPriority,
     ) -> Result<(), Halt> {
-        let fetched = match self
-            .call_classified(|client, session| async move {
-                client.message(&session, &body.provider_key).await
-            })
-            .await
-        {
-            Ok(fetched) => fetched,
+        match self.fetch_one(body, key_generation, priority).await? {
+            BodyOutcome::Settled => {}
             // spec/04 step 3: the id in the response must equal
             // provider_key. The message's metadata is re-read by id and
             // applied as an event's change would; the body isn't
             // fetched again this run.
-            Err(FetchError::UnexpectedMessage) => {
+            BodyOutcome::OtherMessage => {
                 self.reread_metadata(body, revision).await?;
                 self.skipped.insert(body.provider_key.clone());
-                return Ok(());
             }
+        }
+        Ok(())
+    }
+
+    /// [`Attempt::acquire_one`]'s request, checks and commit.
+    async fn fetch_one(
+        &self,
+        body: &PendingBody,
+        key_generation: i64,
+        priority: RequestPriority,
+    ) -> Result<BodyOutcome, Halt> {
+        let fetched = match self
+            .call_classified(|client, session| async move {
+                client.message(&session, &body.provider_key, priority).await
+            })
+            .await
+        {
+            Ok(fetched) => fetched,
+            Err(FetchError::UnexpectedMessage) => return Ok(BodyOutcome::OtherMessage),
             // Past its bound the body fails for good, never truncated
             // and never fetched again this key generation (spec/04
             // "Timeouts").
             Err(FetchError::TooLarge) => {
                 self.record_failure(body.message_id, BodyFailure::TooLarge, key_generation)
                     .await?;
-                return Ok(());
+                return Ok(BodyOutcome::Settled);
             }
             Err(FetchError::Ended) => return Err(Halt::Ended),
             Err(_) => return Err(Halt::Retry),
@@ -998,7 +1235,7 @@ impl Attempt<'_> {
             Err(failure) => {
                 self.record_failure(body.message_id, failure.into(), key_generation)
                     .await?;
-                return Ok(());
+                return Ok(BodyOutcome::Settled);
             }
         };
         let mut attachments = Vec::new();
@@ -1008,7 +1245,7 @@ impl Attempt<'_> {
                     let id = attachment.id.clone();
                     move |client, session| {
                         let id = id.clone();
-                        async move { client.attachment(&session, &id).await }
+                        async move { client.attachment(&session, &id, priority).await }
                     }
                 })
                 .await
@@ -1017,7 +1254,7 @@ impl Attempt<'_> {
                 Err(FetchError::TooLarge) => {
                     self.record_failure(body.message_id, BodyFailure::TooLarge, key_generation)
                         .await?;
-                    return Ok(());
+                    return Ok(BodyOutcome::Settled);
                 }
                 Err(FetchError::Ended) => return Err(Halt::Ended),
                 Err(_) => return Err(Halt::Retry),
@@ -1030,7 +1267,7 @@ impl Attempt<'_> {
                 Err(_) => {
                     self.record_failure(body.message_id, BodyFailure::Attachment, key_generation)
                         .await?;
-                    return Ok(());
+                    return Ok(BodyOutcome::Settled);
                 }
             };
             attachments.push((attachment.clone(), data));
@@ -1056,13 +1293,13 @@ impl Attempt<'_> {
                 // A body changes the account's coverage (spec/07
                 // `account_health`): wake its subscription.
                 self.worker.statuses().rows_changed();
-                Ok(())
+                Ok(BodyOutcome::Settled)
             }
             Err(failure) => match failure.reason() {
                 Some(_) => {
                     self.record_failure(body.message_id, failure, key_generation)
                         .await?;
-                    Ok(())
+                    Ok(BodyOutcome::Settled)
                 }
                 // A store failure is the caller's retry, never a
                 // recorded message failure.
@@ -1487,13 +1724,24 @@ impl Attempt<'_> {
     }
 }
 
-/// Wait out the poll interval before the next events poll; `None`
-/// polls again, `Some` halts the worker. `now` reads the engine's
+/// What [`wait_for_next_poll`] ended for.
+#[derive(Debug)]
+enum Next {
+    /// The events poll is due.
+    Poll,
+    /// Nothing else is, and the body queue has more.
+    Bodies,
+    Halt(Halt),
+}
+
+/// Wait out the poll interval before the next events poll. `now` reads the engine's
 /// clock and `start` is the poll's start by it; the deadline is
 /// `start + interval`, recomputed from `start` when the app-active
 /// signal changes, so a switch to active never waits out a running
 /// 2-min wait (spec/04 "Sync loop" step 2). A poll hint polls at
-/// once; a test wake only re-reads the clock.
+/// once; a test wake only re-reads the clock. `more` says that bodies
+/// are left: they go on at once unless anything else is due.
+#[allow(clippy::too_many_arguments)] // the signals a wait listens to
 async fn wait_for_next_poll(
     now: impl Fn() -> sb_resources::Timestamp,
     stop: &mut watch::Receiver<bool>,
@@ -1502,7 +1750,8 @@ async fn wait_for_next_poll(
     wake: &tokio::sync::Notify,
     start: sb_resources::Timestamp,
     due: Option<sb_resources::Timestamp>,
-) -> Option<Halt> {
+    more: bool,
+) -> Next {
     loop {
         let interval = if *active.borrow() {
             ACTIVE_POLL_INTERVAL
@@ -1514,23 +1763,23 @@ async fn wait_for_next_poll(
         let deadline = due.map_or(deadline, |due| due.as_millis().min(deadline));
         let remaining = deadline - now().as_millis();
         if remaining <= 0 {
-            return None;
+            return Next::Poll;
         }
         let sleep = tokio::time::sleep(Duration::from_millis(
             u64::try_from(remaining).unwrap_or(u64::MAX),
         ));
         tokio::select! {
-            () = sleep => return None,
-            () = stopped(stop) => return Some(Halt::Stopped),
+            biased;
+            () = stopped(stop) => return Next::Halt(Halt::Stopped),
             changed = poll.changed() => {
                 if changed.is_err() {
-                    return Some(Halt::Stopped);
+                    return Next::Halt(Halt::Stopped);
                 }
-                return None;
+                return Next::Poll;
             }
             changed = active.changed() => {
                 if changed.is_err() {
-                    return Some(Halt::Stopped);
+                    return Next::Halt(Halt::Stopped);
                 }
                 // Recompute the deadline from the wait's start with the
                 // new cadence.
@@ -1538,6 +1787,8 @@ async fn wait_for_next_poll(
             () = wake.notified() => {
                 // Re-read the clock; the deadline may have moved.
             }
+            () = std::future::ready(()), if more => return Next::Bodies,
+            () = sleep => return Next::Poll,
         }
     }
 }
@@ -1677,7 +1928,7 @@ mod tests {
 
     /// How long one wait lasts on tokio's paused clock, the store's
     /// clock standing at the wait's start.
-    async fn waited(due_ms: Option<i64>) -> Duration {
+    async fn waited(due_ms: Option<i64>, more: bool) -> (Next, Duration) {
         let (_stop_tx, mut stop) = watch::channel(false);
         let (_poll_tx, mut poll) = watch::channel(());
         let (_active_tx, mut active) = watch::channel(false);
@@ -1685,7 +1936,7 @@ mod tests {
         let start = sb_resources::Timestamp::from_millis(START_MS);
         let due = due_ms.map(sb_resources::Timestamp::from_millis);
         let began = tokio::time::Instant::now();
-        let halt = wait_for_next_poll(
+        let next = wait_for_next_poll(
             || start,
             &mut stop,
             &mut poll,
@@ -1693,22 +1944,40 @@ mod tests {
             &wake,
             start,
             due,
+            more,
         )
         .await;
-        assert!(halt.is_none(), "the wait ended on its deadline");
-        began.elapsed()
+        (next, began.elapsed())
+    }
+
+    /// How long a wait with nothing left to fetch lasts.
+    async fn rested(due_ms: Option<i64>) -> Duration {
+        let (next, elapsed) = waited(due_ms, false).await;
+        assert!(matches!(next, Next::Poll), "{next:?}: not the deadline");
+        elapsed
+    }
+
+    /// spec/04-sync-proton step 3: a backlog of bodies goes on at once,
+    /// but never past what is due.
+    #[tokio::test(start_paused = true)]
+    async fn a_body_backlog_takes_no_rest_until_something_is_due() {
+        let (next, elapsed) = waited(None, true).await;
+        assert!(matches!(next, Next::Bodies), "{next:?}");
+        assert_eq!(elapsed, Duration::ZERO);
+        let (next, _) = waited(Some(START_MS), true).await;
+        assert!(matches!(next, Next::Poll), "{next:?}");
     }
 
     #[tokio::test(start_paused = true)]
     async fn an_undo_window_that_ends_first_ends_the_wait() {
-        let window = waited(Some(START_MS + 7_000)).await;
+        let window = rested(Some(START_MS + 7_000)).await;
         assert!(
             (Duration::from_secs(7)..Duration::from_secs(8)).contains(&window),
             "the wait ended with the window: {window:?}"
         );
-        let interval = waited(None).await;
+        let interval = rested(None).await;
         assert!(interval >= INACTIVE_POLL_INTERVAL, "{interval:?}");
-        let later = waited(Some(START_MS + 10 * 60_000)).await;
+        let later = rested(Some(START_MS + 10 * 60_000)).await;
         assert!(
             later < INACTIVE_POLL_INTERVAL + Duration::from_secs(1),
             "a later window doesn't extend the wait: {later:?}"

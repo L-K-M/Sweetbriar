@@ -5,6 +5,9 @@ use std::sync::atomic::AtomicU64;
 const SIMPLE: &[u8] = b"From: new@x.test\r\nSubject: new\r\n\r\nbody";
 const BINDINGS: &str = "SELECT count(*) FROM d_message_bindings";
 const MESSAGES: i64 = 100_000;
+/// The parser's version. With an older target the worker raises it itself,
+/// maybe during a pass, and then repairs twice.
+const TARGET: u32 = 3;
 const PARTIAL: &[u8] = b"Content-Type: multipart/mixed; boundary=missing\r\n\r\nbody";
 
 fn image(resources: &Resources) -> String {
@@ -59,9 +62,10 @@ fn seed_at(
 ) -> (Engine, Arc<crate::index_tests::TestClock>) {
     let (engine, clock) = clocked(root, real_fs(), 10_000);
     settled(&engine);
+    assert_eq!(engine.resources().catchup_status().unwrap().target, TARGET);
     write(&engine, |tx| {
         sb_resources::set_user_pause(tx, UserPause::Pause)?;
-        tx.execute_batch("UPDATE store_meta SET value='2' WHERE key='seen_address_target'; UPDATE store_meta SET value='3' WHERE key='mime_repair_target'").unwrap();
+        tx.execute_batch("UPDATE store_meta SET value='2' WHERE key='seen_address_target'; UPDATE store_meta SET value='4' WHERE key='mime_repair_target'").unwrap();
         Ok(())
     });
     engine.indexer().wake();
@@ -90,7 +94,7 @@ fn seed_at(
 
 fn start(engine: &Engine) {
     write(engine, |tx| {
-        tx.execute_batch("UPDATE store_meta SET value='1' WHERE key='seen_address_target'; UPDATE store_meta SET value='2' WHERE key='mime_repair_target'").unwrap();
+        tx.execute_batch(&format!("UPDATE store_meta SET value='1' WHERE key='seen_address_target'; UPDATE store_meta SET value='{TARGET}' WHERE key='mime_repair_target'")).unwrap();
         Ok(())
     });
 }
@@ -317,7 +321,7 @@ fn terminal_persistence_failure_is_explicit_retries_and_then_suppresses_unchange
                 .stale()
         });
         write(&engine, |tx| {
-            tx.execute_batch("UPDATE d_message_summary SET parser_version=2,subject='new',from_addr='new@x.test',snippet='body' WHERE acquisition_id=1; UPDATE d_list_rows SET sender='new@x.test',subject='new',snippet='body' WHERE message_id=1; UPDATE d_message_summary SET parser_version=1 WHERE acquisition_id=2").unwrap();
+            tx.execute_batch("UPDATE d_message_summary SET parser_version=3,subject='new',from_addr='new@x.test',snippet='body' WHERE acquisition_id=1; UPDATE d_list_rows SET sender='new@x.test',subject='new',snippet='body' WHERE message_id=1; UPDATE d_message_summary SET parser_version=1 WHERE acquisition_id=2").unwrap();
             Ok(())
         });
         fault(&engine, "d_repair_diagnoses", 2, cut);
@@ -445,7 +449,7 @@ fn an_expired_source_retry_is_consumed_before_a_global_nonretryable_abort() {
     clock.0.store(11_000, Ordering::SeqCst);
     write(&engine, |tx| {
         tx.execute(
-            "UPDATE store_meta SET value='3' WHERE key='mime_repair_target'",
+            "UPDATE store_meta SET value='4' WHERE key='mime_repair_target'",
             [],
         )
         .unwrap();
@@ -532,7 +536,7 @@ fn replaying_an_unchanged_received_key_does_not_rewrite_its_kept_row() {
 
 fn current_source(engine: &Engine) {
     write(engine, |tx| {
-        tx.execute_batch("UPDATE d_message_summary SET parser_version=2,subject='new',from_addr='new@x.test',snippet='body'; UPDATE d_list_rows SET sender='new@x.test',subject='new',snippet='body'").unwrap();
+        tx.execute_batch("UPDATE d_message_summary SET parser_version=3,subject='new',from_addr='new@x.test',snippet='body'; UPDATE d_list_rows SET sender='new@x.test',subject='new',snippet='body'").unwrap();
         Ok(())
     });
 }

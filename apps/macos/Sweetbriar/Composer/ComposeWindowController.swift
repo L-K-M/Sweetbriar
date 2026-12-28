@@ -2,6 +2,33 @@ import AppKit
 import Observation
 import SweetbriarBridge
 
+/// What a compose window opens on, which decides where typing starts.
+enum ComposeOpening: Equatable {
+    /// A draft written before.
+    case stored
+    /// An empty message, or one a mailto link fills in.
+    case newMessage
+    /// A reply or reply-all the core just wrote the quote for.
+    case reply
+    /// A forward the core just wrote; it has no recipients yet.
+    case forward
+
+    init(_ source: DraftSource) {
+        switch source {
+        case .new: self = .newMessage
+        case .reply, .replyAll: self = .reply
+        case .forward: self = .forward
+        }
+    }
+
+    var startsInRecipients: Bool { self == .newMessage || self == .forward }
+    var quotesOriginal: Bool { self == .reply || self == .forward }
+    /// A mailto link writes its fields as the draft's first revision
+    /// before the window opens; that new-message revision still takes
+    /// the catalog's default route once, unlike a stored draft.
+    var appliesNewMessageDefault: Bool { self == .newMessage }
+}
+
 /// One draft's text editor. Other revision fields remain owned by DraftModel;
 /// text edits never reconstruct recipients, routing or attachment references.
 @MainActor
@@ -25,11 +52,17 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         labels: ["Plain", "Markdown"], trackingMode: .selectOne,
         target: nil, action: nil)
     private let saveButton = NSButton(title: "Save", target: nil, action: nil)
+    private let retryDraftButton = NSButton(title: "Retry Draft", target: nil, action: nil)
     let sendButton = NSButton(title: "Send", target: nil, action: nil)
+    /// The times Send Later offers, built as its menu opens.
+    let sendLaterButton = NSPopUpButton(frame: .zero, pullsDown: true)
+    /// The sheet that asks for a time, while it is up.
+    private(set) var sendLaterAlert: NSAlert?
     private let undoSendButton = NSButton(title: "Undo Send", target: nil, action: nil)
+    let openOutBoxButton = NSButton(title: "Open Out Box", target: nil, action: nil)
     private let sendStatusLabel = NSTextField(wrappingLabelWithString: "")
     private lazy var sendBar: NSStackView = {
-        let bar = NSStackView(views: [sendStatusLabel, undoSendButton])
+        let bar = NSStackView(views: [sendStatusLabel, undoSendButton, openOutBoxButton])
         bar.spacing = 8
         bar.isHidden = true
         return bar
@@ -53,8 +86,14 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     private lazy var autosave = DraftAutosave(
         model: model,
         prepareForSave: { [weak self] in
-            await self?.prepareRecipients() ?? .refused
+            guard let self else { return .refused }
+            if self.hasMarkedInput {
+                self.autosaveDeferredByMarkedInput = true
+                return .refused
+            }
+            return await self.prepareRecipients()
         })
+    private var autosaveDeferredByMarkedInput = false
     private let canWrite: @MainActor () -> Bool
     private let catalogSource: any ComposeCatalogSource
     /// Names the account a reply's original arrived in; nil shows no
@@ -77,8 +116,24 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     /// while it shows.
     private var washBelowSubject: NSLayoutConstraint?
     private var washBelowReplyLine: NSLayoutConstraint?
+    /// The neutral plate every warning banner draws in a tinted mode.
+    private var bannerPlate: CGColor?
     /// What Send shows now; nil is the plain Send.
     private(set) var sendAsAccount: ComposeCuePresentation.SendAsAccount?
+    /// The header rows and the editor, hidden while a send-off covers
+    /// them.
+    private var contentStack: NSStackView?
+    /// The envelope a held send shows in place of the frozen editor
+    /// (docs/design/postmark.md); nil while there is none.
+    private(set) var sendOff: SendOffView?
+    /// The envelope is unfolding or leaving; no new one starts meanwhile.
+    private var sendOffIsLeaving = false
+    /// What had the keyboard when Send was asked for, and what was
+    /// selected there if it was a field; Undo Send gives both back.
+    private weak var sendOffFocus: NSView?
+    private var sendOffSelection: NSRange?
+    /// Reduce Motion, read when a send-off begins; tests replace it.
+    var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     /// The recipient check (spec/08 "Recipient check"): its source, the
     /// current revision's answer, a banner per blocked recipient and the
     /// not-ready note.
@@ -105,6 +160,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     }
     private var displayOptionsObserver: (any NSObjectProtocol)?
     private let preferredAccountId: String?
+    private let opening: ComposeOpening
     private let sendSource: (any SendSource)?
     private let sendSettingsSource: (any SendSafetySettingsSource)?
     private let pasteSource: (any PasteConversionSource)?
@@ -123,7 +179,18 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
                 return try await self.settlePendingSaveForSend()
             },
             closeAfterHold: { [weak self] in
-                Task { @MainActor [weak self] in _ = await self?.closeAndWait() }
+                // Claim the envelope before the state change is observed,
+                // so it leaves instead of unfolding.
+                let leaving = self?.beginSendOffDeparture()
+                Task { @MainActor [weak self] in
+                    await leaving?.depart()
+                    guard let self else { return }
+                    // A close that fails keeps the window: show it again,
+                    // whether or not its envelope had room to leave.
+                    if !(await closeAndWait()), let overlay = sendOff {
+                        removeSendOff(overlay, cancelled: false)
+                    }
+                }
             },
             confirmCrossAccount: { [weak self] notice in
                 await self?.confirmCrossAccountSend(notice) ?? false
@@ -136,6 +203,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         guard let window else { preconditionFailure("the compose window is installed before its controls") }
         return ComposeIdentityControls(
             draft: model, source: catalogSource, preferredAccountId: preferredAccountId,
+            quotesOriginal: opening.quotesOriginal,
+            appliesNewMessageDefault: opening.appliesNewMessageDefault,
             textView: textView, window: window,
             editable: { [weak self] in self?.canChangeIdentity == true },
             inputReady: { [weak self] in self?.identityInputReady == true },
@@ -236,9 +305,17 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     private var crossAccountConfirmation: (
         alert: NSAlert, continuation: CheckedContinuation<Bool, Never>)?
     private var crossAccountConfirmationResumed = false
+    /// The open question about a missing attachment, and its answer: this
+    /// window doesn't ask again.
+    private(set) var attachmentQuestion: NSAlert?
+    private var sendsWithoutAttachment = false
     var isClosing: Bool { closeIntent != nil }
     private var finished = false
+    /// A quit waits for this window's send and takes no questions.
+    private var isQuitting = false
     var onClosed: (@MainActor () -> Void)?
+    /// Open the Out Box after a scheduled send whose window stayed up.
+    var onOpenOutBox: (@MainActor () -> Void)?
 
     init(
         source: any DraftStore & RecipientSource & ComposeCatalogSource, draftId: String,
@@ -252,7 +329,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         externalEditor: ExternalEditor? = nil,
         replyAccountSource: (any ReplyAccountSource)? = nil,
         fenceSource: (any RecipientFenceSource)? = nil,
-        focusNewMessageRecipients: Bool = false,
+        opening: ComposeOpening = .stored,
+        onOpenOutBox: (@MainActor () -> Void)? = nil,
         announceRoute: @escaping @MainActor (String) -> Void = { message in
             NSAccessibility.post(
                 element: NSApp!, notification: .announcementRequested,
@@ -271,8 +349,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         self.externalEditor = externalEditor
         self.replyAccountSource = replyAccountSource
         self.fenceSource = fenceSource
+        self.onOpenOutBox = onOpenOutBox
         catalogSource = source
         self.preferredAccountId = preferredAccountId
+        self.opening = opening
         let policy = ComposeSavePolicy(source: source, canWrite: canWrite)
         model = DraftModel(source: policy, draftId: draftId)
         publications = DraftAttachmentPublications(model: model, source: policy)
@@ -300,7 +380,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             }
         }
         buildContent(window)
-        if focusNewMessageRecipients { window.initialFirstResponder = toRecipients.control }
+        if opening.startsInRecipients { window.initialFirstResponder = toRecipients.control }
         displayOptionsObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -317,19 +397,45 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         observeSend()
         observeAppearance()
         observeCue()
+        startLoad()
+        startFenceRereads()
+    }
+
+    /// Read the draft again without replacing the window. A failed first
+    /// read has no editable content, so Save cannot recover it.
+    private func startLoad(movingFocusAfterRetry: Bool = false) {
+        let focusingRecipients = opening.startsInRecipients
         loadTask = Task { [self] in
             await model.load()
             render()
+            // AppKit leaves the caret behind text it was given: here
+            // below the quote. The answer goes above it.
+            if opening.quotesOriginal, model.content != nil {
+                textView.setSelectedRange(NSRange(location: 0, length: 0))
+            }
+            if opening == .reply, window?.isKeyWindow == true, textView.isEditable,
+                window?.firstResponder === window
+            {
+                window?.makeFirstResponder(textView)
+            }
             // The window can still own focus when the To field becomes
             // editable. A control that already has focus keeps it.
-            if focusNewMessageRecipients, window.isKeyWindow, toRecipients.control.isEditable,
-                window.firstResponder === window
+            if focusingRecipients, window?.isKeyWindow == true, toRecipients.control.isEditable,
+                window?.firstResponder === window
             {
-                window.makeFirstResponder(toRecipients.control)
+                window?.makeFirstResponder(toRecipients.control)
             }
-            if !isClosing, !finished { identityControls.startDiscovery() }
+            if movingFocusAfterRetry, model.content != nil, window?.isKeyWindow == true,
+               window?.firstResponder === window || window?.firstResponder === retryDraftButton
+            {
+                if focusingRecipients {
+                    window?.makeFirstResponder(toRecipients.control)
+                } else {
+                    window?.makeFirstResponder(subjectField)
+                }
+            }
+            if model.content != nil, !isClosing, !finished { identityControls.startDiscovery() }
         }
-        startFenceRereads()
     }
 
     required init?(coder: NSCoder) { fatalError("ComposeWindowController is built in code") }
@@ -338,6 +444,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     private static let bannerInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
     /// Send's widest title before a long account name truncates.
     private static let sendMaximumWidth: CGFloat = 260
+    /// The arrow alone; an untitled pull-down is twice as wide by itself.
+    private static let sendLaterWidth: CGFloat = 28
     /// Every header row's label column, wide enough for "Subject:" at
     /// the system font. All five rows share it, so the controls they
     /// introduce start at one x instead of jogging by each label's width.
@@ -406,6 +514,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         saveButton.target = self
         saveButton.action = #selector(saveNow)
         saveButton.setAccessibilityIdentifier("composeSave")
+        retryDraftButton.target = self
+        retryDraftButton.action = #selector(retryDraft(_:))
+        retryDraftButton.setAccessibilityIdentifier("composeRetryDraft")
+        retryDraftButton.isHidden = true
         abandonButton.target = self
         abandonButton.action = #selector(confirmAbandon)
         keepBothButton.target = self
@@ -434,16 +546,30 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         sendButton.cell?.lineBreakMode = .byTruncatingMiddle
         sendButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sendButton.widthAnchor.constraint(lessThanOrEqualToConstant: Self.sendMaximumWidth).isActive = true
+        // Only the arrow at Send's edge, so that Send keeps room for the
+        // account's name. The menu says itself what can be chosen.
+        sendLaterButton.addItem(withTitle: "")
+        sendLaterButton.widthAnchor.constraint(equalToConstant: Self.sendLaterWidth).isActive = true
+        sendLaterButton.autoenablesItems = false
+        sendLaterButton.toolTip = "Send Later"
+        sendLaterButton.setAccessibilityLabel("Send Later")
+        sendLaterButton.menu?.delegate = self
+        sendLaterButton.setAccessibilityIdentifier("composeSendLater")
         undoSendButton.target = self
         undoSendButton.action = #selector(undoSend)
         undoSendButton.setAccessibilityIdentifier("composeUndoSend")
+        openOutBoxButton.target = self
+        openOutBoxButton.action = #selector(openOutBox)
+        openOutBoxButton.setAccessibilityIdentifier("composeOpenOutBox")
+        openOutBoxButton.isHidden = true
         sendStatusLabel.setAccessibilityIdentifier("composeSendStatus")
         sendStatusLabel.textColor = .secondaryLabelColor
         let controls = NSStackView(views: [
-            modeControl, attachmentControls.attachButton, saveButton, sendButton, keepBothButton,
-            abandonButton,
+            modeControl, attachmentControls.attachButton, saveButton, retryDraftButton, sendButton,
+            sendLaterButton, keepBothButton, abandonButton,
         ])
         controls.spacing = 8
+        controls.setCustomSpacing(2, after: sendButton)
         let scroll = editorScroll
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -485,6 +611,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         washView.isHidden = true
         content.addSubview(washView)
         content.addSubview(stack)
+        contentStack = stack
         window.contentView = content
         // Halfway into the stack's spacing under the last header row.
         washBelowSubject = washView.topAnchor.constraint(
@@ -539,6 +666,9 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         else {
             return
         }
+        guard !hasMarkedInput else { return }
+        let hadDeferredAutosave = autosaveDeferredByMarkedInput
+        resumeDeferredAutosaveIfNeeded()
         let format: ComposeFormat = modeControl.selectedSegment == 0 ? .plain : .markdown
         textView.mode = format == .plain ? .plain : .markdown
         // Canonical String equality conflates distinct source bytes. An edit
@@ -547,7 +677,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             !content.subject.utf8.elementsEqual(subjectField.stringValue.utf8)
                 || !content.bodySource.utf8.elementsEqual(textView.string.utf8)
                 || content.format != format
-        else { return }
+        else {
+            if hadDeferredAutosave { render() }
+            return
+        }
         content.subject = subjectField.stringValue
         content.bodySource = textView.string
         content.format = format
@@ -557,12 +690,28 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     }
 
     private func recipientInputDidChange() {
-        guard !finished, !isClosing, let content = model.content else { return }
+        guard !finished, !isClosing, !hasMarkedInput, let content = model.content else { return }
+        resumeDeferredAutosaveIfNeeded()
         // Version raw input too: a prior receipt must not clear its dirty state
         // just because it cannot yet be represented as validated recipients.
         model.update(content)
         if abandonAlert == nil, !identityControls.isDeciding { autosave.contentDidChange() }
         render()
+    }
+
+    private func resumeDeferredAutosaveIfNeeded() {
+        guard autosaveDeferredByMarkedInput, !hasMarkedInput else { return }
+        autosaveDeferredByMarkedInput = false
+        if abandonAlert == nil, !identityControls.isDeciding {
+            autosave.contentDidChange()
+        }
+    }
+
+    private var hasMarkedInput: Bool {
+        textView.hasMarkedText()
+            || recipientFields.contains(where: \.hasMarkedText)
+            || (subjectField.currentEditor() as? NSTextView)?.hasMarkedText() == true
+            || (window?.firstResponder as? NSTextView)?.hasMarkedText() == true
     }
 
     private var canChangeIdentity: Bool {
@@ -583,14 +732,11 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     }
     private var identityInputReady: Bool {
         canChangeIdentity && !recipientFields.contains(where: \.isPending)
-            && !textView.hasMarkedText()
-            && (window?.firstResponder as? NSTextView)?.hasMarkedText() != true
+            && !hasMarkedInput
     }
 
     private func prepareIdentityInput() async -> Bool {
-        guard canChangeIdentity,
-            (window?.firstResponder as? NSTextView)?.hasMarkedText() != true
-        else { return false }
+        guard canChangeIdentity, !hasMarkedInput else { return false }
         captureEdit()
         guard await prepareRecipients() == .ready else { return false }
         captureEdit()
@@ -648,12 +794,17 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
 
     @objc func saveNow() {
         guard !isClosing, !finished, abandonAlert == nil, !identityControls.isDeciding else { return }
+        guard !hasMarkedInput else {
+            NSSound.beep()
+            return
+        }
         captureEdit()
         Task { [self] in _ = await saveAndWait() }
     }
 
     func saveAndWait() async -> Bool {
         guard !isClosing, !finished, abandonAlert == nil, !identityControls.isDeciding else { return false }
+        guard !hasMarkedInput else { return false }
         captureEdit()
         let saved = await autosave.flush()
         render()
@@ -665,6 +816,24 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     private func settlePendingSaveForSend() async throws -> String? {
         guard !finished, !isClosing else {
             throw CoreFailure.unavailable(reason: "This draft is closing.")
+        }
+        guard !hasMarkedInput else {
+            throw CoreFailure.localRefusal(
+                reason: "Finish composing text before sending this draft.")
+        }
+        if !(await finishExternalEdit()) {
+            let reason =
+                externalEdit?.watch.failure?.message
+                ?? "Finish the external edit before sending this draft."
+            render()
+            throw CoreFailure.localRefusal(reason: reason)
+        }
+        guard !finished, !isClosing else {
+            throw CoreFailure.unavailable(reason: "This draft is closing.")
+        }
+        guard !hasMarkedInput else {
+            throw CoreFailure.localRefusal(
+                reason: "Finish composing text before sending this draft.")
         }
         captureEdit()
         let settle = Task { [self] in try await settleCapturedEditForSend() }
@@ -694,12 +863,76 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         // The menu and keyboard reach this too: admit exactly what the
         // button's enabled state admits.
         guard canSendNow else { return }
-        Task { [self] in _ = await sendModel?.send() }
+        // The freeze that follows takes the keyboard from a field, so
+        // note where it is now.
+        sendOffFocus = focusedView()
+        sendOffSelection = (sendOffFocus as? NSTextField)?.currentEditor()?.selectedRange
+        Task { [self] in
+            guard await hasWhatItAnnounces() else { return }
+            _ = await sendModel?.send()
+        }
+    }
+
+    @objc private func scheduleSend(_ sender: NSMenuItem) {
+        guard let time = sender.representedObject as? Date else { return }
+        schedule(at: time)
+    }
+
+    private func schedule(at time: Date) {
+        guard canSendNow else { return }
+        Task { [self] in
+            guard await hasWhatItAnnounces() else { return }
+            _ = await sendModel?.schedule(at: time)
+        }
+    }
+
+    /// Ask once when the text says that a file is attached and none is
+    /// (spec/08 "Sending"). True goes on with the send.
+    private func hasWhatItAnnounces() async -> Bool {
+        guard !sendsWithoutAttachment, let content = model.content, content.attachments.isEmpty,
+            AttachmentMention.isIn(
+                content.bodySource,
+                signature: identityControls.model.selectedIdentity?.signatureSource)
+        else { return true }
+        guard attachmentQuestion == nil, let window, window.attachedSheet == nil else { return false }
+        let alert = NSAlert()
+        alert.messageText = "Send without an attachment?"
+        alert.informativeText = "Your message mentions one, but no file is attached."
+        alert.addButton(withTitle: "Attach…")
+        alert.addButton(withTitle: "Send Anyway")
+        alert.addButton(withTitle: "Cancel")
+        attachmentQuestion = alert
+        let answer = await alert.beginSheetModal(for: window)
+        attachmentQuestion = nil
+        // The sheet is gone, but the message may have changed under it.
+        guard !isClosing, !finished else { return false }
+        switch answer {
+        case .alertFirstButtonReturn:
+            attachmentControls.chooseFiles()
+            return false
+        case .alertSecondButtonReturn:
+            sendsWithoutAttachment = true
+            return canSendNow
+        default:
+            return false
+        }
+    }
+
+    /// The view with the keyboard; a field editor stands in for its
+    /// field.
+    private func focusedView() -> NSView? {
+        guard let responder = window?.firstResponder else { return nil }
+        if let editor = responder as? NSTextView, editor.isFieldEditor { return editor.delegate as? NSView }
+        return responder as? NSView
     }
 
     @objc private func undoSend() {
         guard case .held = sendModel?.state else { return }
         Task { [self] in _ = await sendModel?.undo() }
+    }
+
+    @objc private func openOutBox() {
+        onOpenOutBox?()
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -798,7 +1031,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     /// saved revisions, including a late receipt, remain in the archive.
     func closeWithoutSavingAndWait() async -> Bool { await close(mode: .abandonEdits) }
 
-    private enum CloseMode { case save, abandonEdits }
+    /// Close for the Drafts list's Delete, which discards the draft itself.
+    func closeForDeletionAndWait() async -> Bool { await close(mode: .deletion) }
+
+    private enum CloseMode { case save, abandonEdits, deletion }
 
     private func close(mode: CloseMode) async -> Bool {
         if finished { return true }
@@ -807,12 +1043,29 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         return await task.value
     }
 
+    /// Whether a new message closes with nothing worth keeping: nothing
+    /// written, or nothing saved and the rest given up. Its empty draft
+    /// would stay in Drafts (local) for good.
+    private func leavesNothing(_ mode: CloseMode) -> Bool {
+        guard opening == .newMessage, model.draft?.state == .editing, model.failure == nil else {
+            return false
+        }
+        switch mode {
+        case .save: return identityControls.model.isBlank
+        case .abandonEdits: return model.baseRevisionId == nil
+        case .deletion: return false
+        }
+    }
+
     /// Synchronous admission also fences a deadline in the sheet's response
     /// callback, before another main-actor task can begin a new save.
     private func beginClose(mode: CloseMode) -> Task<Bool, Never>? {
         if let closing { return closing }
         guard !finished else { return nil }
         cancelCrossAccountConfirmation()
+        if let question = attachmentQuestion {
+            window?.endSheet(question.window, returnCode: .alertThirdButtonReturn)
+        }
         if mode == .save {
             identityControls.cancelDecision()
             autosave.suspendDebounce()
@@ -828,7 +1081,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
                 return nil
             }
             // Let the field editor/input method commit before freezing controls.
-            guard !recipientFields.contains(where: \.hasMarkedText),
+            guard !hasMarkedInput,
                 window?.makeFirstResponder(nil) != false, !textView.hasMarkedText()
             else {
                 statusLabel.stringValue = "Finish composing text before closing this draft."
@@ -858,6 +1111,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             // A send that began settling first reads its own save's
             // acknowledgement before this close flushes and fences.
             _ = try? await sendSettle?.value
+            // It then has to reach the Out Box, or it stays a draft.
+            await sendModel?.waitUntilQueued()
             if mode == .save, model.content != nil, !(await autosave.flush()) {
                 closeIntent = nil
                 closing = nil
@@ -873,6 +1128,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             await autosave.stopAndWait()
             for field in recipientFields { await field.stopAndWait() }
             await identityControls.stopAndWait()
+            if leavesNothing(mode) { await model.discard() }
             model.stop()
             finished = true
             replyAccountTask?.cancel()
@@ -1067,6 +1323,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         for case let banner as RecipientFenceBanner in recipientFenceBanners.arrangedSubviews {
             banner.setControlsEnabled(enabled)
         }
+        applyBannerPlate(bannerPlate)
         let blocked = Set(recipientFence.blocked.map { RecipientFencePresentation.canonical($0.address) })
         for field in recipientFields { field.blockedAddresses = blocked }
     }
@@ -1151,7 +1408,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         // One sheet at a time: a second ask while one is pending (the
         // send model's busy gate keeps this unreachable) is a Cancel, so
         // the pending continuation stays the one its sheet resumes.
-        guard let window, !finished, crossAccountConfirmation == nil else { return false }
+        guard let window, !finished, !isClosing, !isQuitting, crossAccountConfirmation == nil
+        else { return false }
         return await withCheckedContinuation { continuation in
             let alert = NSAlert()
             let text = CrossAccountPresentation.confirmation(
@@ -1174,6 +1432,19 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         }
     }
 
+    /// For a quit, before it counts the mail on its way: a send that has
+    /// begun gets to the Out Box, and one that needs an answer stays a
+    /// draft. No other send begins until `quitRefused`, or it would escape
+    /// the question.
+    func finishQueueing() async {
+        isQuitting = true
+        cancelCrossAccountConfirmation()
+        await sendModel?.waitUntilQueued()
+    }
+
+    /// The app stays open: this window can send again.
+    func quitRefused() { isQuitting = false }
+
     /// End a confirmation sheet the window's close interrupted: the
     /// send is cancelled rather than left awaiting a dismissed alert.
     private func cancelCrossAccountConfirmation() {
@@ -1191,6 +1462,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         withObservationTracking {
             _ = sendModel?.state
             _ = sendModel?.undoError
+            _ = sendModel?.reminder
+            _ = sendModel?.unlessAnswered
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, !finished else { return }
@@ -1330,14 +1603,17 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     /// and archive writes (spec/05).
     private var canSendNow: Bool {
         guard let content = model.content, let sendModel, !sendModel.isBusy, canWrite(), !finished,
-            !isClosing,
+            !isClosing, !isQuitting,
+            // An envelope still on stage is a send still ending: one
+            // admitted now would be held with no envelope of its own,
+            // or behind a window that is about to close.
+            sendOff == nil,
             abandonAlert == nil, !identityControls.isDeciding, !model.isSaving, model.conflict == nil,
             model.draft?.state == .editing,
             let identity = identityControls.model.selectedIdentity,
             identity.sendable != .unavailable,
-            // Only Proton sends in the pilot: SMTP is later (spec/05), so an
-            // IMAP attempt would wait in the queue with nothing to send it.
-            identity.accountKind == .proton
+            // IMAP accounts still need an SMTP worker (spec/05).
+            identity.accountKind == .proton || identity.accountKind == .graph
         else { return false }
         // A blocked recipient keeps Send disabled; the core refuses it
         // anyway (spec/05 "Recipient check").
@@ -1372,7 +1648,16 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         if tinted {
             appearance.performAsCurrentDrawingAppearance { plate = NSColor.windowBackgroundColor.cgColor }
         }
-        for banner in [crossAccountBannerView, externalEditBanner] {
+        applyBannerPlate(plate)
+    }
+
+    /// Tinted modes put every warning banner on the window's neutral
+    /// plate, including recipient-fence banners created later.
+    func applyBannerPlate(_ plate: CGColor?) {
+        bannerPlate = plate
+        let banners: [NSView] = [crossAccountBannerView, externalEditBanner]
+            + recipientFenceBanners.arrangedSubviews
+        for banner in banners {
             banner.wantsLayer = true
             banner.layer?.backgroundColor = plate
             banner.layer?.cornerRadius = plate == nil ? 0 : 6
@@ -1451,6 +1736,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
 
     private func renderSendChrome() {
         sendButton.isEnabled = canSendNow
+        sendLaterButton.isEnabled = canSendNow
         if recipientFence.isBlocking, identityControls.model.selectedIdentity != nil {
             let help = RecipientFencePresentation.sendHelp(
                 addresses: recipientFence.blocked.map(\.address), sendingName: fenceSendingName())
@@ -1460,7 +1746,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             sendButton.toolTip =
                 sendModel == nil
                 ? "Sending needs an archive that can write and a sending identity."
-                : "Send this draft from a Proton identity."
+                : "Send from your Proton or Microsoft 365 address."
             sendButton.setAccessibilityHelp(nil)
         }
         guard let sendModel else {
@@ -1468,20 +1754,162 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             return
         }
         switch sendModel.state {
-        case .held(_, let remaining):
+        // An envelope carries the countdown and Undo Send itself; this
+        // bar is what a hold shows without one.
+        case .held(_, let remaining) where sendOff == nil:
             sendBar.isHidden = false
             undoSendButton.isHidden = false
             undoSendButton.isEnabled = true
+            openOutBoxButton.isHidden = true
             sendStatusLabel.stringValue = sendModel.undoError.map {
                 "Sending in \(remaining) s. Couldn't undo: \($0)"
-            } ?? "Sending in \(remaining) s"
+            } ?? "Sending in \(remaining) s" + (sendModel.reminderError.map { ". \($0)" } ?? "")
+        case .scheduled(let message):
+            sendBar.isHidden = false
+            undoSendButton.isHidden = true
+            openOutBoxButton.isHidden = false
+            sendStatusLabel.stringValue = message ?? "The message is scheduled."
         case .failed(let message):
+            sendBar.isHidden = false
+            undoSendButton.isHidden = true
+            openOutBoxButton.isHidden = true
+            sendStatusLabel.stringValue = message
+        case .committed(let message):
+            openOutBoxButton.isHidden = false
             sendBar.isHidden = false
             undoSendButton.isHidden = true
             sendStatusLabel.stringValue = message
         default:
-            sendBar.isHidden = true
+            let choices = Self.replyChoices(
+                reminder: sendModel.reminder, unlessAnswered: sendModel.unlessAnswered)
+            sendBar.isHidden = choices == nil
+            undoSendButton.isHidden = true
+            openOutBoxButton.isHidden = true
+            sendStatusLabel.stringValue = choices ?? ""
         }
+    }
+
+    /// Show a held send as its postmarked envelope, and take the
+    /// envelope away when the hold ends one way or the other
+    /// (docs/design/postmark.md). Without a resolved identity there is
+    /// no envelope, and the status line above carries the countdown.
+    private func renderSendOff() {
+        guard let sendModel else { return }
+        switch sendModel.state {
+        case .held(let attemptId, let remaining):
+            if sendOff == nil, !sendOffIsLeaving { presentSendOff(attemptId: attemptId, seconds: remaining) }
+            sendOff?.update(remaining: remaining, undoError: sendModel.undoError, isUndoing: false)
+        case .sending:
+            // An Undo Send in flight: the attempt is still held.
+            sendOff?.update(remaining: nil, undoError: nil, isUndoing: true)
+        case .idle:
+            if sendOff != nil, !sendOffIsLeaving { endSendOff(returningLetter: true) }
+        case .failed, .committed, .scheduled:
+            // Undo came too late. The letter is on its way, so the
+            // envelope leaves; it never unfolds mail that is being sent.
+            if sendOff != nil, !sendOffIsLeaving { endSendOff(returningLetter: false) }
+        }
+    }
+
+    private func presentSendOff(attemptId: String, seconds: Int) {
+        guard !finished, !isClosing, let window, let content = window.contentView, let stack = contentStack,
+            let draft = model.content, let identity = identityControls.model.selectedIdentity,
+            case .identity(_, let monogram, _) = identityStrip.strip.content
+        else { return }
+        let strip = identityStrip.strip
+        let options = displayOptions()
+        let contrast = strip.contrastOptions()
+        let palette = SendOffPalette.resolve(
+            content: strip.content,
+            mode: ComposeCuePresentation.renderedMode(
+                cue?.mode, increaseContrast: options.increaseContrast,
+                reduceTransparency: options.reduceTransparency),
+            appearance: strip.effectiveAppearance, increaseContrast: contrast.increase,
+            differentiate: contrast.differentiate)
+        let letter = SendOffLetter(identity: identity, monogram: monogram, content: draft, attemptId: attemptId)
+        // Everything below the title bar is the letter that folds.
+        let area = content.convert(window.contentLayoutRect, from: nil)
+        let overlay = SendOffView(
+            scene: SendOffView.Scene(
+                letter: letter, palette: palette,
+                snapshot: SendOffSnapshot.capture(
+                    content, rect: area, background: window.backgroundColor ?? .windowBackgroundColor),
+                logo: strip.logo, holdSeconds: seconds, reduceMotion: reduceMotion(),
+                textScale: EnvelopeArt.textScale(
+                    bodyPointSize: NSFont.preferredFont(forTextStyle: .body).pointSize)))
+        overlay.onUndo = { [weak self] in self?.undoSend() }
+        overlay.playSound = { SendOffSound.shared.play($0) }
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(overlay)
+        NSLayoutConstraint.activate([
+            overlay.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            overlay.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            NSLayoutConstraint(
+                item: overlay, attribute: .top, relatedBy: .equal, toItem: window.contentLayoutGuide,
+                attribute: .top, multiplier: 1, constant: 0),
+        ])
+        if sendOffFocus == nil { sendOffFocus = focusedView() }
+        stack.isHidden = true
+        sendOff = overlay
+        window.makeFirstResponder(overlay)
+        overlay.arrive()
+        announceRoute(letter.announcement(seconds: seconds))
+    }
+
+    /// The hold ended: hand the envelope to its departure, so the state
+    /// change that follows doesn't also unfold it. Answers the envelope
+    /// to send off, or nil when there is nothing to animate.
+    private func beginSendOffDeparture() -> SendOffView? {
+        guard let overlay = sendOff, !sendOffIsLeaving else { return nil }
+        // Claimed even when nothing will move. The model is `idle` after
+        // an undo and after the hold alike; only this tells them apart,
+        // and a letter that went must never unfold or be called cancelled.
+        sendOffIsLeaving = true
+        // A window already closing takes its envelope with it.
+        guard !finished, !isClosing else { return nil }
+        return overlay
+    }
+
+    private func endSendOff(returningLetter: Bool) {
+        guard let overlay = sendOff else { return }
+        sendOffIsLeaving = true
+        Task { @MainActor [weak self] in
+            if returningLetter { await overlay.returnLetter() } else { await overlay.depart() }
+            self?.removeSendOff(overlay, cancelled: returningLetter)
+        }
+    }
+
+    /// Put the editor back where the envelope was, with the keyboard
+    /// where it had been.
+    private func removeSendOff(_ overlay: SendOffView, cancelled: Bool) {
+        guard sendOff === overlay else { return }
+        contentStack?.isHidden = false
+        overlay.removeFromSuperview()
+        sendOff = nil
+        sendOffIsLeaving = false
+        let focus = sendOffFocus
+        let selection = sendOffSelection
+        sendOffFocus = nil
+        sendOffSelection = nil
+        guard !finished, !isClosing, let window else { return }
+        // Re-enable the editor first: a field still frozen refuses the
+        // keyboard.
+        render()
+        let wanted = focus.flatMap { $0.window === window ? $0 : nil } ?? textView
+        if !window.makeFirstResponder(wanted) { window.makeFirstResponder(textView) }
+        // A field takes the keyboard with everything selected, where one
+        // keystroke would replace it all. Give it the selection it had,
+        // or the caret at its end when that is no longer known.
+        if let field = wanted as? NSTextField, let editor = field.currentEditor() {
+            let length = editor.string.utf16.count
+            if let selection, NSMaxRange(selection) <= length {
+                editor.selectedRange = selection
+            } else {
+                editor.selectedRange = NSRange(location: length, length: 0)
+            }
+        }
+        if cancelled { announceRoute("Send cancelled. Editing restored.") }
     }
 
     private func render(routeChanged: Bool = false) {
@@ -1497,11 +1925,19 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         modeControl.isEnabled = editable && externalEdit == nil
         for field in recipientFields { field.control.isEditable = editable }
         saveButton.isEnabled = editable && canWrite() && !model.isSaving && model.conflict == nil
+        retryDraftButton.isHidden = model.content != nil || model.failure == nil || model.isLoading
+            || isClosing || finished
+        retryDraftButton.isEnabled = model.content == nil && model.failure != nil && !model.isLoading
+            && !isClosing && !finished
         attachmentControls.render()
         renderCrossAccountBanner()
         renderRecipientFence()
         renderExternalEditBanner()
         renderReplyLine()
+        // The envelope first: it pictures the window before the status
+        // bar below could change the layout, and that bar then leaves
+        // the countdown to it.
+        renderSendOff()
         renderSendChrome()
         abandonButton.isEnabled = !isClosing && !finished && keepingBoth == nil
         keepBothButton.isHidden = model.conflict == nil || openCopy == nil
@@ -1546,7 +1982,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         renderChrome()
         window?.title = IdentityStripContent.windowTitle(
             subject: model.content?.subject ?? "", identity: identityControls.model.selectedIdentity)
-        if closeIntent == .abandonEdits {
+        if closeIntent == .abandonEdits || closeIntent == .deletion {
             statusLabel.stringValue =
                 model.isSaving ? "Waiting for an in-progress save…" : "Closing without another save…"
         } else if keepingBoth != nil {
@@ -1563,9 +1999,11 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
                 : "Another window saved this draft. Your text remains here. Keep Both saves it as a new draft in its own window, or explicitly close without saving."
         } else if let failure = model.failure {
             statusLabel.stringValue =
-                "Draft error: \(failure.localizedDescription) Try Save again, keep editing, or explicitly close without saving."
+                model.content == nil
+                ? "Couldn't load the draft: \(failure.localizedDescription) Retry Draft, or close this window."
+                : "Draft error: \(failure.localizedDescription) Try Save again, keep editing, or explicitly close without saving."
         } else if identityControls.isDeciding {
-            statusLabel.stringValue = "Choose Keep Text or Append Signature. From has not changed."
+            statusLabel.stringValue = "Choose Keep Text, Append Signature, or Cancel. From has not changed."
         } else if let problem = identityControls.model.problem ?? identityControls.problem {
             statusLabel.stringValue = problem
         } else if case .failed(let error) = identityControls.model.readState {
@@ -1588,6 +2026,13 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         } else {
             statusLabel.stringValue = "Saved"
         }
+    }
+
+    @objc private func retryDraft(_ sender: Any?) {
+        guard model.content == nil, model.failure != nil, !model.isLoading,
+              retryDraftButton.isEnabled, !isClosing, !finished else { return }
+        retryDraftButton.isEnabled = false
+        startLoad(movingFocusAfterRetry: true)
     }
 }
 
@@ -1664,12 +2109,123 @@ extension ComposeWindowController: ComposeCommands {
         send()
     }
 
+    /// Message → Send Later…: ask for a time, with Send's admission.
+    @objc func sendMessageLater(_ sender: Any?) {
+        guard canSendNow, let window, window.attachedSheet == nil else { return }
+        let range = SendLater.range(now: Date())
+        let picker = NSDatePicker()
+        picker.datePickerStyle = .textFieldAndStepper
+        picker.datePickerElements = [.yearMonthDay, .hourMinute]
+        picker.minDate = range.lowerBound
+        picker.maxDate = range.upperBound
+        picker.dateValue = SendLater.choices(now: Date()).first?.time ?? range.lowerBound
+        picker.setAccessibilityLabel("Send at")
+        picker.setAccessibilityIdentifier("sendLaterTime")
+        picker.sizeToFit()
+
+        let alert = NSAlert()
+        alert.messageText = "When should this message be sent?"
+        alert.informativeText = Self.sendLaterNote
+        alert.accessoryView = picker
+        alert.addButton(withTitle: "Schedule")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = picker
+        sendLaterAlert = alert
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            sendLaterAlert = nil
+            guard response == .alertFirstButtonReturn else { return }
+            schedule(at: picker.dateValue)
+        }
+    }
+
+    /// What scheduling depends on: this Mac sends it (spec/05 step 2).
+    static let sendLaterNote =
+        "Sweetbriar must be open then. If it opens up to 4 hours late, it sends the message at once. "
+        + "Later than that, it asks you first."
+
     /// Format → Make Plain Text or Make Markdown (⇧⌘T): the format
     /// control's other segment, as one edit of the draft.
     @objc func toggleComposeFormat(_ sender: Any?) {
         guard modeControl.isEnabled else { return }
         modeControl.selectedSegment = modeControl.selectedSegment == 0 ? 1 : 0
         modeChanged()
+    }
+}
+
+// MARK: Send Later (spec/08 "Sending")
+
+extension ComposeWindowController: NSMenuDelegate {
+    /// The first item is the button's own face.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === sendLaterButton.menu else { return }
+        while menu.items.count > 1 { menu.removeItem(at: 1) }
+        for choice in SendLater.choices(now: Date()) {
+            let item = NSMenuItem(title: choice.title, action: #selector(scheduleSend(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = choice.time
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let other = NSMenuItem(
+            title: "Choose a Time…", action: #selector(sendMessageLater(_:)), keyEquivalent: "")
+        other.target = self
+        menu.addItem(other)
+        menu.addItem(.separator())
+        if model.draft?.replyToOccurrenceId != nil {
+            let unless = NSMenuItem(
+                title: "Don't Send If Someone Replies First",
+                action: #selector(toggleUnlessAnswered(_:)), keyEquivalent: "")
+            unless.target = self
+            unless.state = sendModel?.unlessAnswered == true ? .on : .off
+            menu.addItem(unless)
+        }
+        let remind = NSMenuItem(title: "Remind Me If Nobody Replies", action: nil, keyEquivalent: "")
+        remind.submenu = reminderMenu()
+        menu.addItem(remind)
+        menu.addItem(.separator())
+        // A menu can't carry a sheet's explanation, so it says the one
+        // thing a preset depends on.
+        let note = NSMenuItem(title: "Sweetbriar must be open then", action: nil, keyEquivalent: "")
+        note.isEnabled = false
+        menu.addItem(note)
+    }
+
+    private func reminderMenu() -> NSMenu {
+        let menu = NSMenu()
+        for reminder in ReplyReminder.allCases {
+            let item = NSMenuItem(
+                title: reminder.title, action: #selector(chooseReminder(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = reminder.rawValue
+            item.state = sendModel?.reminder == reminder ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func toggleUnlessAnswered(_ sender: Any?) {
+        guard canSendNow else { return }
+        sendModel?.unlessAnswered.toggle()
+    }
+
+    @objc private func chooseReminder(_ sender: NSMenuItem) {
+        guard canSendNow, let reminder = ReplyReminder(rawValue: sender.tag) else { return }
+        sendModel?.reminder = reminder
+    }
+
+    /// What the send bar says before sending: the choices in Send Later's
+    /// menu, which is closed while the user writes. Nil without any.
+    static func replyChoices(reminder: ReplyReminder, unlessAnswered: Bool) -> String? {
+        var lines: [String] = []
+        if unlessAnswered { lines.append("If you send this later, it goes out only if nobody replies first.") }
+        switch reminder {
+        case .never: break
+        case .oneDay: lines.append("You'll be reminded after 1 day if nobody replies.")
+        case .threeDays: lines.append("You'll be reminded after 3 days if nobody replies.")
+        case .oneWeek: lines.append("You'll be reminded after 1 week if nobody replies.")
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: " ")
     }
 }
 
@@ -1692,7 +2248,8 @@ extension ComposeWindowController: NSMenuItemValidation {
         case #selector(editInExternalEditor(_:)): return canEditExternally
         // The menu admits exactly what the window's own controls admit.
         case #selector(saveDraft(_:)): return saveButton.isEnabled && window?.attachedSheet == nil
-        case #selector(sendMessage(_:)): return sendButton.isEnabled && window?.attachedSheet == nil
+        case #selector(sendMessage(_:)), #selector(sendMessageLater(_:)):
+            return sendButton.isEnabled && window?.attachedSheet == nil
         case #selector(attachFiles(_:)):
             return attachmentControls.attachButton.isEnabled && window?.attachedSheet == nil
         case #selector(toggleComposeFormat(_:)):

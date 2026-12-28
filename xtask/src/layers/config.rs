@@ -4,7 +4,7 @@
 //! crate may depend on (spec/01 rule 1, spelled out per crate).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -17,6 +17,9 @@ struct LayersFile {
     /// `xtask = { role = "tool" }`.
     #[serde(default)]
     crates: BTreeMap<String, CrateSpec>,
+    /// `"crates/…/store.rs" = "why it asks for the target system"`.
+    #[serde(default)]
+    platform_cfg: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -47,9 +50,16 @@ pub(crate) struct Config {
     /// Layered crate name → the first-party crates it may depend on
     /// (normal, dev and build dependencies alike).
     deps: BTreeMap<String, BTreeSet<String>>,
+    /// Workspace-relative files outside `sb_platform` that may use
+    /// `cfg(target_os)`.
+    platform_files: BTreeSet<PathBuf>,
 }
 
 impl Config {
+    pub(crate) fn platform_files(&self) -> &BTreeSet<PathBuf> {
+        &self.platform_files
+    }
+
     /// What `krate` is classified as; `None` is a violation for a
     /// workspace member.
     pub(crate) fn classify(&self, krate: &str) -> Option<Class> {
@@ -110,7 +120,15 @@ pub(crate) fn load(path: &Path) -> Result<Config, Error> {
         }
     }
 
-    Ok(Config { classes, deps })
+    if let Some((file, _)) = parsed.platform_cfg.iter().find(|(_, why)| why.is_empty()) {
+        return Err(err(format!("[platform_cfg] gives no reason for `{file}`")));
+    }
+
+    Ok(Config {
+        classes,
+        deps,
+        platform_files: parsed.platform_cfg.into_keys().map(PathBuf::from).collect(),
+    })
 }
 
 /// Crate names are Rust identifiers (underscored); hyphens belong to

@@ -12,12 +12,12 @@ pub use sb_store::sync::{
     MAX_HEADER_BATCH, MAX_HEADER_BATCH_BYTES, MAX_PENDING_BODIES, MailboxCursor, ObservedMailbox,
     PendingImapBody, Reconciled, SweptFlags, SyncTarget, SyncedFlags, SyncedHeader,
     apply_flag_sweep, apply_identity_check, check_epoch, claim_next_imap_intent,
-    commit_header_batch, commit_imap_body, imap_account, imap_account_generation, imap_coverage,
-    imap_destination, imap_intent_evidence, imap_intent_target, mailbox_cursor,
-    open_epoch_change_event, pending_imap_bodies, plan_imap_filing, plan_imap_flag_intents,
-    plan_imap_move_undo, quarantine_imap_occurrence, quarantine_occurrence_intents,
-    reconcile_mailboxes, record_imap_evidence, record_inventory, resolve_epoch_change,
-    resolve_imap_breaker_event, sync_targets,
+    commit_header_batch, commit_imap_body, finish_imap_filing, imap_account,
+    imap_account_generation, imap_coverage, imap_destination, imap_intent_evidence,
+    imap_intent_target, mailbox_cursor, open_epoch_change_event, pending_imap_bodies,
+    plan_imap_filing, plan_imap_flag_intents, plan_imap_move_undo, quarantine_imap_occurrence,
+    quarantine_occurrence_intents, reconcile_mailboxes, record_imap_evidence, record_inventory,
+    recover_imap_intents, resolve_epoch_change, resolve_imap_breaker_event, sync_targets,
 };
 
 use crate::acquire::{addresses, strings};
@@ -47,6 +47,7 @@ pub fn header_columns(raw_fields: &[u8]) -> HeaderColumns {
         in_reply_to: owned(summary.in_reply_to()),
         references_json: strings(summary.references()),
         list_id: owned(summary.list_id()),
+        automatic: Some(summary.automatic()),
     }
 }
 

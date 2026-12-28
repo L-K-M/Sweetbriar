@@ -514,7 +514,7 @@ fn the_bridge_profile_answers_a_sync_conversation() {
     );
     assert_eq!(ok, "a3 OK [READ-ONLY] EXAMINE completed");
 
-    let (untagged, _) = ask(&mut client, "a4 UID FETCH 1:* (FLAGS)");
+    let (untagged, _) = ask(&mut client, "a4 UID FETCH 1:* (UID FLAGS)");
     assert_eq!(untagged, ["* 1 FETCH (UID 9 FLAGS (\\Seen \\Flagged))"]);
 
     // The same message fetched by header in both mailboxes: identical

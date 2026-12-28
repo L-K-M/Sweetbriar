@@ -230,15 +230,15 @@ fn a_locked_store_exits_one_naming_locked_and_creates_nothing() {
     );
     let core = sb_test_support::block_on(open_core(config)).expect("the test opens the core");
 
-    // Both maintenance lanes acknowledge empty startup sweeps before the snapshot.
+    // Both maintenance lanes acknowledge empty startup sweeps before the
+    // snapshot. A newer parser raises the corpus revision in the step that
+    // starts its sweep, so read the inputs again every time.
     let db = root.join("state.sqlite");
-    let inputs = sb_test_support::store_meta_value(&db, "seen_address_inputs")
-        .expect("the input revision exists");
-    let repair_inputs = sb_test_support::store_meta_value(&db, "repair_inputs")
-        .expect("the corpus input revision exists");
+    let revision =
+        |key| sb_test_support::store_meta_value(&db, key).expect("the maintenance revision exists");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while sb_test_support::store_meta_value(&db, "seen_address_swept").as_ref() != Some(&inputs)
-        || sb_test_support::store_meta_value(&db, "repair_swept").as_ref() != Some(&repair_inputs)
+    while revision("seen_address_swept") != revision("seen_address_inputs")
+        || revision("repair_swept") != revision("repair_inputs")
     {
         assert!(
             std::time::Instant::now() < deadline,

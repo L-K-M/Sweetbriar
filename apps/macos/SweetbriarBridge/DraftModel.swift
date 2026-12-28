@@ -91,6 +91,15 @@ public final class DraftModel {
     public struct AttachmentRestoration: Sendable {
         public let attachment: DraftAttachment
         public let index: Int
+        fileprivate let id: UUID
+    }
+
+    // Session-local row identity survives publication acknowledgement. Two
+    // attachments may have identical contents, names and media types.
+    @ObservationIgnored private var attachmentIDs: [UUID] = []
+
+    public func attachmentID(at index: Int) -> UUID? {
+        attachmentIDs.indices.contains(index) ? attachmentIDs[index] : nil
     }
 
     /// The route the displayed revision carries.
@@ -157,6 +166,27 @@ public final class DraftModel {
     /// save compares against, so a load or reload never counts as one.
     public func update(_ content: DraftContent) {
         guard !isStopped, !isDiscarded, self.content != nil else { return }
+        if let old = self.content?.attachments, !Self.sameRows(old, content.attachments) {
+            attachmentIDs = content.attachments.map { _ in UUID() }
+        }
+        recordEdit(content)
+    }
+
+    private static func sameRows(_ lhs: [DraftAttachment], _ rhs: [DraftAttachment]) -> Bool {
+        lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { a, b in
+            switch (a, b) {
+            case (.new(let first, let name, let type, let id), .new(let second, let otherName, let otherType, let otherID)):
+                return first === second && name.utf8.elementsEqual(otherName.utf8)
+                    && type.utf8.elementsEqual(otherType.utf8) && sameBytes(id, otherID)
+            case (.retained(let first), .retained(let second)):
+                return same(first, second) && sameBytes(first.contentId, second.contentId)
+            default:
+                return false
+            }
+        }
+    }
+
+    private func recordEdit(_ content: DraftContent) {
         self.content = content
         isDirty = true
         userEditVersion &+= 1
@@ -241,7 +271,8 @@ public final class DraftModel {
             return nil
         }
         current.attachments.append(attachment)
-        update(current)
+        attachmentIDs.append(UUID())
+        recordEdit(current)
         return current.attachments.count - 1
     }
 
@@ -251,8 +282,9 @@ public final class DraftModel {
             return nil
         }
         let removed = current.attachments.remove(at: index)
-        update(current)
-        return AttachmentRestoration(attachment: removed, index: index)
+        let id = attachmentIDs.remove(at: index)
+        recordEdit(current)
+        return AttachmentRestoration(attachment: removed, index: index, id: id)
     }
 
     /// Put a removed attachment back (undo of a removal, redo of an add).
@@ -268,8 +300,10 @@ public final class DraftModel {
         }
         guard !Self.holdsHandle(of: attachment, in: current) else { return nil }
         let index = min(max(restoration.index, 0), current.attachments.count)
+        guard !attachmentIDs.contains(restoration.id) else { return nil }
         current.attachments.insert(attachment, at: index)
-        update(current)
+        attachmentIDs.insert(restoration.id, at: index)
+        recordEdit(current)
         return index
     }
 
@@ -362,6 +396,10 @@ public final class DraftModel {
         }
         lastSave = nil
         unresolved = nil
+        // The read following our own save returns the same rows as retained
+        // references. A different revision invalidates the old undo targets.
+        let previous = content?.attachments ?? []
+        let sameRevision = draft.revision?.revisionId == baseRevisionId
         if let revision = draft.revision {
             self.revision = revision
             baseRevisionId = revision.revisionId
@@ -372,6 +410,10 @@ public final class DraftModel {
             self.revision = nil
             baseRevisionId = nil
             content = DraftContent.empty()
+        }
+        let rows = content?.attachments ?? []
+        if !sameRevision || !Self.sameRows(previous, rows) {
+            attachmentIDs = rows.map { _ in UUID() }
         }
         isDirty = false
     }

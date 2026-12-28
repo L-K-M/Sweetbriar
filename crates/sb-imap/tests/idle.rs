@@ -284,6 +284,94 @@ fn closed<T: Debug>(result: Result<T, ImapError>) {
     );
 }
 
+/// The NOTIFY command as the fake server matches it.
+const NOTIFY: &str = "NOTIFY SET STATUS (selected (MessageNew MessageExpunge FlagChange)) \
+                      (personal (MessageNew MessageExpunge FlagChange))";
+
+/// A session whose server advertises NOTIFY, already EXAMINE-ing INBOX.
+async fn notifying(mut steps: Vec<Step>) -> (FakeImapServer, Connection) {
+    let capabilities = "IMAP4rev1 IDLE NOTIFY";
+    let mut setup = vec![
+        capability_step(capabilities),
+        step("LOGIN", vec![Reply::ok("authenticated")]),
+        capability_step(capabilities),
+        step("EXAMINE", examine()),
+    ];
+    setup.append(&mut steps);
+    let server = FakeImapServer::serve(vec![Script::new(setup).implicit_tls()]).unwrap();
+    let mut client = Connection::connect(options(server.port())).await.unwrap();
+    client.examine("INBOX").await.unwrap();
+    (server, client)
+}
+
+/// RFC 5465: after NOTIFY, a STATUS names the other mailbox that changed.
+/// One about the selected mailbox is a change of that one.
+#[tokio::test]
+async fn notify_reports_the_other_mailboxes_during_idle() {
+    let idle_replies = vec![
+        Reply::Continuation("idling".into()),
+        Reply::untagged(
+            "STATUS Archive/2026 (MESSAGES 4 UIDNEXT 44 UIDVALIDITY 9 HIGHESTMODSEQ 812)",
+        ),
+        Reply::untagged("STATUS INBOX (MESSAGES 1 UIDNEXT 8 UIDVALIDITY 4100)"),
+        Reply::untagged("2 EXISTS"),
+    ];
+    let steps = vec![
+        step(NOTIFY, vec![Reply::ok("notifying")]),
+        step("IDLE", idle_replies),
+        step("DONE", vec![Reply::ok("idle complete")]),
+    ];
+    let (server, mut client) = notifying(steps).await;
+    assert!(client.notify_others().await.expect("NOTIFY is accepted"));
+
+    let mut notices = Vec::new();
+    let (stop, stopped) = oneshot::channel();
+    let mut stop = Some(stop);
+    let watch = client.watch_idle(
+        async {
+            let _ = stopped.await;
+        },
+        |event| {
+            if let IdleEvent::Notice(notice) = event {
+                notices.push(notice.clone());
+                if notices.len() == 3
+                    && let Some(stop) = stop.take()
+                {
+                    let _ = stop.send(());
+                }
+            }
+        },
+    );
+    timeout(WALL, watch).await.expect("prompt").expect("idles");
+    assert!(
+        matches!(
+            notices[..],
+            [
+                MailboxNotice::OtherChanged,
+                MailboxNotice::Changed { .. },
+                MailboxNotice::Changed { .. }
+            ]
+        ),
+        "{notices:?}"
+    );
+    assert_eq!(server.unexpected_count(), 0);
+}
+
+/// A server that refuses NOTIFY keeps its session, and one that doesn't
+/// advertise it is not asked.
+#[tokio::test]
+async fn notify_is_optional() {
+    let refusal = vec![Reply::TaggedNo("[NOTIFICATIONOVERFLOW] no".into())];
+    let (_server, mut client) = notifying(vec![step("NOTIFY", refusal), uid_search_step()]).await;
+    assert!(!client.notify_others().await.expect("refused, not broken"));
+    client.uid_inventory().await.expect("the session goes on");
+
+    let (server, mut client) = selected(vec![uid_search_step()]).await;
+    assert!(!client.notify_others().await.expect("not asked"));
+    client.uid_inventory().await.expect("the session goes on");
+    assert!(!trace(&server).iter().any(|line| line.contains("NOTIFY")));
+}
+
 /// Group 1: the happy Bridge session. Unsolicited EXISTS, EXPUNGE and
 /// FETCH lines with changing sequence numbers and no UID authority
 /// arrive before the continuation and after the DONE's OK; both

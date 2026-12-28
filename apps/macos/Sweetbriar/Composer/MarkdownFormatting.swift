@@ -54,6 +54,18 @@ enum MarkdownFormatting {
             }
         }
 
+        /// The command's name on the undo stack, as the other composer
+        /// commands name theirs (spec/08 Composer): Edit shows "Undo
+        /// Bold" rather than a bare "Undo".
+        var actionName: String {
+            switch self {
+            case .strong:
+                return "Bold"
+            case .emphasis:
+                return "Italic"
+            }
+        }
+
         /// The styler's style for this marker's spans.
         fileprivate var style: MarkdownStyler.Style {
             switch self {

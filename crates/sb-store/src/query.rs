@@ -23,7 +23,7 @@ pub use counts::{
 };
 pub use dates::{DateBounds, DateError, DatePredicate, DateValue};
 pub use format::TextFormatError;
-pub use syntax::ParseContext;
+pub use syntax::{ParseContext, SearchInput};
 pub use text::{TextError, TextOperand};
 
 pub(crate) use counts::{Inputs, inputs};

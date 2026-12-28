@@ -138,6 +138,33 @@ public enum ReaderLinkDecision: Sendable, Equatable {
         for warning in listed.flatMap(\.warnings) where !warnings.contains(warning) {
             warnings.append(warning)
         }
+        return warned(url, by: warnings)
+    }
+
+    /// An address written out in a plain-text body. Its text is the
+    /// destination, so what is left to warn about is in the URL itself.
+    public static func decide(writtenOut url: URL) -> Self {
+        let scheme = url.scheme?.lowercased()
+        if scheme == "mailto" { return .open(url) }
+        guard scheme == "http" || scheme == "https", let host = url.host(), !host.isEmpty else {
+            return .refuse
+        }
+        var warnings: [String] = []
+        if isIPAddress(host) { warnings.append("raw_ip") }
+        if url.user() != nil || url.password() != nil { warnings.append("user_info") }
+        return warned(url, by: warnings)
+    }
+
+    /// Whether browsers read `host` as an address: IPv6, or a last label
+    /// that is a number, in decimal or hex, as in `0x7f.1`.
+    private static func isIPAddress(_ host: String) -> Bool {
+        if host.contains(":") { return true }
+        guard let last = host.split(separator: ".").last?.lowercased() else { return false }
+        if last.hasPrefix("0x") { return last.dropFirst(2).allSatisfy(\.isHexDigit) }
+        return last.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    private static func warned(_ url: URL, by warnings: [String]) -> Self {
         let reasons = warnings.map { warning in
             switch warning {
             case "text_domain": "The link text names a different domain."

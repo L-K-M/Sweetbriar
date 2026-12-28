@@ -35,13 +35,13 @@ pub(crate) struct Migration {
 /// The migrations that rewrite or drop data and so take the
 /// `VACUUM INTO` snapshot first (spec/02 "Migrations"). Migration 28 is
 /// the first; migration 1 has none.
-const SNAPSHOTTED_MIGRATIONS: &[u32] = &[28, 35];
+const SNAPSHOTTED_MIGRATIONS: &[u32] = &[28, 35, 41];
 
 /// The migrations that rebuild a table and so run their transaction
 /// with `foreign_keys` off, since the pragma cannot change inside one
 /// (spec/02 "Migrations"); the in-transaction `foreign_key_check`
 /// still verifies the result.
-const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35];
+const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35, 41];
 
 /// The production migration list, in order. Version 1 creates schema
 /// v1 (spec/02, spec/06); version 2 adds durable imports; version 3
@@ -69,7 +69,19 @@ const FOREIGN_KEYS_OFF_MIGRATIONS: &[u32] = &[28, 35];
 /// (02); version 39 adds `imap_disappearances`, the occurrences an
 /// IMAP inventory withholds for the breaker (04 "The breaker"); version
 /// 40 adds `mailboxes.listed_uids`, the UID count of an IMAP mailbox's
-/// last complete inventory (04 "Coverage").
+/// last complete inventory (04 "Coverage"). Version 41 adds Microsoft 365
+/// registrations, mail provenance and per-folder delta links; version 42
+/// adds `graph_unfetched`, the messages it listed and did not deliver;
+/// version 43 rewords the generic IMAP pauses that spoke of Bridge;
+/// version 44 adds `send_attempts.send_at`, a scheduled send's time (05);
+/// version 45 adds the four columns that watch for an answer (05).
+/// Version 46 records a Microsoft 365 filing grant.
+/// Version 47 records the Graph send request boundary.
+/// Version 48 drops the list rows IMAP inventories left behind;
+/// version 49 tells automatic messages apart (05 "Answers");
+/// version 50 keeps the user's Archive and Trash folders (04 "Generic
+/// IMAP roles"); version 51 marks the mailbox Gmail archives into (04
+/// "Gmail"); version 52 corrects rows sorted by a date after their arrival.
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -230,6 +242,54 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 40,
         run: migration_40,
+    },
+    Migration {
+        version: 41,
+        run: migration_41,
+    },
+    Migration {
+        version: 42,
+        run: migration_42,
+    },
+    Migration {
+        version: 43,
+        run: migration_43,
+    },
+    Migration {
+        version: 44,
+        run: migration_44,
+    },
+    Migration {
+        version: 45,
+        run: migration_45,
+    },
+    Migration {
+        version: 46,
+        run: migration_46,
+    },
+    Migration {
+        version: 47,
+        run: migration_47,
+    },
+    Migration {
+        version: 48,
+        run: migration_48,
+    },
+    Migration {
+        version: 49,
+        run: migration_49,
+    },
+    Migration {
+        version: 50,
+        run: migration_50,
+    },
+    Migration {
+        version: 51,
+        run: migration_51,
+    },
+    Migration {
+        version: 52,
+        run: migration_52,
     },
 ];
 
@@ -1246,6 +1306,169 @@ fn migration_40(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
     )
     .map_err(bug)?;
     Ok(())
+}
+
+/// Rebuild the CHECK constraints for Microsoft 365 (04-sync-graph).
+fn migration_41(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(include_str!("schema/v41.sql"))
+        .map_err(bug)
+}
+
+/// Version 42 (04-sync-graph "Retrieval and persistence"): the messages
+/// Microsoft 365 listed and did not deliver. Additive.
+fn migration_42(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "CREATE TABLE graph_unfetched (                 -- listed by Microsoft 365, not in the archive
+  account_id      TEXT NOT NULL,
+  provider_key    TEXT NOT NULL,                      -- the immutable Graph ID
+  mailbox_id      INTEGER NOT NULL,
+  reason          TEXT NOT NULL CHECK (reason IN ('refused','too_large')),
+  attempts        INTEGER NOT NULL CHECK (attempts > 0),
+  first_at        INTEGER NOT NULL,
+  next_attempt_at INTEGER,                            -- NULL: not asked for again
+  PRIMARY KEY (account_id, provider_key),
+  FOREIGN KEY (mailbox_id, account_id) REFERENCES mailboxes(mailbox_id, account_id)
+) STRICT, WITHOUT ROWID;",
+    )
+    .map_err(bug)
+}
+
+/// Version 43 (spec/04-sync-imap "Account states and health"): a stored
+/// reason is matched back to its pause, so the rows move with the text.
+fn migration_43(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "UPDATE accounts SET state_reason = CASE state_reason
+           WHEN 'Bridge isn''t running' THEN 'The server refused the connection'
+           ELSE 'The server refused the username or password' END
+         WHERE provider = 'generic_imap' AND state = 'needs_attention' AND state_reason IN
+           ('Bridge isn''t running', 'Bridge password changed or account signed out in Bridge');",
+    )
+    .map_err(bug)
+}
+
+/// Version 44 (spec/02, spec/05 step 1): the time the user chose for a
+/// scheduled send; null for one that waits out its undo window only.
+fn migration_44(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch("ALTER TABLE send_attempts ADD COLUMN send_at INTEGER;")
+        .map_err(bug)
+}
+
+/// Version 45 (spec/02, spec/05 "Answers"): whether a scheduled send
+/// depends on an answer, and the reminder about one that didn't come.
+fn migration_45(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "ALTER TABLE send_attempts ADD COLUMN cancel_if_answered INTEGER NOT NULL DEFAULT 0
+           CHECK (cancel_if_answered IN (0,1));
+         ALTER TABLE send_attempts ADD COLUMN remind_at INTEGER;
+         ALTER TABLE send_attempts ADD COLUMN unanswered_at INTEGER;
+         ALTER TABLE send_attempts ADD COLUMN answered_at INTEGER;",
+    )
+    .map_err(bug)
+}
+
+fn migration_46(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch("ALTER TABLE graph_accounts ADD COLUMN can_file INTEGER NOT NULL DEFAULT 0 CHECK (can_file IN (0,1));").map_err(bug)
+}
+
+fn migration_47(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "ALTER TABLE send_attempts ADD COLUMN graph_requested_at INTEGER
+           CHECK (graph_requested_at IS NULL OR proton_draft_id IS NULL);",
+    )
+    .map_err(bug)
+}
+
+/// Version 48 (spec/02 "Derived tables"): an IMAP message gone from its
+/// mailbox kept its list row, since the inventory never dropped it.
+/// Drop those rows and mark another one of each message as its
+/// representative. Both only touch derived data.
+fn migration_48(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    let dropped = tx
+        .execute(
+            "DELETE FROM d_list_rows WHERE occurrence_id IN
+               (SELECT occurrence_id FROM occurrences WHERE state <> 'present')",
+            [],
+        )
+        .map_err(bug)?;
+    if dropped == 0 {
+        return Ok(());
+    }
+
+    tx.execute(
+        "UPDATE d_list_rows SET representative = 1 WHERE occurrence_id IN
+           (SELECT occurrence_id FROM
+              (SELECT r.occurrence_id, row_number() OVER
+                 (PARTITION BY r.message_id
+                  ORDER BY CASE m.kind WHEN 'folder' THEN 0 WHEN 'label' THEN 1 ELSE 2 END,
+                           r.occurrence_id) AS rank
+               FROM d_list_rows r JOIN mailboxes m ON m.mailbox_id = r.mailbox_id
+               WHERE NOT EXISTS (SELECT 1 FROM d_list_rows other
+                                 WHERE other.message_id = r.message_id
+                                   AND other.representative = 1))
+            WHERE rank = 1)",
+        [],
+    )
+    .map_err(bug)?;
+    list_rows::advance_generation(tx).map(drop)
+}
+
+/// Version 49 (spec/02, spec/05 "Answers"): whether a program sent a
+/// message by itself. NULL for the mail stored before, which nothing
+/// asks about.
+fn migration_49(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "ALTER TABLE message_headers ADD COLUMN automatic INTEGER
+           CHECK (automatic IS NULL OR automatic IN (0,1));
+         ALTER TABLE d_message_summary ADD COLUMN automatic INTEGER
+           CHECK (automatic IS NULL OR automatic IN (0,1));",
+    )
+    .map_err(bug)
+}
+
+/// Version 50 (spec/02, spec/04 "Generic IMAP roles"): what an IMAP
+/// listing said about a mailbox's role, apart from the Archive or Trash
+/// folder the user chose.
+fn migration_50(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "ALTER TABLE mailboxes ADD COLUMN listed_role TEXT
+           CHECK (listed_role IN ('inbox','sent','drafts','trash','junk','archive','all','flagged'));
+         ALTER TABLE mailboxes ADD COLUMN chosen_role TEXT
+           CHECK (chosen_role IN ('archive','trash'));
+         CREATE UNIQUE INDEX mailboxes_chosen_role ON mailboxes(account_id, chosen_role)
+           WHERE chosen_role IS NOT NULL;
+         UPDATE mailboxes SET listed_role = role
+         WHERE account_id IN (SELECT account_id FROM accounts WHERE kind = 'imap');",
+    )
+    .map_err(bug)
+}
+
+/// Version 51 (spec/02, spec/04 "Gmail"): whether a mailbox that isn't a
+/// folder takes archived messages. The next listing says so.
+fn migration_51(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "ALTER TABLE mailboxes ADD COLUMN takes_archived INTEGER NOT NULL DEFAULT 0
+           CHECK (takes_archived IN (0,1));",
+    )
+    .map_err(bug)
+}
+
+/// Version 52 (spec/02 `d_list_rows`): a message whose Date header lies
+/// after it was first seen sorts by when that was.
+fn migration_52(tx: &Transaction, _seams: &Seams) -> Result<(), StoreError> {
+    let moved = tx
+        .execute(
+            "UPDATE d_list_rows SET sort_date = o.first_seen_at FROM occurrences o
+             WHERE o.occurrence_id = d_list_rows.occurrence_id AND o.internal_date IS NULL
+               AND d_list_rows.sort_date > o.first_seen_at",
+            [],
+        )
+        .map_err(bug)?;
+    if moved == 0 {
+        return Ok(());
+    }
+
+    threads::note_new_messages(tx)?;
+    list_rows::advance_generation(tx).map(drop)
 }
 
 /// One version-4 UUID from the randomness seam. A seam that can't

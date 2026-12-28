@@ -14,12 +14,23 @@ use crate::{Limits, SearchBodyKind, SearchInputs, search_inputs};
 /// budgets (a long newsletter can pass 10,000 nodes) falls back to
 /// upstream's linear reducer, which joins some blocks but never loses
 /// the text: a snippet or a plain rendition is never refused for size.
-pub(crate) fn html_to_plain_text(html: &str) -> String {
-    html::html_plain_text(html).unwrap_or_else(|_| mail_parser::decoders::html::html_to_text(html))
+pub(crate) fn html_to_plain_text(html: &str, hidden: HiddenText) -> String {
+    html::html_plain_text(html, hidden)
+        .unwrap_or_else(|_| mail_parser::decoders::html::html_to_text(html))
+}
+
+/// What to do with text the sender hid, such as a preview line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HiddenText {
+    /// For the message list's preview, which such a line is written for.
+    Kept,
+    /// For reading. Takes the sanitizer's HTML, which spells every way of
+    /// hiding alike.
+    LeftOut,
 }
 
 /// Bump whenever extraction semantics change; stored with every search row.
-pub const SEARCH_EXTRACTOR_VERSION: u32 = 2;
+pub const SEARCH_EXTRACTOR_VERSION: u32 = 3;
 const MAX_DOCUMENT_BYTES: usize = 1_000_000;
 const MAX_NAME_BYTES: usize = 64_000;
 const COLUMNS: [&str; 8] = [

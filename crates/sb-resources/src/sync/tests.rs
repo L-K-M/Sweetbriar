@@ -94,6 +94,7 @@ fn a_mapped_batch_shows_in_the_lists() {
                 kind: MailboxKind::Folder,
                 role: Some(MailboxRole::Inbox),
                 selectable: true,
+                takes_archived: false,
             }],
         )
         .map(|reconciled| reconciled.added[0])

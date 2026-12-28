@@ -1,0 +1,31 @@
+From: Northbank <statements@northbank.example.invalid>
+To: Mira Lindqvist <mira@example.invalid>
+Subject: Your December statement is ready
+Date: Thu, 08 Jan 2026 06:00:00 +0100
+Message-ID: <statement-2025-12@northbank.example.invalid>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="bank-boundary"
+
+--bank-boundary
+Content-Type: text/plain; charset=utf-8
+
+Your statement for 2025-12 is ready. Closing balance: 1,234.56 EUR.
+
+--bank-boundary
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<p>Dear Mira Lindqvist,</p>
+<p>your statement for <strong>2025-12</strong> on account
+<strong>DE44 5001 0517 4321</strong> is ready. Closing balance:
+<strong>1,234.56 EUR</strong> as of 2025-12-31.</p>
+<table>
+  <tr><th>Period</th><th>Opening</th><th>Closing</th></tr>
+  <tr><td>2025-12</td><td>980.10 EUR</td><td>1,234.56 EUR</td></tr>
+</table>
+<p><a href="https://northbank.example.invalid/statements/2025-12">View the statement</a>
+or <a href="mailto:statements@northbank.example.invalid">ask a question</a>.</p>
+<p>This notice was sent on 2026-01-08. It is not a bill.</p>
+</body></html>
+
+--bank-boundary--

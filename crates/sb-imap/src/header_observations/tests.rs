@@ -211,6 +211,23 @@ fn command_is_a_uid_peek_over_the_selected_fields() {
     );
 }
 
+/// Neighbouring UIDs travel as a range, so a batch of thousands stays a
+/// short line; the range names exactly the UIDs asked for.
+#[test]
+fn neighbouring_uids_travel_as_ranges() {
+    let last = u32::MAX;
+    let batch = request(
+        &[4, 9, 2, 3, 11, 12, last - 1, last],
+        &["subject"],
+        HeaderFetchMode::Full,
+    );
+    let line = encode_command(&batch);
+    assert!(
+        line.starts_with("R1 UID FETCH 2:4,9,11:12,4294967294:4294967295 (UID "),
+        "{line}"
+    );
+}
+
 /// Complete coverage here means only that every UID of this requested
 /// batch was read unambiguously: not MIME or archive coverage, and no
 /// deletion or checkpoint authority follows from it.

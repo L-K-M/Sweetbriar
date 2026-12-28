@@ -29,9 +29,13 @@ final class MessageListViewController: NSViewController {
     private let formatter = MessageRowFormatter()
     private let appearance: AppearanceModel
     private let sidebar: SidebarModel
-    /// The welcome's actions: File → Add Proton Account… and Import….
+    /// The welcome's actions: File → Add Proton Account…, Import… and
+    /// Add IMAP Account….
     private let onAddAccount: @MainActor () -> Void
+    private let onAddImapAccount: @MainActor () -> Void
+    private let onAddGraphAccount: @MainActor () -> Void
     private let onImport: @MainActor () -> Void
+    private let onShowLocalArchive: @MainActor () -> Void
     private var clock: DisplayLinkClock?
     private(set) var model: ListWindowModel?
     private(set) var list: AppKitPrototypeList?
@@ -43,19 +47,24 @@ final class MessageListViewController: NSViewController {
     private var tickets = InstallTickets()
     private let openingTasks = ArchiveViewTasks()
 
-    private let statusLabel = NSTextField(labelWithString: "")
-    /// Offered while a read failure is the status line's message: the
-    /// failed pages are otherwise only retried by a scroll gesture.
+    // Wrap long failure reasons within the list pane. Tests read its frame.
+    let statusLabel = NSTextField(wrappingLabelWithString: "")
+    /// Try again after a failed open, or retry pages that failed to read.
     private let retryButton = NSButton(
         title: "Try Again", target: nil, action: nil
     )
     /// The first-run welcome, shown over an empty Unified Inbox while
     /// the archive is still fresh (no account, no imported mail).
     private lazy var welcomeView = NSHostingView(
-        rootView: WelcomeEmptyState(onAddAccount: onAddAccount, onImport: onImport)
+        rootView: WelcomeEmptyState(
+            onAddAccount: onAddAccount, onImport: onImport, onAddImapAccount: onAddImapAccount,
+            onAddGraphAccount: onAddGraphAccount)
     )
+    let localArchiveEmpty = NSStackView()
+    private let localArchiveButton = NSButton(title: "Show Local Archive", target: nil, action: nil)
     /// Whether the welcome is covering the list now; tests read it.
     private(set) var isShowingWelcome = false
+    private(set) var isShowingLocalArchiveHint = false
 
     /// Search coverage, collapsed while no Search status shows.
     private let coverage = SearchCoverageView()
@@ -84,8 +93,16 @@ final class MessageListViewController: NSViewController {
     /// The selection, by occurrence id, whenever it changes.
     var onSelectionChange: (@MainActor (Set<Int64>) -> Void)?
 
+    /// The shown list changed, by a choice or by Search presenting or
+    /// clearing its results.
+    var onSpecChanged: (@MainActor () -> Void)?
+
     /// A search was saved as a view; the shell selects it (spec/08).
     var onViewSaved: (@MainActor (SavedView) -> Void)?
+
+    /// Separate Accounts (spec/08): each list's lanes, and the window's
+    /// room for them.
+    var strands: StrandsCoordinator?
 
     /// Measurement hooks are installed before each model opens.
     var onPagesDeliveredForBenchmark: (@MainActor ([Int]) -> Void)?
@@ -130,6 +147,9 @@ final class MessageListViewController: NSViewController {
 
     /// Escape cleared Search; the window collapses its search item.
     var onSearchCancel: (@MainActor () -> Void)?
+    /// Another list is about to show, or the shown one to open again:
+    /// whatever is drawn over the old rows ends.
+    var onShowList: (@MainActor () -> Void)?
 
     /// Escape cleared Search while the list it returns to was still
     /// opening: that list takes the keyboard once installed.
@@ -144,7 +164,10 @@ final class MessageListViewController: NSViewController {
          writes: ArchiveWriteTasks? = nil, canWrite: @escaping @MainActor () -> Bool = { true },
          latency: LatencyRecorder = .shared,
          onAddAccount: @escaping @MainActor () -> Void = {},
-         onImport: @escaping @MainActor () -> Void = {}) {
+         onImport: @escaping @MainActor () -> Void = {},
+         onShowLocalArchive: @escaping @MainActor () -> Void = {},
+         onAddImapAccount: @escaping @MainActor () -> Void = {},
+         onAddGraphAccount: @escaping @MainActor () -> Void = {}) {
         self.bridge = bridge
         self.latency = latency
         self.listSource = listSource ?? bridge
@@ -155,29 +178,16 @@ final class MessageListViewController: NSViewController {
         self.sidebar = sidebar
         self.onAddAccount = onAddAccount
         self.onImport = onImport
+        self.onShowLocalArchive = onShowLocalArchive
+        self.onAddImapAccount = onAddImapAccount
+        self.onAddGraphAccount = onAddGraphAccount
         let model = SearchFieldModel(parser: bridge, label: { reference in
-            switch reference {
-            case .account(let id): return sidebar.sections.first { $0.id == id }?.title
-            case .mailbox(let id):
-                return sidebar.sections.flatMap(\.entries).first {
-                    $0.target == .window(.mailbox(id))
-                }?.title
-            case .tag: return nil
-            }
+            Self.searchReferenceLabel(reference, in: sidebar.sections)
         })
         searchModel = model
         indexControls = IndexControlModel(source: bridge)
         search = SearchFieldController(model: model, scopes: {
-            var values: [(label: String, scope: SearchScope)] = [("All accounts", .all)]
-            for section in sidebar.sections where section.id != SidebarModel.unifiedSectionID {
-                values.append((section.title, .account(section.id)))
-                for entry in section.entries {
-                    if case .window(.mailbox(let id)) = entry.target {
-                        values.append(("\(section.title): \(entry.title)", .mailbox(id)))
-                    }
-                }
-            }
-            return values
+            Self.searchScopeChoices(for: sidebar.sections)
         })
         super.init(nibName: nil, bundle: nil)
         coverage.onCommand = { [weak self] command in
@@ -197,6 +207,40 @@ final class MessageListViewController: NSViewController {
         // Escape in the search field clears it and hands the keyboard
         // back to the list, as Mail does.
         search.onCancel = { [weak self] in self?.searchCancelled() }
+    }
+
+    /// A mailbox on its own in Search needs the path the tree supplies
+    /// visually, so duplicate leaf names cannot be confused.
+    static func searchReferenceLabel(
+        _ reference: SearchClauseReference, in sections: [SidebarModel.Section]
+    ) -> String? {
+        switch reference {
+        case .account(let id):
+            return sections.first { $0.id == id }?.title
+        case .mailbox(let id):
+            return sections.flatMap(\.entries).first {
+                $0.target == .window(.mailbox(id))
+            }?.path
+        case .tag:
+            return nil
+        }
+    }
+
+    /// Full paths in the Search scope menu, while each account remains
+    /// grouped under its own section title.
+    static func searchScopeChoices(
+        for sections: [SidebarModel.Section]
+    ) -> [(label: String, scope: SearchScope)] {
+        var values: [(label: String, scope: SearchScope)] = [("All accounts", .all)]
+        for section in sections where section.id != SidebarModel.unifiedSectionID {
+            values.append((section.title, .account(section.id)))
+            for entry in section.entries {
+                if case .window(.mailbox(let id)) = entry.target {
+                    values.append(("\(section.title): \(entry.path)", .mailbox(id)))
+                }
+            }
+        }
+        return values
     }
 
     /// Save the search field's current query and sort as a view
@@ -233,12 +277,33 @@ final class MessageListViewController: NSViewController {
         retryButton.isHidden = true
         retryButton.translatesAutoresizingMaskIntoConstraints = false
         retryButton.target = self
-        retryButton.action = #selector(retryFailedPages(_:))
+        retryButton.action = #selector(tryAgain(_:))
         retryButton.setAccessibilityIdentifier("listRetry")
         content.addSubview(retryButton)
         welcomeView.translatesAutoresizingMaskIntoConstraints = false
         welcomeView.isHidden = true
         content.addSubview(welcomeView)
+        let localTitle = NSTextField(wrappingLabelWithString: "No messages in Unified Inbox")
+        localTitle.font = .preferredFont(forTextStyle: .title2)
+        localTitle.alignment = .center
+        let localHint = NSTextField(wrappingLabelWithString: "Imported mail is in Local Archive.")
+        localHint.font = .preferredFont(forTextStyle: .callout)
+        localHint.textColor = .secondaryLabelColor
+        localHint.alignment = .center
+        localArchiveButton.bezelStyle = .rounded
+        localArchiveButton.target = self
+        localArchiveButton.action = #selector(showLocalArchive(_:))
+        localArchiveButton.setAccessibilityIdentifier("showLocalArchive")
+        localArchiveEmpty.orientation = .vertical
+        localArchiveEmpty.alignment = .centerX
+        localArchiveEmpty.spacing = 12
+        localArchiveEmpty.addArrangedSubview(localTitle)
+        localArchiveEmpty.addArrangedSubview(localHint)
+        localArchiveEmpty.addArrangedSubview(localArchiveButton)
+        localArchiveEmpty.translatesAutoresizingMaskIntoConstraints = false
+        localArchiveEmpty.isHidden = true
+        localArchiveEmpty.setAccessibilityIdentifier("localArchiveEmpty")
+        content.addSubview(localArchiveEmpty)
         coverage.isHidden = true
         coverage.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(coverage)
@@ -271,6 +336,11 @@ final class MessageListViewController: NSViewController {
             welcomeView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             welcomeView.topAnchor.constraint(equalTo: search.view.bottomAnchor),
             welcomeView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            localArchiveEmpty.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            localArchiveEmpty.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            localArchiveEmpty.widthAnchor.constraint(lessThanOrEqualToConstant: 460),
+            localArchiveEmpty.leadingAnchor.constraint(greaterThanOrEqualTo: content.leadingAnchor, constant: 20),
+            localArchiveEmpty.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -20),
         ])
         view = content
     }
@@ -319,10 +389,48 @@ final class MessageListViewController: NSViewController {
         focusesListOnInstall = false
         search.navigated(to: spec)
         shownSearchTicket = searchTicket
-        standalone = false
-        indexControls.stopPolling()
         let ticket = tickets.next()
         rememberSelection(across: spec, ticket: ticket)
+        open(spec, ticket: ticket)
+        onSpecChanged?()
+    }
+
+    /// Open the shown list again after its open failed (Try Again). It
+    /// is the same choice, so a selection Search set aside for it still
+    /// comes back. A search's latency span is dropped rather than ended
+    /// by the reopened results: it would count the failure and the wait
+    /// for the click.
+    private func reopen(_ spec: WindowSpec) {
+        // The keyboard stays where it is: in the list if the failed one
+        // held it, as Escape from Search leaves it, and elsewhere if not.
+        // On Try Again itself it moves to the list, as the button hides.
+        focusesListOnInstall = listHoldsKeyboard || retryHoldsKeyboard
+        if let shownSearchTicket { latency.cancel(.search, key: shownSearchTicket) }
+        shownSearchTicket = nil
+        let ticket = tickets.next()
+        pendingReselection = pendingReselection.map { (ticket: ticket, ids: $0.ids) }
+        open(spec, ticket: ticket)
+    }
+
+    /// Whether the keyboard is in the installed list.
+    private var listHoldsKeyboard: Bool {
+        guard let list, let responder = view.window?.firstResponder as? NSView else { return false }
+        return responder.isDescendant(of: list)
+    }
+
+    /// Whether the keyboard is on Try Again, which Full Keyboard Access
+    /// can tab to. The button hides once pressed, so the keyboard must
+    /// go somewhere usable: the list.
+    private var retryHoldsKeyboard: Bool {
+        view.window?.firstResponder === retryButton
+    }
+
+    /// Start opening `spec` for `ticket`. The status line says it is
+    /// opening at once: a failure of the last open no longer applies.
+    private func open(_ spec: WindowSpec, ticket: Int) {
+        onShowList?()
+        standalone = false
+        indexControls.stopPolling()
         shownSpec = spec
         choiceSerial += 1
         shownAtForBenchmark = CACurrentMediaTime()
@@ -330,6 +438,7 @@ final class MessageListViewController: NSViewController {
         landedAtForBenchmark = nil
         openedAtForBenchmark = nil
         opening = true
+        openError = nil
         updateStatus()
         updateCoverage()
         // Take the ticket at the user/field choice, before scheduling can reorder it.
@@ -426,9 +535,15 @@ final class MessageListViewController: NSViewController {
         // list no longer observes `SidebarModel.sections`, which is
         // replaced on every list-generation change (spec/08).
         list.reloadAccountLabels(Self.accountLabels(for: sidebar))
+        if let strands {
+            list.lanes.delegate = strands
+            list.lanes.configure(accounts: strands.accounts(for: spec), wanted: strands.wanted)
+        }
         sidebar.onSectionsRead = { [weak self, weak list] in
             guard let self, let list else { return }
+            self.updateStatus()
             list.reloadAccountLabels(Self.accountLabels(for: sidebar))
+            if let strands { list.lanes.update(accounts: strands.accounts(for: spec)) }
         }
         list.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(list, positioned: .below, relativeTo: statusLabel)
@@ -679,7 +794,7 @@ final class MessageListViewController: NSViewController {
             text = Self.unavailableText(indexControls.coverage, failure: indexControls.readError)
         } else if let openError {
             text = "Couldn't open this list: \(openError.localizedDescription)"
-        } else if let lastError = model?.lastError {
+        } else if !opening, let lastError = model?.lastError {
             text = "Couldn't read this list: \(lastError.localizedDescription)"
         } else if opening, (model?.count ?? 0) == 0 {
             text = "Opening…"
@@ -689,14 +804,19 @@ final class MessageListViewController: NSViewController {
             text = nil
         }
         statusLabel.stringValue = text ?? ""
-        let failed = !standalone && openError == nil && model?.lastError != nil
+        // While a choice opens, `model` can still be the list it replaces,
+        // and that list's read failure isn't this one's.
+        let failed = !standalone && (openError != nil || (!opening && model?.lastError != nil))
         retryButton.isHidden = !failed
         let welcome = shouldShowWelcome()
+        let localArchive = shouldShowLocalArchiveHint()
         isShowingWelcome = welcome
+        isShowingLocalArchiveHint = localArchive
         welcomeView.isHidden = !welcome
+        localArchiveEmpty.isHidden = !localArchive
         // The welcome replaces the "No messages" line; an error or a
         // search always keeps its own status.
-        statusLabel.isHidden = text == nil || welcome
+        statusLabel.isHidden = text == nil || welcome || localArchive
         // The count belongs to the spec that is shown. While a new
         // choice is opening, `model` is still the previous list, so
         // reporting it would put the old count under the new title
@@ -707,23 +827,43 @@ final class MessageListViewController: NSViewController {
         onCountChange?(counted ? model?.count : nil)
     }
 
-    /// Ask for the pages that failed to read again (spec/08: a failure
-    /// is a state, not a dead end).
-    @objc private func retryFailedPages(_ sender: NSButton) {
+    /// Open the list again when it couldn't open, or ask for the pages
+    /// that failed to read again (spec/08: a failure is a state, not a
+    /// dead end).
+    @objc private func tryAgain(_ sender: NSButton) {
+        if openError != nil, let shownSpec {
+            reopen(shownSpec)
+            return
+        }
+        let keyboardOnRetry = retryHoldsKeyboard
         model?.retryFailedPages()
         updateStatus()
+        if keyboardOnRetry, retryButton.isHidden { list?.focus() }
     }
 
     /// The welcome belongs only over an empty Unified Inbox in a fresh
     /// archive: no account beyond the local one and no imported
     /// mailboxes yet. Any row, error, search or mailbox choice hides it.
     private func shouldShowWelcome() -> Bool {
-        guard shownSpec == .unified(.inbox), !standalone, openError == nil,
+        guard shownSpec == .unified(.inbox), !standalone, !opening, openError == nil,
               model?.lastError == nil, sidebar.lastError == nil,
               model?.hasExactIndex == true, model?.count == 0,
               sidebar.isFreshArchive
         else { return false }
         return true
+    }
+
+    private func shouldShowLocalArchiveHint() -> Bool {
+        guard shownSpec == .unified(.inbox), !standalone, !opening, openError == nil,
+              model?.lastError == nil, sidebar.lastError == nil,
+              model?.hasExactIndex == true, model?.count == 0,
+              !sidebar.isFreshArchive, sidebar.localArchiveEntry != nil
+        else { return false }
+        return true
+    }
+
+    @objc private func showLocalArchive(_ sender: Any?) {
+        onShowLocalArchive()
     }
 
     /// Why Search can't open, from the index's own state (spec/08), or

@@ -2,7 +2,9 @@
 
 use std::{error::Error, fmt};
 
-use super::{DateValue, FieldPredicate, Flag, Has, MAX_QUERY_INPUT_BYTES, Node, SizeOp};
+use super::{
+    DateValue, FieldPredicate, Flag, Has, MAX_QUERY_INPUT_BYTES, Node, SizeOp, TextOperand,
+};
 
 /// Formatting a typed tree has no source string or invented error position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +49,14 @@ fn field(key: &str, value: &str, out: &mut String) {
     quoted(value, out);
 }
 
+/// A text value, with the `*` that makes its last token a prefix.
+fn text(value: &TextOperand, out: &mut String) {
+    quoted(value.value(), out);
+    if value.is_prefix() {
+        out.push('*');
+    }
+}
+
 fn group(children: &[Node], separator: &str, out: &mut String) {
     out.push('(');
     for (index, child) in children.iter().enumerate() {
@@ -60,9 +70,11 @@ fn group(children: &[Node], separator: &str, out: &mut String) {
 
 fn node(value: &Node, out: &mut String) {
     match value {
-        Node::Text(value) => quoted(value.value(), out),
+        Node::Text(value) => text(value, out),
         Node::Field(FieldPredicate::Contains { field: name, value }) => {
-            field(name.as_str(), value.value(), out)
+            out.push_str(name.as_str());
+            out.push(':');
+            text(value, out);
         }
         Node::Field(FieldPredicate::Is {
             field: name,

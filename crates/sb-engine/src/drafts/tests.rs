@@ -248,6 +248,11 @@ fn create_save_and_discard_through_the_engine() {
 fn a_reply_or_forward_context_resolves_through_the_engine() {
     let (_scratch, engine) = scratch_engine("engine-draft-context");
     seed(&engine);
+    // A forward needs its original's body.
+    seed_source(
+        &engine,
+        Some(b"From: sender@example.test\nSubject: hello\n\noriginal\n"),
+    );
 
     for (source, draft_id, reply, forward) in [
         (
@@ -1548,6 +1553,51 @@ fn a_reply_draft_writes_its_first_revision_and_quotes_the_body() {
     block_on(engine.shutdown()).unwrap();
 }
 
+/// The identity's signature stands above the quote, below the empty line
+/// the reply is written on (spec/05).
+#[test]
+fn replies_and_forwards_are_signed_above_the_quote() {
+    let (_scratch, engine) = scratch_engine("engine-draft-signed");
+    seed(&engine);
+    seed_source(
+        &engine,
+        Some(b"From: sender@example.test\nSubject: hello\nContent-Type: text/plain\n\noriginal\n"),
+    );
+    let sign = |signature: &'static str| {
+        block_on(engine.resources().write(WritePriority::User, move |tx| {
+            tx.execute(
+                "UPDATE identities SET signature_source = ?1 WHERE identity_id = 'ident-1'",
+                [signature],
+            )
+            .unwrap();
+            Ok(())
+        }))
+        .unwrap();
+    };
+    let body = |source| {
+        let created = create(&engine, source);
+        block_on(engine.draft(created.draft_id()))
+            .unwrap()
+            .revision
+            .unwrap()
+            .body_source
+    };
+
+    sign("Mira\nParcel Desk");
+    assert_eq!(
+        body(DraftSource::Reply { occurrence_id: 11 }),
+        "\n\nMira\nParcel Desk\n\nOn Tue, 14 Nov 2023 22:13:20 +0000, \
+         Sender <sender@example.test> wrote:\n> original"
+    );
+    assert!(
+        body(DraftSource::Forward { occurrence_id: 11 })
+            .starts_with("\n\nMira\nParcel Desk\n\n---------- Forwarded message ----------\n")
+    );
+    sign("");
+    assert!(body(DraftSource::Reply { occurrence_id: 11 }).starts_with("\n\nOn Tue, 14 Nov"));
+    block_on(engine.shutdown()).unwrap();
+}
+
 /// Reply All puts the reply list and the original's To in To, the
 /// original's Cc in Cc, minus the identity's address and repeats
 /// (spec/05).
@@ -1617,6 +1667,70 @@ fn a_forward_draft_has_no_recipients_and_writes_the_forward_block() {
          \n\
          forwarded text"
     );
+    block_on(engine.shutdown()).unwrap();
+}
+
+/// A forward takes the original's attachments along; one it can't decode
+/// is named in the body (spec/05).
+#[test]
+fn a_forward_draft_carries_the_original_s_attachments() {
+    let (_scratch, engine) = scratch_engine("engine-draft-forward-attachments");
+    seed(&engine);
+    seed_source(
+        &engine,
+        Some(
+            b"From: sender@example.test\nSubject: hello\nMIME-Version: 1.0\n\
+              Content-Type: multipart/mixed; boundary=b\n\n\
+              --b\nContent-Type: text/plain; charset=utf-8\n\nsee attached\n\
+              --b\nContent-Type: application/pdf\nContent-Transfer-Encoding: base64\n\
+              Content-Disposition: attachment; filename=\"report.pdf\"\n\nJVBERi0=\n\
+              --b\nContent-Type: image/png\nContent-Transfer-Encoding: base64\n\
+              Content-Disposition: attachment; filename=\"broken.png\"\n\n@@@@\n\
+              --b--\n",
+        ),
+    );
+
+    let created = create(&engine, DraftSource::Forward { occurrence_id: 11 });
+    let revision = block_on(engine.draft(created.draft_id()))
+        .unwrap()
+        .revision
+        .unwrap();
+
+    let attached: Vec<(&str, &str, u64)> = revision
+        .attachments
+        .iter()
+        .map(|a| (a.filename.as_str(), a.media_type.as_str(), a.size))
+        .collect();
+    assert_eq!(attached, [("report.pdf", "application/pdf", 5)]);
+    assert!(
+        revision
+            .body_source
+            .ends_with("see attached\n\n[Attachment not included, it is damaged: broken.png]"),
+        "{}",
+        revision.body_source
+    );
+    block_on(engine.shutdown()).unwrap();
+}
+
+/// A forward of a message that isn't downloaded would send an empty
+/// block, so it is refused and leaves no draft (spec/05).
+#[test]
+fn a_forward_without_an_acquired_body_is_refused() {
+    let (_scratch, engine) = scratch_engine("engine-draft-forward-no-body");
+    seed(&engine);
+    seed_source(&engine, None);
+
+    let refused = block_on(engine.create_draft(
+        &engine.new_idempotency_key(),
+        DraftSource::Forward { occurrence_id: 11 },
+    ));
+
+    assert!(
+        matches!(&refused, Err(EngineError::Unavailable { reason })
+            if reason.contains("isn't downloaded yet")),
+        "{refused:?}"
+    );
+    assert!(block_on(engine.drafts()).unwrap().is_empty());
     block_on(engine.shutdown()).unwrap();
 }
 
@@ -1768,7 +1882,7 @@ fn a_reply_body_quotes_every_line_and_trims_the_rendition() {
 #[test]
 fn a_forward_body_omits_empty_header_lines_and_leaves_text_unquoted() {
     assert_eq!(
-        forward_body(&source(), Some("text\n")),
+        forward_body(&source(), Some("text\n"), &[]),
         "\n\n---------- Forwarded message ----------\n\
          From: Sender <sender@example.test>\n\
          Date: Tue, 14 Nov 2023 22:13:20 +0000\n\
@@ -1785,7 +1899,7 @@ fn a_forward_body_omits_empty_header_lines_and_leaves_text_unquoted() {
     bare.to = Vec::new();
     bare.cc = Vec::new();
     assert_eq!(
-        forward_body(&bare, None),
+        forward_body(&bare, None, &[]),
         "\n\n---------- Forwarded message ----------"
     );
 }

@@ -11,6 +11,7 @@ pub enum AccountKind {
     Imap,
     /// Sweetbriar's own Proton API account (spec/02).
     Proton,
+    Graph,
 }
 
 /// Whether an account syncs.
@@ -31,9 +32,11 @@ pub struct Account {
     pub state: AccountState,
     pub state_reason: Option<String>,
     pub sort_order: i64,
-    /// A Proton account's sign-in username (spec/08 "Signing in
-    /// again"); `None` for other kinds.
+    /// The username a Proton account signs in with again or a generic
+    /// IMAP account changes its password for (spec/08); `None` for every
+    /// other account, a Bridge one included.
     pub username: Option<String>,
+    pub graph_can_file: bool,
 }
 
 /// What a mailbox is.
@@ -52,6 +55,15 @@ pub struct Mailbox {
     pub name: String,
     pub delimiter: Option<String>,
     pub role: Option<MailboxRole>,
+    /// Whether the user chose this folder for its role (spec/04 "Generic
+    /// IMAP roles").
+    pub role_chosen: bool,
+    /// Whether archiving moves here though it is no folder: Gmail's All
+    /// Mail (spec/04 "Gmail").
+    pub takes_archived: bool,
+    /// Whether the server no longer lists it. Its archived messages stay;
+    /// nothing can be filed into it.
+    pub gone: bool,
     pub kind: MailboxKind,
     pub selectable: bool,
     pub total: u64,
@@ -77,6 +89,7 @@ impl Core {
                     sb_engine::AccountKind::Local => AccountKind::Local,
                     sb_engine::AccountKind::Imap => AccountKind::Imap,
                     sb_engine::AccountKind::Proton => AccountKind::Proton,
+                    sb_engine::AccountKind::Graph => AccountKind::Graph,
                 },
                 display_name: account.display_name,
                 state: match account.state {
@@ -88,6 +101,7 @@ impl Core {
                 state_reason: account.state_reason,
                 sort_order: account.sort_order,
                 username: account.username,
+                graph_can_file: account.graph_can_file,
             })
             .collect())
     }
@@ -108,6 +122,9 @@ impl Core {
                     name: mailbox.name,
                     delimiter: mailbox.delimiter,
                     role: mailbox.role.map(MailboxRole::from_engine),
+                    role_chosen: mailbox.role_chosen,
+                    takes_archived: mailbox.takes_archived,
+                    gone: mailbox.gone,
                     kind: match mailbox.kind {
                         sb_engine::MailboxKind::Folder => MailboxKind::Folder,
                         sb_engine::MailboxKind::Label => MailboxKind::Label,
@@ -234,6 +251,9 @@ mod tests {
                 name: "Inbox".to_owned(),
                 delimiter: None,
                 role: None,
+                role_chosen: false,
+                takes_archived: false,
+                gone: false,
                 kind: MailboxKind::Folder,
                 selectable: true,
                 total: 2,

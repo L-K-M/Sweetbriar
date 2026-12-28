@@ -34,7 +34,8 @@ const LIST_LINES: &[&str] = &[
 const UIDVALIDITY: u32 = 4100;
 
 /// The header fields spec/04's sync loop fetches.
-const HEADER_FIELDS: &str = "DATE FROM REPLY-TO TO CC SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES LIST-ID DELIVERED-TO X-ORIGINAL-TO X-PM-INTERNAL-ID";
+const HEADER_FIELDS: &str = "DATE FROM REPLY-TO TO CC SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES LIST-ID CONTENT-TYPE DELIVERED-TO X-ORIGINAL-TO AUTO-SUBMITTED \
+     X-AUTOREPLY X-AUTORESPOND PRECEDENCE X-PM-INTERNAL-ID";
 
 /// The fields as the client sends them in a command: uppercased and
 /// sorted, so a step's expectation matches the wire.
@@ -163,6 +164,34 @@ impl Profile {
         )
     }
 
+    /// `STATUS` for one mailbox, with the counts `examine_step` and
+    /// `fetch_flags_step` give.
+    pub fn status_step(&self, mailbox: &str) -> Step {
+        let members = memberships(mailbox);
+        let uidnext = members.iter().map(|&(_, uid, _)| uid + 1).max();
+        let unseen = members
+            .iter()
+            .filter(|(_, _, flags)| !flags.contains("\\Seen"))
+            .count();
+        // A name with a space goes out quoted.
+        let name = if mailbox.contains(' ') {
+            format!("\"{mailbox}\"")
+        } else {
+            mailbox.to_owned()
+        };
+        Step::on(
+            Expect::command(format!("STATUS {name}")),
+            vec![
+                Reply::untagged(format!(
+                    "STATUS {name} (MESSAGES {} UIDNEXT {} UIDVALIDITY {UIDVALIDITY} UNSEEN {unseen})",
+                    members.len(),
+                    uidnext.unwrap_or(1),
+                )),
+                Reply::ok("STATUS completed"),
+            ],
+        )
+    }
+
     /// `UID SEARCH ALL`, including an explicit SEARCH frame when empty.
     pub fn uid_search_step(&self, mailbox: &str) -> Step {
         let uids = memberships(mailbox)
@@ -190,7 +219,7 @@ impl Profile {
             )));
         }
         sends.push(Reply::ok("UID FETCH completed"));
-        Step::on(Expect::command("UID FETCH"), sends)
+        Step::on(Expect::command("UID FETCH 1:* (UID FLAGS)"), sends)
     }
 
     /// `UID FETCH … BODY[HEADER.FIELDS (…)]` for the mailbox's

@@ -57,8 +57,9 @@ mod windows;
 
 pub use accounts::{
     AddressMode, BeginProtonSignIn, BreakerResolution, BridgeAccountAdded, BridgeAccountParams,
-    BridgeIdentity, CredentialPause, EndpointSecurity, IdentitySendable, ImapAccountParams,
-    ProtonSignInParams, ProtonSignInState, ProtonSignInStep, certificate_fingerprint_from_pem,
+    BridgeIdentity, CredentialPause, EndpointSecurity, FolderRole, IdentitySendable,
+    ImapAccountParams, ProtonSignInParams, ProtonSignInState, ProtonSignInStep,
+    certificate_fingerprint_from_pem,
 };
 pub use api::{Core, CoreConfig, Receipt, Setting, open_core, platform_default_config};
 pub use appearance::{
@@ -91,7 +92,7 @@ pub use search::{
 pub use send::{
     BlockedRecipient, CrossAccountNotice, OutBox, OutBoxRecipient, OutBoxRow, RecipientAllowance,
     RecipientFence, RecipientKind, RecipientScheme, RecipientState, ResolvedUnknown, SendQueued,
-    SentCopy, UnknownResolution,
+    SendSchedule, SentCopy, UnknownResolution,
 };
 pub use sidebar::{Account, AccountKind, AccountState, Mailbox, MailboxKind, Mailboxes};
 pub use subscribe::{Subscription, WindowEvent};

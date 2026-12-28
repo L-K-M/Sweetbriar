@@ -1,13 +1,17 @@
 // The first-run empty state (list pane): a fresh archive shows the
 // unified inbox with no rows and no guidance. This island offers the
-// two ways forward, both existing commands, and stays out of the way
-// once an account or imported mail exists.
+// ways forward, all existing commands (a Proton account first, then
+// import, then Microsoft 365 or IMAP), and stays out of the way once an
+// account or imported mail exists.
 
 import SwiftUI
 
 struct WelcomeEmptyState: View {
     var onAddAccount: @MainActor () -> Void
     var onImport: @MainActor () -> Void
+    /// File → Add IMAP Account…: a server other than Proton.
+    var onAddImapAccount: @MainActor () -> Void = {}
+    var onAddGraphAccount: @MainActor () -> Void = {}
 
     var body: some View {
         VStack(spacing: 20) {
@@ -21,7 +25,7 @@ struct WelcomeEmptyState: View {
                 Text("No messages")
                     .font(.title2.bold())
                 Text(
-                    "Welcome to Sweetbriar. Add your Proton account to sync it, "
+                    "Welcome to Sweetbriar. Add an account to sync your mail, "
                         + "or import mail you already have. Nothing is sent or moved until you say so."
                 )
                 .font(.callout)
@@ -29,7 +33,17 @@ struct WelcomeEmptyState: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 460)
             }
-            WelcomeActions(onAddAccount: onAddAccount, onImport: onImport)
+            VStack(spacing: 10) {
+                WelcomeActions(onAddAccount: onAddAccount, onImport: onImport)
+                // Quieter than the two actions: Proton is the account
+                // Sweetbriar is built around, and IMAP accounts can't send.
+                Button("Add Microsoft 365 Account…") { Task { @MainActor in onAddGraphAccount() } }
+                    .buttonStyle(.link)
+                    .accessibilityIdentifier("welcomeAddGraphAccount")
+                Button("Add IMAP Account…") { Task { @MainActor in onAddImapAccount() } }
+                    .buttonStyle(.link)
+                    .accessibilityIdentifier("welcomeAddImapAccount")
+            }
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

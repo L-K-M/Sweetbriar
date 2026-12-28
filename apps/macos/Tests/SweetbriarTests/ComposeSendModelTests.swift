@@ -1,5 +1,6 @@
 import Foundation
 import SweetbriarBridge
+import Synchronization
 import Testing
 
 /// The compose window's send flow (spec/05, 07, 08): settle, queue the
@@ -12,6 +13,8 @@ private actor FakeSendSource: SendSource {
         var draftId: String
         var revisionId: String
         var acks: [String]
+        var sendAtMs: Int64?
+        var unlessAnswered = false
     }
     struct Cancel: Equatable {
         var key: String
@@ -24,26 +27,33 @@ private actor FakeSendSource: SendSource {
 
     private(set) var sends: [Send] = []
     private(set) var cancels: [Cancel] = []
+    private(set) var reminders: [Int64?] = []
     private(set) var noticeQueries: [NoticeQuery] = []
     private var attemptId = "attempt-1"
     private var conflictOnFirstSend = false
     private var error: (any Error)?
     private var cancellationError: (any Error)?
+    private var reminderError: (any Error)?
+    private var beforeCancellation: (@Sendable () -> Void)?
     private var notice: CrossAccountNotice?
     private var noticeError: (any Error)?
 
     func configure(
         attemptId: String = "attempt-1", conflictOnFirstSend: Bool = false,
         error: (any Error)? = nil, cancellationError: (any Error)? = nil,
+        beforeCancellation: (@Sendable () -> Void)? = nil,
         notice: CrossAccountNotice? = nil, noticeError: (any Error)? = nil
     ) {
         self.attemptId = attemptId
         self.conflictOnFirstSend = conflictOnFirstSend
         self.error = error
         self.cancellationError = cancellationError
+        self.beforeCancellation = beforeCancellation
         self.notice = notice
         self.noticeError = noticeError
     }
+
+    func refuseReminders(_ error: any Error) { reminderError = error }
 
     func sendDraft(
         idempotencyKey: String, draftId: String, revisionId: String, acks: [String]
@@ -61,8 +71,34 @@ private actor FakeSendSource: SendSource {
             attemptId: attemptId)
     }
 
+    func scheduleSend(
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String],
+        sendAtMs: Int64, unlessAnswered: Bool
+    ) async throws -> SendQueued {
+        sends.append(
+            Send(
+                key: idempotencyKey, draftId: draftId, revisionId: revisionId, acks: acks,
+                sendAtMs: sendAtMs, unlessAnswered: unlessAnswered))
+        if let error { throw error }
+        return SendQueued(
+            receipt: Receipt(command: "schedule_send", resultJson: "{}", createdAtMs: 0),
+            attemptId: attemptId)
+    }
+
+    func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        fatalError("not part of the compose send flow")
+    }
+    func setReplyReminder(
+        idempotencyKey: String, attemptId: String, remindAtMs: Int64?
+    ) async throws -> Receipt {
+        reminders.append(remindAtMs)
+        if let reminderError { throw reminderError }
+        return Receipt(command: "set_reply_reminder", resultJson: "{}", createdAtMs: 0)
+    }
+
     func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt {
         cancels.append(Cancel(key: idempotencyKey, attemptId: attemptId))
+        beforeCancellation?()
         if let cancellationError { throw cancellationError }
         return Receipt(command: "cancel_send", resultJson: "{}", createdAtMs: 0)
     }
@@ -117,12 +153,26 @@ private actor FakeSendSettingsSource: SendSafetySettingsSource {
 /// A controllable hold clock: every tick waits until released, so Undo
 /// happens inside the window and expiry is observable.
 private actor GatedSleep {
+    private let instant = Mutex(ContinuousClock.now)
+    private(set) var requests: [Duration] = []
     private var opened = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
     func sleep(_ duration: Duration) async {
-        if opened { return }
-        await withCheckedContinuation { waiters.append($0) }
+        guard !Task.isCancelled else { return }
+        requests.append(duration)
+        if !opened {
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        if !Task.isCancelled { advance(duration) }
+    }
+
+    nonisolated func now() -> ContinuousClock.Instant {
+        instant.withLock { $0 }
+    }
+
+    nonisolated func advance(_ duration: Duration) {
+        instant.withLock { $0 += duration }
     }
 
     func release() {
@@ -190,6 +240,7 @@ private func makeModel(
         closeAfterHold: { close.close() },
         confirmCrossAccount: confirm,
         isCrossAccountAcknowledged: acknowledged,
+        holdNow: { sleepBox.now() },
         sleep: { duration in await sleepBox.sleep(duration) })
 }
 
@@ -237,6 +288,119 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
         await sleepBox.release()
         #expect(await eventually({ close.calls == 1 }))
         #expect(model.state == .idle, "the hold ended without Undo")
+    }
+
+    /// A scheduled send has no countdown: the window closes and the Out
+    /// Box holds the message (spec/08 "Sending").
+    @Test func aScheduledSendClosesTheWindowAtOnce() async throws {
+        let source = FakeSendSource()
+        await source.configure(notice: makeNotice(ack: "ack-1"))
+        let settle = SettleSpy()
+        let close = CloseSpy()
+        let model = makeModel(source, FakeSendSettingsSource(), GatedSleep(), settle, close)
+
+        #expect(await model.schedule(at: Date(timeIntervalSince1970: 1_900_000_000)))
+
+        let send = try #require(await source.sends.first)
+        #expect(send.sendAtMs == 1_900_000_000_000)
+        #expect(send.revisionId == "revision-1" && send.acks == ["ack-1"])
+        #expect(settle.calls == 1 && close.calls == 1)
+        #expect(model.state == .scheduled(message: nil))
+    }
+
+    /// A reminder counts from the time the message is sent (spec/05
+    /// "Answers").
+    @Test func theChosenReminderFollowsTheSend() async throws {
+        let source = FakeSendSource()
+        let close = CloseSpy()
+        let model = makeModel(source, FakeSendSettingsSource(), GatedSleep(), SettleSpy(), close)
+        let time = Date(timeIntervalSince1970: 1_900_000_000)
+        #expect(await model.schedule(at: time))
+        #expect(await source.reminders.isEmpty, "none unless chosen")
+
+        let second = makeModel(source, FakeSendSettingsSource(), GatedSleep(), SettleSpy(), close)
+        second.reminder = .threeDays
+        second.unlessAnswered = true
+        #expect(await second.schedule(at: time))
+        let due = try #require(ReplyReminder.threeDays.time(after: time))
+        #expect(await source.reminders == [Int64(due.timeIntervalSince1970) * 1000])
+        #expect(await source.sends.map(\.unlessAnswered) == [false, true])
+        #expect(close.calls == 2)
+    }
+
+    /// The message is on its way whatever becomes of its reminder. A
+    /// scheduled message is already committed, so its warning must not
+    /// make the draft editable again.
+    @Test func aRefusedReminderLeavesAScheduledMessageCommittedAndFrozen() async throws {
+        let source = FakeSendSource()
+        await source.refuseReminders(CoreFailure.unavailable(reason: "not now"))
+        let close = CloseSpy()
+        let model = makeModel(source, FakeSendSettingsSource(), GatedSleep(), SettleSpy(), close)
+        model.reminder = .oneDay
+
+        #expect(await model.schedule(at: Date(timeIntervalSince1970: 1_900_000_000)))
+        guard case .scheduled(let message) = model.state, let message else {
+            Issue.record("the missing reminder shows: \(model.state)")
+            return
+        }
+        #expect(message.hasPrefix("The message is scheduled. The reminder couldn't be set"))
+        #expect(model.isBusy)
+        #expect(close.calls == 0)
+        #expect(await !model.send())
+        #expect(model.state == .scheduled(message: message))
+        #expect(await !model.undo())
+        #expect(await source.sends.count == 1)
+
+        #expect(model.reminderError != nil)
+
+        let direct = makeModel(source, FakeSendSettingsSource(), GatedSleep(), SettleSpy(), close)
+        direct.reminder = .oneDay
+        #expect(await direct.send())
+        #expect(direct.state == .held(attemptId: "attempt-1", remaining: 7))
+        #expect(direct.reminderError != nil)
+    }
+
+    /// Another time is another action; the same time again is a retry.
+    @Test func aRefusedScheduleKeepsTheWindowAndItsKey() async throws {
+        let source = FakeSendSource()
+        await source.configure(error: CoreFailure.unavailable(reason: "not now"))
+        let close = CloseSpy()
+        let model = makeModel(source, FakeSendSettingsSource(), GatedSleep(), SettleSpy(), close)
+        let time = Date(timeIntervalSince1970: 1_900_000_000)
+
+        #expect(await !model.schedule(at: time))
+        guard case .failed = model.state else {
+            Issue.record("the refusal shows: \(model.state)")
+            return
+        }
+        #expect(close.calls == 0)
+        await model.schedule(at: time)
+        await model.schedule(at: time.addingTimeInterval(60))
+
+        let keys = await source.sends.map(\.key)
+        #expect(keys.count == 3 && keys[0] == keys[1] && keys[1] != keys[2])
+    }
+
+    /// The scheduled condition is part of the action: retrying with a
+    /// different "unless someone replies" choice cannot replay the old
+    /// success receipt and keep the old condition.
+    @Test func changingUnlessAnsweredStartsANewScheduledAction() async throws {
+        let source = FakeSendSource()
+        await source.configure(error: CoreFailure.unavailable(reason: "not now"))
+        let model = makeModel(
+            source, FakeSendSettingsSource(), GatedSleep(), SettleSpy(), CloseSpy())
+        let time = Date(timeIntervalSince1970: 1_900_000_000)
+
+        #expect(await !model.schedule(at: time))
+        model.unlessAnswered = true
+        #expect(await !model.schedule(at: time))
+        #expect(await !model.schedule(at: time))
+
+        let sends = await source.sends
+        #expect(sends.count == 3)
+        #expect(sends[0].key != sends[1].key)
+        #expect(sends[1].key == sends[2].key)
+        #expect(sends.map(\.unlessAnswered) == [false, true, true])
     }
 
     @Test func anUnacknowledgedNoticeAsksAndSendPassesItsAck() async throws {
@@ -414,7 +578,7 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
         #expect(await closes(close, stayAt: 1), "the undone hold must never close the window")
     }
 
-    @Test func aFailedCancelShowsItsErrorAndLeavesTheDraftEditable() async throws {
+    @Test func aConflictDuringUndoLeavesTheCommittedMessageFrozen() async throws {
         let source = FakeSendSource()
         await source.configure(cancellationError: CoreFailure.conflict(detail: "the hold already ended"))
         let settings = FakeSendSettingsSource()
@@ -428,8 +592,10 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
 
         #expect(await source.cancels.count == 1)
         #expect(await source.sends.count == 1)
-        #expect(model.state == .failed(message: "Conflict: the hold already ended"))
-        #expect(!model.isBusy)
+        #expect(model.state == .committed(message: "Conflict: the hold already ended"))
+        #expect(model.isBusy)
+        #expect(await !model.send(), "the committed message cannot be sent again")
+        #expect(await source.sends.count == 1)
         #expect(close.calls == 0)
 
         await sleepBox.release()
@@ -470,6 +636,57 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
         #expect(await closes(close, stayAt: 0), "the undone hold must never close the window")
     }
 
+    /// A cancel that fails after the core's hold has run out must not
+    /// start a fresh countdown from the value Undo was clicked at: the
+    /// hold is over, so the window closes as it would have.
+    @Test func aCancelThatFailsAfterTheHoldExpiredEndsTheHold() async throws {
+        let source = FakeSendSource()
+        let sleepBox = GatedSleep()
+        await source.configure(
+            cancellationError: CoreFailure.unavailable(reason: "store busy"),
+            beforeCancellation: { sleepBox.advance(.milliseconds(5500)) })
+        let settings = FakeSendSettingsSource()
+        await settings.answer(with: 5)
+        let settle = SettleSpy()
+        let close = CloseSpy()
+        let model = makeModel(source, settings, sleepBox, settle, close)
+        #expect(await model.send())
+        guard case .held(_, 5) = model.state else {
+            Issue.record("the hold must start at the registered window, got \(model.state)")
+            return
+        }
+
+        #expect(!(await model.undo()))
+        #expect(await eventually { model.state == .idle })
+        #expect(close.calls == 1)
+        #expect(model.undoError == nil)
+
+        await sleepBox.release()
+        #expect(await closes(close, stayAt: 1), "the expired hold must close the window once")
+    }
+
+    @Test func aFailedUndoSleepsOnlyUntilTheOriginalDeadline() async {
+        let source = FakeSendSource()
+        let sleepBox = GatedSleep()
+        await source.configure(
+            cancellationError: CoreFailure.unavailable(reason: "store busy"),
+            beforeCancellation: { sleepBox.advance(.milliseconds(4500)) })
+        let settings = FakeSendSettingsSource()
+        await settings.answer(with: 5)
+        let close = CloseSpy()
+        let model = makeModel(source, settings, sleepBox, SettleSpy(), close)
+        #expect(await model.send())
+        #expect(await eventually { await sleepBox.requests.count == 1 })
+
+        #expect(!(await model.undo()))
+        #expect(await eventually { await sleepBox.requests.count == 2 })
+        #expect(await sleepBox.requests.last == .milliseconds(500))
+        #expect(model.state == .held(attemptId: "attempt-1", remaining: 1))
+
+        await sleepBox.release()
+        #expect(await eventually { close.calls == 1 })
+    }
+
     /// A retried Undo that meets a `Conflict` ends the hold: the
     /// earlier transient failure's Undo error goes with it, so the
     /// failed state never shows a stale reason beside its own.
@@ -489,7 +706,8 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
         await source.configure(
             cancellationError: CoreFailure.conflict(detail: "the hold already ended"))
         #expect(!(await model.undo()))
-        #expect(model.state == .failed(message: "Conflict: the hold already ended"))
+        #expect(model.state == .committed(message: "Conflict: the hold already ended"))
+        #expect(model.isBusy)
         #expect(model.undoError == nil)
 
         await sleepBox.release()

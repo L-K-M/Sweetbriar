@@ -460,11 +460,24 @@ pub(crate) fn parse_effect(kind: IntentKind, text: &str) -> Result<IntentEffect,
             remove: string_array(object, "remove").ok_or_else(malformed)?,
         }),
         IntentKind::Move | IntentKind::Copy => {
-            let mailbox_id = object
-                .get("to_mailbox_id")
-                .and_then(Json::as_i64)
-                .ok_or_else(malformed)?;
-            optional_from_mailbox_id(object).ok_or_else(malformed)?;
+            let mailbox_id = match object.get("to_mailbox_id") {
+                Some(to) => {
+                    optional_from_mailbox_id(object).ok_or_else(malformed)?;
+                    to.as_i64().ok_or_else(malformed)?
+                }
+                // A generic IMAP move or copy names both mailboxes
+                // (spec/02, `plan_imap_filing`).
+                None => {
+                    object
+                        .get("source_mailbox_id")
+                        .and_then(Json::as_i64)
+                        .ok_or_else(malformed)?;
+                    object
+                        .get("destination_mailbox_id")
+                        .and_then(Json::as_i64)
+                        .ok_or_else(malformed)?
+                }
+            };
             Ok(IntentEffect::ToMailbox { mailbox_id })
         }
         IntentKind::DeleteToTrash => {

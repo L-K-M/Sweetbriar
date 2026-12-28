@@ -35,6 +35,7 @@ Parsed(
         references: [],
         list_id: None,
         delivered_to: [],
+        automatic: false,
         has_attachments: true,
         snippet: Some(
             "Attached is the file.",

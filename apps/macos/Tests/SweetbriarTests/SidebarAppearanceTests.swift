@@ -36,6 +36,86 @@ struct SidebarAppearanceTests {
         #expect(outline.selectedRow == 1)
     }
 
+    /// A folder's disclosure is remembered like a section's, and choosing
+    /// a mailbox by command opens the folders it is in.
+    @Test func nestedFoldersCollapseAndOpenAgainForAChoice() async throws {
+        let suite = "Sweetbriar.SidebarAppearance.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let boxes = ["Clients", "Clients/Acme", "Clients/Acme/Offers"].enumerated().map { index, name in
+            Mailbox(
+                mailboxId: Int64(index + 1), accountId: "account-1", name: name, delimiter: "/",
+                role: nil, kind: .folder, selectable: true, total: 0, unread: 0)
+        }
+        let model = SidebarModel(source: SidebarAccounts(boxes: boxes))
+        await model.reload()
+        let appearance = AppearanceModel(source: SidebarAppearanceSource())
+        func open() throws -> (SidebarViewController, NSOutlineView) {
+            let sidebar = SidebarViewController(model: model, appearance: appearance, defaults: defaults)
+            let outline = try #require((sidebar.view as? NSScrollView)?.documentView as? NSOutlineView)
+            sidebar.reloadSections()
+            return (sidebar, outline)
+        }
+        func titles(_ outline: NSOutlineView) -> [String] {
+            let labels = (0..<outline.numberOfRows).compactMap {
+                outline.view(atColumn: 0, row: $0, makeIfNecessary: true)?.accessibilityLabel()
+            }
+            return Array(labels.drop { $0 != "Account, Work" }.dropFirst())
+        }
+
+        let (first, outline) = try open()
+        #expect(titles(outline) == ["Clients", "Clients/Acme", "Clients/Acme/Offers"])
+        let offers = outline.numberOfRows - 1
+        #expect(outline.level(forRow: offers) == outline.level(forRow: offers - 2) + 2)
+        var chosen: [WindowSpec] = []
+        first.onChoose = { chosen.append($0) }
+        first.choose(entryID: "account-1/3")
+        outline.collapseItem(outline.item(atRow: offers - 1))
+        #expect(titles(outline) == ["Clients", "Clients/Acme"])
+        #expect(first.chosenEntry?.title == "Offers", "closing a folder chooses nothing else")
+        #expect(chosen == [.mailbox(3)])
+        outline.collapseItem(outline.item(atRow: offers - 2))
+        #expect(titles(outline) == ["Clients"])
+
+        let (reopened, again) = try open()
+        #expect(titles(again) == ["Clients"])
+        reopened.choose(entryID: "account-1/3")
+        #expect(titles(again) == ["Clients", "Clients/Acme", "Clients/Acme/Offers"])
+        #expect(again.selectedRow == again.numberOfRows - 1)
+    }
+
+    @Test func searchUsesTheFullNestedFolderPath() {
+        let entries = [
+            SidebarModel.Entry(
+                id: "account-1/1", title: "Clients", unread: 0,
+                target: .window(.mailbox(1))),
+            SidebarModel.Entry(
+                id: "account-1/2", title: "Acme", path: "Clients/Acme", unread: 0,
+                target: .window(.mailbox(2))),
+            SidebarModel.Entry(
+                id: "account-1/3", title: "Offers", path: "Clients/Acme/Offers", unread: 2,
+                target: .window(.mailbox(3))),
+        ]
+        let sections = [
+            SidebarModel.Section(
+                id: SidebarModel.unifiedSectionID, title: "Unified", entries: []),
+            SidebarModel.Section(id: "account-1", title: "Work", entries: entries),
+        ]
+        #expect(
+            MessageListViewController.searchScopeChoices(for: sections).map(\.label)
+                == [
+                    "All accounts", "Work", "Work: Clients", "Work: Clients/Acme",
+                    "Work: Clients/Acme/Offers",
+                ])
+        #expect(
+            MessageListViewController.searchReferenceLabel(.mailbox(2), in: sections)
+                == "Clients/Acme")
+        #expect(
+            MessageListViewController.searchReferenceLabel(.account("account-1"), in: sections)
+                == "Work")
+        #expect(MessageListViewController.searchReferenceLabel(.tag("later"), in: sections) == nil)
+    }
+
     @Test func theUnreadBadgeKeepsItsCountAccessible() async throws {
         let suite = "Sweetbriar.SidebarAppearance.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

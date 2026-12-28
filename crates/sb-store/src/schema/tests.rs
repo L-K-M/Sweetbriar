@@ -1073,10 +1073,19 @@ fn migration_28_keeps_every_row_and_id_and_checks_clean() {
 #[test]
 fn migration_28_snapshot_is_taken_before_the_rewrite() {
     let (_scratch, paths, seams) = store_at_27("schema-proton-snapshot");
-    let store = crate::open(&paths, &seams).unwrap();
+    // Inspect both snapshots before the third rewrite rotates the first.
+    let store = crate::store::open_with(
+        &paths,
+        &seams,
+        WRITER_PRAGMAS,
+        crate::store::READER_PRAGMAS,
+        &PINNED_SQLITE,
+        &MIGRATIONS[..40],
+    )
+    .unwrap();
     assert_eq!(
         reading(&store, |tx| Ok(one_int(tx, "PRAGMA user_version"))),
-        i64::from(LATEST_SCHEMA_VERSION)
+        40
     );
     store.close().unwrap();
 
@@ -1111,6 +1120,33 @@ fn migration_28_snapshot_is_taken_before_the_rewrite() {
             "SELECT count(*) FROM intents WHERE intent_id = 'intent-2'"
         ),
         1
+    );
+    drop(snapshot);
+    let store = crate::open(&paths, &other_seams()).unwrap();
+    assert_eq!(
+        reading(&store, |tx| Ok(one_int(tx, "PRAGMA user_version"))),
+        i64::from(LATEST_SCHEMA_VERSION)
+    );
+    let retained = snapshots(&paths);
+    assert_eq!(retained.len(), 2);
+    let before_41 = retained
+        .iter()
+        .find(|path| user_version(path) == 40)
+        .unwrap();
+    let snapshot = Connection::open(before_41).unwrap();
+    assert_eq!(
+        one_int(
+            &snapshot,
+            "SELECT count(*) FROM accounts WHERE account_id = 'bridge-1'"
+        ),
+        1
+    );
+    assert_eq!(
+        one_int(
+            &snapshot,
+            "SELECT count(*) FROM sqlite_schema WHERE name='graph_accounts'"
+        ),
+        0
     );
 }
 
@@ -1580,6 +1616,71 @@ fn migration_36_adds_the_recipient_scheme() {
         assert!(refused.is_err(), "an unknown scheme was admitted");
         Ok(())
     });
+    store.close().unwrap();
+}
+
+/// Migration 48 drops the list rows of messages no longer in their
+/// mailbox and leaves each remaining message one representative.
+#[test]
+fn migration_48_drops_the_list_rows_of_absent_occurrences() {
+    let (_scratch, paths) = scratch_paths("schema-stale-list-rows");
+    let seams = test_seams(real_fs());
+    let store = crate::store::open_with(
+        &paths,
+        &seams,
+        WRITER_PRAGMAS,
+        crate::store::READER_PRAGMAS,
+        &PINNED_SQLITE,
+        &MIGRATIONS[..47],
+    )
+    .unwrap();
+    // Message 1 left the Inbox and is still in Work; message 2 left the
+    // Inbox for good; message 3 never moved.
+    writing(&store, |tx| {
+        tx.execute_batch(
+            "INSERT INTO accounts
+             (account_id, kind, provider, display_name, state, sort_order, created_at)
+             VALUES ('acct', 'imap', 'generic_imap', 'I', 'active', 1, 0);
+             INSERT INTO mailboxes
+             (mailbox_id, account_id, remote_name, kind, role, selectable, sync_state)
+             VALUES (901, 'acct', 'INBOX', 'folder', 'inbox', 1, 'synced'),
+                    (902, 'acct', 'Work', 'folder', NULL, 1, 'synced');
+             INSERT INTO logical_messages (message_id, account_id, created_at)
+             VALUES (1, 'acct', 0), (2, 'acct', 0), (3, 'acct', 0);
+             INSERT INTO occurrences
+             (occurrence_id, account_id, mailbox_id, uidvalidity, uid, message_id, state,
+              first_seen_at, last_seen_at)
+             VALUES (11, 'acct', 901, 7, 1, 1, 'vanished', 0, 0),
+                    (12, 'acct', 902, 7, 1, 1, 'present', 0, 0),
+                    (21, 'acct', 901, 7, 2, 2, 'vanish_pending', 0, 0),
+                    (31, 'acct', 901, 7, 3, 3, 'present', 0, 0);
+             INSERT INTO d_list_rows
+             (occurrence_id, mailbox_id, mailbox_role, account_id, sort_date, message_id,
+              sender, subject, unread, flagged, has_attachments, representative)
+             VALUES (11, 901, 'inbox', 'acct', 1, 1, 's', 'one', 0, 0, 0, 1),
+                    (12, 902, NULL, 'acct', 1, 1, 's', 'one', 0, 0, 0, 0),
+                    (21, 901, 'inbox', 'acct', 1, 2, 's', 'two', 0, 0, 0, 1),
+                    (31, 901, 'inbox', 'acct', 1, 3, 's', 'three', 0, 0, 0, 1);",
+        )
+        .map_err(bug)
+    });
+    let before = reading(&store, |tx| list_rows::generation(tx));
+    store.close().unwrap();
+
+    let store = crate::open(&paths, &seams).unwrap();
+    let rows: Vec<(i64, bool)> = reading(&store, |tx| {
+        let mut statement = tx
+            .prepare("SELECT occurrence_id, representative FROM d_list_rows ORDER BY occurrence_id")
+            .unwrap();
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        Ok(rows)
+    });
+    assert_eq!(rows, [(12, true), (31, true)]);
+    assert!(reading(&store, |tx| list_rows::generation(tx)) > before);
     store.close().unwrap();
 }
 

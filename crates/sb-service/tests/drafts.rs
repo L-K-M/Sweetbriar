@@ -443,6 +443,20 @@ fn draft_contexts_resolve_through_the_service() {
     assert_eq!(draft.reply_to_occurrence_id, Some(11));
     assert_eq!(draft.forward_of_message_id, None);
 
+    // A forward needs its original's body.
+    let bytes = b"Subject: hello\n\noriginal\n";
+    let original = block_on(core.publish_draft_attachment(Cursor::new(bytes))).unwrap();
+    execute_sql(
+        &state_db(&scratch),
+        &format!(
+            "INSERT INTO acquisitions (acquisition_id, content_sha256, byte_length, object_state,
+                first_acquired_at)
+             VALUES (1, '{}', {}, 'published', 0);
+             UPDATE logical_messages SET acquisition_id = 1 WHERE message_id = 9;",
+            original.object_sha256,
+            bytes.len()
+        ),
+    );
     let forward = create(&core, DraftSource::Forward { occurrence_id: 11 });
     let draft = block_on(core.draft(&forward.draft_id)).unwrap();
     assert_eq!(draft.reply_to_occurrence_id, None);

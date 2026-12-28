@@ -38,7 +38,7 @@ struct ListAppearanceTests {
     /// Twelve- and 24-hour times, day-month in either order and numeric
     /// dates must all draw whole.
     @Test func theTrailingDateDrawsWithoutTruncation() throws {
-        for date in ["14:00", "2:34 PM", "30 Nov", "Nov 30", "26.11.2024", "11/26/2024"] {
+        for date in ["14:00", "2:34 PM", "30 Nov", "Nov 30", "26.11.2024", "11/26/2024", "Yesterday", "Wed"] {
             var row = content
             row.date = date
             let cell = MessageRowCellView(showsAccountMarker: false)
@@ -52,6 +52,117 @@ struct ListAppearanceTests {
             // The column stays as narrow as before for short dates.
             #expect(field.frame.width <= 84, "\(date)")
         }
+    }
+
+    /// Every line has the height its font needs, inside the row: the
+    /// snippet's descenders were cut off by the row's edge.
+    @Test func everyLineOfARowDrawsWhole() throws {
+        var row = content
+        (row.sender, row.subject, row.snippet) = ("Sender gjpqy", "Subject gjpqy", "Snippet gjpqy")
+        let cell = MessageRowCellView(showsAccountMarker: false)
+        // The table leaves its intercell spacing out of the row's pitch.
+        cell.frame = NSRect(
+            x: 0, y: 0, width: 320,
+            height: MessageRowMetrics.pitch - NSTableView().intercellSpacing.height)
+        cell.configure(content: row, account: nil, accountLabel: nil, usesAppearance: false)
+        cell.layoutSubtreeIfNeeded()
+        var end: CGFloat = 0
+        for text in [row.sender, row.subject, row.snippet] {
+            let field = try #require(
+                cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == text })
+            let needed = try #require(field.cell).cellSize.height
+            #expect(field.frame.height >= needed, "\(text) needs \(needed) pt")
+            #expect(field.frame.minY >= end, "\(text) overlaps the line above")
+            end = field.frame.maxY
+        }
+        #expect(end < cell.bounds.maxY)
+    }
+
+    /// The dot has a column of its own, so the text of every row starts
+    /// at one edge and a message keeps its place when it is read.
+    @Test(arguments: [true, false]) func readingAMessageMovesNoText(marker: Bool) throws {
+        func edges(unread: Bool) -> [CGFloat] {
+            var row = content
+            (row.sender, row.subject, row.snippet) = ("Sender", "Subject", "Snippet")
+            row.unread = unread
+            let cell = MessageRowCellView(showsAccountMarker: marker)
+            cell.frame = NSRect(x: 0, y: 0, width: 320, height: MessageRowMetrics.pitch)
+            cell.configure(content: row, account: nil, accountLabel: nil, usesAppearance: false)
+            cell.layoutSubtreeIfNeeded()
+            return cell.subviews.compactMap { $0 as? NSTextField }
+                .filter { [row.sender, row.subject, row.snippet].contains($0.stringValue) }
+                .map(\.frame.minX)
+        }
+        let read = edges(unread: false)
+        #expect(read.count == 3 && Set(read).count == 1, "\(read)")
+        #expect(edges(unread: true) == read)
+    }
+
+    /// A day or time-zone change re-labels the visible rows: a date
+    /// shown as a time while it was today becomes a day-and-month after
+    /// midnight (spec/08 "Message list").
+    @Test func aCalendarChangeReformatsTheVisibleDates() async throws {
+        let dayOne = Date(timeIntervalSince1970: 1_700_000_000)
+        let dayTwo = dayOne.addingTimeInterval(24 * 60 * 60)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let formatter = MessageRowFormatter(currentCalendar: { calendar })
+        formatter.now = { dayOne }
+        let model = ListWindowModel(
+            source: OneRowSource(sortDate: Int64(dayOne.timeIntervalSince1970 * 1000)),
+            spec: .debugSynthetic, clock: ImmediateClock())
+        let list = AppKitPrototypeList(model: model, formatter: formatter)
+        try await model.open()
+        for _ in 0..<200 where model.row(at: 0) == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 120),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = list
+        defer { window.close() }
+        list.layoutSubtreeIfNeeded()
+        let table = try #require((list.listView as? NSScrollView)?.documentView as? NSTableView)
+        table.reloadData()
+        list.layoutSubtreeIfNeeded()
+        let first = try #require(
+            table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? MessageRowCellView)
+        first.layoutSubtreeIfNeeded()
+        let before = try #require(dateText(in: first))
+        func shownDate() -> String? {
+            let cell = table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? MessageRowCellView
+            cell?.layoutSubtreeIfNeeded()
+            return cell.flatMap(dateText(in:))
+        }
+
+        formatter.now = { dayTwo }
+        NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil)
+        for _ in 0..<200 where shownDate() == before {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(shownDate() == "Yesterday")
+
+        formatter.now = { dayOne }
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 7_200))
+        NotificationCenter.default.post(name: .NSSystemTimeZoneDidChange, object: nil)
+        for _ in 0..<200 where shownDate() == "Yesterday" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let localTime = DateFormatter()
+        localTime.timeZone = calendar.timeZone
+        localTime.setLocalizedDateFormatFromTemplate("jmm")
+        #expect(shownDate() == localTime.string(from: dayOne))
+    }
+
+    @Test func theDateColumnGrowsBeforeItReachesItsCap() {
+        let font = NSFont.systemFont(ofSize: 12)
+        let time = MessageRowCellView.dateColumnWidth(for: "12:34", font: font)
+        let dayAndMonth = MessageRowCellView.dateColumnWidth(for: "26 Nov", font: font)
+        let fullDate = MessageRowCellView.dateColumnWidth(for: "2024-11-26", font: font)
+        #expect(time <= dayAndMonth)
+        #expect(dayAndMonth < fullDate)
+        #expect(fullDate <= 84)
     }
 
     @Test func swipeActionsOfferTheContextMenuCommandsForTheClickTarget() async throws {
@@ -143,6 +254,29 @@ struct ListAppearanceTests {
         #expect(HoverRowView.hoverAlpha(hovering: false, selected: true) == 0)
     }
 
+    @Test func theHoverFillHonorsReduceMotion() {
+        let row = HoverRowView(frame: NSRect(x: 0, y: 0, width: 300, height: 56))
+        var checks = 0
+        row.reduceMotion = {
+            checks += 1
+            return true
+        }
+
+        row.setHovering(true)
+        #expect(checks == 1)
+        #expect(row.hoverFill.alphaValue == 1)
+        #expect(row.hoverFill.layer?.animationKeys()?.isEmpty ?? true)
+
+        row.isSelected = true
+        #expect(row.hoverFill.alphaValue == 0)
+        #expect(row.hoverFill.layer?.animationKeys()?.isEmpty ?? true)
+
+        row.isSelected = false
+        row.setHovering(false)
+        #expect(row.hoverFill.alphaValue == 0)
+        #expect(row.hoverFill.layer?.animationKeys()?.isEmpty ?? true)
+    }
+
     /// The paperclip and the chips are drawn, not accessibility
     /// elements, so the cell's own label is where VoiceOver hears them:
     /// after the shared label, before the account.
@@ -171,6 +305,88 @@ struct ListAppearanceTests {
     @Test func theFillAlphaAnswersIncreaseContrast() {
         #expect(HoverRowView.fillAlpha(increaseContrast: false) == 0.05)
         #expect(HoverRowView.fillAlpha(increaseContrast: true) == 0.14)
+    }
+
+    /// Selected rows use the system's selection foreground for every
+    /// label, not the dark-mode label colors under a blue highlight.
+    @Test func selectedRowTextUsesTheSelectionForeground() throws {
+        let row = HoverRowView(frame: NSRect(x: 0, y: 0, width: 320, height: MessageRowMetrics.pitch))
+        let cell = MessageRowCellView(showsAccountMarker: true)
+        cell.frame = row.bounds
+        cell.contrastOptions = { (false, false) }
+        row.addSubview(cell)
+        cell.configure(content: content, account: account, accountLabel: "Work", usesAppearance: true)
+        let fields = cell.subviews.compactMap { $0 as? NSTextField }
+        let sender = try #require(fields.first { $0.stringValue == content.sender })
+        let subject = try #require(fields.first { $0.stringValue == content.subject })
+        let snippet = try #require(fields.first { $0.stringValue == content.snippet })
+        let date = try #require(fields.first { $0.stringValue == content.date })
+        let accountLabel = try #require(fields.first { $0.stringValue == "Work" })
+
+        for name: NSAppearance.Name in [
+            .aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua,
+        ] {
+            row.appearance = NSAppearance(named: name)
+            row.isSelected = true
+            row.isEmphasized = true
+            let expected = try #require(
+                NSColor.alternateSelectedControlTextColor.usingColorSpace(.sRGB))
+            for field in [sender, subject, snippet, date, accountLabel] {
+                let shown = try #require(field.textColor?.usingColorSpace(.sRGB))
+                #expect(shown.redComponent == expected.redComponent, "\(name) \(field.stringValue)")
+                #expect(shown.greenComponent == expected.greenComponent, "\(name) \(field.stringValue)")
+                #expect(shown.blueComponent == expected.blueComponent, "\(name) \(field.stringValue)")
+            }
+
+            row.isSelected = false
+            row.isEmphasized = false
+            #expect(sender.textColor == .labelColor)
+            #expect(subject.textColor == .labelColor)
+            #expect(accountLabel.textColor == .labelColor)
+            #expect(snippet.textColor == .secondaryLabelColor)
+            #expect(date.textColor == .secondaryLabelColor)
+        }
+    }
+
+    @Test func accessibilityRefreshUpdatesAnExistingRowWithoutReconfiguringIt() throws {
+        let cell = MessageRowCellView(showsAccountMarker: true)
+        cell.frame = NSRect(x: 0, y: 0, width: 300, height: MessageRowMetrics.pitch)
+        cell.contrastOptions = { (false, false) }
+        cell.configure(content: content, account: account, accountLabel: "Work", usesAppearance: true)
+        cell.layoutSubtreeIfNeeded()
+        let normal = try render(cell)
+
+        cell.contrastOptions = { (true, false) }
+        cell.accessibilityOptionsChanged()
+        let increased = try render(cell)
+        #expect(normal.tiffRepresentation != increased.tiffRepresentation)
+    }
+
+    @Test func theListObservesTheWorkspaceAccessibilityNotificationCenter() async throws {
+        let model = ListWindowModel(
+            source: OneRowSource(), spec: .debugSynthetic, clock: ImmediateClock())
+        let list = AppKitPrototypeList(model: model, formatter: MessageRowFormatter())
+        list.frame = NSRect(x: 0, y: 0, width: 300, height: MessageRowMetrics.pitch)
+        try await model.open()
+        for _ in 0..<200 where model.row(at: 0) == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let table = try #require((list.listView as? NSScrollView)?.documentView as? NSTableView)
+        table.reloadData()
+        let cell = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? MessageRowCellView)
+        var increased = false
+        cell.contrastOptions = { (increased, false) }
+        cell.configure(content: content, account: account, accountLabel: "Work", usesAppearance: true)
+        cell.layoutSubtreeIfNeeded()
+        let normal = try render(cell)
+
+        increased = true
+        NSWorkspace.shared.notificationCenter.post(
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: NSWorkspace.shared)
+        let contrasted = try render(cell)
+        #expect(normal.tiffRepresentation != contrasted.tiffRepresentation)
+        await model.close()
     }
 
     @Test func flaggedControllerShowsBothAccountsAndSurvivesAppearanceReset() async throws {
@@ -720,6 +936,64 @@ struct ListAppearanceTests {
         #expect(!controller.isShowingWelcome)
     }
 
+    @Test func localArchiveHintFollowsSidebarReloadsAndStaysOutOfOtherStates() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = CoreConfig(dataRoot: root.appendingPathComponent("data").path,
+                                cacheRoot: root.appendingPathComponent("cache").path)
+        let bridge = try await CoreBridge.open(
+            config: config, snapshots: FrameBatcher<[Setting]>(clock: ImmediateClock()) { _ in })
+        let source = ImportedSidebarSource()
+        let sidebar = SidebarModel(source: source)
+        await sidebar.reload()
+        let controller = MessageListViewController(
+            bridge: bridge, sidebar: sidebar,
+            appearance: AppearanceModel(source: bridge), clock: ImmediateClock())
+        controller.show(.unified(.inbox))
+        for _ in 0..<500 where controller.model?.hasExactIndex != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.isShowingWelcome)
+        #expect(!controller.isShowingLocalArchiveHint)
+
+        await source.importMailbox()
+        await sidebar.reload()
+        #expect(controller.isShowingLocalArchiveHint)
+        #expect(!controller.isShowingWelcome)
+        controller.view.frame = NSRect(x: 0, y: 0, width: 600, height: 300)
+        controller.view.layoutSubtreeIfNeeded()
+        #expect(controller.localArchiveEmpty.frame.width <= 460.5)
+        #expect(controller.localArchiveEmpty.frame.minX >= 19.5)
+
+        controller.searchModelForBenchmark.updateText("subject:no-match")
+        for _ in 0..<500 {
+            if case .search? = controller.shownSpec, controller.model?.hasExactIndex == true { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!controller.isShowingLocalArchiveHint)
+
+        controller.show(.flagged)
+        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<500 where controller.model?.hasExactIndex != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!controller.isShowingLocalArchiveHint)
+
+        controller.show(.unified(.inbox))
+        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<500 where controller.model?.hasExactIndex != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.isShowingLocalArchiveHint)
+        await source.failReads()
+        await sidebar.reload()
+        #expect(!controller.isShowingLocalArchiveHint)
+        #expect(!controller.isShowingWelcome)
+
+        await controller.close()
+        await bridge.shutdown()
+    }
+
     @Test func narrowRowsKeepEveryChipInsideTheRow() {
         let content = MessageRowFormatter().present(
             sender: "Sender", subject: "Subject", snippet: "Snippet",
@@ -733,10 +1007,11 @@ struct ListAppearanceTests {
         cell.frame = NSRect(x: 0, y: 0, width: 480, height: MessageRowMetrics.pitch)
         cell.configure(content: content)
         // The tag and overflow chips are the 14 pt badges on the snippet
-        // line (y = 40.5); the wide row shows three tags plus the +N chip.
+        // line; the wide row shows three tags plus the +N chip.
+        let chipTop = MessageRowMetrics.snippetLine.top + 0.5
         let chipCount = { (view: NSView) in
             view.subviews.filter {
-                !$0.isHidden && $0.frame.height == 14 && $0.frame.minY == 40.5
+                !$0.isHidden && $0.frame.height == 14 && $0.frame.minY == chipTop
             }.count
         }
         var chipCounts: [CGFloat: Int] = [:]
@@ -825,6 +1100,56 @@ private struct ImmediateClock: FrameClock {
     func nextFrame() async { try? await Task.sleep(for: .milliseconds(1)) }
 }
 
+private actor ImportedSidebarSource: SidebarSource {
+    private var imported = false
+    private var fails = false
+    private let account = Account(
+        accountId: "local", kind: .local, displayName: "Local Archive",
+        state: .active, stateReason: nil, sortOrder: 0)
+
+    func importMailbox() { imported = true }
+    func failReads() { fails = true }
+
+    func accounts() async throws -> [Account] {
+        if fails { throw CoreFailure.unavailable(reason: "The sidebar read failed.") }
+        return [account]
+    }
+
+    func mailboxes(accountId: String) async throws -> Mailboxes {
+        let boxes = imported ? [Mailbox(
+            mailboxId: 1, accountId: account.accountId, name: "Imported", delimiter: nil,
+            role: nil, kind: .folder, selectable: true, total: 1, unread: 1)] : []
+        return Mailboxes(generation: imported ? 1 : 0, mailboxes: boxes)
+    }
+
+    func savedViews() async throws -> [SavedView] { [] }
+    func upsertSavedView(idempotencyKey: String, params: SavedViewParams) async throws -> Receipt {
+        throw CoreFailure.unavailable(reason: "unused")
+    }
+    func deleteSavedView(idempotencyKey: String, viewId: String) async throws -> Receipt {
+        throw CoreFailure.unavailable(reason: "unused")
+    }
+}
+
+/// A list whose window can't be opened, with a reason long enough to
+/// need more than one line in a 320 pt pane.
+private struct FailingListSource: ListWindowSource {
+    static let reason = "the archive is being restored from a backup and cannot be read yet"
+    func openWindow(spec: WindowSpec, anchor: SweetbriarBridge.Anchor, limit: UInt32) async throws -> ListWindow {
+        throw CoreFailure.unavailable(reason: Self.reason)
+    }
+    func readWindow(id: UInt64, generation: UInt64, anchor: SweetbriarBridge.Anchor, limit: UInt32) async throws -> ListWindow {
+        throw CoreFailure.unavailable(reason: Self.reason)
+    }
+    func windowIDs(id: UInt64) async throws -> WindowIDs {
+        throw CoreFailure.unavailable(reason: Self.reason)
+    }
+    func closeWindow(id: UInt64) async {}
+    func windowEvents(id: UInt64) async throws -> any WindowEventSource {
+        throw CoreFailure.unavailable(reason: Self.reason)
+    }
+}
+
 private struct TwoSidebarAccounts: SidebarSource {
     func accounts() async throws -> [Account] {
         ["account-1", "account-2"].enumerated().map { index, id in
@@ -897,14 +1222,27 @@ private actor TwoFlaggedRows: ListWindowSource, WindowEventSource {
     }
 }
 
+/// The visible date label's text: the only right-aligned, non-empty
+/// label in a cell whose account label is hidden.
+@MainActor
+private func dateText(in cell: MessageRowCellView) -> String? {
+    cell.subviews.compactMap { $0 as? NSTextField }
+        .first { $0.alignment == .right && !$0.isHidden && !$0.stringValue.isEmpty }?
+        .stringValue
+}
+
 private actor OneRowSource: ListWindowSource, WindowEventSource {
     private let accountID: String
+    private let sortDate: Int64
 
-    init(accountID: String = "account-1") { self.accountID = accountID }
+    init(accountID: String = "account-1", sortDate: Int64 = 0) {
+        self.accountID = accountID
+        self.sortDate = sortDate
+    }
 
     private var row: ListRow {
         ListRow(occurrenceId: 1, messageId: 1, accountId: accountID, mailboxId: 1,
-                sortDate: 0, sender: "Sender", subject: "Subject", snippet: "Snippet",
+                sortDate: sortDate, sender: "Sender", subject: "Subject", snippet: "Snippet",
                 unread: false, flagged: false, hasAttachments: false, tags: [])
     }
 
@@ -937,5 +1275,45 @@ private final class SurfaceView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         background.setFill()
         bounds.fill()
+    }
+}
+
+/// The list pane's status line (spec/08 "Message list"): a failure
+/// reason longer than the pane wraps instead of being clipped.
+@Suite("List status line")
+@MainActor
+struct ListStatusLineTests {
+    @Test func aLongListFailureWrapsInTheStatusLine() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = CoreConfig(dataRoot: root.appendingPathComponent("data").path,
+                                cacheRoot: root.appendingPathComponent("cache").path)
+        let batcher = FrameBatcher<[Setting]>(clock: ImmediateClock()) { _ in }
+        let bridge = try await CoreBridge.open(config: config, snapshots: batcher)
+        let sidebar = SidebarModel(source: TwoSidebarAccounts())
+        await sidebar.reload()
+        let appearance = SharedAppearance().model(source: TwoAccountAppearanceSource())
+        let controller = MessageListViewController(
+            bridge: bridge, sidebar: sidebar, appearance: appearance,
+            listSource: FailingListSource(), clock: ImmediateClock())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 420),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = controller
+        defer { window.close() }
+        controller.show(.flagged)
+        for _ in 0..<300 where !controller.statusLabel.stringValue.contains("Couldn't") {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.statusLabel.stringValue.contains(FailingListSource.reason))
+        controller.view.layoutSubtreeIfNeeded()
+        #expect(controller.statusLabel.maximumNumberOfLines == 0)
+        let frame = controller.statusLabel.frame
+        #expect(frame.minX >= 0 && frame.maxX <= controller.view.bounds.maxX,
+                "label \(frame) in \(controller.view.bounds)")
+        // Three lines of the title3 font, where a single-line label
+        // would be about twenty points tall.
+        #expect(controller.statusLabel.frame.height > 40)
+        await controller.close()
     }
 }

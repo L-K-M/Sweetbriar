@@ -16,15 +16,20 @@ public struct CoreConfig: Sendable, Equatable {
     }
 }
 
-/// Required Search defaults; dates with explicit context never consult these.
+/// Required Search defaults; dates with explicit context never consult
+/// the zone and clock.
 public struct ParseContext: Sendable, Equatable {
     public var tz: String
     /// UTC milliseconds since the Unix epoch.
     public var clock: Int64
+    /// The text's last word may still grow, so it matches every word it
+    /// starts (spec/06 "Text still being typed").
+    public var typing: Bool
 
-    public init(tz: String, clock: Int64) {
+    public init(tz: String, clock: Int64, typing: Bool = false) {
         self.tz = tz
         self.clock = clock
+        self.typing = typing
     }
 }
 
@@ -270,6 +275,7 @@ public enum AccountKind: Sendable, Equatable {
     case imap
     /// Sweetbriar's own Proton API account (spec/02).
     case proton
+    case graph
 }
 
 /// Whether an account syncs.
@@ -288,9 +294,11 @@ public struct Account: Sendable, Equatable {
     public var state: AccountState
     public var stateReason: String?
     public var sortOrder: Int64
-    /// A Proton account's sign-in username, which "Sign in again"
-    /// fixes (spec/08); `nil` for other kinds.
+    /// The username a Proton account signs in with again or a generic
+    /// IMAP account changes its password for (spec/08); `nil` for every
+    /// other account, a Bridge one included.
     public var username: String?
+    public var graphCanFile: Bool
 
     public init(
         accountId: String,
@@ -299,7 +307,8 @@ public struct Account: Sendable, Equatable {
         state: AccountState,
         stateReason: String?,
         sortOrder: Int64,
-        username: String? = nil
+        username: String? = nil,
+        graphCanFile: Bool = false
     ) {
         self.accountId = accountId
         self.kind = kind
@@ -308,6 +317,33 @@ public struct Account: Sendable, Equatable {
         self.stateReason = stateReason
         self.sortOrder = sortOrder
         self.username = username
+        self.graphCanFile = graphCanFile
+    }
+}
+
+extension Account {
+    /// Whether the account signs in with a password the user can change
+    /// here: a generic IMAP one. Bridge's comes from Bridge.
+    public var changesPassword: Bool { kind == .imap && username != nil }
+
+    /// Whether a worker keeps the account in step with a server, so that
+    /// it has a condition to show (spec/08 "Activity / account health").
+    public var syncs: Bool { kind != .local }
+
+    /// Whether its sign-in can be renewed here: a Bridge account's
+    /// password comes from Bridge.
+    public var signsInAgain: Bool { syncs && (kind != .imap || changesPassword) }
+
+    /// What the button that brings back its sign-in says (spec/08).
+    public var signInTitle: String { changesPassword ? "Change Password…" : "Sign in again" }
+
+    /// Whether its mail can be marked read and starred (spec/07 "Flags").
+    public var takesFlags: Bool {
+        switch kind {
+        case .proton, .imap: true
+        case .graph: graphCanFile
+        case .local: false
+        }
     }
 }
 
@@ -339,6 +375,15 @@ public struct Mailbox: Sendable, Equatable {
     public var name: String
     public var delimiter: String?
     public var role: MailboxRole?
+    /// Whether the user chose this folder for its role (spec/04 "Generic
+    /// IMAP roles").
+    public var roleChosen: Bool
+    /// Whether archiving moves here though it is no folder: Gmail's All
+    /// Mail (spec/04 "Gmail").
+    public var takesArchived: Bool
+    /// Whether the server no longer lists it. Its archived messages stay;
+    /// nothing can be filed into it.
+    public var gone: Bool
     public var kind: MailboxKind
     public var selectable: Bool
     public var total: UInt64
@@ -350,6 +395,9 @@ public struct Mailbox: Sendable, Equatable {
         name: String,
         delimiter: String?,
         role: MailboxRole?,
+        roleChosen: Bool = false,
+        takesArchived: Bool = false,
+        gone: Bool = false,
         kind: MailboxKind,
         selectable: Bool,
         total: UInt64,
@@ -360,6 +408,9 @@ public struct Mailbox: Sendable, Equatable {
         self.name = name
         self.delimiter = delimiter
         self.role = role
+        self.roleChosen = roleChosen
+        self.takesArchived = takesArchived
+        self.gone = gone
         self.kind = kind
         self.selectable = selectable
         self.total = total
@@ -749,16 +800,22 @@ public struct BodyLease: Sendable, Equatable {
     public var filePath: String
     public var byteLength: UInt64
     public var remoteContentBlocked: UInt32
+    /// The domain the message claims to come from, when the account's own
+    /// mail server says it failed that domain's check (spec/10 "Trust
+    /// display").
+    public var failedSender: String?
     public var warnings: [RenderWarning]
     public var manifestPath: String?
 
     public init(leaseId: String, kind: BodyKind, filePath: String, byteLength: UInt64,
-                remoteContentBlocked: UInt32, warnings: [RenderWarning], manifestPath: String?) {
+                remoteContentBlocked: UInt32, failedSender: String? = nil, warnings: [RenderWarning],
+                manifestPath: String?) {
         self.leaseId = leaseId
         self.kind = kind
         self.filePath = filePath
         self.byteLength = byteLength
         self.remoteContentBlocked = remoteContentBlocked
+        self.failedSender = failedSender
         self.warnings = warnings
         self.manifestPath = manifestPath
     }

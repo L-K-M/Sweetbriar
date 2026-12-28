@@ -104,10 +104,26 @@ enum MainToolbar {
         }
     }
 
+    /// A button's help tag: the command and its keys, from the list of
+    /// shortcuts that a test compares with the menu bar.
+    static func tip(for title: String) -> String {
+        let command =
+            switch title {
+            case "Mark as Read", "Mark as Unread": "Mark as Read or Unread"
+            case "Star", "Unstar": "Star or Unstar"
+            default: title
+            }
+        let rows = ShortcutCatalog.sections.lazy.flatMap(\.rows)
+        guard let keys = rows.first(where: { $0.action == command })?.keys, !keys.isEmpty else {
+            return title
+        }
+        return "\(title) (\(keys))"
+    }
+
     private static func configure(_ item: NSToolbarItem, title: String, symbol: String) {
         item.label = title
         item.paletteLabel = title
-        item.toolTip = title
+        item.toolTip = tip(for: title)
         item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
         item.autovalidates = true
     }

@@ -303,6 +303,21 @@ uint64_t uniffi_sb_ffi_fn_method_core_bridge_certificate(uint64_t ptr, uint64_t 
 uint64_t uniffi_sb_ffi_fn_method_core_cancel_proton_sign_in(uint64_t ptr, uint64_t token, RustBuffer sign_in_id
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_CHECK_FOR_NEW_MAIL
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_CHECK_FOR_NEW_MAIL
+uint64_t uniffi_sb_ffi_fn_method_core_check_for_new_mail(uint64_t ptr
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_CHOOSE_FOLDER
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_CHOOSE_FOLDER
+uint64_t uniffi_sb_ffi_fn_method_core_choose_folder(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer account_id, RustBuffer role, RustBuffer mailbox_id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_CONNECT_GRAPH
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_CONNECT_GRAPH
+uint64_t uniffi_sb_ffi_fn_method_core_connect_graph(uint64_t ptr, uint64_t token, RustBuffer key, RustBuffer tenant, RustBuffer client, RustBuffer code, RustBuffer verifier
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_CONTINUE_PROTON_SIGN_IN
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_CONTINUE_PROTON_SIGN_IN
 uint64_t uniffi_sb_ffi_fn_method_core_continue_proton_sign_in(uint64_t ptr, uint64_t token, RustBuffer sign_in_id, RustBuffer step
@@ -323,6 +338,11 @@ uint64_t uniffi_sb_ffi_fn_method_core_pause_account(uint64_t ptr, uint64_t token
 uint64_t uniffi_sb_ffi_fn_method_core_proton_verification(uint64_t ptr, uint64_t token, RustBuffer account_id
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_REPORT_HANG
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_REPORT_HANG
+uint64_t uniffi_sb_ffi_fn_method_core_report_hang(uint64_t ptr, uint32_t milliseconds
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_RESOLVE_BREAKER_EVENT
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_RESOLVE_BREAKER_EVENT
 uint64_t uniffi_sb_ffi_fn_method_core_resolve_breaker_event(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer event_id, RustBuffer resolution
@@ -333,6 +353,11 @@ uint64_t uniffi_sb_ffi_fn_method_core_resolve_breaker_event(uint64_t ptr, uint64
 uint64_t uniffi_sb_ffi_fn_method_core_resume_account(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer account_id
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_RETRY_CONNECTIONS
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_RETRY_CONNECTIONS
+uint64_t uniffi_sb_ffi_fn_method_core_retry_connections(uint64_t ptr
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SET_APP_ACTIVE
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SET_APP_ACTIVE
 uint64_t uniffi_sb_ffi_fn_method_core_set_app_active(uint64_t ptr, int8_t active
@@ -341,6 +366,11 @@ uint64_t uniffi_sb_ffi_fn_method_core_set_app_active(uint64_t ptr, int8_t active
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_UPDATE_ACCOUNT
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_UPDATE_ACCOUNT
 uint64_t uniffi_sb_ffi_fn_method_core_update_account(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer account_id, RustBuffer display_name
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_UPDATE_IMAP_PASSWORD
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_UPDATE_IMAP_PASSWORD
+uint64_t uniffi_sb_ffi_fn_method_core_update_imap_password(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer account_id, RustBuffer password
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_VERIFY_PROTON_ACCOUNT
@@ -421,6 +451,11 @@ uint64_t uniffi_sb_ffi_fn_method_core_parse_draft_recipients(uint64_t ptr, uint6
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_RECIPIENT_COMPLETIONS
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_RECIPIENT_COMPLETIONS
 uint64_t uniffi_sb_ffi_fn_method_core_recipient_completions(uint64_t ptr, uint64_t token, RustBuffer prefix, uint32_t limit
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SET_IDENTITY_SIGNATURE
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SET_IDENTITY_SIGNATURE
+uint64_t uniffi_sb_ffi_fn_method_core_set_identity_signature(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer identity_id, int64_t expected_revision, RustBuffer signature
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_DIAGNOSTICS_PACKAGE
@@ -693,9 +728,24 @@ uint64_t uniffi_sb_ffi_fn_method_core_resolve_unknown_send(uint64_t ptr, uint64_
 uint64_t uniffi_sb_ffi_fn_method_core_retry_rejected_recipients(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer attempt_id
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SCHEDULE_SEND
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SCHEDULE_SEND
+uint64_t uniffi_sb_ffi_fn_method_core_schedule_send(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer draft_id, RustBuffer revision_id, RustBuffer acks, RustBuffer schedule
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SEND_DRAFT
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SEND_DRAFT
 uint64_t uniffi_sb_ffi_fn_method_core_send_draft(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer draft_id, RustBuffer revision_id, RustBuffer acks
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SEND_SCHEDULED_NOW
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SEND_SCHEDULED_NOW
+uint64_t uniffi_sb_ffi_fn_method_core_send_scheduled_now(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer attempt_id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SET_REPLY_REMINDER
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_SET_REPLY_REMINDER
+uint64_t uniffi_sb_ffi_fn_method_core_set_reply_reminder(uint64_t ptr, uint64_t token, RustBuffer idempotency_key, RustBuffer attempt_id, RustBuffer remind_at_ms
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_FN_METHOD_CORE_ACCOUNTS
@@ -1228,6 +1278,24 @@ uint16_t uniffi_sb_ffi_checksum_method_core_cancel_proton_sign_in(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_CHECK_FOR_NEW_MAIL
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_CHECK_FOR_NEW_MAIL
+uint16_t uniffi_sb_ffi_checksum_method_core_check_for_new_mail(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_CHOOSE_FOLDER
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_CHOOSE_FOLDER
+uint16_t uniffi_sb_ffi_checksum_method_core_choose_folder(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_CONNECT_GRAPH
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_CONNECT_GRAPH
+uint16_t uniffi_sb_ffi_checksum_method_core_connect_graph(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_CONTINUE_PROTON_SIGN_IN
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_CONTINUE_PROTON_SIGN_IN
 uint16_t uniffi_sb_ffi_checksum_method_core_continue_proton_sign_in(void
@@ -1252,6 +1320,12 @@ uint16_t uniffi_sb_ffi_checksum_method_core_proton_verification(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_REPORT_HANG
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_REPORT_HANG
+uint16_t uniffi_sb_ffi_checksum_method_core_report_hang(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_RESOLVE_BREAKER_EVENT
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_RESOLVE_BREAKER_EVENT
 uint16_t uniffi_sb_ffi_checksum_method_core_resolve_breaker_event(void
@@ -1264,6 +1338,12 @@ uint16_t uniffi_sb_ffi_checksum_method_core_resume_account(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_RETRY_CONNECTIONS
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_RETRY_CONNECTIONS
+uint16_t uniffi_sb_ffi_checksum_method_core_retry_connections(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SET_APP_ACTIVE
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SET_APP_ACTIVE
 uint16_t uniffi_sb_ffi_checksum_method_core_set_app_active(void
@@ -1273,6 +1353,12 @@ uint16_t uniffi_sb_ffi_checksum_method_core_set_app_active(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_UPDATE_ACCOUNT
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_UPDATE_ACCOUNT
 uint16_t uniffi_sb_ffi_checksum_method_core_update_account(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_UPDATE_IMAP_PASSWORD
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_UPDATE_IMAP_PASSWORD
+uint16_t uniffi_sb_ffi_checksum_method_core_update_imap_password(void
     
 );
 #endif
@@ -1369,6 +1455,12 @@ uint16_t uniffi_sb_ffi_checksum_method_core_parse_draft_recipients(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_RECIPIENT_COMPLETIONS
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_RECIPIENT_COMPLETIONS
 uint16_t uniffi_sb_ffi_checksum_method_core_recipient_completions(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SET_IDENTITY_SIGNATURE
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SET_IDENTITY_SIGNATURE
+uint16_t uniffi_sb_ffi_checksum_method_core_set_identity_signature(void
     
 );
 #endif
@@ -1696,9 +1788,27 @@ uint16_t uniffi_sb_ffi_checksum_method_core_retry_rejected_recipients(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SCHEDULE_SEND
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SCHEDULE_SEND
+uint16_t uniffi_sb_ffi_checksum_method_core_schedule_send(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SEND_DRAFT
 #define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SEND_DRAFT
 uint16_t uniffi_sb_ffi_checksum_method_core_send_draft(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SEND_SCHEDULED_NOW
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SEND_SCHEDULED_NOW
+uint16_t uniffi_sb_ffi_checksum_method_core_send_scheduled_now(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SET_REPLY_REMINDER
+#define UNIFFI_FFIDEF_UNIFFI_SB_FFI_CHECKSUM_METHOD_CORE_SET_REPLY_REMINDER
+uint16_t uniffi_sb_ffi_checksum_method_core_set_reply_reminder(void
     
 );
 #endif

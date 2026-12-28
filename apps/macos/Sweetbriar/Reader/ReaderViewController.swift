@@ -9,6 +9,17 @@ enum ReaderPage: Equatable {
     case up
 }
 
+/// What closing a reader does with a note still being edited.
+enum PendingNotes {
+    /// Saved, and awaited where the close awaits: the archive the note
+    /// was typed against stays, as on a quit.
+    case save
+    /// Dropped: a restore was admitted or swapped the archive the note
+    /// was typed against, or the core closed, and no replaced-store
+    /// content may be saved back (spec/08 "Backups and restore").
+    case drop
+}
+
 @MainActor
 final class ReaderViewController: NSViewController {
     let model: ReaderModel
@@ -33,6 +44,13 @@ final class ReaderViewController: NSViewController {
 
     /// A note save `close` started, awaited by `closeAndWait`.
     private var closingNote: Task<Void, Never>?
+    /// Whether a restore is under way, from its admission to its
+    /// outcome. A close then saves no note: the save could wait out the
+    /// swap on the core's lock and land in the restored archive (spec/08
+    /// "Backups and restore"). Not `canWrite`, which a quit also clears
+    /// before its retirement saves the notes still being edited.
+    private let isRestoring: @MainActor () -> Bool
+    private let reportClosingNoteError: @MainActor (any Error) -> Void
     /// Which commit owns `closingNote`: a commit made while one is in
     /// flight must not be cleared by the older task finishing.
     private var closingGeneration: UInt = 0
@@ -42,6 +60,13 @@ final class ReaderViewController: NSViewController {
     /// shows. A tag or note write re-renders the same message over the
     /// same rendition; keeping the pane avoids a flicker, a scroll reset
     /// and an inline-image re-decode.
+    // A reader selection can present its body many times as the rendition changes.
+    private var onFirstBodyPresented: (() -> Void)?
+    /// The message to prepare once one is shown, given it and the one
+    /// shown before it (spec/08 "Preparing the next message").
+    var neighbour: ((_ shown: Int64, _ previous: Int64?) -> Int64?)?
+    /// The message whose body was shown last.
+    private var lastPresentedID: Int64?
     private var shownMessageID: Int64?
     private var shownRenditionToken: String?
     /// Loading and error notes, above the body.
@@ -49,6 +74,20 @@ final class ReaderViewController: NSViewController {
     /// The pane without a message, centered as Mail's: none or several
     /// selected.
     let placeholder = NSTextField(wrappingLabelWithString: "No message selected")
+    /// The account's own server says the message isn't from its sender.
+    let senderWarning = NSTextField(wrappingLabelWithString: "")
+    private lazy var senderWarningRow: NSStackView = {
+        let icon = NSImageView(
+            image: NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Warning")
+                ?? NSImage())
+        icon.contentTintColor = .systemOrange
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        let row = NSStackView(views: [icon, senderWarning])
+        row.alignment = .firstBaseline
+        row.spacing = 6
+        row.isHidden = true
+        return row
+    }()
     let remoteContent = NSTextField(labelWithString: "")
     let sourceButton = NSButton(title: "View Source", target: nil, action: nil)
     let readingViewToggle = NSButton(checkboxWithTitle: "Reading View", target: nil, action: nil)
@@ -66,11 +105,18 @@ final class ReaderViewController: NSViewController {
     /// The tint the header shows, if any.
     private(set) var headerTint: MessageWindowTint?
     private let reads = ArchiveViewTasks()
+    /// Asks where Save As… puts a file; tests answer for the user.
+    lazy var chooseDestination: @MainActor (String) async -> URL? = { [weak self] in
+        await self?.askForDestination($0)
+    }
     private let memory: ReadingViewMemory
     private let opener: @MainActor (URL) -> Bool
     /// Tests answer a warned link themselves; nil asks the user with a
     /// sheet on this reader's window (`LinkWarningAlert`).
     private let confirmer: (@MainActor (URL, [String]) async -> Bool)?
+    /// Where a `mailto:` destination goes: Sweetbriar's own composer,
+    /// never the system's default mail app (spec/08 "mailto links").
+    private let mailComposer: (@MainActor (URL) -> Bool)?
     /// spec/08's `open_message` span, from a single selection to its body.
     private let latency: LatencyRecorder
     private(set) var html: HTMLReaderView!
@@ -85,11 +131,17 @@ final class ReaderViewController: NSViewController {
             source: UnavailableReadingViewMemorySource()
         ),
         appearance: AppearanceModel? = nil,
-        latency: LatencyRecorder = .shared
+        latency: LatencyRecorder = .shared,
+        mailComposer: (@MainActor (URL) -> Bool)? = nil,
+        isRestoring: @escaping @MainActor () -> Bool = { false },
+        reportClosingNoteError: @escaping @MainActor (any Error) -> Void = { _ in }
     ) {
         self.model = model
+        self.isRestoring = isRestoring
+        self.reportClosingNoteError = reportClosingNoteError
         self.appearance = appearance
         self.latency = latency
+        self.mailComposer = mailComposer
         self.opener = opener
         self.confirmer = confirmer
         self.memory = memory
@@ -113,6 +165,7 @@ final class ReaderViewController: NSViewController {
         }
         html.didShowBody = { [weak self] ticket in
             guard let self, ticket == model.navigationTicket, let id = model.occurrenceID else { return }
+            bodyPresented()
             latency.end(.openMessage, key: id, shownIn: html)
         }
         // Every reader takes the size, whichever window changed it:
@@ -133,6 +186,11 @@ final class ReaderViewController: NSViewController {
             guard let self else { return }
             let ticket = model.navigationTicket
             reads.run { await self.activateLink(url, ticket: ticket) }
+        }
+        plainText.linkActivated = { [weak self] url in
+            guard let self else { return }
+            let ticket = model.navigationTicket
+            reads.run { await self.activateWrittenLink(url, ticket: ticket) }
         }
         if appearance != nil { observeAppearance() }
     }
@@ -181,6 +239,8 @@ final class ReaderViewController: NSViewController {
         recipientsButton.action = #selector(toggleRecipients(_:))
         recipientsButton.setAccessibilityIdentifier("readerRecipients")
         details.addArrangedSubview(recipientsButton)
+        senderWarning.setAccessibilityIdentifier("readerSenderWarning")
+        details.addArrangedSubview(senderWarningRow)
         details.addArrangedSubview(accountChip)
         details.addArrangedSubview(tagPicker)
         details.addArrangedSubview(noteEditor)
@@ -281,6 +341,7 @@ final class ReaderViewController: NSViewController {
         headerTint = tint
         backdrop.tint = tint
         header.textColor = tint?.foreground ?? .labelColor
+        senderWarning.textColor = tint?.foreground ?? .labelColor
         if let message = model.currentMessage { renderHeader(message) }
         for label in [remoteContent, readingNote] {
             label.textColor = tint?.foreground ?? .secondaryLabelColor
@@ -297,8 +358,8 @@ final class ReaderViewController: NSViewController {
     }
 
     @discardableResult
-    func select(_ selection: Set<Int64>) -> Task<Void, Never> {
-        resetSelection(selection)
+    func select(_ selection: Set<Int64>, onBodyPresented: (() -> Void)? = nil) -> Task<Void, Never> {
+        resetSelection(selection, onBodyPresented: onBodyPresented)
         let ticket = model.navigationTicket
         return reads.run { [self] in
             guard ticket == model.navigationTicket else { return }
@@ -306,12 +367,13 @@ final class ReaderViewController: NSViewController {
         }
     }
 
-    func show(selection: Set<Int64>) async {
-        resetSelection(selection)
+    func show(selection: Set<Int64>, onBodyPresented: (() -> Void)? = nil) async {
+        resetSelection(selection, onBodyPresented: onBodyPresented)
         await loadSelection(selection)
     }
 
-    private func resetSelection(_ selection: Set<Int64>) {
+    private func resetSelection(_ selection: Set<Int64>, onBodyPresented: (() -> Void)?) {
+        self.onFirstBodyPresented = selection.count == 1 ? onBodyPresented : nil
         _ = view
         // A different selection drops an unsubmitted tag draft with it.
         if selection.count != 1 || selection.first != model.occurrenceID {
@@ -343,8 +405,26 @@ final class ReaderViewController: NSViewController {
         status.stringValue = "Loading message…"
     }
 
+    /// An explicit flag change can arrive before a selection's body loads.
+    func cancelBodyPresentationAction() {
+        onFirstBodyPresented = nil
+    }
+
+    private func bodyPresented() {
+        let action = onFirstBodyPresented
+        onFirstBodyPresented = nil
+        action?()
+        // Not for another rendition of the message already shown.
+        guard let shown = model.occurrenceID, shown != lastPresentedID else { return }
+        model.prepare(occurrenceID: neighbour?(shown, lastPresentedID))
+        lastPresentedID = shown
+    }
+
     private func loadSelection(_ selection: Set<Int64>) async {
-        guard selection.count == 1, let id = selection.first else { return }
+        guard selection.count == 1, let id = selection.first else {
+            model.prepare(occurrenceID: nil)
+            return
+        }
         guard await model.show(occurrenceID: id) else { return }
         updateReadingToggle()
         clearReadingNote()
@@ -385,6 +465,21 @@ final class ReaderViewController: NSViewController {
         default:
             nil
         }
+    }
+
+    /// The notes about the open body: whether it is from its sender, and
+    /// what was kept from loading.
+    private func renderNotes() {
+        let failed = model.currentLease?.failedSender
+        senderWarning.stringValue = failed.map(Self.senderWarningText) ?? ""
+        senderWarningRow.isHidden = failed == nil
+        let blocked = model.currentLease?.remoteContentBlocked ?? 0
+        remoteContent.stringValue = Self.remoteContentText(blocked)
+        remoteContent.isHidden = blocked == 0
+    }
+
+    private static func senderWarningText(_ domain: String) -> String {
+        "This message may not be from \(domain). Your mail server says it failed that domain's sender check."
     }
 
     /// "1 remote content item blocked", "3 remote content items blocked".
@@ -505,8 +600,23 @@ final class ReaderViewController: NSViewController {
         readingNote.isHidden = false
     }
 
+    private var closeRequested = false
+
     func close() {
-        commitNoteDraft()
+        guard !closeRequested else { return }
+        cancelBodyPresentationAction()
+        prepareNoteForClose()
+        closeRequested = true
+        tearDown()
+    }
+
+    /// Drop a note still being edited, so neither a close nor the
+    /// editor's end of editing saves it (`PendingNotes.drop`).
+    func dropNoteDraft() {
+        noteDraft = nil
+    }
+
+    private func tearDown() {
         if let textSizeObserver {
             NotificationCenter.default.removeObserver(textSizeObserver)
             self.textSizeObserver = nil
@@ -532,28 +642,29 @@ final class ReaderViewController: NSViewController {
     /// `closeAndWait` commits and awaits the save before the teardown,
     /// because a task created inside `close` does not start until
     /// `close` has already closed the model.
-    private func commitNoteDraft() {
-        guard let noteDraft, noteEditor.isEditing else { return }
+    func prepareNoteForClose() {
+        guard !closeRequested, let noteDraft, noteEditor.isEditing, !isRestoring() else { return }
         let messageID = noteDraft.messageId
         let text = noteEditor.text
         let confirmed = noteDraft.note ?? ""
         guard text != confirmed else { return }
-        // Captured before the task: `close` tears the model down as this
-        // close proceeds, and reaching through `self` afterwards would
-        // write to a closed model.
-        let model = self.model
+        // Made before the task: `close` closes the model before the task
+        // runs, and a write through the closed model would be skipped.
+        let write = model.closingNoteWrite(text, messageID: messageID)
         noteSent = (messageID, text)
         // The editor's own end-editing saves through `saveNote`; this
         // covers a first responder that does not resign at all, and is
-        // idempotent so a second call — `closeAndWait` commits before it
-        // tears down, `close` commits again — writes nothing.
+        // idempotent so a second call — the retirement's `close`, then
+        // its `closeAndWait` — writes nothing.
         self.noteDraft?.note = text
         closingGeneration &+= 1
         let generation = closingGeneration
+        let reportClosingNoteError = reportClosingNoteError
         closingNote = Task { @MainActor [weak self] in
             do {
-                try await model.setNote(text, messageID: messageID)
+                try await write()
             } catch {
+                if !Task.isCancelled { reportClosingNoteError(error) }
                 // The pane is on its way out; put the last note the
                 // store confirmed back, so a later open does not show
                 // text the store never took. Only for the message this
@@ -569,13 +680,23 @@ final class ReaderViewController: NSViewController {
         }
     }
 
+    /// The note save a close started, while it runs: a message window
+    /// goes away at once, and `MessageWindows` keeps its save for the
+    /// retirement to await or restore admission to cancel.
+    var noteSaveInFlight: Task<Void, Never>? { closingNote }
+
     func closeAndWait() async {
+        cancelBodyPresentationAction()
         // Commit and await the save before the teardown below: a task
         // created in `close` does not start until this returns, by
-        // which time `model.close()` has already run.
-        commitNoteDraft()
+        // which time `model.close()` has already run. The teardown
+        // doesn't commit again: a save that failed has put the
+        // confirmed note back, and another commit would start a write
+        // nothing awaits.
+        prepareNoteForClose()
+        closeRequested = true
         await closingNote?.value
-        close()
+        tearDown()
         await reads.waitForRetirement()
     }
 
@@ -605,9 +726,7 @@ final class ReaderViewController: NSViewController {
                 renderHeader(message)
                 renderAccountChip(message)
                 sourceButton.title = model.isShowingSource ? "Sender Layout" : "View Source"
-                let blocked = model.currentLease?.remoteContentBlocked ?? 0
-                remoteContent.stringValue = Self.remoteContentText(blocked)
-                remoteContent.isHidden = blocked == 0
+                renderNotes()
                 renderMetadata(message)
                 rebuildAttachments()
             }
@@ -627,9 +746,7 @@ final class ReaderViewController: NSViewController {
             renderHeader(message)
             renderAccountChip(message)
             sourceButton.title = model.isShowingSource ? "Sender Layout" : "View Source"
-            let blocked = model.currentLease?.remoteContentBlocked ?? 0
-            remoteContent.stringValue = Self.remoteContentText(blocked)
-            remoteContent.isHidden = blocked == 0
+            renderNotes()
             renderMetadata(message)
             rebuildAttachments()
         }
@@ -639,6 +756,7 @@ final class ReaderViewController: NSViewController {
            let document = model.readingDocument {
             readingView.show(document)
             readingScroll.isHidden = false
+            bodyPresented()
             noteOpen(showingReading: true)
             return
         }
@@ -655,10 +773,12 @@ final class ReaderViewController: NSViewController {
             plainText.mode = .text
             plainText.text = text
             textScroll.isHidden = false
+            bodyPresented()
         case .source(_, let text):
             plainText.mode = .source
             plainText.text = text
             textScroll.isHidden = false
+            bodyPresented()
         case .unavailable(let error): showError(error)
         case .failed(let error): showError(error)
         case .loading:
@@ -678,9 +798,7 @@ final class ReaderViewController: NSViewController {
         renderHeader(message)
         renderAccountChip(message)
         sourceButton.title = model.isShowingSource ? "Sender Layout" : "View Source"
-        let blocked = model.currentLease?.remoteContentBlocked ?? 0
-        remoteContent.stringValue = Self.remoteContentText(blocked)
-        remoteContent.isHidden = blocked == 0
+        renderNotes()
         renderMetadata(message)
         rebuildAttachments()
     }
@@ -724,7 +842,7 @@ final class ReaderViewController: NSViewController {
         let limit = showsAllRecipients ? nil : Self.collapsedRecipientLimit
         header.attributedStringValue = Self.headerText(
             message, primary: headerTint?.foreground ?? .labelColor,
-            secondary: headerTint?.foreground.withAlphaComponent(0.75) ?? .secondaryLabelColor,
+            secondary: headerTint?.foreground ?? .secondaryLabelColor,
             recipientLimit: limit)
         recipientsButton.isHidden = !Self.hidesRecipients(message)
         recipientsButton.title = showsAllRecipients ? "Show Fewer" : "Show All Recipients"
@@ -791,7 +909,7 @@ final class ReaderViewController: NSViewController {
             }
         }
         let subject = message.headers.subject?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        append(subject.isEmpty ? "(No Subject)" : subject, title, primary)
+        append(subject.isEmpty ? MessagePlaceholderCopy.subject : subject, title, primary)
         line("From:", message.headers.from, names: bold)
         if let recipientLimit {
             let to = message.headers.to
@@ -914,6 +1032,11 @@ final class ReaderViewController: NSViewController {
                 guard let self else { return }
                 self.reads.run { await self.activateAttachment(partID) }
             }
+            let name = attachment.displayName
+            row.onSave = { [weak self] in
+                guard let self else { return }
+                Task { await self.saveAttachment(partID, named: name) }
+            }
         }
         attachments.isHidden = attachments.arrangedSubviews.isEmpty
     }
@@ -929,6 +1052,39 @@ final class ReaderViewController: NSViewController {
         }
     }
 
+    /// Save As…: ask where, then copy the attachment there. Only the
+    /// copy belongs to `reads`: a quit waits for it, never for the panel.
+    func saveAttachment(_ partID: String, named name: String) async {
+        let ticket = model.navigationTicket
+        guard let destination = await chooseDestination(Self.fileName(name)),
+            ticket == model.navigationTicket
+        else { return }
+        await reads.run { [self] in
+            do {
+                try await model.saveAttachment(partID: partID, to: destination)
+            } catch {
+                // Said even when another message is shown by now.
+                showError(error)
+            }
+        }.value
+    }
+
+    /// The sender's name for a file, as the save panel can offer it: no
+    /// path separators, and not hidden by a leading dot.
+    static func fileName(_ name: String) -> String {
+        let flat = name.map { "/:".contains($0) ? "-" : String($0) }.joined()
+        let shown = String(flat.drop { $0 == "." || $0.isWhitespace })
+        return shown.isEmpty ? "Attachment" : shown
+    }
+
+    private func askForDestination(_ name: String) async -> URL? {
+        guard let window = view.window, window.attachedSheet == nil else { return nil }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = name
+        panel.canCreateDirectories = true
+        return await panel.beginSheetModal(for: window) == .OK ? panel.url : nil
+    }
+
     /// Called only by a pane's current, user-activated link policy.
     func activateLink(_ url: URL, ticket: UInt64) async {
         // Both renditions share one click rule: the manifest lists the
@@ -938,10 +1094,21 @@ final class ReaderViewController: NSViewController {
             model.manifest != nil || (model.showsReadingView && model.readingDocument != nil),
             let manifest = model.manifest ?? Self.emptyManifest
         else { return }
-        switch ReaderLinkDecision.decide(url, manifest: manifest) {
+        await follow(ReaderLinkDecision.decide(url, manifest: manifest), ticket: ticket)
+    }
+
+    /// The same for an address the plain-text body spells out. No manifest
+    /// lists it; the text on screen is its record.
+    func activateWrittenLink(_ url: URL, ticket: UInt64) async {
+        guard ticket == model.navigationTicket, plainText.mode == .text else { return }
+        await follow(ReaderLinkDecision.decide(writtenOut: url), ticket: ticket)
+    }
+
+    private func follow(_ decision: ReaderLinkDecision, ticket: UInt64) async {
+        switch decision {
         case .refuse: return
         case .open(let destination):
-            if !opener(destination) { showError(URLError(.badURL)) }
+            openDestination(destination, ticket: ticket)
         case .confirm(let destination, let reasons):
             let confirmed = if let confirmer {
                 await confirmer(destination, reasons)
@@ -949,8 +1116,25 @@ final class ReaderViewController: NSViewController {
                 await LinkWarningAlert.confirm(destination, reasons: reasons, in: view.window)
             }
             guard confirmed, ticket == model.navigationTicket else { return }
-            if !opener(destination) { showError(URLError(.badURL)) }
+            openDestination(destination, ticket: ticket)
         }
+    }
+
+    /// An admitted destination's last step. A `mailto:` one opens
+    /// Sweetbriar's composer, which reports its own refusal; any other
+    /// goes to the system's default app.
+    private func openDestination(_ destination: URL, ticket: UInt64) {
+        guard ticket == model.navigationTicket else { return }
+        guard destination.scheme?.lowercased() == "mailto" else {
+            if !opener(destination) { showError(URLError(.badURL)) }
+            return
+        }
+        guard let mailComposer else {
+            showError(
+                CoreFailure.unavailable(reason: "Email links can't open from this window."))
+            return
+        }
+        _ = mailComposer(destination)
     }
 
     private func showError(_ error: any Error) {

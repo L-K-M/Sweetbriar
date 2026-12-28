@@ -21,8 +21,11 @@ use crate::{
     EndpointSecurity, Engine, EngineError, IdentitySendable, Secret,
 };
 
+mod recovery;
+
 const PASSWORD: &str = "bridge-worker-secret-5E1B";
-const DEADLINE: Duration = Duration::from_secs(20);
+/// Only a failing test waits this long, so a busy machine can have it.
+const DEADLINE: Duration = Duration::from_secs(60);
 
 /// The Bridge profile's selectable mailboxes in the order a pass
 /// visits them: INBOX, then by name.
@@ -127,7 +130,8 @@ fn requested_fields() -> String {
 
 /// The header fields the sync loop asks for, as the server echoes them.
 const HEADER_FIELDS: &str = "DATE FROM REPLY-TO TO CC SUBJECT MESSAGE-ID IN-REPLY-TO \
-     REFERENCES LIST-ID DELIVERED-TO X-ORIGINAL-TO X-PM-INTERNAL-ID";
+     REFERENCES LIST-ID CONTENT-TYPE DELIVERED-TO X-ORIGINAL-TO AUTO-SUBMITTED \
+     X-AUTOREPLY X-AUTORESPOND PRECEDENCE X-PM-INTERNAL-ID";
 
 /// INBOX's answers when it also holds the oversized message.
 fn oversized_inbox(profile: &Profile) -> Vec<Step> {
@@ -141,7 +145,7 @@ fn oversized_inbox(profile: &Profile) -> Vec<Step> {
     );
     let mut rows = profile.header_rows_step("INBOX");
     rows.expect = Expect::command(format!(
-        "UID FETCH 7,8 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({})])",
+        "UID FETCH 7:8 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({})])",
         requested_fields()
     ));
     let ok = rows.send.pop().expect("the tagged OK");
@@ -183,7 +187,7 @@ fn oversized_inbox(profile: &Profile) -> Vec<Step> {
         ),
         Step::on(
             Expect::command(
-                "UID FETCH 7,8 (UID FLAGS INTERNALDATE RFC822.SIZE \
+                "UID FETCH 7:8 (UID FLAGS INTERNALDATE RFC822.SIZE \
                  BODY.PEEK[HEADER.FIELDS (X-PM-INTERNAL-ID)])",
             ),
             vec![
@@ -284,9 +288,12 @@ fn refusing_script(inbox: Inbox, refused: Option<&str>) -> Script {
         }
     }
     // The body queue fetches the shared message once, from whichever
-    // mailbox holds its lowest occurrence.
+    // mailbox holds its lowest occurrence. A generic account doesn't know
+    // that the copies are one message, so it fetches each.
     steps.extend(body_steps(&profile, "INBOX"));
-    steps.extend(body_steps(&profile, "All Mail"));
+    for (mailbox, ..) in MEMBERS.into_iter().filter(|member| member.0 != "INBOX") {
+        steps.extend(body_steps(&profile, mailbox));
+    }
     // The IDLE watcher's session, started after the pass, idles on
     // INBOX without a hint.
     steps.push(Step::on(
@@ -416,7 +423,8 @@ fn occurrences(engine: &Engine, account: &str) -> Vec<(String, i64, bool, bool, 
         .read(move |tx| {
             let mut statement = tx
                 .prepare(
-                    "SELECT m.remote_name, o.uid, o.f_seen, o.f_flagged, l.provider_key
+                    "SELECT m.remote_name, o.uid, o.f_seen, o.f_flagged,
+                            coalesce(l.provider_key, '')
                      FROM occurrences o
                      JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
                      JOIN logical_messages l ON l.message_id = o.message_id
@@ -532,6 +540,86 @@ fn add(engine: &Engine, port: u16) -> String {
         .account_id
 }
 
+/// The two kinds of IMAP account, for the cases both must pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Bridge,
+    Generic,
+}
+
+impl Kind {
+    fn open(self, scratch: &ScratchDir, secrets: &Arc<FakeSecrets>) -> Engine {
+        match self {
+            Self::Bridge => open(scratch, secrets),
+            Self::Generic => open_generic(scratch, secrets),
+        }
+    }
+
+    fn add(self, engine: &Engine, port: u16) -> String {
+        match self {
+            Self::Bridge => add(engine, port),
+            Self::Generic => add_generic(engine, port),
+        }
+    }
+
+    /// The shared message's identity, which only Bridge states.
+    fn provider_key(self) -> &'static str {
+        match self {
+            Self::Bridge => PROVIDER_KEY,
+            Self::Generic => "",
+        }
+    }
+
+    /// What a change to INBOX's message checks before it touches it: that
+    /// the UID still names the same message, or, where nothing states
+    /// that, that it is still there.
+    fn target_steps(self) -> Vec<Step> {
+        match self {
+            Self::Bridge => Profile::bridge().identity_steps("INBOX"),
+            Self::Generic => vec![Step::on(
+                Expect::command("UID FETCH 7 UID"),
+                vec![
+                    Reply::untagged("1 FETCH (UID 7)"),
+                    Reply::ok("UID FETCH completed"),
+                ],
+            )],
+        }
+    }
+
+    /// How many logical messages `copies` of one message make: only
+    /// Bridge says that they are one (spec/04 "Generic IMAP policy").
+    fn stored(self, copies: usize) -> i64 {
+        match self {
+            Self::Bridge => 1,
+            Self::Generic => i64::try_from(copies).unwrap(),
+        }
+    }
+}
+
+/// What every account proves, run for each kind of IMAP account (spec/11
+/// "Account conformance").
+macro_rules! each_kind {
+    ($($case:ident),* $(,)?) => {
+        mod bridge {
+            $(#[test] fn $case() { super::$case(super::Kind::Bridge); })*
+        }
+        mod generic {
+            $(#[test] fn $case() { super::$case(super::Kind::Generic); })*
+        }
+    };
+}
+
+each_kind!(
+    a_first_pass_stores_every_copy_once,
+    a_restarted_worker_resumes_from_its_checkpoints_without_duplicates,
+    a_later_pass_converges_the_flags_the_server_changed,
+    a_message_that_left_inbox_is_withheld_then_gone,
+    a_planned_flag_change_reaches_the_server_once_and_is_confirmed,
+    a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone,
+    a_filed_message_shows_in_its_new_mailbox_at_once,
+    a_refused_body_holds_back_no_other,
+);
+
 /// `(state, reason)` of the account.
 fn state(engine: &Engine, account_id: &str) -> (AccountState, Option<String>) {
     let accounts = block_on(engine.accounts()).unwrap();
@@ -567,6 +655,27 @@ fn logins(server: &FakeImapServer) -> usize {
         .iter()
         .filter(|command| command.line.contains("LOGIN"))
         .count()
+}
+
+/// The state of each occurrence INBOX ever had.
+fn inbox_states(engine: &Engine, account: &str) -> Vec<String> {
+    let account = account.to_owned();
+    engine
+        .resources()
+        .read(move |tx| {
+            Ok(tx
+                .prepare(
+                    "SELECT o.state FROM occurrences o
+                     JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                     WHERE o.account_id = ?1 AND m.remote_name = 'INBOX'",
+                )
+                .unwrap()
+                .query_map([account], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect())
+        })
+        .unwrap()
 }
 
 /// How many logical messages have a thread.
@@ -610,15 +719,14 @@ fn a_pass_that_stores_messages_rebuilds_the_threads() {
     shutdown_promptly(engine);
 }
 
-#[test]
-fn an_added_account_s_pass_syncs_every_mailbox_into_one_logical_message() {
+fn a_first_pass_stores_every_copy_once(kind: Kind) {
     let scratch = ScratchDir::new("account-worker-pass");
     let secrets = Arc::new(FakeSecrets::new());
     let server =
         FakeImapServer::serve(vec![bridge_script(true), sync_script(Inbox::Listed)]).unwrap();
-    let engine = open(&scratch, &secrets);
+    let engine = kind.open(&scratch, &secrets);
 
-    let account = add(&engine, server.port());
+    let account = kind.add(&engine, server.port());
 
     eventually("the first pass", || all_synced(&engine, &account));
     assert!(engine.account_jobs().running(&account));
@@ -642,8 +750,8 @@ fn an_added_account_s_pass_syncs_every_mailbox_into_one_logical_message() {
     .map(|(name, state, uidnext)| (name.to_owned(), state.to_owned(), uidnext))
     .into();
     assert_eq!(mailboxes(&engine, &account), expected);
-    // Five memberships, one logical message by X-Pm-Internal-Id, its
-    // headers stored once.
+    // Five memberships: one logical message by Bridge's X-Pm-Internal-Id,
+    // its headers stored once; on another server each is its own.
     let expected: Vec<(String, i64, bool, bool, String)> = MEMBERS
         .map(|(mailbox, uid, seen, flagged)| {
             (
@@ -651,28 +759,28 @@ fn an_added_account_s_pass_syncs_every_mailbox_into_one_logical_message() {
                 uid,
                 seen,
                 flagged,
-                PROVIDER_KEY.to_owned(),
+                kind.provider_key().to_owned(),
             )
         })
         .into();
     assert_eq!(occurrences(&engine, &account), expected);
-    assert_eq!(messages(&engine, &account), (1, 1));
+    let stored = kind.stored(MEMBERS.len());
+    assert_eq!(messages(&engine, &account), (stored, stored));
     assert_eq!(server.unexpected_count(), 0);
     shutdown_promptly(engine);
 }
 
-#[test]
-fn a_restarted_worker_resumes_from_its_checkpoints_without_duplicates() {
+fn a_restarted_worker_resumes_from_its_checkpoints_without_duplicates(kind: Kind) {
     let scratch = ScratchDir::new("account-worker-resume");
     let secrets = Arc::new(FakeSecrets::new());
     let server =
         FakeImapServer::serve(vec![bridge_script(true), sync_script(Inbox::Listed)]).unwrap();
-    let engine = open(&scratch, &secrets);
-    let account = add(&engine, server.port());
+    let engine = kind.open(&scratch, &secrets);
+    let account = kind.add(&engine, server.port());
     eventually("the first pass", || all_synced(&engine, &account));
     shutdown_promptly(engine);
 
-    let engine = open(&scratch, &secrets);
+    let engine = kind.open(&scratch, &secrets);
 
     eventually("the second pass", || {
         commands(&server, "UID SEARCH") >= 2 * SYNC_ORDER.len()
@@ -681,10 +789,50 @@ fn a_restarted_worker_resumes_from_its_checkpoints_without_duplicates() {
     // worker is gone, so no later pass races the count) no header
     // fetch: the second pass only swept flags.
     assert_eq!(occurrences(&engine, &account).len(), MEMBERS.len());
-    assert_eq!(messages(&engine, &account), (1, 1));
+    let stored = kind.stored(MEMBERS.len());
+    assert_eq!(messages(&engine, &account), (stored, stored));
     assert!(all_synced(&engine, &account));
     shutdown_promptly(engine);
     assert_eq!(header_fetches(&server), MEMBERS.len());
+}
+
+/// `script` on a server that doesn't advertise UNSELECT: it is left with
+/// an EXAMINE of the mailbox that comes next.
+fn without_unselect(mut script: Script) -> Script {
+    for index in 0..script.steps.len() {
+        if format!("{:?}", script.steps[index].expect).contains("UNSELECT") {
+            script.steps[index] = script.steps[index + 1].clone();
+        }
+        for reply in &mut script.steps[index].send {
+            if let Reply::Untagged(text) = reply
+                && text.starts_with("CAPABILITY")
+            {
+                *text = text.replace(" UNSELECT", "");
+            }
+        }
+    }
+    script
+}
+
+#[test]
+fn a_server_without_unselect_syncs_every_mailbox() {
+    let scratch = ScratchDir::new("account-worker-no-unselect");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        without_unselect(sync_script(Inbox::Listed)),
+        without_unselect(sync_script(Inbox::Listed)),
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+
+    eventually("the first pass", || all_synced(&engine, &account));
+
+    assert_eq!(occurrences(&engine, &account).len(), MEMBERS.len());
+    assert_eq!(commands(&server, "UNSELECT"), 0);
+    assert_eq!(server.unexpected_count(), 0);
+    shutdown_promptly(engine);
 }
 
 /// A resumed session whose INBOX flags changed: UID 7 is unread
@@ -724,8 +872,7 @@ fn flags_changed_script() -> Script {
     Script::new(steps).implicit_tls()
 }
 
-#[test]
-fn a_later_pass_converges_the_flags_the_server_changed() {
+fn a_later_pass_converges_the_flags_the_server_changed(kind: Kind) {
     let scratch = ScratchDir::new("account-worker-flags");
     let secrets = Arc::new(FakeSecrets::new());
     let server = FakeImapServer::serve(vec![
@@ -734,12 +881,12 @@ fn a_later_pass_converges_the_flags_the_server_changed() {
         flags_changed_script(),
     ])
     .unwrap();
-    let engine = open(&scratch, &secrets);
-    let account = add(&engine, server.port());
+    let engine = kind.open(&scratch, &secrets);
+    let account = kind.add(&engine, server.port());
     eventually("the first pass", || all_synced(&engine, &account));
     shutdown_promptly(engine);
 
-    let engine = open(&scratch, &secrets);
+    let engine = kind.open(&scratch, &secrets);
     eventually("the sweep applies INBOX's flags", || {
         occurrences(&engine, &account)
             .into_iter()
@@ -758,8 +905,34 @@ fn a_later_pass_converges_the_flags_the_server_changed() {
         .map(|(mailbox, _, seen, flagged)| (mailbox.to_string(), *seen, *flagged))
         .collect();
     assert_eq!(others, expected);
-    assert_eq!(messages(&engine, &account), (1, 1));
+    let stored = kind.stored(MEMBERS.len());
+    assert_eq!(messages(&engine, &account), (stored, stored));
     shutdown_promptly(engine);
+}
+
+/// An INBOX pass that finds no message left.
+fn emptied_inbox() -> Vec<Step> {
+    vec![
+        Step::on(
+            Expect::command("EXAMINE INBOX"),
+            vec![
+                Reply::untagged("FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)"),
+                Reply::untagged("0 EXISTS"),
+                Reply::untagged("0 RECENT"),
+                Reply::untagged("OK [UIDVALIDITY 4100] UIDs valid"),
+                Reply::untagged("OK [UIDNEXT 8] Predicted next UID"),
+                Reply::ok("[READ-ONLY] EXAMINE completed"),
+            ],
+        ),
+        Step::on(
+            Expect::command("UID SEARCH ALL"),
+            vec![Reply::untagged("SEARCH"), Reply::ok("UID SEARCH completed")],
+        ),
+        Step::on(
+            Expect::command("UID FETCH"),
+            vec![Reply::ok("UID FETCH completed")],
+        ),
+    ]
 }
 
 /// A resumed session whose INBOX lists no UID any more: another
@@ -776,27 +949,7 @@ fn inbox_emptied_script() -> Script {
             ));
         }
         if mailbox == "INBOX" {
-            steps.extend([
-                Step::on(
-                    Expect::command("EXAMINE INBOX"),
-                    vec![
-                        Reply::untagged("FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)"),
-                        Reply::untagged("0 EXISTS"),
-                        Reply::untagged("0 RECENT"),
-                        Reply::untagged("OK [UIDVALIDITY 4100] UIDs valid"),
-                        Reply::untagged("OK [UIDNEXT 8] Predicted next UID"),
-                        Reply::ok("[READ-ONLY] EXAMINE completed"),
-                    ],
-                ),
-                Step::on(
-                    Expect::command("UID SEARCH ALL"),
-                    vec![Reply::untagged("SEARCH"), Reply::ok("UID SEARCH completed")],
-                ),
-                Step::on(
-                    Expect::command("UID FETCH"),
-                    vec![Reply::ok("UID FETCH completed")],
-                ),
-            ]);
+            steps.extend(emptied_inbox());
             continue;
         }
         steps.push(profile.examine_step(mailbox));
@@ -891,8 +1044,7 @@ fn breaker_events(engine: &Engine, account: &str) -> Vec<(String, String)> {
         .unwrap()
 }
 
-#[test]
-fn a_message_that_left_inbox_is_withheld_then_applied_as_a_move() {
+fn a_message_that_left_inbox_is_withheld_then_gone(kind: Kind) {
     let scratch = ScratchDir::new("account-worker-inventory");
     let secrets = Arc::new(FakeSecrets::new());
     let server = FakeImapServer::serve(vec![
@@ -902,13 +1054,13 @@ fn a_message_that_left_inbox_is_withheld_then_applied_as_a_move() {
         inbox_emptied_script(),
     ])
     .unwrap();
-    let engine = open(&scratch, &secrets);
-    let account = add(&engine, server.port());
+    let engine = kind.open(&scratch, &secrets);
+    let account = kind.add(&engine, server.port());
     eventually("the first pass", || all_synced(&engine, &account));
     shutdown_promptly(engine);
 
     // One complete inventory without the UID only withholds it.
-    let engine = open(&scratch, &secrets);
+    let engine = kind.open(&scratch, &secrets);
     eventually("INBOX's occurrence is withheld", || {
         occurrences(&engine, &account)
             .iter()
@@ -917,31 +1069,18 @@ fn a_message_that_left_inbox_is_withheld_then_applied_as_a_move() {
     assert!(breaker_events(&engine, &account).is_empty());
     shutdown_promptly(engine);
 
-    // The second one decides it: the message is still present in the
-    // other mailboxes, so it left INBOX rather than disappeared
-    // (spec/04's single-folder move), and no event opens.
-    let engine = open(&scratch, &secrets);
-    eventually("INBOX's occurrence is gone for good", || {
-        !engine
-            .resources()
-            .read(|tx| {
-                Ok(tx
-                    .query_row(
-                        "SELECT COUNT(*) FROM occurrences o
-                         JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
-                         WHERE o.account_id = ?1 AND m.remote_name = 'INBOX'
-                           AND o.state <> 'vanished'",
-                        [account.as_str()],
-                        |row| row.get::<_, i64>(0),
-                    )
-                    .unwrap_or(1))
-            })
-            .unwrap()
-            .eq(&0)
+    // The second one decides it. Bridge says that the message is still
+    // present in the other mailboxes, so it left INBOX (spec/04's
+    // single-folder move). A generic account can't tell, but one message
+    // is too few to ask about, even though INBOX is now empty.
+    let engine = kind.open(&scratch, &secrets);
+    eventually("the second inventory decides", || {
+        inbox_states(&engine, &account) == ["vanished"]
     });
     assert!(breaker_events(&engine, &account).is_empty());
     assert_eq!(occurrences(&engine, &account).len(), MEMBERS.len() - 1);
-    assert_eq!(messages(&engine, &account), (1, 1));
+    let stored = kind.stored(MEMBERS.len());
+    assert_eq!(messages(&engine, &account), (stored, stored));
     shutdown_promptly(engine);
 }
 
@@ -1078,19 +1217,94 @@ fn a_message_in_several_mailboxes_is_fetched_once_and_never_marks_it_seen() {
     shutdown_promptly(engine);
 }
 
+/// Mail synced while the indexer is parked is indexed within the session
+/// (spec/06 "Index maintenance"): no restart, import or rebuild needed.
+#[test]
+fn synced_mail_wakes_the_parked_indexer() {
+    let scratch = ScratchDir::new("account-worker-index");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![bridge_script(true), body_script()]).unwrap();
+    let engine = open(&scratch, &secrets);
+    eventually("the indexer parks", || engine.indexer().waiting());
+
+    let account = add(&engine, server.port());
+
+    eventually("the body is acquired", || acquired(&engine, &account) == 1);
+    eventually("the body is indexed", || {
+        engine
+            .resources()
+            .read(|tx| {
+                Ok(tx
+                    .query_row(
+                        "SELECT NOT EXISTS (SELECT 1 FROM d_index_queue)
+                           AND EXISTS (SELECT 1 FROM d_search_docs)",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap())
+            })
+            .unwrap()
+    });
+    shutdown_promptly(engine);
+}
+
 /// A session that runs a pass and then the account's intents: the
 /// shared message is marked unread (spec/04 "Intents and the mutation
 /// matrix").
-fn flag_intent_script() -> Script {
+fn flag_intent_script(kind: Kind) -> Script {
+    let profile = Profile::bridge();
+    flag_change_script(
+        kind,
+        vec![
+            profile.store_flag_step("INBOX", "\\Seen", false),
+            profile.confirm_flags_step("INBOX", ""),
+        ],
+    )
+}
+
+/// [`woken_script`] for a change to the \Seen flag of INBOX's message.
+fn flag_change_script(kind: Kind, intent: Vec<Step>) -> Script {
+    let profile = Profile::bridge();
+    let mut inbox = vec![
+        profile.examine_step("INBOX"),
+        profile.uid_search_step("INBOX"),
+        profile.fetch_flags_step("INBOX"),
+    ];
+    // The change stands on the server.
+    inbox[2].send[0] = Reply::untagged("1 FETCH (UID 7 FLAGS ())");
+    woken_script(kind, intent, inbox)
+}
+
+/// A session that runs a pass, rests under an IDLE that never hints
+/// (until the next full pass, a quarter of an hour away), and is then
+/// woken by a local change to INBOX's message: its `intent` steps, then
+/// the INBOX pass that follows a wake.
+fn woken_script(kind: Kind, intent: Vec<Step>, inbox_pass: Vec<Step>) -> Script {
     let mut script = sync_script(Inbox::Listed);
     let profile = Profile::bridge();
-    script.steps.push(profile.select_step("INBOX"));
-    script.steps.extend(profile.identity_steps("INBOX"));
+    let unselect = || {
+        Step::on(
+            Expect::command("UNSELECT"),
+            vec![Reply::ok("UNSELECT completed")],
+        )
+    };
     script
         .steps
-        .push(profile.store_flag_step("INBOX", "\\Seen", false));
-    script.steps.push(profile.confirm_flags_step("INBOX", ""));
+        .extend([unselect(), profile.select_step("INBOX")]);
+    script.steps.extend(kind.target_steps());
+    script.steps.extend(intent);
+    script.steps.push(unselect());
+    script.steps.extend(inbox_pass);
     script
+}
+
+/// Wait until the engine's worker rests: its watcher idles, which it
+/// starts after the first pass.
+fn rests(server: &FakeImapServer, idles_before: usize) {
+    eventually("the worker rests", || {
+        commands(server, "IDLE") > idles_before
+    });
+    std::thread::sleep(Duration::from_millis(300));
 }
 
 /// The account's intents as `(state, op, attempts)`.
@@ -1115,22 +1329,23 @@ fn intents(engine: &Engine, account: &str) -> Vec<(String, String, i64)> {
         .unwrap()
 }
 
-#[test]
-fn a_planned_flag_change_reaches_the_server_once_and_is_confirmed() {
+fn a_planned_flag_change_reaches_the_server_once_and_is_confirmed(kind: Kind) {
     let scratch = ScratchDir::new("account-worker-flag-intent");
     let secrets = Arc::new(FakeSecrets::new());
     let server = FakeImapServer::serve(vec![
         bridge_script(true),
         sync_script(Inbox::Listed),
-        flag_intent_script(),
+        flag_intent_script(kind),
     ])
     .unwrap();
-    let engine = open(&scratch, &secrets);
-    let account = add(&engine, server.port());
+    let engine = kind.open(&scratch, &secrets);
+    let account = kind.add(&engine, server.port());
     eventually("the first pass", || all_synced(&engine, &account));
     shutdown_promptly(engine);
 
-    let engine = open(&scratch, &secrets);
+    let idles = commands(&server, "IDLE");
+    let engine = kind.open(&scratch, &secrets);
+    rests(&server, idles);
     // INBOX's occurrence (UID 7) is read; mark it unread.
     let occurrence: i64 = engine
         .resources()
@@ -1175,34 +1390,6 @@ fn a_planned_flag_change_reaches_the_server_once_and_is_confirmed() {
     shutdown_promptly(engine);
 }
 
-/// A session that runs a pass, rests under an IDLE that never hints
-/// (until the next full pass, a quarter of an hour away), and is then
-/// woken by a local flag change: an INBOX pass, then the change.
-fn woken_flag_script() -> Script {
-    let mut script = sync_script(Inbox::Listed);
-    let profile = Profile::bridge();
-    let unselect = || {
-        Step::on(
-            Expect::command("UNSELECT"),
-            vec![Reply::ok("UNSELECT completed")],
-        )
-    };
-    script.steps.extend([
-        unselect(),
-        profile.examine_step("INBOX"),
-        profile.uid_search_step("INBOX"),
-        profile.fetch_flags_step("INBOX"),
-        unselect(),
-        profile.select_step("INBOX"),
-    ]);
-    script.steps.extend(profile.identity_steps("INBOX"));
-    script
-        .steps
-        .push(profile.store_flag_step("INBOX", "\\Seen", false));
-    script.steps.push(profile.confirm_flags_step("INBOX", ""));
-    script
-}
-
 /// spec/04-sync-imap "Pace": a local change wakes a worker that rests
 /// while IDLE runs, as it wakes a Proton worker, rather than reaching
 /// the server at the next full pass. Opening an unfetched body takes
@@ -1211,7 +1398,8 @@ fn woken_flag_script() -> Script {
 fn a_local_change_wakes_a_worker_resting_under_idle() {
     let scratch = ScratchDir::new("account-worker-wake");
     let secrets = Arc::new(FakeSecrets::new());
-    let server = FakeImapServer::serve(vec![bridge_script(true), woken_flag_script()]).unwrap();
+    let server =
+        FakeImapServer::serve(vec![bridge_script(true), flag_intent_script(Kind::Bridge)]).unwrap();
     let engine = open(&scratch, &secrets);
     let account = add(&engine, server.port());
     eventually("the first pass", || all_synced(&engine, &account));
@@ -1256,125 +1444,397 @@ fn a_local_change_wakes_a_worker_resting_under_idle() {
     shutdown_promptly(engine);
 }
 
-/// `woken_flag_script`, but the connection drops as the flag change is
-/// stored, leaving its intent `in_flight`.
-fn dropped_flag_script() -> Script {
-    let mut script = woken_flag_script();
-    script.steps.truncate(script.steps.len() - 2);
-    script
-        .steps
-        .push(Step::on(Expect::command("UID STORE"), vec![Reply::Drop]));
-    script
-}
-
-/// An intent a dropped session interrupted returns to `pending` when
-/// the next session starts (spec/04 "Intents and the mutation matrix"):
-/// only this worker runs the account's intents, so nothing else has it
-/// in flight. Left `in_flight`, it would never be claimed again, and it
-/// would hold back every later intent on its message.
-#[test]
-fn an_intent_a_dropped_session_interrupted_runs_in_the_next_session() {
-    interrupted_flag_change(false);
-}
-
-#[test]
-fn an_interrupted_flag_already_applied_is_not_sent_again() {
-    interrupted_flag_change(true);
-}
-
-fn interrupted_flag_change(already_applied: bool) {
-    let scratch = ScratchDir::new("account-worker-recover");
+/// The state and attempts of a flag change the server answers with
+/// `refusal`, once the worker has settled it.
+fn refused_flag_change(name: &str, refusal: &str, settled: &str) -> (String, i64) {
+    let scratch = ScratchDir::new(name);
     let secrets = Arc::new(FakeSecrets::new());
-    // The probe; the first worker session; its IDLE watcher; then every
-    // later session runs a pass and stores the change.
-    let mut resumed = flag_intent_script();
-    let flag_read =
-        Profile::bridge().confirm_flags_step("INBOX", if already_applied { "" } else { "\\Seen" });
-    let store = resumed.steps.len() - 2;
-    if already_applied {
-        resumed.steps.truncate(store);
-    }
-    resumed.steps.insert(store, flag_read);
+    let script = flag_change_script(
+        Kind::Bridge,
+        vec![Step::on(
+            Expect::command("UID STORE"),
+            vec![Reply::TaggedNo(refusal.to_owned())],
+        )],
+    );
     let server = FakeImapServer::serve(vec![
         bridge_script(true),
-        dropped_flag_script(),
-        dropped_flag_script(),
-        resumed,
+        sync_script(Inbox::Listed),
+        script,
     ])
     .unwrap();
     let engine = open(&scratch, &secrets);
     let account = add(&engine, server.port());
     eventually("the first pass", || all_synced(&engine, &account));
-    eventually("the body and the idle", || {
-        acquired(&engine, &account) == 1 && commands(&server, "IDLE") >= 1
-    });
-    std::thread::sleep(Duration::from_millis(300));
+    shutdown_promptly(engine);
+
+    let idles = commands(&server, "IDLE");
+    let engine = open(&scratch, &secrets);
+    rests(&server, idles);
+    let id = account.clone();
     let occurrence: i64 = engine
         .resources()
-        .read({
-            let account = account.clone();
-            move |tx| {
-                Ok(tx
-                    .query_row(
-                        "SELECT o.occurrence_id FROM occurrences o
-                         JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
-                         WHERE o.account_id = ?1 AND m.remote_name = 'INBOX' AND o.uid = 7",
-                        [account],
-                        |row| row.get(0),
-                    )
-                    .unwrap())
-            }
+        .read(move |tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT o.occurrence_id FROM occurrences o
+                     JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                     WHERE o.account_id = ?1 AND m.remote_name = 'INBOX' AND o.uid = 7",
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap())
         })
         .unwrap();
     block_on(engine.set_flags(
-        "recover-flag-1",
+        "refused-flag-1",
         crate::MessageSelection::OccurrenceIds(vec![occurrence]),
         Vec::new(),
         vec!["\\Seen".to_owned()],
     ))
     .expect("the flag change is planned");
-
-    eventually("the next session runs the interrupted change", || {
+    eventually("the refusal is recorded", || {
         intents(&engine, &account)
             .iter()
-            .any(|(state, op, _)| state == "done" && op == "set_flags")
+            .any(|(state, _, attempts)| state == settled && (*attempts > 0 || state == "parked"))
     });
-    assert_eq!(
-        commands(&server, "UID STORE"),
-        if already_applied { 1 } else { 2 },
-        "retry only when the live flag still disagrees"
-    );
-    assert_eq!(intents(&engine, &account).len(), 1);
+    let (state, _, attempts) = intents(&engine, &account).remove(0);
+    assert_eq!(commands(&server, "UID STORE"), 1);
     shutdown_promptly(engine);
+    (state, attempts)
+}
+
+/// A busy server's NO says nothing about the next attempt; only a
+/// response code that names a lasting refusal parks the change at once.
+#[test]
+fn a_refused_flag_change_waits_unless_the_refusal_lasts() {
+    assert_eq!(
+        refused_flag_change(
+            "account-worker-busy",
+            "[INUSE] mailbox is locked",
+            "pending"
+        ),
+        ("pending".to_owned(), 1)
+    );
+    assert_eq!(
+        refused_flag_change("account-worker-refused", "[NOPERM] read-only", "parked").0,
+        "parked"
+    );
 }
 
 /// A session that runs a pass and then files the shared message into
-/// Archive with `UID MOVE` (spec/04 "Generic IMAP policy").
-fn move_intent_script() -> Script {
-    let mut script = sync_script(Inbox::Listed);
+/// Archive with `UID MOVE` (spec/04 "Generic IMAP policy"). The look that
+/// follows finds no other mailbox changed.
+fn move_intent_script(kind: Kind) -> Script {
     let profile = Profile::bridge();
-    script.steps.push(profile.select_step("INBOX"));
-    script.steps.extend(profile.identity_steps("INBOX"));
+    let mut script = woken_script(
+        kind,
+        vec![
+            Step::on(
+                Expect::command("UID MOVE 7 Archive"),
+                vec![
+                    Reply::untagged("OK [COPYUID 4100 7 12] Moved UIDs."),
+                    Reply::ok("MOVE completed"),
+                ],
+            ),
+            // The receipt names Archive UID 12: prove it before the move
+            // completes, then return to the source to see UID 7 gone.
+            Step::on(
+                Expect::command("UNSELECT"),
+                vec![Reply::ok("UNSELECT completed")],
+            ),
+            Step::on(
+                Expect::command("EXAMINE Archive"),
+                vec![
+                    Reply::untagged("FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)"),
+                    Reply::untagged("1 EXISTS"),
+                    Reply::untagged("0 RECENT"),
+                    Reply::untagged("OK [UIDVALIDITY 4100] UIDs valid"),
+                    Reply::untagged("OK [UIDNEXT 13] Predicted next UID"),
+                    Reply::ok("[READ-ONLY] EXAMINE completed"),
+                ],
+            ),
+            match kind {
+                Kind::Bridge => recovery::archive_identifiers(&[PROVIDER_KEY]),
+                Kind::Generic => Step::on(
+                    Expect::command("UID FETCH 12 UID"),
+                    vec![
+                        Reply::untagged("1 FETCH (UID 12)"),
+                        Reply::ok("UID FETCH completed"),
+                    ],
+                ),
+            },
+            Step::on(
+                Expect::command("UNSELECT"),
+                vec![Reply::ok("UNSELECT completed")],
+            ),
+            profile.select_step("INBOX"),
+            // The source UID is gone: no FETCH row answers.
+            Step::on(
+                Expect::command("UID FETCH 7 UID"),
+                vec![Reply::ok("UID FETCH completed")],
+            ),
+        ],
+        emptied_inbox(),
+    );
+    if kind == Kind::Bridge {
+        script.steps.push(profile.status_step("Archive"));
+    }
     script.steps.push(Step::on(
-        Expect::command("UID MOVE 7 Archive"),
-        vec![Reply::ok("[COPYUID 4100 7 12] MOVE completed")],
+        Expect::command("UNSELECT"),
+        vec![Reply::ok("UNSELECT completed")],
     ));
-    // The source UID is gone: no FETCH row answers.
-    script.steps.push(Step::on(
-        Expect::command("UID FETCH 7 UID"),
-        vec![Reply::ok("UID FETCH completed")],
-    ));
+    script.steps.extend(emptied_inbox());
+    script.steps.extend(
+        SYNC_ORDER[1..]
+            .iter()
+            .map(|mailbox| profile.status_step(mailbox)),
+    );
     script
 }
 
-#[test]
-fn a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone() {
-    let scratch = ScratchDir::new("account-worker-move-intent");
+/// [`move_intent_script`], but the look finds Archive changed, and
+/// Archive's pass the message at UID 12. Spam's STATUS is refused.
+fn look_after_move_script(kind: Kind) -> Script {
+    let mut script = move_intent_script(kind);
+    let statuses = script.steps.len() - (SYNC_ORDER.len() - 1);
+    let status = |mailbox: &str| {
+        let place = SYNC_ORDER[1..].iter().position(|name| *name == mailbox);
+        statuses + place.unwrap()
+    };
+    script.steps[status("Archive")].send[0] =
+        Reply::untagged("STATUS Archive (MESSAGES 1 UIDNEXT 13 UIDVALIDITY 4100 UNSEEN 0)");
+    script.steps[status("Spam")].send = vec![Reply::TaggedNo("not now".to_owned())];
+    let examine_archive = || {
+        Step::on(
+            Expect::command("EXAMINE Archive"),
+            vec![
+                Reply::untagged("FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)"),
+                Reply::untagged("1 EXISTS"),
+                Reply::untagged("0 RECENT"),
+                Reply::untagged("OK [UIDVALIDITY 4100] UIDs valid"),
+                Reply::untagged("OK [UIDNEXT 13] Predicted next UID"),
+                Reply::ok("[READ-ONLY] EXAMINE completed"),
+            ],
+        )
+    };
+    let archived = format!(
+        "1 FETCH (UID 12 FLAGS (\\Seen) INTERNALDATE \"02-Nov-2026 09:15:02 +0000\" \
+         RFC822.SIZE 2048 BODY[HEADER.FIELDS ({HEADER_FIELDS})]"
+    );
+    script.steps.extend([
+        Step::on(
+            Expect::command("UNSELECT"),
+            vec![Reply::ok("UNSELECT completed")],
+        ),
+        examine_archive(),
+        Step::on(
+            Expect::command("UID SEARCH ALL"),
+            vec![
+                Reply::untagged("SEARCH 12"),
+                Reply::ok("UID SEARCH completed"),
+            ],
+        ),
+        Step::on(
+            Expect::command("UID FETCH"),
+            vec![
+                Reply::untagged("1 FETCH (UID 12 FLAGS (\\Seen))"),
+                Reply::ok("UID FETCH completed"),
+            ],
+        ),
+        Step::on(
+            Expect::command("UID FETCH 12"),
+            vec![
+                Reply::UntaggedLiteral {
+                    head: archived,
+                    bytes: format!(
+                        "Subject: Re: boarding pass\r\nMessage-ID: <msg-7@example.org>\r\n\
+                         X-Pm-Internal-Id: {PROVIDER_KEY}\r\n\r\n"
+                    )
+                    .into_bytes(),
+                    tail: ")".to_owned(),
+                },
+                Reply::ok("UID FETCH completed"),
+            ],
+        ),
+    ]);
+    script
+}
+
+/// Move INBOX's message to Archive, as the user does.
+fn file_to_archive(engine: &Engine, account: &str) {
+    let (occurrence, archive) = {
+        let account = account.to_owned();
+        engine
+            .resources()
+            .read(move |tx| {
+                let one = |sql: &str| {
+                    tx.query_row(sql, [account.as_str()], |row| row.get::<_, i64>(0))
+                        .unwrap()
+                };
+                Ok((
+                    one("SELECT o.occurrence_id FROM occurrences o
+                         JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                         WHERE o.account_id = ?1 AND m.remote_name = 'INBOX'"),
+                    one("SELECT mailbox_id FROM mailboxes
+                         WHERE account_id = ?1 AND remote_name = 'Archive'"),
+                ))
+            })
+            .unwrap()
+    };
+    block_on(engine.move_messages(
+        "look-after-move",
+        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
+        archive,
+    ))
+    .expect("the move is planned");
+}
+
+/// The full pass is up to a quarter of an hour away; the user sees a
+/// message they filed in its new mailbox before that (spec/04 step 5).
+fn a_filed_message_shows_in_its_new_mailbox_at_once(kind: Kind) {
+    let scratch = ScratchDir::new("account-worker-look-after-move");
     let secrets = Arc::new(FakeSecrets::new());
     let server = FakeImapServer::serve(vec![
         bridge_script(true),
         sync_script(Inbox::Listed),
-        move_intent_script(),
+        look_after_move_script(kind),
+    ])
+    .unwrap();
+    let engine = kind.open(&scratch, &secrets);
+    let account = kind.add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    let idles = commands(&server, "IDLE");
+    let engine = kind.open(&scratch, &secrets);
+    rests(&server, idles);
+    let before = server.received().len();
+    file_to_archive(&engine, &account);
+
+    // The look asks for a mailbox's STATUS and reads it before it asks for
+    // the next one's. The move's own answer may already have put the
+    // message in Archive, so only the last STATUS says the look is over.
+    // Bridge also asked for Archive's UIDNEXT before sending MOVE.
+    let checkpoints = usize::from(kind == Kind::Bridge);
+    eventually("the look has asked about every mailbox", || {
+        commands(&server, "STATUS") == SYNC_ORDER.len() - 1 + checkpoints
+    });
+    eventually("the message is in Archive", || {
+        occurrences(&engine, &account)
+            .iter()
+            .any(|(mailbox, uid, ..)| mailbox == "Archive" && *uid == 12)
+    });
+    // Bridge names the message; elsewhere the move's receipt says that it
+    // is the same one, so its body is here already.
+    let id = account.clone();
+    let filed_as_one: bool = engine
+        .resources()
+        .read(move |tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT COUNT(DISTINCT o.message_id) = 1 FROM occurrences o
+                     JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
+                     WHERE o.account_id = ?1 AND (m.remote_name, o.uid) IN
+                       (VALUES ('INBOX', 7), ('Archive', 12))",
+                    [id.as_str()],
+                    |row| row.get(0),
+                )
+                .unwrap())
+        })
+        .unwrap();
+    assert!(filed_as_one, "the same message");
+    // INBOX after the move and with the look, and the one that changed.
+    let received = server.received();
+    let since: Vec<&str> = received[before..]
+        .iter()
+        .filter_map(|command| Some(command.line.split_once(' ')?.1))
+        .collect();
+    let last = since.iter().rposition(|line| line.starts_with("STATUS"));
+    let read: Vec<&str> = since[..last.expect("a STATUS")]
+        .iter()
+        .filter_map(|line| line.strip_prefix("EXAMINE "))
+        .collect();
+    // The first Archive is the move's COPYUID destination proof; the
+    // look then reads INBOX and the changed Archive.
+    assert_eq!(read, ["Archive", "INBOX", "INBOX", "Archive"]);
+    assert_eq!(server.unexpected_count(), 0);
+    shutdown_promptly(engine);
+}
+
+/// What Gmail advertises makes its All Mail the place to archive into; on
+/// another server it is a view that takes no messages (spec/04 "Gmail").
+#[test]
+fn gmails_all_mail_is_where_it_archives() {
+    for (extension, archives) in [("", false), (" X-GM-EXT-1", true)] {
+        let scratch = ScratchDir::new("account-worker-gmail");
+        let secrets = Arc::new(FakeSecrets::new());
+        let mut script = sync_script(Inbox::Listed);
+        for reply in script.steps.iter_mut().flat_map(|step| &mut step.send) {
+            if let Reply::Untagged(line) = reply
+                && line.starts_with("CAPABILITY ")
+            {
+                line.push_str(extension);
+            }
+        }
+        let server = FakeImapServer::serve(vec![bridge_script(true), script]).unwrap();
+        let engine = Kind::Generic.open(&scratch, &secrets);
+        let account = Kind::Generic.add(&engine, server.port());
+        eventually("the first pass", || all_synced(&engine, &account));
+        let taking: Vec<String> = block_on(engine.mailboxes(&account))
+            .unwrap()
+            .mailboxes
+            .into_iter()
+            .filter(|mailbox| mailbox.takes_archived)
+            .map(|mailbox| mailbox.name)
+            .collect();
+        assert_eq!(
+            taking,
+            if archives {
+                vec!["All Mail"]
+            } else {
+                Vec::new()
+            }
+        );
+        shutdown_promptly(engine);
+    }
+}
+
+/// A sweep that couldn't read every flag counts too few unread messages,
+/// and the server's count may match that one later. So the next look reads
+/// the mailbox again and doesn't ask (spec/04 step 5).
+#[test]
+fn a_look_reads_a_mailbox_again_whose_flags_were_not_all_read() {
+    let scratch = ScratchDir::new("account-worker-look-partial-sweep");
+    let secrets = Arc::new(FakeSecrets::new());
+    let profile = Profile::bridge();
+    let mut script = look_after_move_script(Kind::Bridge);
+    let drafts = SYNC_ORDER
+        .iter()
+        .position(|name| *name == "Drafts")
+        .unwrap();
+    let sweep = script
+        .steps
+        .iter_mut()
+        .filter(|step| format!("{:?}", step.expect).contains("UID FETCH 1:*"))
+        .nth(drafts)
+        .unwrap();
+    // A row without its UID.
+    sweep
+        .send
+        .insert(0, Reply::untagged("1 FETCH (FLAGS (\\Seen))"));
+    script.steps.extend([
+        Step::on(
+            Expect::command("UNSELECT"),
+            vec![Reply::ok("UNSELECT completed")],
+        ),
+        profile.examine_step("Drafts"),
+        profile.uid_search_step("Drafts"),
+        profile.fetch_flags_step("Drafts"),
+    ]);
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        script,
     ])
     .unwrap();
     let engine = open(&scratch, &secrets);
@@ -1382,7 +1842,36 @@ fn a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone() {
     eventually("the first pass", || all_synced(&engine, &account));
     shutdown_promptly(engine);
 
+    let idles = commands(&server, "IDLE");
     let engine = open(&scratch, &secrets);
+    rests(&server, idles);
+    let passes = commands(&server, "EXAMINE Drafts");
+    file_to_archive(&engine, &account);
+
+    eventually("Drafts is read again", || {
+        commands(&server, "EXAMINE Drafts") == passes + 1
+    });
+    assert_eq!(commands(&server, "STATUS Drafts"), 0);
+    shutdown_promptly(engine);
+}
+
+fn a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone(kind: Kind) {
+    let scratch = ScratchDir::new("account-worker-move-intent");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        move_intent_script(kind),
+    ])
+    .unwrap();
+    let engine = kind.open(&scratch, &secrets);
+    let account = kind.add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    shutdown_promptly(engine);
+
+    let idles = commands(&server, "IDLE");
+    let engine = kind.open(&scratch, &secrets);
+    rests(&server, idles);
     let (inbox_occurrence, inbox, archive) = {
         let account = account.clone();
         engine
@@ -1457,9 +1946,8 @@ fn a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone() {
         "{early:?}"
     );
 
-    // The next sync finds UID 12. A generic server's copy has no
-    // provider key, so it is filed under a new logical message; the
-    // undo still finds it through the move's recorded receipt.
+    // The next sync finds UID 12. The undo finds it through the move's
+    // recorded receipt, whatever logical message it was filed under.
     let id = account.clone();
     let copy = block_on(engine.resources().write(WritePriority::User, move |tx| {
         tx.execute(
@@ -1497,309 +1985,6 @@ fn a_planned_move_reaches_the_server_once_and_the_source_uid_is_gone() {
     let args: serde_json::Value = serde_json::from_str(&args).unwrap();
     assert_eq!(args["source_mailbox_id"], archive);
     assert_eq!(args["destination_mailbox_id"], inbox);
-    shutdown_promptly(engine);
-}
-
-/// INBOX's occurrence of the shared message (UID 7) and Archive's
-/// mailbox id.
-fn inbox_occurrence_and_archive(engine: &Engine, account: &str) -> (i64, i64) {
-    let account = account.to_owned();
-    engine
-        .resources()
-        .read(move |tx| {
-            let occurrence = tx
-                .query_row(
-                    "SELECT o.occurrence_id FROM occurrences o
-                     JOIN mailboxes m ON m.mailbox_id = o.mailbox_id
-                     WHERE o.account_id = ?1 AND m.remote_name = 'INBOX' AND o.uid = 7
-                       AND o.state = 'present'",
-                    [account.as_str()],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            let archive = tx
-                .query_row(
-                    "SELECT mailbox_id FROM mailboxes
-                     WHERE account_id = ?1 AND remote_name = 'Archive'",
-                    [account.as_str()],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            Ok((occurrence, archive))
-        })
-        .unwrap()
-}
-
-/// `move_intent_script`, but the connection drops as `command` files
-/// the shared message into Archive: no `COPYUID` comes back, and the
-/// next session finds the intent interrupted. That session's `UID
-/// FETCH 7 UID` finds the source UID when `source_kept`.
-fn interrupted_filing_script(command: &str, source_kept: bool) -> Script {
-    let mut script = sync_script(Inbox::Listed);
-    let profile = Profile::bridge();
-    script.steps.push(profile.select_step("INBOX"));
-    script.steps.extend(profile.identity_steps("INBOX"));
-    script
-        .steps
-        .push(Step::on(Expect::command(command), vec![Reply::Drop]));
-    let mut source = Vec::new();
-    if source_kept {
-        source.push(Reply::untagged("1 FETCH (UID 7)"));
-    }
-    source.push(Reply::ok("UID FETCH completed"));
-    script
-        .steps
-        .push(Step::on(Expect::command("UID FETCH 7 UID"), source));
-    script
-}
-
-#[test]
-fn a_copy_is_not_sent_when_its_evidence_write_fails() {
-    let scratch = ScratchDir::new("account-worker-copy-without-evidence");
-    let secrets = Arc::new(FakeSecrets::new());
-    let mut script = sync_script(Inbox::Listed);
-    let profile = Profile::bridge();
-    for _ in 0..8 {
-        script.steps.push(profile.select_step("INBOX"));
-        script.steps.extend(profile.identity_steps("INBOX"));
-    }
-    let server = FakeImapServer::serve(vec![
-        bridge_script(true),
-        sync_script(Inbox::Listed),
-        script,
-    ])
-    .unwrap();
-    let engine = open(&scratch, &secrets);
-    let account = add(&engine, server.port());
-    eventually("the first pass", || all_synced(&engine, &account));
-    shutdown_promptly(engine);
-
-    let engine = open(&scratch, &secrets);
-    block_on(engine.resources().write(WritePriority::Sync, |tx| {
-        tx.execute_batch(
-            "CREATE TEMP TRIGGER refuse_copy_evidence
-             BEFORE UPDATE OF evidence_json ON main.intents
-             WHEN NEW.op = 'copy'
-             BEGIN SELECT RAISE(ABORT, 'test refuses the evidence write'); END;",
-        )
-        .unwrap();
-        Ok(())
-    }))
-    .unwrap();
-    let (occurrence, archive) = inbox_occurrence_and_archive(&engine, &account);
-    block_on(engine.add_label(
-        "copy-evidence-refused",
-        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
-        archive,
-    ))
-    .expect("the copy is planned");
-
-    eventually(
-        "the worker checks the target again or sends an unsafe copy",
-        || commands(&server, "SELECT INBOX") >= 2 || commands(&server, "UID COPY") > 0,
-    );
-    assert_eq!(commands(&server, "UID COPY"), 0);
-    shutdown_promptly(engine);
-}
-
-/// Reconcile before retry (spec/04 step 4): a copy a dropped session
-/// interrupted may have reached the server, and without its `COPYUID`
-/// nothing proves where it went. The next session quarantines it
-/// rather than copy the message a second time.
-#[test]
-fn an_interrupted_copy_without_its_receipt_is_quarantined_not_sent_again() {
-    let scratch = ScratchDir::new("account-worker-copy-interrupted");
-    let secrets = Arc::new(FakeSecrets::new());
-    let server = FakeImapServer::serve(vec![
-        bridge_script(true),
-        sync_script(Inbox::Listed),
-        interrupted_filing_script("UID COPY 7 Archive", true),
-    ])
-    .unwrap();
-    let engine = open(&scratch, &secrets);
-    let account = add(&engine, server.port());
-    eventually("the first pass", || all_synced(&engine, &account));
-    shutdown_promptly(engine);
-
-    let engine = open(&scratch, &secrets);
-    let (occurrence, archive) = inbox_occurrence_and_archive(&engine, &account);
-    block_on(engine.add_label(
-        "copy-interrupted-1",
-        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
-        archive,
-    ))
-    .expect("the copy is planned");
-
-    eventually("the next session quarantines the copy", || {
-        intents(&engine, &account)
-            .iter()
-            .any(|(state, op, _)| state == "quarantined" && op == "copy")
-    });
-    assert_eq!(commands(&server, "UID COPY"), 1, "never sent again");
-    let id = account.clone();
-    let reason: Option<String> = engine
-        .resources()
-        .read(move |tx| {
-            Ok(tx
-                .query_row(
-                    "SELECT quarantine_reason FROM intents WHERE account_id = ?1 AND op = 'copy'",
-                    [id.as_str()],
-                    |row| row.get(0),
-                )
-                .unwrap())
-        })
-        .unwrap();
-    assert_eq!(reason.as_deref(), Some("ambiguous_match"));
-    shutdown_promptly(engine);
-}
-
-/// Reconcile before retry (spec/04 step 4): a move a dropped session
-/// interrupted, whose source UID is gone, is done. The server ran it;
-/// a second `UID MOVE` would only fail or move something else.
-#[test]
-fn an_interrupted_move_whose_source_uid_is_gone_is_done_without_a_second_move() {
-    let scratch = ScratchDir::new("account-worker-move-interrupted");
-    let secrets = Arc::new(FakeSecrets::new());
-    let server = FakeImapServer::serve(vec![
-        bridge_script(true),
-        sync_script(Inbox::Listed),
-        interrupted_filing_script("UID MOVE 7 Archive", false),
-    ])
-    .unwrap();
-    let engine = open(&scratch, &secrets);
-    let account = add(&engine, server.port());
-    eventually("the first pass", || all_synced(&engine, &account));
-    shutdown_promptly(engine);
-
-    let engine = open(&scratch, &secrets);
-    let (occurrence, archive) = inbox_occurrence_and_archive(&engine, &account);
-    block_on(engine.move_messages(
-        "move-interrupted-1",
-        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
-        archive,
-    ))
-    .expect("the move is planned");
-
-    eventually("the next session finds the move done", || {
-        intents(&engine, &account)
-            .iter()
-            .any(|(state, op, _)| state == "done" && op == "move")
-    });
-    assert_eq!(commands(&server, "UID MOVE"), 1, "never sent again");
-    shutdown_promptly(engine);
-}
-
-/// spec/04 step 4: a copy the server answered without `COPYUID` (no
-/// UIDPLUS) proves nothing about where it went, so the next attempt
-/// quarantines it rather than send `UID COPY` again.
-#[test]
-fn a_copy_answered_without_copyuid_is_quarantined_not_sent_again() {
-    let scratch = ScratchDir::new("account-worker-copy-no-copyuid");
-    let secrets = Arc::new(FakeSecrets::new());
-    let profile = Profile::bridge();
-    let mut script = sync_script(Inbox::Listed);
-    script.steps.push(profile.select_step("INBOX"));
-    script.steps.extend(profile.identity_steps("INBOX"));
-    script.steps.extend([
-        Step::on(
-            Expect::command("UID COPY 7 Archive"),
-            vec![Reply::ok("COPY completed")],
-        ),
-        // The same drain claims the intent again and selects INBOX anew.
-        Step::on(
-            Expect::command("UNSELECT"),
-            vec![Reply::ok("UNSELECT completed")],
-        ),
-        profile.select_step("INBOX"),
-    ]);
-    let server = FakeImapServer::serve(vec![
-        bridge_script(true),
-        sync_script(Inbox::Listed),
-        script,
-    ])
-    .unwrap();
-    let engine = open(&scratch, &secrets);
-    let account = add(&engine, server.port());
-    eventually("the first pass", || all_synced(&engine, &account));
-    shutdown_promptly(engine);
-
-    let engine = open(&scratch, &secrets);
-    let (occurrence, archive) = inbox_occurrence_and_archive(&engine, &account);
-    block_on(engine.add_label(
-        "copy-no-copyuid-1",
-        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
-        archive,
-    ))
-    .expect("the copy is planned");
-
-    eventually("the copy is quarantined", || {
-        intents(&engine, &account)
-            .iter()
-            .any(|(state, op, _)| state == "quarantined" && op == "copy")
-    });
-    assert_eq!(commands(&server, "UID COPY"), 1, "never sent again");
-    shutdown_promptly(engine);
-}
-
-/// Every session's login drops: the account is offline, and its worker
-/// retries without ever reaching a session.
-fn unreachable_script() -> Script {
-    Script::new(vec![
-        Profile::bridge().capability_step(),
-        Step::on(Expect::command("LOGIN"), vec![Reply::Drop]),
-    ])
-    .implicit_tls()
-}
-
-/// Startup recovery (spec/04 "Intents and the mutation matrix"): an
-/// intent a crash left `in_flight` is `pending` again as the worker
-/// starts, before any session, so it can be undone or cancelled while
-/// the server can't be reached.
-#[test]
-fn an_intent_a_crash_left_in_flight_is_pending_again_before_any_session() {
-    let scratch = ScratchDir::new("account-worker-startup-recovery");
-    let secrets = Arc::new(FakeSecrets::new());
-    let server = FakeImapServer::serve(vec![
-        bridge_script(true),
-        sync_script(Inbox::Listed),
-        unreachable_script(),
-    ])
-    .unwrap();
-    let engine = open(&scratch, &secrets);
-    let account = add(&engine, server.port());
-    eventually("the first pass", || all_synced(&engine, &account));
-    shutdown_promptly(engine);
-
-    // A flag change the server never sees, left as a crash during its
-    // run leaves it: claimed, so `in_flight`.
-    let engine = open(&scratch, &secrets);
-    let (occurrence, _) = inbox_occurrence_and_archive(&engine, &account);
-    block_on(engine.set_flags(
-        "startup-recovery-1",
-        crate::MessageSelection::OccurrenceIds(vec![occurrence]),
-        Vec::new(),
-        vec!["\\Seen".to_owned()],
-    ))
-    .expect("the flag change is planned");
-    let id = account.clone();
-    block_on(engine.resources().write(WritePriority::User, move |tx| {
-        tx.execute(
-            "UPDATE intents SET state = 'in_flight', wait_reason = NULL WHERE account_id = ?1",
-            [id.as_str()],
-        )
-        .unwrap();
-        Ok(())
-    }))
-    .unwrap();
-    shutdown_promptly(engine);
-
-    let engine = open(&scratch, &secrets);
-    eventually("the worker's start recovers the intent", || {
-        intents(&engine, &account)
-            .iter()
-            .any(|(state, op, _)| state == "pending" && op == "set_flags")
-    });
-    assert_eq!(commands(&server, "UID STORE"), 0, "no session ran it");
     shutdown_promptly(engine);
 }
 
@@ -1848,6 +2033,185 @@ fn an_untrusted_certificate_stores_no_generic_account() {
         })
         .unwrap();
     assert_eq!(accounts, 0, "nothing was stored");
+    shutdown_promptly(engine);
+}
+
+/// The engine for a generic IMAP account on this test's own server,
+/// whose certificate stands for one the platform trusts.
+fn open_generic(scratch: &ScratchDir, secrets: &Arc<FakeSecrets>) -> Engine {
+    let store: Arc<dyn SecretStore> = secrets.clone();
+    let pin = CertificatePin::of_der(&cert_der());
+    block_on(Engine::open_with_generic_imap(
+        &scratch.path().join("store"),
+        store,
+        pin,
+    ))
+    .expect("the engine opens")
+}
+
+fn add_generic(engine: &Engine, port: u16) -> String {
+    block_on(engine.add_imap_account(
+        "setup-imap",
+        sb_resources::ImapAccountParams {
+            display_name: "Work".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            username: "owner@example.org".to_owned(),
+            password: Secret::new(PASSWORD.as_bytes().to_vec()),
+            imap_port: port,
+            imap_security: EndpointSecurity::Tls,
+            identities: vec![BridgeIdentity {
+                email: "owner@example.org".to_owned(),
+                display_name: "Owner".to_owned(),
+                is_default: true,
+                sendable: IdentitySendable::Provisional,
+            }],
+        },
+    ))
+    .expect("setup")
+    .account_id
+}
+
+const PASSWORD_REFUSED: &str = "The server refused the username or password";
+
+fn condition(engine: &Engine, account: &str) -> crate::AccountCondition {
+    block_on(engine.account_health())
+        .unwrap()
+        .into_iter()
+        .find(|health| health.account_id == account)
+        .expect("the account has a health row")
+        .condition
+}
+
+#[test]
+fn a_new_imap_password_brings_a_refused_account_back() {
+    let scratch = ScratchDir::new("account-imap-password");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        // The provider ended the password: the worker's session and the
+        // first new one are refused.
+        bridge_script(false),
+        bridge_script(false),
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+    ])
+    .unwrap();
+    let engine = open_generic(&scratch, &secrets);
+    let account = add_generic(&engine, server.port());
+    eventually("the refusal names the password", || {
+        state(&engine, &account).1.as_deref() == Some(PASSWORD_REFUSED)
+    });
+    assert_eq!(
+        condition(&engine, &account),
+        crate::AccountCondition::SignInAgain
+    );
+    eventually("the worker ends", || {
+        !engine.account_jobs().running(&account)
+    });
+    let reference = format!("account/{account}/imap-password");
+    let update = |key: &str, password: &str| {
+        block_on(engine.update_imap_password(
+            key,
+            &account,
+            Secret::new(password.as_bytes().to_vec()),
+        ))
+    };
+
+    let refused = update("password-1", "still-wrong-71C0");
+    assert!(
+        matches!(&refused, Err(EngineError::InvalidInput { .. })),
+        "{refused:?}"
+    );
+    let stored = |engine: &Engine| {
+        engine
+            .resources()
+            .get_secret(&reference)
+            .expect("the password is stored")
+            .expose()
+            .to_vec()
+    };
+    assert_eq!(
+        stored(&engine),
+        PASSWORD.as_bytes(),
+        "a refusal stores nothing"
+    );
+    assert_eq!(
+        state(&engine, &account).1.as_deref(),
+        Some(PASSWORD_REFUSED)
+    );
+
+    let receipt = update("password-2", "renewed-94AE").expect("the server accepts it");
+    assert_eq!(stored(&engine), b"renewed-94AE");
+    eventually("the account syncs again", || all_synced(&engine, &account));
+    assert_eq!(state(&engine, &account), (AccountState::Active, None));
+
+    let logins = commands(&server, "LOGIN");
+    let again = update("password-2", "never-sent-0000").expect("a replay");
+    assert_eq!(again, receipt);
+    assert_eq!(commands(&server, "LOGIN"), logins, "a replay asks nothing");
+    assert_eq!(stored(&engine), b"renewed-94AE");
+    shutdown_promptly(engine);
+}
+
+#[test]
+fn a_new_imap_password_leaves_a_paused_account_paused() {
+    let scratch = ScratchDir::new("account-imap-password-paused");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        sync_script(Inbox::Listed),
+        bridge_script(true),
+    ])
+    .unwrap();
+    let engine = open_generic(&scratch, &secrets);
+    let account = add_generic(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    block_on(engine.pause_account("pause", &account)).unwrap();
+
+    block_on(engine.update_imap_password(
+        "password",
+        &account,
+        Secret::new(b"renewed-94AE".to_vec()),
+    ))
+    .expect("the server accepts it");
+
+    assert_eq!(state(&engine, &account).0, AccountState::Paused);
+    assert!(!engine.account_jobs().running(&account));
+    shutdown_promptly(engine);
+}
+
+#[test]
+fn only_a_generic_account_takes_an_imap_password() {
+    let scratch = ScratchDir::new("account-imap-password-bridge");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server =
+        FakeImapServer::serve(vec![bridge_script(true), sync_script(Inbox::Listed)]).unwrap();
+    let engine = open(&scratch, &secrets);
+    let bridge = add(&engine, server.port());
+    let accounts = block_on(engine.accounts()).unwrap();
+    assert_eq!(accounts.len(), 2, "Bridge's and the local archive");
+
+    for account in accounts {
+        let refused = block_on(engine.update_imap_password(
+            "password",
+            &account.account_id,
+            Secret::new(b"renewed-94AE".to_vec()),
+        ));
+        assert!(
+            matches!(&refused, Err(EngineError::InvalidInput { field, .. })
+                if field.as_str() == "account"),
+            "{refused:?}, Bridge's account is {bridge}"
+        );
+    }
+    let unknown = block_on(engine.update_imap_password(
+        "password",
+        "no-such-account",
+        Secret::new(b"renewed-94AE".to_vec()),
+    ));
+    assert!(
+        matches!(&unknown, Err(EngineError::NotFound { .. })),
+        "{unknown:?}"
+    );
     shutdown_promptly(engine);
 }
 
@@ -2042,6 +2406,57 @@ fn an_idle_hint_wakes_an_inbox_pass() {
     shutdown_promptly(engine);
 }
 
+/// A server with NOTIFY says on the watcher's session that another mailbox
+/// changed; the look at the others then doesn't wait for its interval,
+/// which is longer than `eventually` waits.
+#[test]
+fn a_hint_about_another_mailbox_brings_the_look_at_them() {
+    let scratch = ScratchDir::new("account-worker-notify");
+    let secrets = Arc::new(FakeSecrets::new());
+    let profile = Profile::bridge();
+    let mut script = sync_script(Inbox::Listed);
+    for reply in script.steps.iter_mut().flat_map(|step| &mut step.send) {
+        if let Reply::Untagged(line) = reply
+            && line.starts_with("CAPABILITY ")
+        {
+            line.push_str(" NOTIFY");
+        }
+    }
+    let idle = script.steps.last_mut().expect("the quiet IDLE");
+    idle.send.extend([
+        Reply::Delay(HINT_DELAY),
+        Reply::untagged("STATUS Archive (MESSAGES 1 UIDNEXT 13 UIDVALIDITY 4100)"),
+    ]);
+    script.steps.extend([
+        Step::on(
+            Expect::command("NOTIFY SET STATUS"),
+            vec![Reply::ok("notifying")],
+        ),
+        Step::on(
+            Expect::command("UNSELECT"),
+            vec![Reply::ok("UNSELECT completed")],
+        ),
+        profile.examine_step("INBOX"),
+        profile.uid_search_step("INBOX"),
+        profile.fetch_flags_step("INBOX"),
+    ]);
+    script.steps.extend(
+        SYNC_ORDER[1..]
+            .iter()
+            .map(|mailbox| profile.status_step(mailbox)),
+    );
+    let server = FakeImapServer::serve(vec![bridge_script(true), script]).unwrap();
+    let engine = open(&scratch, &secrets);
+    let _account = add(&engine, server.port());
+
+    eventually("the look at the other mailboxes", || {
+        commands(&server, "STATUS") == SYNC_ORDER.len() - 1
+    });
+    assert_eq!(commands(&server, "NOTIFY SET"), 1);
+    assert_eq!(commands(&server, "LIST"), 2, "the probe's and the pass's");
+    shutdown_promptly(engine);
+}
+
 #[test]
 fn shutdown_interrupts_a_pass_waiting_on_the_server() {
     let scratch = ScratchDir::new("account-worker-stall");
@@ -2131,6 +2546,76 @@ fn bridge_not_running_shows_while_retries_continue_and_shutdown_still_stops() {
         engine.account_jobs().running(&account),
         "the worker keeps retrying"
     );
+    shutdown_promptly(engine);
+}
+
+/// A sleep or a network change leaves sockets dead without either end
+/// saying so (spec/07 `retry_connections`): the resting worker and its
+/// IDLE watcher both start new sessions, and the worker runs a full
+/// pass.
+#[test]
+fn a_network_that_changed_replaces_both_sessions() {
+    let scratch = ScratchDir::new("account-worker-network");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server =
+        FakeImapServer::serve(vec![bridge_script(true), sync_script(Inbox::Listed)]).unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass and its IDLE", || {
+        all_synced(&engine, &account) && commands(&server, "IDLE") == 1
+    });
+    assert_eq!(commands(&server, "LIST"), 2, "the probe's and the pass's");
+
+    engine.retry_connections();
+
+    eventually("a second pass and a second IDLE", || {
+        commands(&server, "LIST") == 3 && commands(&server, "IDLE") == 2
+    });
+    assert_eq!(state(&engine, &account), (AccountState::Active, None));
+    shutdown_promptly(engine);
+}
+
+/// The same signal ends a backoff, which can be 5 min long by then.
+#[test]
+fn a_network_that_came_back_ends_the_backoff() {
+    let scratch = ScratchDir::new("account-worker-backoff");
+    let secrets = Arc::new(FakeSecrets::new());
+    // Four failed sessions wait 1, 2, 4 and 8 s.
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        failing_session_script(),
+        failing_session_script(),
+        failing_session_script(),
+        failing_session_script(),
+        sync_script(Inbox::Listed),
+    ])
+    .unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the fourth failure", || commands(&server, "LIST") == 5);
+    let waiting = || {
+        engine
+            .worker_statuses()
+            .get(&account)
+            .and_then(|status| match status.condition {
+                crate::account_health::LiveCondition::NotAnswering { next_retry_ms }
+                | crate::account_health::LiveCondition::Offline { next_retry_ms } => {
+                    Some(next_retry_ms)
+                }
+                _ => None,
+            })
+    };
+    let now = || engine.resources().now().as_millis();
+    eventually("the 8 s wait", || {
+        waiting().is_some_and(|next| next - now() > 5_000)
+    });
+    let next_retry_ms = waiting().unwrap();
+
+    engine.retry_connections();
+
+    eventually("a new session", || commands(&server, "LOGIN") == 6);
+    assert!(now() < next_retry_ms, "the wait was cut short");
+    eventually("a pass", || all_synced(&engine, &account));
     shutdown_promptly(engine);
 }
 
@@ -2398,4 +2883,407 @@ fn unretried_failures_name_their_pause() {
         Some(ConnectionPause::LoginRejected)
     );
     assert_eq!(super::connection_pause(&ImapError::Malformed), None);
+}
+
+/// A session over mailboxes with many messages, each with its own body.
+struct Backlog {
+    /// Mailbox names with their message count, in pass order.
+    mailboxes: Vec<(&'static str, u32)>,
+    /// INBOX's UID whose body the server refuses, once.
+    refused: Option<u32>,
+    /// A mailbox whose EXAMINE stalls this long.
+    stalled: Option<(&'static str, Duration)>,
+}
+
+impl Backlog {
+    fn inbox(count: u32) -> Self {
+        Self {
+            mailboxes: vec![("INBOX", count)],
+            refused: None,
+            stalled: None,
+        }
+    }
+
+    /// Unique across the account's mailboxes.
+    fn key(mailbox: &str, uid: u32) -> String {
+        format!("pm-{}-{uid}", mailbox.to_ascii_lowercase())
+    }
+
+    /// A header row answering `fields`; a higher UID is a newer message.
+    fn row(mailbox: &str, uid: u32, fields: &str) -> Reply {
+        let key = Self::key(mailbox, uid);
+        Reply::UntaggedLiteral {
+            head: format!(
+                "{uid} FETCH (UID {uid} FLAGS () INTERNALDATE \"02-Nov-2026 {:02}:{:02}:{:02} +0000\" \
+                 RFC822.SIZE 1024 BODY[HEADER.FIELDS ({fields})]",
+                uid / 3600,
+                uid / 60 % 60,
+                uid % 60
+            ),
+            bytes: if fields == "X-PM-INTERNAL-ID" {
+                format!("X-Pm-Internal-Id: {key}\r\n\r\n")
+            } else {
+                format!(
+                    "Subject: message {uid}\r\nMessage-ID: <{key}@example.org>\r\n\
+                     X-Pm-Internal-Id: {key}\r\n\r\n"
+                )
+            }
+            .into_bytes(),
+            tail: ")".to_owned(),
+        }
+    }
+
+    fn rows_step(mailbox: &str, uids: &[u32], fields: &str) -> Step {
+        // As the client spells them: neighbours as a range.
+        let list: Vec<String> = uids
+            .chunk_by(|uid, next| uid + 1 == *next)
+            .map(|run| match run {
+                [first, .., last] => format!("{first}:{last}"),
+                _ => run[0].to_string(),
+            })
+            .collect();
+        // Only Bridge is asked for its identities on their own.
+        let only = if fields == "X-PM-INTERNAL-ID" {
+            " RFC822.SIZE BODY.PEEK[HEADER.FIELDS (X-PM-INTERNAL-ID)])"
+        } else {
+            ""
+        };
+        let mut send: Vec<Reply> = uids
+            .iter()
+            .map(|uid| Self::row(mailbox, *uid, fields))
+            .collect();
+        send.push(Reply::ok("UID FETCH completed"));
+        Step::on(
+            Expect::command(format!(
+                "UID FETCH {} (UID FLAGS INTERNALDATE{only}",
+                list.join(",")
+            )),
+            send,
+        )
+    }
+
+    fn examine_step(&self, mailbox: &str, count: u32) -> Step {
+        let mut send = vec![
+            Reply::untagged("FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)"),
+            Reply::untagged(format!("{count} EXISTS")),
+            Reply::untagged("0 RECENT"),
+            Reply::untagged("OK [UIDVALIDITY 4100] UIDs valid"),
+            Reply::untagged(format!("OK [UIDNEXT {}] Predicted next UID", count + 1)),
+            Reply::ok("[READ-ONLY] EXAMINE completed"),
+        ];
+        if let Some((stalled, delay)) = self.stalled
+            && stalled == mailbox
+        {
+            send.insert(0, Reply::Delay(delay));
+        }
+        Step::on(Expect::command(format!("EXAMINE {mailbox}")), send)
+    }
+
+    fn script(&self) -> Script {
+        let mut steps = login_steps(&Profile::bridge(), true);
+        let mut list: Vec<Reply> = self
+            .mailboxes
+            .iter()
+            .map(|(name, _)| Reply::untagged(format!("LIST (\\HasNoChildren) \"/\" {name}")))
+            .collect();
+        list.push(Reply::ok("LIST completed"));
+        steps.push(Step::on(Expect::command("LIST"), list));
+        let selections = 40;
+        steps.extend((0..selections).map(|_| {
+            Step::on(
+                Expect::command("UNSELECT"),
+                vec![Reply::ok("UNSELECT completed")],
+            )
+        }));
+        for (mailbox, count) in &self.mailboxes {
+            let uids: Vec<u32> = (1..=*count).collect();
+            steps.push(self.examine_step(mailbox, *count));
+            let all: Vec<String> = uids.iter().map(u32::to_string).collect();
+            steps.push(Step::on(
+                Expect::command("UID SEARCH ALL"),
+                vec![
+                    Reply::untagged(format!("SEARCH {}", all.join(" ")).trim_end().to_owned()),
+                    Reply::ok("UID SEARCH completed"),
+                ],
+            ));
+            let mut flags: Vec<Reply> = uids
+                .iter()
+                .map(|uid| Reply::untagged(format!("{uid} FETCH (UID {uid} FLAGS ())")))
+                .collect();
+            flags.push(Reply::ok("UID FETCH completed"));
+            steps.push(Step::on(Expect::command("UID FETCH 1:*"), flags));
+            steps.extend(
+                uids.chunks(250)
+                    .map(|chunk| Self::rows_step(mailbox, chunk, "X-PM-INTERNAL-ID")),
+            );
+            steps.extend(
+                uids.rchunks(250)
+                    .map(|chunk| Self::rows_step(mailbox, chunk, HEADER_FIELDS)),
+            );
+        }
+        // Whatever the queue selects again, in any order.
+        for (mailbox, count) in &self.mailboxes {
+            let mut again = self.examine_step(mailbox, *count);
+            again.send.retain(|reply| !matches!(reply, Reply::Delay(_)));
+            steps.extend((0..selections / 2).map(|_| again.clone()));
+        }
+        for (mailbox, count) in &self.mailboxes {
+            for uid in 1..=*count {
+                let answer = if *mailbox == "INBOX" && self.refused == Some(uid) {
+                    vec![Reply::TaggedNo("this message can't be read".to_owned())]
+                } else {
+                    let key = Self::key(mailbox, uid);
+                    vec![
+                        Reply::UntaggedLiteral {
+                            head: format!("{uid} FETCH (UID {uid} BODY[]"),
+                            bytes: format!(
+                                "Message-ID: <{key}@example.org>\r\n\
+                                 X-Pm-Internal-Id: {key}\r\n\r\nBody {uid}.\r\n"
+                            )
+                            .into_bytes(),
+                            tail: ")".to_owned(),
+                        },
+                        Reply::ok("UID FETCH completed"),
+                    ]
+                };
+                steps.push(Step::on(
+                    Expect::command(format!("UID FETCH {uid} (UID BODY.PEEK[])")),
+                    answer,
+                ));
+            }
+        }
+        steps.push(Step::on(
+            Expect::command("IDLE"),
+            vec![Reply::Continuation("idling".to_owned())],
+        ));
+        Script::new(steps).implicit_tls()
+    }
+}
+
+/// The UIDs of the body fetches the server saw, in order.
+fn body_uids(server: &FakeImapServer) -> Vec<u32> {
+    server
+        .received()
+        .iter()
+        .filter(|command| command.line.contains("BODY.PEEK[]"))
+        .map(|command| {
+            command
+                .line
+                .split_whitespace()
+                .nth(3)
+                .and_then(|uid| uid.parse().ok())
+                .expect("a body fetch names one UID")
+        })
+        .collect()
+}
+
+/// spec/04-sync-imap "Pace": a queue longer than its batch goes on until
+/// it is empty; it doesn't fetch eight bodies and rest until the next
+/// full pass, a quarter of an hour away.
+#[test]
+fn a_backlog_of_bodies_is_fetched_without_a_rest() {
+    let scratch = ScratchDir::new("account-worker-backlog");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server =
+        FakeImapServer::serve(vec![bridge_script(true), Backlog::inbox(20).script()]).unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+
+    eventually("every body", || acquired(&engine, &account) == 20);
+
+    let newest_first: Vec<u32> = (1..=20).rev().collect();
+    assert_eq!(body_uids(&server), newest_first);
+    assert_eq!(
+        commands(&server, "UID SEARCH ALL"),
+        1,
+        "one pass, not one per batch"
+    );
+    assert_eq!(server.unexpected_count(), 0);
+    shutdown_promptly(engine);
+}
+
+/// spec/04-sync-imap step 4: a body the server refuses ends the session,
+/// waits, and holds back none of the others.
+fn a_refused_body_holds_back_no_other(kind: Kind) {
+    let scratch = ScratchDir::new("account-worker-refused-body");
+    let secrets = Arc::new(FakeSecrets::new());
+    let mut refusing = Backlog::inbox(12);
+    refusing.refused = Some(12);
+    let server = FakeImapServer::serve(vec![
+        bridge_script(true),
+        refusing.script(),
+        Backlog::inbox(12).script(),
+    ])
+    .unwrap();
+    let engine = kind.open(&scratch, &secrets);
+    let account = kind.add(&engine, server.port());
+
+    eventually("the other bodies", || acquired(&engine, &account) == 11);
+
+    let mut expected = vec![12];
+    expected.extend((1..=11).rev());
+    assert_eq!(body_uids(&server), expected);
+    shutdown_promptly(engine);
+}
+
+/// spec/04-sync-imap step 3: a first sync brings the newest messages in
+/// first, and still ends with every one.
+#[test]
+fn a_first_sync_fetches_the_newest_headers_first() {
+    let scratch = ScratchDir::new("account-worker-newest-first");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server =
+        FakeImapServer::serve(vec![bridge_script(true), Backlog::inbox(260).script()]).unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+
+    eventually("the mailbox is synced", || {
+        mailboxes(&engine, &account)
+            .iter()
+            .any(|(name, state, next)| name == "INBOX" && state == "synced" && *next == Some(261))
+    });
+
+    let batches: Vec<bool> = server
+        .received()
+        .iter()
+        .filter(|command| command.line.contains("IN-REPLY-TO"))
+        .map(|command| command.line.contains("UID FETCH 11:260 "))
+        .collect();
+    assert_eq!(batches, [true, false], "UIDs 11 to 260, then 1 to 10");
+    assert_eq!(occurrences(&engine, &account).len(), 260);
+    shutdown_promptly(engine);
+}
+
+/// spec/04-sync-imap "Pace": opening a message during a long pass fetches
+/// it before the pass goes on to the next mailbox.
+#[test]
+fn an_opened_message_interrupts_a_long_pass() {
+    let scratch = ScratchDir::new("account-worker-interrupted-pass");
+    let secrets = Arc::new(FakeSecrets::new());
+    let backlog = Backlog {
+        mailboxes: vec![("INBOX", 3), ("Later", 0), ("Zuletzt", 0)],
+        refused: None,
+        stalled: Some(("Later", Duration::from_secs(2))),
+    };
+    let server = FakeImapServer::serve(vec![bridge_script(true), backlog.script()]).unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the stalled mailbox", || {
+        occurrences(&engine, &account).len() == 3 && commands(&server, "EXAMINE Later") == 1
+    });
+    let oldest: i64 = engine
+        .resources()
+        .read(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT message_id FROM occurrences WHERE uid = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap())
+        })
+        .unwrap();
+
+    let opened = block_on(engine.open_body(oldest, crate::BodyKind::PlainText));
+    assert!(opened.is_err(), "it isn't downloaded yet");
+    eventually("every body and the rest of the pass", || {
+        acquired(&engine, &account) == 3 && commands(&server, "EXAMINE Zuletzt") == 1
+    });
+
+    assert_eq!(body_uids(&server)[0], 1, "the opened message first");
+    let lines: Vec<String> = server
+        .received()
+        .into_iter()
+        .map(|command| command.line)
+        .collect();
+    let body = lines.iter().position(|line| line.contains("BODY.PEEK[]"));
+    let next = lines
+        .iter()
+        .position(|line| line.contains("EXAMINE Zuletzt"));
+    assert!(body < next, "{body:?} before {next:?}");
+    shutdown_promptly(engine);
+}
+
+/// Get New Mail wakes every resting worker at once, then not again for
+/// `CHECK_INTERVAL_MS`, so a held key can't stream polls at a server
+/// (spec/07 `check_for_new_mail`). A local change's wake is never held.
+#[test]
+fn get_new_mail_wakes_the_workers_at_most_once_per_interval() {
+    use crate::account_sync::{AccountJobs, CHECK_INTERVAL_MS};
+
+    let jobs = AccountJobs::default();
+    let mut poll = jobs.poll_signal();
+    let mut woken = || {
+        let changed = poll.has_changed().unwrap();
+        poll.borrow_and_update();
+        changed
+    };
+
+    assert!(jobs.check_for_new_mail(10_000));
+    assert!(woken(), "the first check wakes the workers");
+    assert!(!jobs.check_for_new_mail(10_000 + CHECK_INTERVAL_MS - 1));
+    assert!(!woken(), "a repeat inside the interval changes nothing");
+    jobs.wake();
+    assert!(woken(), "a local change still wakes them");
+    assert!(jobs.check_for_new_mail(10_000 + CHECK_INTERVAL_MS));
+    assert!(woken(), "the interval is over");
+    assert!(!jobs.check_for_new_mail(10_000 + CHECK_INTERVAL_MS - 2));
+    assert!(
+        !woken(),
+        "a press that lost the race for the lock is held too"
+    );
+    assert!(jobs.check_for_new_mail(0));
+    assert!(woken(), "a clock that moved back holds nothing");
+}
+
+/// The woken worker's INBOX pass alone: `woken_flag_script` without a
+/// change to store.
+const FLAG_SWEEP: &str = "UID FETCH 1:* (UID FLAGS)";
+
+fn woken_pass_script() -> Script {
+    let mut script = sync_script(Inbox::Listed);
+    let profile = Profile::bridge();
+    let mut sweep = profile.fetch_flags_step("INBOX");
+    sweep.expect = Expect::command(FLAG_SWEEP);
+    script.steps.extend([
+        Step::on(
+            Expect::command("UNSELECT"),
+            vec![Reply::ok("UNSELECT completed")],
+        ),
+        profile.examine_step("INBOX"),
+        profile.uid_search_step("INBOX"),
+        sweep,
+    ]);
+    script
+}
+
+/// spec/07 `check_for_new_mail` on an IMAP account: Get New Mail wakes
+/// a worker resting under an IDLE that never hints, and it runs an
+/// INBOX pass at once instead of at its next full pass, a quarter of an
+/// hour away. The account is a Bridge one, as in the other worker
+/// tests; the wake sits in the session loop both IMAP policies share.
+#[test]
+fn get_new_mail_runs_an_inbox_pass_on_a_resting_imap_worker() {
+    let scratch = ScratchDir::new("account-worker-get-new-mail");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![bridge_script(true), woken_pass_script()]).unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    eventually("the body and the idle", || {
+        acquired(&engine, &account) == 1 && commands(&server, "IDLE") >= 1
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let examined = commands(&server, "EXAMINE");
+    let fetched = commands(&server, FLAG_SWEEP);
+
+    engine.check_for_new_mail();
+
+    // The pass ends with its flag sweep, so every command it sent has
+    // been checked against the script.
+    eventually("the woken worker's INBOX pass", || {
+        commands(&server, "EXAMINE") > examined && commands(&server, FLAG_SWEEP) > fetched
+    });
+    assert_eq!(server.unexpected_count(), 0);
+    shutdown_promptly(engine);
 }

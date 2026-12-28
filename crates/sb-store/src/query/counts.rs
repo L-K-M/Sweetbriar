@@ -207,6 +207,48 @@ fn occurrence_index(scope: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// The spellings one phrase of index tokens stands for. The tokenizer
+/// folds both Turkish capitals, `I` and `İ`, to `i` and leaves the small
+/// `ı` alone, so "ISPARTA" and "ısparta" would be different words. Each
+/// phrase matches with either letter in every place; one with more than
+/// [`MAX_FREE_LETTERS`] matches as it is and with one letter throughout.
+fn spellings(phrase: &str) -> Vec<String> {
+    let letters = phrase.chars().filter(|c| matches!(c, 'i' | 'ı')).count();
+    if letters <= MAX_FREE_LETTERS {
+        return (0..1_u32 << letters)
+            .map(|swapped| swap_letters(phrase, swapped))
+            .collect();
+    }
+    let mut all = vec![phrase.to_owned()];
+    for other in [phrase.replace('ı', "i"), phrase.replace('i', "ı")] {
+        if !all.contains(&other) {
+            all.push(other);
+        }
+    }
+    all
+}
+
+/// Sixteen spellings of one phrase at most.
+const MAX_FREE_LETTERS: usize = 4;
+
+/// `phrase` with the other letter in each place whose bit is set.
+fn swap_letters(phrase: &str, swapped: u32) -> String {
+    let mut place = 0;
+    phrase
+        .chars()
+        .map(|c| {
+            let other = match c {
+                'i' => 'ı',
+                'ı' => 'i',
+                _ => return c,
+            };
+            let swap = swapped >> place & 1 == 1;
+            place += 1;
+            if swap { other } else { c }
+        })
+        .collect()
+}
+
 // Reuse the bound predicate and MATCH phrase for each distinct positive leaf.
 struct ScoreLeaf {
     literal: String,
@@ -652,11 +694,15 @@ impl Compiler {
     }
 
     fn fts(&mut self, columns: &[&str], value: &TextOperand) -> String {
-        let literal = format!(
-            "{{{}}} : \"{}\"",
-            columns.join(" "),
-            value.tokens().join(" ").replace('"', "\"\"")
-        );
+        let star = if value.is_prefix() { " *" } else { "" };
+        let phrases: Vec<String> = spellings(&value.tokens().join(" "))
+            .iter()
+            .map(|phrase| format!("\"{}\"{star}", phrase.replace('"', "\"\"")))
+            .collect();
+        let literal = match phrases.as_slice() {
+            [phrase] => format!("{{{}}} : {phrase}", columns.join(" ")),
+            _ => format!("{{{}}} : ({})", columns.join(" "), phrases.join(" OR ")),
+        };
         self.unknown(drive::Class::Fts);
         let phrase = self.bind(literal.clone());
         let needed = self.bind(columns.join(","));

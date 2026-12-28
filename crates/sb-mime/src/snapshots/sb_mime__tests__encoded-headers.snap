@@ -37,6 +37,7 @@ Parsed(
         references: [],
         list_id: None,
         delivered_to: [],
+        automatic: false,
         has_attachments: false,
         snippet: Some(
             "Body.\n",

@@ -26,6 +26,7 @@ Parsed(
         references: [],
         list_id: None,
         delivered_to: [],
+        automatic: false,
         has_attachments: false,
         snippet: Some(
             "This is a flowed paragraph where lines end with a space to \nindicate soft wrapping. The next token continues the same \nlogical paragraph.\n\nA new paragraph after a hard break.\n",

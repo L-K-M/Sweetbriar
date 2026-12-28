@@ -51,6 +51,33 @@ public enum FilingAction: Sendable, Equatable {
         }
     }
 
+    /// Whether this takes its messages out of the list `spec` shows, so
+    /// that they can leave it before the core answers (spec/08 "Keyboard
+    /// filing"). `mailbox` is the shown one, for a mailbox window. When
+    /// in doubt it says no: the row then leaves with the next index.
+    public func takesRows(outOf spec: WindowSpec, mailbox: Mailbox?) -> Bool {
+        switch (self, spec) {
+        case (.addLabel, _):
+            return false
+        case (.removeLabel(let label), .mailbox(let id)):
+            return label.mailboxId == id
+        case (.archive, .unified(.inbox)), (.trash, .unified(.inbox)), (.move, .unified(.inbox)):
+            return true
+        case (.archive, .mailbox), (.trash, .mailbox), (.move, .mailbox):
+            // A label keeps a message that changes its folder, and All
+            // Mail and Starred list it wherever it is.
+            guard let mailbox, mailbox.kind == .folder else { return false }
+            switch mailbox.role {
+            case .all, .flagged: return false
+            case .archive where self == .archive: return false
+            case .trash where self == .trash: return false
+            default: return chosenMailbox?.mailboxId != mailbox.mailboxId
+            }
+        default:
+            return false
+        }
+    }
+
     /// What was done to `count` rows, for the toast.
     func summary(count: Int) -> String {
         let messages = count == 1 ? "1 message" : "\(count.formatted(.number)) messages"
@@ -110,6 +137,8 @@ public enum FilingRefusal: Error, Sendable, Equatable, LocalizedError {
     case alreadyThere(mailbox: String)
     /// A drop on a mailbox that takes no messages of its own.
     case holdsNoMessages(mailbox: String)
+    /// A drop on a mailbox the server no longer lists.
+    case noLongerExists(mailbox: String)
 
     public var errorDescription: String? {
         switch self {
@@ -128,13 +157,18 @@ public enum FilingRefusal: Error, Sendable, Equatable, LocalizedError {
         case .anotherAccount(let mailbox):
             "\(mailbox) belongs to another account. Messages can't move between accounts."
         case .noArchive:
-            "This account has no Archive folder. Use Move to… to choose a folder."
+            """
+            This account has no Archive folder. Choose one in Settings → \
+            Accounts, or use Move to… for these messages.
+            """
         case .mailboxesUnread:
             "This account's mailboxes haven't loaded yet. Try again in a moment."
         case .alreadyThere(let mailbox):
             "The messages are already in \(mailbox)."
         case .holdsNoMessages(let mailbox):
             "\(mailbox) holds no messages of its own."
+        case .noLongerExists(let mailbox):
+            "The server no longer has \(mailbox). Choose another folder."
         }
     }
 }
@@ -173,9 +207,30 @@ public struct FilingToast: Sendable, Equatable, Identifiable {
     public let id: UUID
     public let message: String
     let tokens: [String]
+    /// Each filed account's share, in the selection's order.
+    public let parts: [Part]
+
+    /// One account's share of what was done.
+    public struct Part: Sendable, Equatable {
+        public let accountId: String
+        public let count: Int
+
+        public init(accountId: String, count: Int) {
+            self.accountId = accountId
+            self.count = count
+        }
+    }
 
     /// Labels and moves that planned nothing offer no Undo.
     public var canUndo: Bool { !tokens.isEmpty }
+}
+
+/// One account's answer to an action, as soon as it has one: the shell
+/// lets each account's bundle fly or fall on it (spec/08 "Keyboard
+/// filing").
+public enum FilingPartOutcome: Sendable, Equatable {
+    case filed(accountId: String, count: Int)
+    case refused(accountId: String)
 }
 
 /// The main window's filing: runs actions, holds the toast and records
@@ -222,9 +277,12 @@ public final class FilingModel {
 
     /// Run `action` on `selection`, with each account's mailboxes as
     /// the sidebar last read them. Answers what was refused: the other
-    /// accounts' calls still run and keep their effect.
+    /// accounts' calls still run and keep their effect. `onPart` hears
+    /// each account's answer as its call returns; a refusal before any
+    /// call reaches it for no account.
     public func perform(
-        _ action: FilingAction, on selection: FilingSelection, mailboxes: [String: [Mailbox]]
+        _ action: FilingAction, on selection: FilingSelection, mailboxes: [String: [Mailbox]],
+        onPart: (@MainActor (FilingPartOutcome) -> Void)? = nil
     ) async -> [FilingFailure] {
         guard !retired else { return [] }
         if let chosen = action.chosenMailbox {
@@ -237,23 +295,28 @@ public final class FilingModel {
         }
 
         var tokens: [String] = []
-        var filed = 0
+        var filed: [FilingToast.Part] = []
         var failures: [FilingFailure] = []
         for part in selection.parts {
             guard !retired, !Task.isCancelled else { break }
             do {
                 let token = try await call(action, part: part, mailboxes: mailboxes)
                 if let token { tokens.append(token) }
-                filed += part.count
+                filed.append(FilingToast.Part(accountId: part.accountId, count: part.count))
+                onPart?(.filed(accountId: part.accountId, count: part.count))
             } catch is CancellationError {
                 break
             } catch {
                 failures.append(FilingFailure(accountId: part.accountId, error: error))
+                onPart?(.refused(accountId: part.accountId))
             }
         }
 
-        guard !retired, filed > 0 else { return failures }
-        offer(FilingToast(id: UUID(), message: action.summary(count: filed), tokens: tokens))
+        let count = filed.reduce(0) { $0 + $1.count }
+        guard !retired, count > 0 else { return failures }
+        offer(
+            FilingToast(
+                id: UUID(), message: action.summary(count: count), tokens: tokens, parts: filed))
         if let chosen = action.chosenMailbox {
             await record(chosen.mailboxId)
         }

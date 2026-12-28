@@ -87,14 +87,20 @@ impl SearchBuilder {
     }
 
     /// Requires exactly one frame: an explicit empty set is a valid
-    /// inventory, a missing frame is an error. The result is sorted and
-    /// deduplicated.
-    pub(crate) fn finish(self, mailbox: MailboxContext) -> Result<UidInventory, ImapError> {
+    /// inventory, a missing frame is an error unless the selection is
+    /// `known_empty`. The result is sorted and deduplicated.
+    pub(crate) fn finish(
+        self,
+        mailbox: MailboxContext,
+        known_empty: bool,
+    ) -> Result<UidInventory, ImapError> {
         if self.failed {
             return Err(search_error("duplicate SEARCH response"));
         }
-        let Some(mut uids) = self.values else {
-            return Err(search_error("missing SEARCH response"));
+        let mut uids = match self.values {
+            Some(uids) => uids,
+            None if known_empty => Vec::new(),
+            None => return Err(search_error("missing SEARCH response")),
         };
         uids.sort_unstable();
         uids.dedup();
@@ -241,7 +247,7 @@ mod tests {
         for line in lines {
             builder.push(&frame(line)?)?;
         }
-        builder.finish(context())
+        builder.finish(context(), false)
     }
 
     fn flag_sweep(lines: &[&str], uids: &[u32], changed: bool) -> Result<FlagSweep, ImapError> {
@@ -264,7 +270,12 @@ mod tests {
         let mut builder = SearchBuilder::default();
         builder.push(&frame("* SEARCH 7\r\n").unwrap()).unwrap();
         assert!(builder.push(&frame("* SEARCH 9\r\n").unwrap()).is_err());
-        assert!(builder.finish(context()).is_err(), "no partial inventory");
+        assert!(
+            builder.finish(context(), true).is_err(),
+            "no partial inventory"
+        );
+        let absent = SearchBuilder::default().finish(context(), true).unwrap();
+        assert!(absent.uids.is_empty(), "EXISTS 0 is evidence");
     }
 
     #[test]

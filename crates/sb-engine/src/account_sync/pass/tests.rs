@@ -58,6 +58,55 @@ fn the_checkpoint_rises_above_each_batch_and_reaches_the_server_last() {
 }
 
 #[test]
+fn a_look_finds_new_gone_and_read_messages() {
+    let nonzero = |value| NonZeroU32::new(value).unwrap();
+    let read = MailboxStatus {
+        uid_validity: nonzero(4100),
+        uid_next: Some(nonzero(10)),
+        messages: 5,
+        unseen: 2,
+    };
+    let mut looks = Looks::default();
+    assert!(!looks.changed(1, read), "no pass has read it yet");
+    looks.read(1, read);
+    assert!(!looks.changed(1, read));
+
+    // One arrived as another left; one left; one was read elsewhere; the
+    // mailbox was made anew.
+    let arrived = Some(nonzero(11));
+    assert!(looks.changed(
+        1,
+        MailboxStatus {
+            uid_next: arrived,
+            ..read
+        }
+    ));
+    assert!(looks.changed(
+        1,
+        MailboxStatus {
+            messages: 4,
+            ..read
+        }
+    ));
+    assert!(looks.changed(1, MailboxStatus { unseen: 1, ..read }));
+    assert!(looks.changed(
+        1,
+        MailboxStatus {
+            uid_validity: nonzero(4101),
+            ..read
+        }
+    ));
+    // A server that leaves UIDNEXT out of one answer says nothing by it.
+    assert!(!looks.changed(
+        1,
+        MailboxStatus {
+            uid_next: None,
+            ..read
+        }
+    ));
+}
+
+#[test]
 fn a_refused_mailbox_is_left_out_until_its_cooldown_ends() {
     let start = Instant::now();
     let mut refusals = Refusals::default();

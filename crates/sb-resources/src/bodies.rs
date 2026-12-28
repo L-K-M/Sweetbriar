@@ -9,8 +9,8 @@ use sb_mime::{
 use sb_platform::RealFs;
 
 use crate::{
-    Fs, RenderWarningCode, RenditionCache, RenditionError, RenditionFiles, RenditionProtection,
-    Resources, StoreError,
+    DraftAttachment, Fs, RenderWarningCode, RenditionCache, RenditionError, RenditionFiles,
+    RenditionProtection, Resources, StoreError,
 };
 
 /// spec/07: a reader refuses a manifest over this, so none is written.
@@ -30,8 +30,20 @@ pub struct BodyLease {
     pub file_path: String,
     pub byte_length: u64,
     pub remote_content_blocked: u32,
+    /// The domain the message claims to come from, when the account's own
+    /// mail server says it failed that domain's check (spec/10 "Trust
+    /// display").
+    pub failed_sender: Option<String>,
     pub warnings: Vec<crate::RenderWarning>,
     pub manifest_path: Option<String>,
+}
+
+/// The parts of a message a forward takes along.
+pub struct ForwardSource {
+    pub text: String,
+    pub attachments: Vec<DraftAttachment>,
+    /// The display names of attachments that couldn't be decoded.
+    pub unreadable: Vec<String>,
 }
 
 /// Keep `files` alive until the engine revokes the public lease.
@@ -61,6 +73,57 @@ pub(crate) fn unavailable(reason: impl Into<String>) -> StoreError {
         reason: reason.into(),
         io_kind: None,
     }
+}
+
+/// The longest stem a generated attachment lease name keeps. The
+/// extension adds at most a dot and twelve ASCII characters.
+const MAX_ATTACHMENT_STEM_CHARS: usize = 48;
+const MAX_ATTACHMENT_EXTENSION_CHARS: usize = 12;
+
+/// A recognizable lease filename generated from the MIME reader's already
+/// sanitized display name, which is never trusted as a path component: stems
+/// keep only ASCII alphanumerics, with every other run collapsed to a
+/// dash; a final extension is lowercased and kept only when it is a short
+/// ASCII alphanumeric. Unicode-only and empty stems fall back to `attachment`.
+fn attachment_file_name(display_name: &str) -> String {
+    let display_name = display_name.trim();
+    let (stem, extension) = match display_name.rsplit_once('.') {
+        Some((stem, extension))
+            if !extension.is_empty()
+                && extension.len() <= MAX_ATTACHMENT_EXTENSION_CHARS
+                && extension.bytes().all(|byte| byte.is_ascii_alphanumeric()) =>
+        {
+            (stem, Some(extension.to_ascii_lowercase()))
+        }
+        _ => (display_name, None),
+    };
+
+    let mut generated = String::new();
+    let mut separator = false;
+    for c in stem.chars() {
+        if c.is_ascii_alphanumeric() {
+            if generated.len() == MAX_ATTACHMENT_STEM_CHARS {
+                break;
+            }
+            generated.push(c);
+            separator = false;
+        } else if !generated.is_empty() && !separator && generated.len() < MAX_ATTACHMENT_STEM_CHARS
+        {
+            generated.push('-');
+            separator = true;
+        }
+    }
+    while generated.ends_with('-') {
+        generated.pop();
+    }
+    if generated.is_empty() {
+        generated.push_str("attachment");
+    }
+    if let Some(extension) = extension {
+        generated.push('.');
+        generated.push_str(&extension);
+    }
+    generated
 }
 
 fn path_text(path: &Path) -> Result<String, StoreError> {
@@ -128,6 +191,10 @@ impl Resources {
                 Err(RenditionError::Locked) => None,
                 Err(e) => return Err(cache_error(e)),
             };
+        resources.log = Arc::new(crate::EventLog::open(
+            cache_root,
+            Arc::clone(&resources.clock),
+        ));
         Ok(resources)
     }
 
@@ -178,8 +245,9 @@ impl Resources {
         let mut files = cache
             .reserve(&[decoded.len() as u64])
             .map_err(cache_error)?;
+        let file_name = attachment_file_name(descriptor.display_name());
         let path = files
-            .publish(0, &decoded, RenditionProtection::Quarantine)
+            .publish_named(0, &file_name, &decoded, RenditionProtection::Quarantine)
             .map_err(cache_error)?;
         Ok(PublishedAttachment {
             lease: AttachmentLease {
@@ -201,6 +269,7 @@ impl Resources {
     ) -> Result<PublishedBody, StoreError> {
         let bytes = self.acquired_body(message)?;
         let cache = self.lease_cache()?;
+        let failed_sender = self.failed_sender(message, &bytes)?;
         if preferred == BodyKind::Source {
             let mut files = cache.reserve(&[bytes.len() as u64]).map_err(cache_error)?;
             let path = files
@@ -213,6 +282,7 @@ impl Resources {
                     file_path: path_text(&path)?,
                     byte_length: bytes.len() as u64,
                     remote_content_blocked: 0,
+                    failed_sender,
                     warnings: vec![],
                     manifest_path: None,
                 },
@@ -294,6 +364,7 @@ impl Resources {
                 file_path: path_text(&path)?,
                 byte_length: rendition.content().len() as u64,
                 remote_content_blocked: rendition.remote_content_blocked(),
+                failed_sender,
                 warnings: rendition.warnings().to_vec(),
                 manifest_path: Some(path_text(&manifest_path)?),
             },
@@ -316,6 +387,37 @@ impl Resources {
         Ok(rendition.content().to_owned())
     }
 
+    /// What a forward carries of an acquired message (spec/05 "Reply and
+    /// forward drafts"): its plain-text rendition and every attachment the
+    /// reader lists, each published for the draft's first revision. An
+    /// attachment that can't be decoded is named, not dropped silently.
+    /// Errors are [`Self::acquired_plain_text`]'s.
+    pub fn forward_source(&self, message: i64) -> Result<ForwardSource, StoreError> {
+        let bytes = self.acquired_body(message)?;
+        let limits = Limits::default();
+        let input = render_input(&bytes, &limits)
+            .map_err(|e| unavailable(format!("cannot render body: {e:?}")))?;
+        let rendition = render(&input, &"0".repeat(64), RenderKind::PlainText);
+        let mut source = ForwardSource {
+            text: rendition.content().to_owned(),
+            attachments: Vec::new(),
+            unreadable: Vec::new(),
+        };
+        for descriptor in input.attachments() {
+            let filename = descriptor.display_name().to_owned();
+            match extract_attachment(&bytes, descriptor.part_id().as_str(), &limits) {
+                Ok(decoded) => source.attachments.push(DraftAttachment::New {
+                    object: Arc::new(self.publish_draft_attachment(decoded.as_slice())?),
+                    filename,
+                    media_type: descriptor.media_type().to_owned(),
+                    content_id: None,
+                }),
+                Err(_) => source.unreadable.push(filename),
+            }
+        }
+        Ok(source)
+    }
+
     /// The semantic reading document for one message (spec/08 Reader:
     /// Reading view), or [`DocumentSupport::Unsupported`] for sender
     /// layout. The acquisition lookup, budgets and error mapping are
@@ -326,5 +428,42 @@ impl Resources {
         let bytes = self.acquired_body(message)?;
         mail_document(&bytes, &Limits::default())
             .map_err(|error| unavailable(format!("cannot build reading document: {error:?}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::attachment_file_name;
+
+    #[test]
+    fn attachment_file_names_are_generated_and_recognizable() {
+        for (display_name, generated) in [
+            ("Lease agreement.pdf", "Lease-agreement.pdf"),
+            ("forward.eml", "forward.eml"),
+            ("archive.tar.gz", "archive-tar.gz"),
+            (".pdf", "attachment.pdf"),
+            ("", "attachment"),
+            ("   ", "attachment"),
+            ("notes", "notes"),
+            ("\u{53d1}\u{7968}.pdf", "attachment.pdf"),
+            ("report.PDF", "report.pdf"),
+            ("unsafe!.ext!", "unsafe-ext"),
+        ] {
+            assert_eq!(attachment_file_name(display_name), generated);
+        }
+    }
+
+    #[test]
+    fn attachment_file_names_are_bounded_ascii_components() {
+        let long = attachment_file_name(&format!("{}.PDF", "x".repeat(200)));
+        assert!(long.len() <= 48 + 1 + 12);
+        assert!(long.starts_with(&"x".repeat(48)));
+        assert!(long.ends_with(".pdf"));
+        assert!(
+            long.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte))
+        );
+        assert!(!long.starts_with('.'));
+        assert!(!long.contains(".."));
     }
 }

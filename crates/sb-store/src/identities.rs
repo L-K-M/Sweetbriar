@@ -118,6 +118,12 @@ pub fn upsert_identity(tx: &Transaction, write: &IdentityWrite) -> Result<(), Id
     // A Proton account's identities come from Proton on every sign-in
     // and address event (M2.12), which would overwrite a local edit.
     // Bridge accounts' are the user's to enter (spec/05).
+    if kind == "graph" {
+        return Err(invalid(
+            "account_id",
+            "Microsoft 365 supplies the sending address. Sign in again to update it.",
+        ));
+    }
     if kind == "proton" {
         return Err(IdentityError::ProtonAccount {
             account_id: write.account_id.clone(),
@@ -238,6 +244,54 @@ pub fn upsert_identity(tx: &Transaction, write: &IdentityWrite) -> Result<(), Id
     Ok(())
 }
 
+/// The longest signature an identity keeps, in UTF-8 bytes.
+pub const MAX_SIGNATURE_BYTES: usize = 16 * 1024;
+
+/// `set_identity_signature` (spec/07): the Markdown or plain text the
+/// composer adds to this identity's drafts, on any account that has
+/// identities, a Proton one included: the signature is the user's own and
+/// no sign-in overwrites it. Blank text clears it. A revision other than
+/// `expected_revision` is `Conflict`; the account's `config_generation`
+/// stays, as a signature is no part of the route.
+pub fn set_identity_signature(
+    tx: &Transaction,
+    identity_id: &str,
+    expected_revision: i64,
+    signature: Option<&str>,
+) -> Result<(), IdentityError> {
+    let signature = signature.filter(|text| !text.trim().is_empty());
+    if let Some(text) = signature {
+        if text.len() > MAX_SIGNATURE_BYTES {
+            return Err(invalid("signature", "a signature is at most 16 KiB"));
+        }
+        if text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        {
+            return Err(invalid("signature", "use text without control characters"));
+        }
+    }
+    let revision: i64 = tx
+        .query_row(
+            "SELECT revision FROM identities WHERE identity_id = ?1",
+            params![identity_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(store_error)?
+        .ok_or_else(|| StoreError::not_found(format!("identity {identity_id}")))?;
+    if revision != expected_revision {
+        return Err(StoreError::conflict("the identity changed since it was read").into());
+    }
+    tx.execute(
+        "UPDATE identities SET signature_source = ?2, revision = revision + 1
+         WHERE identity_id = ?1",
+        params![identity_id, signature],
+    )
+    .map_err(|e| IdentityError::Store(classify(e, "set an identity's signature")))?;
+    Ok(())
+}
+
 /// `set_default_identity(identity_id)` (spec/07, spec/05): make the
 /// identity its account's one default in one transaction — every other
 /// default of that account clears first, so the partial unique index and
@@ -309,6 +363,8 @@ pub struct IdentityRoute {
     pub is_default: bool,
     pub sendable: IdentitySendable,
     pub account_kind: AccountKind,
+    /// What a reply or forward from it is signed with (spec/05).
+    pub signature_source: Option<String>,
 }
 
 /// Everything [`crate::identities`] resolution needs, gathered in one
@@ -357,6 +413,7 @@ pub(crate) fn account_kind(kind: &str) -> Result<AccountKind, StoreError> {
         "local" => Ok(AccountKind::Local),
         "imap" => Ok(AccountKind::Imap),
         "proton" => Ok(AccountKind::Proton),
+        "graph" => Ok(AccountKind::Graph),
         _ => Err(StoreError::corrupt(format!(
             "an account's kind is '{kind}'"
         ))),
@@ -507,7 +564,8 @@ pub fn identity_resolution_inputs(
 
     let mut statement = tx
         .prepare(
-            "SELECT i.identity_id, i.account_id, i.email, i.is_default, i.sendable, a.kind
+            "SELECT i.identity_id, i.account_id, i.email, i.is_default, i.sendable, a.kind,
+                    i.signature_source
              FROM identities i JOIN accounts a USING (account_id)
              ORDER BY a.sort_order, a.account_id, i.identity_id",
         )
@@ -521,12 +579,14 @@ pub fn identity_resolution_inputs(
                 row.get::<_, i64>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
             ))
         })
         .map_err(err)?;
     let mut identities = Vec::new();
     for row in rows {
-        let (identity_id, account_id, email, is_default, sendable, kind) = row.map_err(err)?;
+        let (identity_id, account_id, email, is_default, sendable, kind, signature_source) =
+            row.map_err(err)?;
         identities.push(IdentityRoute {
             identity_id,
             account_id,
@@ -536,6 +596,7 @@ pub fn identity_resolution_inputs(
                 StoreError::corrupt(format!("an identity's sendable state is '{sendable}'"))
             })?,
             account_kind: account_kind(&kind)?,
+            signature_source,
         });
     }
 

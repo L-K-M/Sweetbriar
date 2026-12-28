@@ -8,6 +8,14 @@ use std::fmt;
 
 use crate::{Core, CoreError, Receipt};
 
+/// A role the user can give a folder of their choice (spec/04 "Generic
+/// IMAP roles").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderRole {
+    Archive,
+    Trash,
+}
+
 /// `imap_security` / `smtp_security` (spec/02): `Tls` is Bridge's
 /// "SSL" (implicit TLS), `StartTls` its default (spec/04).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -257,6 +265,21 @@ pub struct BridgeAccountAdded {
 }
 
 impl Core {
+    /// Finish a system-browser Microsoft 365 sign-in and start retrieval.
+    pub async fn connect_graph(
+        &self,
+        key: &str,
+        tenant: Option<String>,
+        client: String,
+        code: Vec<u8>,
+        verifier: Vec<u8>,
+    ) -> Result<String, CoreError> {
+        Ok(self
+            .engine()
+            .connect_graph(key, tenant, client, code, verifier)
+            .await?)
+    }
+
     /// `add_bridge_account(params)` (spec/07 "Commands") under an
     /// idempotency key. A repeated key answers the stored receipt and
     /// does nothing else — once the request decodes: a malformed
@@ -335,12 +358,30 @@ pub fn certificate_fingerprint_from_pem(pem: &[u8]) -> Result<String, CoreError>
 }
 
 /// The next state of a Proton sign-in (spec/07).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum SignInState {
     NeedsSecondFactor,
     NeedsMailboxPassword,
     NeedsHumanVerification { url: String, methods: Vec<String> },
     Complete { account_id: String },
+}
+
+impl fmt::Debug for SignInState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NeedsSecondFactor => f.write_str("NeedsSecondFactor"),
+            Self::NeedsMailboxPassword => f.write_str("NeedsMailboxPassword"),
+            Self::NeedsHumanVerification { url: _, methods } => f
+                .debug_struct("NeedsHumanVerification")
+                .field("url", &"[redacted]")
+                .field("methods", methods)
+                .finish(),
+            Self::Complete { account_id } => f
+                .debug_struct("Complete")
+                .field("account_id", account_id)
+                .finish(),
+        }
+    }
 }
 
 impl SignInState {
@@ -473,7 +514,7 @@ pub enum BreakerResolution {
 
 /// `begin_proton_sign_in`'s answer: the open conversation, or a
 /// replayed key's stored receipt after completion (spec/07).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum BeginProtonSignIn {
     Open {
         sign_in_id: String,
@@ -482,6 +523,22 @@ pub enum BeginProtonSignIn {
     Complete {
         receipt: Receipt,
     },
+}
+
+impl fmt::Debug for BeginProtonSignIn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Open { sign_in_id, state } => f
+                .debug_struct("Open")
+                .field("sign_in_id", sign_in_id)
+                .field("state", state)
+                .finish(),
+            Self::Complete { receipt } => f
+                .debug_struct("Complete")
+                .field("receipt", receipt)
+                .finish(),
+        }
+    }
 }
 
 impl Core {
@@ -528,6 +585,25 @@ impl Core {
         Ok(())
     }
 
+    /// `update_imap_password(id, password)` (spec/07 "Account
+    /// management") under an idempotency key: a generic IMAP account's
+    /// new password, stored only once the server accepts it. A refusal
+    /// changes nothing; an account that waited for it syncs again.
+    pub async fn update_imap_password(
+        &self,
+        idempotency_key: &str,
+        account_id: &str,
+        password: Vec<u8>,
+    ) -> Result<Receipt, CoreError> {
+        // Into the zeroizing secret first, as at setup.
+        let password = sb_engine::Secret::new(password);
+        let receipt = self
+            .engine()
+            .update_imap_password(idempotency_key, account_id, password)
+            .await?;
+        Ok(Receipt::from_engine(&receipt))
+    }
+
     /// `update_account(id, params)` (spec/07 "Account management")
     /// under an idempotency key: the display name only, trimmed and
     /// validated, with `revision` bumped and `config_generation`
@@ -541,6 +617,28 @@ impl Core {
         let receipt = self
             .engine()
             .update_account(idempotency_key, account_id, display_name)
+            .await?;
+        Ok(Receipt::from_engine(&receipt))
+    }
+
+    /// `choose_folder(account_id, role, mailbox_id)` (spec/07 "Account
+    /// management") under an idempotency key: a generic IMAP account's
+    /// Archive or Trash folder, or `None` to follow the server and the
+    /// folder names.
+    pub async fn choose_folder(
+        &self,
+        idempotency_key: &str,
+        account_id: &str,
+        role: FolderRole,
+        mailbox_id: Option<i64>,
+    ) -> Result<Receipt, CoreError> {
+        let role = match role {
+            FolderRole::Archive => sb_engine::FolderRole::Archive,
+            FolderRole::Trash => sb_engine::FolderRole::Trash,
+        };
+        let receipt = self
+            .engine()
+            .choose_folder(idempotency_key, account_id, role, mailbox_id)
             .await?;
         Ok(Receipt::from_engine(&receipt))
     }
@@ -657,6 +755,20 @@ impl Core {
         Ok(Receipt::from_engine(&receipt))
     }
 
+    /// `retry_connections()` (spec/07 "Account management"): a lifecycle
+    /// signal, not a command, for a Mac that woke or whose network
+    /// changed. Every worker connects now instead of waiting out its
+    /// backoff; a wait the server asked for keeps its time.
+    pub fn retry_connections(&self) {
+        self.engine().retry_connections();
+    }
+
+    /// `report_hang(milliseconds)` (spec/07): the shell's main thread
+    /// didn't answer for this long, for the event log.
+    pub fn report_hang(&self, milliseconds: u32) {
+        self.engine().report_hang(milliseconds);
+    }
+
     /// `set_app_active(active)` (spec/07 "Account management"): a
     /// lifecycle signal, not a command — no key, no receipt, nothing
     /// stored. A Proton worker waits 30 s between event polls while
@@ -664,6 +776,14 @@ impl Core {
     /// 2); it starts inactive.
     pub fn set_app_active(&self, active: bool) {
         self.engine().set_app_active(active);
+    }
+
+    /// `check_for_new_mail()` (spec/07 "Account management"): a
+    /// lifecycle signal like `set_app_active`. Every account worker
+    /// resting between polls syncs now; a call within 5 s of one that
+    /// woke them changes nothing.
+    pub fn check_for_new_mail(&self) {
+        self.engine().check_for_new_mail();
     }
 }
 
@@ -727,5 +847,28 @@ mod tests {
         let printed = format!("{params:?}");
         assert!(!printed.contains("do-not-print-me"), "{printed}");
         assert!(printed.contains("[redacted]"), "{printed}");
+    }
+
+    #[test]
+    fn sign_in_debug_redacts_the_human_verification_url() {
+        let token = "proton-secret-token-123";
+        let state = SignInState::NeedsHumanVerification {
+            url: format!("https://account.proton.me/verify?token={token}"),
+            methods: vec!["captcha".to_owned()],
+        };
+        let printed = format!("{state:?}");
+        assert!(!printed.contains(token), "{printed}");
+        assert!(printed.contains("[redacted]"), "{printed}");
+        assert!(printed.contains("captcha"), "{printed}");
+
+        let outer = format!(
+            "{:?}",
+            BeginProtonSignIn::Open {
+                sign_in_id: "sign-in-1".to_owned(),
+                state,
+            }
+        );
+        assert!(!outer.contains(token), "{outer}");
+        assert!(outer.contains("[redacted]"), "{outer}");
     }
 }

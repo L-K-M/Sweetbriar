@@ -70,6 +70,7 @@ struct WriterShared {
     search_observer: Mutex<Option<SearchObserver>>,
     appearance_observer: Mutex<Option<AppearanceObserver>>,
     maintenance_observer: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    index_observer: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Holds the thread before its idle checkpoint (see `writer_loop`).
     #[cfg(test)]
     checkpoint_pause: Mutex<Option<Arc<std::sync::Barrier>>>,
@@ -514,6 +515,10 @@ impl Writer {
         *lock(&self.shared.maintenance_observer) = Some(observer);
     }
 
+    pub(crate) fn observe_index_inputs(&self, observer: Arc<dyn Fn() + Send + Sync>) {
+        *lock(&self.shared.index_observer) = Some(observer);
+    }
+
     /// [`Writer::new`] with the thread spawner as a parameter. If it
     /// refuses, `conn` is dropped here, still not checkpointing on
     /// close: only the running thread lifts that (spec/02: no
@@ -541,6 +546,7 @@ impl Writer {
             search_observer: Mutex::new(None),
             appearance_observer: Mutex::new(None),
             maintenance_observer: Mutex::new(None),
+            index_observer: Mutex::new(None),
             #[cfg(test)]
             checkpoint_pause: Mutex::new(None),
         });
@@ -871,8 +877,8 @@ fn writer_loop(conn: &mut Connection, shared: &Arc<WriterShared>) {
         list: list_rows::generation(conn).ok(),
         search: observed_search_generation(conn),
         appearance: crate::appearance::generation(conn).ok(),
-        maintenance: MAINTENANCE_KEYS
-            .map(|key| observed_maintenance_input(conn, key).ok().flatten()),
+        maintenance: MAINTENANCE_KEYS.map(|key| observed_input(conn, key).ok().flatten()),
+        index: INDEX_KEYS.map(|key| observed_input(conn, key).ok().flatten()),
     };
     loop {
         match shared.next() {
@@ -912,6 +918,7 @@ struct Announced {
     search: Option<u64>,
     appearance: Option<u64>,
     maintenance: [Option<Vec<u8>>; MAINTENANCE_KEYS.len()],
+    index: [Option<Vec<u8>>; INDEX_KEYS.len()],
 }
 
 const MAINTENANCE_KEYS: [&str; 4] = [
@@ -921,7 +928,10 @@ const MAINTENANCE_KEYS: [&str; 4] = [
     "mime_repair_target",
 ];
 
-fn observed_maintenance_input(conn: &Connection, key: &str) -> rusqlite::Result<Option<Vec<u8>>> {
+/// Advanced by every row queued for the Search index.
+const INDEX_KEYS: [&str; 1] = ["index_inputs"];
+
+fn observed_input(conn: &Connection, key: &str) -> rusqlite::Result<Option<Vec<u8>>> {
     conn.prepare_cached("SELECT value FROM store_meta WHERE key=?1")?
         .query_row([key], |row| match row.get_ref(0)? {
             rusqlite::types::ValueRef::Text(bytes) => Ok(bytes.to_vec()),
@@ -934,14 +944,17 @@ fn observed_maintenance_input(conn: &Connection, key: &str) -> rusqlite::Result<
         .optional()
 }
 
-fn maintenance_changed(
+/// Whether any of `keys` holds another raw value than `previous`, which
+/// takes the current ones.
+fn inputs_changed<const N: usize>(
     conn: &Connection,
-    previous: &mut [Option<Vec<u8>>; MAINTENANCE_KEYS.len()],
+    keys: [&str; N],
+    previous: &mut [Option<Vec<u8>>; N],
 ) -> bool {
     let mut changed = false;
-    for (key, last) in MAINTENANCE_KEYS.into_iter().zip(previous) {
+    for (key, last) in keys.into_iter().zip(previous) {
         // A failed observation is unknown, not an observed deletion.
-        if let Ok(current) = observed_maintenance_input(conn, key)
+        if let Ok(current) = observed_input(conn, key)
             && *last != current
         {
             *last = current;
@@ -973,13 +986,20 @@ fn announce(conn: &Connection, shared: &WriterShared, announced: &mut Announced)
         &mut announced.appearance,
     );
     // Raw key changes also wake a worker parked on malformed or future metadata.
-    if maintenance_changed(conn, &mut announced.maintenance) {
-        let observer = lock(&shared.maintenance_observer).clone();
-        if let Some(observer) = observer {
-            // Caught, as the integrity latch's observer is: the write
-            // committed, and the callers of its future must not wait on it.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observer()));
-        }
+    if inputs_changed(conn, MAINTENANCE_KEYS, &mut announced.maintenance) {
+        notify(&shared.maintenance_observer);
+    }
+    if inputs_changed(conn, INDEX_KEYS, &mut announced.index) {
+        notify(&shared.index_observer);
+    }
+}
+
+fn notify(observer: &Mutex<Option<Arc<dyn Fn() + Send + Sync>>>) {
+    let observer = lock(observer).clone();
+    if let Some(observer) = observer {
+        // Caught, as the integrity latch's observer is: the write
+        // committed, and the callers of its future must not wait on it.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observer()));
     }
 }
 

@@ -8,9 +8,10 @@
 
 use sb_resources::{
     AccountKind, AccountState, AddedAccount, BridgeAccountError, BridgeAccountParams,
-    CertificatePin, EndpointSecurity, HUMAN_VERIFICATION_REASON, ImapAccountParams, Receipt,
-    Secret, SecretError, WritePriority, accounts, activate_after_verification,
-    certificate_pin_from_pem, pause_account, replay, resume_account, run_once, update_account,
+    CertificatePin, EndpointSecurity, FolderRole, HUMAN_VERIFICATION_REASON, ImapAccountParams,
+    Receipt, Secret, SecretError, UPDATE_IMAP_PASSWORD, WritePriority, accept_imap_password,
+    accounts, activate_after_verification, certificate_pin_from_pem, choose_folder, pause_account,
+    replay, resume_account, run_once, update_account,
 };
 
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::EngineError;
 use crate::ProtonVerificationAnswer;
 use crate::ProtonVerificationChallenge;
-use crate::account_sync::AccountJobs;
+use crate::account_sync::{AccountJobs, start_account};
 use crate::engine::{Engine, Worker, validate_idempotency_key};
 use crate::proton::Sessions;
 use crate::proton_sync::ProtonOpened;
@@ -27,6 +28,7 @@ use crate::threads::ThreadRebuilds;
 
 /// The commands' names in `command_receipts` (spec/07).
 const UPDATE_ACCOUNT: &str = "update_account";
+const CHOOSE_FOLDER: &str = "choose_folder";
 const PAUSE_ACCOUNT: &str = "pause_account";
 const RESUME_ACCOUNT: &str = "resume_account";
 /// `verify_proton_account`'s name in `command_receipts` (spec/07).
@@ -118,6 +120,69 @@ impl Engine {
 }
 
 impl Engine {
+    /// `update_imap_password(id, password)` (spec/07) under
+    /// `idempotency_key`: a generic IMAP account's new password, which
+    /// must log in before it replaces the stored one. A refusal changes
+    /// nothing. An account that waited for it syncs again; one the user
+    /// paused keeps its pause. A repeated key answers its receipt.
+    pub async fn update_imap_password(
+        &self,
+        idempotency_key: &str,
+        account_id: &str,
+        password: Secret,
+    ) -> Result<Receipt, EngineError> {
+        validate_idempotency_key(idempotency_key)?;
+        let jobs = Arc::clone(self.account_jobs());
+        let threads = Arc::clone(self.imports().threads());
+        let opened = Arc::clone(self.imap_opened());
+        let statuses = Arc::clone(self.worker_statuses());
+        let (key, id) = (idempotency_key.to_owned(), account_id.to_owned());
+        self.command(move |worker| async move {
+            let setter = worker.clone();
+            let store_secret = move |credential_ref: String, secret: Secret| async move {
+                setter
+                    .blocking(move |resources| resources.set_secret(&credential_ref, &secret))
+                    .await
+                    .unwrap_or(Err(SecretError::Unavailable))
+            };
+            let earlier = worker
+                .resources()
+                .verify_imap_password(&key, &id, password, store_secret)
+                .await?;
+            if let Some(receipt) = earlier {
+                return Ok(receipt);
+            }
+
+            // The running session logged in with the old password. The
+            // probe above can take a while, so it held no lifecycle lock.
+            let _lifecycle = jobs.lifecycle().await;
+            jobs.stop_account(&id).await;
+            let now = worker.resources().now();
+            let write_id = id.clone();
+            let stays_paused = Arc::new(AtomicBool::new(false));
+            let paused = Arc::clone(&stays_paused);
+            let receipt = worker
+                .resources()
+                .write(WritePriority::User, move |tx| {
+                    run_once(tx, &key, UPDATE_IMAP_PASSWORD, now, |tx| {
+                        let syncs = accept_imap_password(tx, &write_id)?;
+                        paused.store(!syncs, Ordering::Relaxed);
+                        Ok("{}".to_owned())
+                    })
+                })
+                .await;
+            // A failed write leaves an active account active, and it
+            // still needs its worker.
+            if !stays_paused.load(Ordering::Relaxed) {
+                jobs.unpause(&id);
+                start_account(&worker, &jobs, &threads, &opened, id);
+            }
+            statuses.rows_changed();
+            Ok(receipt?)
+        })
+        .await
+    }
+
     /// `update_account(id, params)` (spec/07) under `idempotency_key`:
     /// the display name only, trimmed and validated, with `revision`
     /// bumped and `config_generation` untouched. A repeated key
@@ -138,6 +203,37 @@ impl Engine {
                 .write(WritePriority::User, move |tx| {
                     run_once(tx, &key, UPDATE_ACCOUNT, now, |tx| {
                         update_account(tx, &id, &name)?;
+                        Ok("{}".to_owned())
+                    })
+                })
+                .await
+                .map_err(EngineError::from)
+        })
+        .await
+    }
+
+    /// `choose_folder(account_id, role, mailbox_id)` (spec/07) under
+    /// `idempotency_key`: the folder a generic IMAP account archives into
+    /// or moves deleted messages to, or `None` to follow the server and
+    /// the folder names. It changes nothing on the server. An unknown
+    /// account or mailbox is `NotFound`; one the choice doesn't fit is
+    /// `InvalidInput`.
+    pub async fn choose_folder(
+        &self,
+        idempotency_key: &str,
+        account_id: &str,
+        role: FolderRole,
+        mailbox_id: Option<i64>,
+    ) -> Result<Receipt, EngineError> {
+        validate_idempotency_key(idempotency_key)?;
+        let (key, id) = (idempotency_key.to_owned(), account_id.to_owned());
+        self.command(move |worker| async move {
+            let now = worker.resources().now();
+            worker
+                .resources()
+                .write(WritePriority::User, move |tx| {
+                    run_once(tx, &key, CHOOSE_FOLDER, now, |tx| {
+                        choose_folder(tx, &id, role, mailbox_id)?;
                         Ok("{}".to_owned())
                     })
                 })
@@ -519,6 +615,7 @@ async fn start_worker(
         AccountKind::Imap => {
             crate::account_sync::start_account(worker, jobs, threads, imap_opened, id)
         }
+        AccountKind::Graph => crate::graph::start(worker, jobs, threads, id),
         AccountKind::Local => {}
     }
 }

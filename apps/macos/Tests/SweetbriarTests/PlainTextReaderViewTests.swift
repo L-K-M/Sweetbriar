@@ -27,6 +27,37 @@ struct PlainTextReaderViewTests {
         return storage.attributes(at: location, effectiveRange: nil)
     }
 
+    /// The destinations of the body's links, in order.
+    private func links() -> [String] {
+        guard let storage = view.textStorage else { return [] }
+        var links: [String] = []
+        storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
+            if let url = value as? URL { links.append(url.absoluteString) }
+        }
+        return links
+    }
+
+    @Test("a link shows its destination, survives a new size and leaves the source alone")
+    func linkStyling() throws {
+        var clicked: [URL] = []
+        view.linkActivated = { clicked.append($0) }
+        view.text = "> see https://example.com/a"
+        #expect(try attributes(at: 8)[.toolTip] as? String == "https://example.com/a")
+        view.applyTextSize(20)
+        #expect(links() == ["https://example.com/a"])
+
+        let url = try #require(URL(string: "https://example.com/a"))
+        #expect(view.textView(view, clickedOnLink: url, at: 8), "AppKit never opens it itself")
+        #expect(clicked == [url])
+
+        view.mode = .source
+        #expect(links().isEmpty)
+        view.mode = .text
+        #expect(links() == ["https://example.com/a"])
+        view.text = "no link"
+        #expect(links().isEmpty)
+    }
+
     /// Whether the display font at `location` carries `trait`.
     private func displayFont(
         at location: Int,
@@ -68,16 +99,9 @@ struct PlainTextReaderViewTests {
         #expect(try !displayFont(at: 2, has: .bold))
         #expect(try !displayFont(at: 14, has: .italic))
 
-        // Nothing is a link: literal means nothing detected.
-        let storage = try #require(view.textStorage)
-        var links = 0
-        storage.enumerateAttribute(
-            .link,
-            in: NSRange(location: 0, length: storage.length)
-        ) { value, _, _ in
-            if value != nil { links += 1 }
-        }
-        #expect(links == 0)
+        // The one address written with its scheme is a link; the mail
+        // address is not guessed to be one.
+        #expect(links() == ["https://example.com/a?b=c"])
 
         // Selection still works: the reader copies text.
         view.setSelectedRange(NSRange(location: 4, length: 7))

@@ -177,12 +177,12 @@ final class ComposeAttachmentControls: NSObject {
     }
 
     private func didAttach(at index: Int) {
-        guard let attachment = attachment(at: index) else { return }
+        guard let attachment = attachment(at: index), let id = model.attachmentID(at: index) else { return }
         if let contentId = attachment.contentId {
-            didInsertImage(attachment, at: index, contentId: contentId)
+            didInsertImage(attachment, at: index, id: id, contentId: contentId)
             return
         }
-        registerUndo(.attach) { $0.remove(at: index, expecting: attachment, as: .attach) }
+        registerUndo(.attach) { $0.remove(at: index, expecting: id, as: .attach) }
         changed()
     }
 
@@ -190,14 +190,14 @@ final class ComposeAttachmentControls: NSObject {
     /// both are one undoable edit. The publication checked in this turn
     /// that the body can take it; should the insertion still fail, the
     /// image stays as an Inline row.
-    private func didInsertImage(_ attachment: DraftAttachment, at index: Int, contentId: String) {
+    private func didInsertImage(_ attachment: DraftAttachment, at index: Int, id: UUID, contentId: String) {
         let name = InlineImage.name(forFilename: Self.filename(of: attachment))
         let reference = InlineImage.reference(name: name, contentId: contentId)
         breakCoalescing()
         let undo = undoManager
         undo?.beginUndoGrouping()
         undo?.registerUndo(withTarget: self) {
-            $0.remove(at: index, expecting: attachment, as: .insertImage)
+            $0.remove(at: index, expecting: id, as: .insertImage)
         }
         let inserted = insertReference(reference)
         undo?.setActionName(Action.insertImage.rawValue)
@@ -209,14 +209,14 @@ final class ComposeAttachmentControls: NSObject {
 
     /// The Remove button.
     func remove(at index: Int) {
-        guard let current = attachment(at: index) else { return }
+        guard let current = model.attachmentID(at: index) else { return }
         remove(at: index, expecting: current, as: .remove)
     }
 
     /// An undo or redo whose attachment is no longer at `index` does
     /// nothing, so a reloaded draft never loses another attachment.
-    private func remove(at index: Int, expecting expected: DraftAttachment, as action: Action) {
-        guard admitted(), attachment(at: index) == expected,
+    private func remove(at index: Int, expecting expected: UUID, as action: Action) {
+        guard admitted(), model.attachmentID(at: index) == expected,
             let restoration = model.removeAttachment(at: index)
         else { return }
         registerUndo(action) { $0.restore(restoration, as: action) }
@@ -225,9 +225,9 @@ final class ComposeAttachmentControls: NSObject {
 
     private func restore(_ restoration: DraftModel.AttachmentRestoration, as action: Action) {
         guard admitted(), let index = model.restoreAttachment(restoration),
-            let attachment = attachment(at: index)
+            let id = model.attachmentID(at: index)
         else { return }
-        registerUndo(action) { $0.remove(at: index, expecting: attachment, as: action) }
+        registerUndo(action) { $0.remove(at: index, expecting: id, as: action) }
         changed()
     }
 
@@ -283,12 +283,15 @@ final class ComposeAttachmentControls: NSObject {
                 label = "Attaching \(publication.filename)…"
             }
             let id = publication.id
-            let dismiss = ActionButton(title: publication.failure == nil ? "Cancel" : "Dismiss") {
+            let failed = publication.failure != nil
+            let dismiss = ActionButton(title: failed ? "Dismiss" : "Cancel") {
                 [weak self] in
                 self?.publications.dismiss(id)
                 self?.render()
             }
             dismiss.setAccessibilityIdentifier("composeDismissAttachment-\(publication.filename)")
+            dismiss.setAccessibilityLabel(
+                Self.publicationButtonLabel(filename: publication.filename, failed: failed))
             rows.append(row(label: label, button: dismiss))
         }
         list.setViews(rows, in: .top)
@@ -309,6 +312,14 @@ final class ComposeAttachmentControls: NSObject {
     static func rowLabel(of attachment: DraftAttachment) -> String {
         let name = filename(of: attachment)
         return attachment.contentId == nil ? name : "\(name) (Inline)"
+    }
+
+    /// The accessibility label for a publication row's Cancel/Dismiss
+    /// button. Every row's title is "Cancel" or "Dismiss", so without
+    /// the file name VoiceOver cannot tell several in-flight
+    /// publications apart (spec/08 "Attachments").
+    static func publicationButtonLabel(filename: String, failed: Bool) -> String {
+        failed ? "Dismiss failed attachment \(filename)" : "Cancel attaching \(filename)"
     }
 
     static func filename(of attachment: DraftAttachment) -> String {

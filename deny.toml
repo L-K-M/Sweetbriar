@@ -81,14 +81,18 @@ allow = [
 # sb-ffi and sb-bindgen in M0.8, and the CSS parsing family the M1.5
 # renderer uses: lol_html's here, ammonia's with M1.5c1c.
 exceptions = [
-    { crate = "uniffi@0.32.2", allow = ["MPL-2.0"] },
-    { crate = "uniffi_core@0.32.2", allow = ["MPL-2.0"] },
-    { crate = "uniffi_macros@0.32.2", allow = ["MPL-2.0"] },
-    { crate = "uniffi_meta@0.32.2", allow = ["MPL-2.0"] },
-    { crate = "uniffi_pipeline@0.32.2", allow = ["MPL-2.0"] },
-    { crate = "uniffi_bindgen@0.32.2", allow = ["MPL-2.0"] },
-    { crate = "uniffi_internal_macros@0.32.2", allow = ["MPL-2.0"] },
-    { crate = "uniffi_udl@0.32.2", allow = ["MPL-2.0"] },
+    # Only UniFFI's parser in the bindings tools (spec/01). The FFI
+    # integration test also checks the two runtime dependency trees.
+    { crate = "target-lexicon@=0.13.6", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "uniffi@=0.33.0", allow = ["MPL-2.0"] },
+    { crate = "uniffi_core@=0.33.0", allow = ["MPL-2.0"] },
+    { crate = "uniffi_macros@=0.33.0", allow = ["MPL-2.0"] },
+    { crate = "uniffi_meta@=0.33.0", allow = ["MPL-2.0"] },
+    { crate = "uniffi_parse_rs@=0.33.0", allow = ["MPL-2.0"] },
+    { crate = "uniffi_pipeline@=0.33.0", allow = ["MPL-2.0"] },
+    { crate = "uniffi_bindgen@=0.33.0", allow = ["MPL-2.0"] },
+    { crate = "uniffi_internal_macros@=0.33.0", allow = ["MPL-2.0"] },
+    { crate = "uniffi_udl@=0.33.0", allow = ["MPL-2.0"] },
     { crate = "cssparser@0.36.0", allow = ["MPL-2.0"] },
     { crate = "dtoa-short@0.3.5", allow = ["MPL-2.0"] },
     { crate = "cssparser-macros@0.6.1", allow = ["MPL-2.0"] },
@@ -141,6 +145,9 @@ ignore = false
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+deny = [
+    { crate = "target-lexicon", wrappers = ["uniffi_parse_rs"] },
+]
 
 [sources]
 unknown-registry = "deny"

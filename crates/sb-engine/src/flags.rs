@@ -185,7 +185,8 @@ impl Engine {
     /// remove `\Seen` and `\Flagged` on the selection's logical
     /// messages, each change planned as [`Engine::plan_flag_change`]
     /// plans it, all in one user-priority write. The selection's
-    /// messages must belong to one Proton account. Answers one token
+    /// messages must belong to one account that isn't the local archive.
+    /// An IMAP change plans without a token. Otherwise answers one token
     /// naming every planned intent, or `None` when every flag already
     /// held. A repeated key replays the same token and writes nothing.
     pub async fn set_flags(
@@ -223,7 +224,9 @@ impl Engine {
                                     message: "a flag change needs at least one message".to_owned(),
                                 });
                             };
-                            if proton_account(tx, &account)?.is_some() {
+                            if proton_account(tx, &account)?.is_some()
+                                || sb_resources::graph::filing_account(tx, &account)?
+                            {
                                 let mut planned = Vec::new();
                                 for &change in &changes {
                                     planned.extend(plan_flag_intents(

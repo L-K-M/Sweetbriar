@@ -17,7 +17,7 @@ use super::{
     IntentEffect, IntentKind, QuarantineReason, parse_effect, parse_provider_key, parse_target,
 };
 use crate::schema::classify;
-use crate::sync::SyncedFlags;
+use crate::sync::{SyncedFlags, imap_account};
 use crate::{StoreError, list_rows};
 
 mod filing;
@@ -714,10 +714,11 @@ pub fn release_intents(
 /// every named `pending`, `parked` or `quarantined` intent becomes
 /// `cancelled`, and a `set_flags` intent's local effect is reverted on
 /// the message's current occurrences unless a later live intent changes
-/// the same flag. A filing intent's local effect is reverted where the
-/// message still shows it (spec/04-sync-proton "Intents and the
-/// mutation matrix"). All or nothing: a missing id is `NotFound`, an
-/// `in_flight` or terminal intent is `Conflict`, and nothing changes.
+/// the same flag. A Proton filing intent's local effect is reverted where
+/// the message still shows it (spec/04-sync-proton "Intents and the
+/// mutation matrix"); a generic IMAP one has none (spec/02). All or
+/// nothing: a missing id is `NotFound`, an `in_flight` or terminal
+/// intent is `Conflict`, and nothing changes.
 pub fn cancel_intents(tx: &Transaction, intent_ids: &[String], now: i64) -> Result<(), StoreError> {
     let mut targets = Vec::with_capacity(intent_ids.len());
     for intent_id in intent_ids {
@@ -771,7 +772,7 @@ pub fn cancel_intents(tx: &Transaction, intent_ids: &[String], now: i64) -> Resu
                 .map_err(|e| classify(e, "revert a cancelled intent"))?;
                 touched.extend(occurrences);
             }
-        } else {
+        } else if !imap_account(tx, &row.account_id)? {
             touched.extend(filing::revert_filing(
                 tx,
                 &row.account_id,
@@ -781,6 +782,9 @@ pub fn cancel_intents(tx: &Transaction, intent_ids: &[String], now: i64) -> Resu
                 now,
             )?);
         }
+        // A generic IMAP filing intent applies no local effect (the
+        // destination UID is unknown until the server answers), so it
+        // has nothing to revert; its args are not Proton's either.
         tx.execute(
             "UPDATE intents SET state = 'cancelled', wait_reason = NULL,
              next_attempt_at = NULL, quarantine_reason = NULL, updated_at = ?2
@@ -1004,6 +1008,37 @@ fn later_live_same_flag(
         }
     }
     Ok(false)
+}
+
+/// Keep the optimistic result of queued changes over an older delta.
+pub(crate) fn hold_graph_changes(
+    tx: &Transaction,
+    m: &mut crate::graph::GraphMessage,
+) -> Result<(), StoreError> {
+    let err = |e| classify(e, "read pending Microsoft 365 changes");
+    let mut statement = tx
+        .prepare_cached(
+            "SELECT op,args_json FROM intents
+         WHERE account_id=?1 AND state IN ('pending','in_flight')
+           AND json_extract(target_json,'$.provider_key')=?2
+         ORDER BY rowid",
+        )
+        .map_err(err)?;
+    let mut rows = statement.query(params![m.account, m.key]).map_err(err)?;
+    while let Some(row) = rows.next().map_err(err)? {
+        let op: String = row.get(0).map_err(err)?;
+        let args: String = row.get(1).map_err(err)?;
+        if op == "set_flags" {
+            let change = parse_flag_change(&args)?;
+            match change.flag {
+                IntentFlag::Seen => m.read = Some(change.set),
+                IntentFlag::Flagged => m.starred = Some(change.set),
+            }
+        } else if op == "move" {
+            m.mailbox = filing::stored_move(tx, &m.account, &op, &args)?.0;
+        }
+    }
+    Ok(())
 }
 
 /// The values a Proton message's live flag intents hold: per flag, what

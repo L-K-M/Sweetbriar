@@ -16,11 +16,16 @@ private final class SettingsSelection {
 final class AppearanceSettingsWindow: NSWindowController {
     private let selection = SettingsSelection()
     private let editor = ArchiveWriteTasks()
+    private let accountsRefresh = AccountsRefresh()
 
     init(
         session: CoreSession, shared: SharedAppearance, cues: SharedComposeCue,
         backups: SharedBackups,
         onSignInAgain: @escaping @MainActor (Account) -> Void,
+        onAddProtonAccount: @escaping @MainActor () -> Void = {},
+        onAddImapAccount: @escaping @MainActor () -> Void = {},
+        onAddGraphAccount: @escaping @MainActor () -> Void = {},
+        onImportAccounts: @escaping @MainActor () -> Void = {},
         onAccountsChanged: @escaping @MainActor () -> Void = {}
     ) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 680),
@@ -31,7 +36,10 @@ final class AppearanceSettingsWindow: NSWindowController {
         window.contentView = NSHostingView(rootView: AppearanceSettingsLoader(
             session: session, shared: shared, cues: cues, backups: backups,
             selection: selection, editor: editor, onSignInAgain: onSignInAgain,
-            onAccountsChanged: onAccountsChanged
+            onAddProtonAccount: onAddProtonAccount, onAddImapAccount: onAddImapAccount,
+            onAddGraphAccount: onAddGraphAccount,
+            onImportAccounts: onImportAccounts,
+            accountsRefresh: accountsRefresh, onAccountsChanged: onAccountsChanged
         ))
         super.init(window: window)
     }
@@ -39,6 +47,9 @@ final class AppearanceSettingsWindow: NSWindowController {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func select(_ tab: SettingsTab) { selection.tab = tab }
+
+    /// An account was added on the main window: Accounts lists it.
+    func reloadAccounts() { accountsRefresh.request() }
 
     func retireEditor() { editor.retire() }
 
@@ -58,13 +69,20 @@ private struct AppearanceSettingsLoader: View {
     @Bindable var selection: SettingsSelection
     let editor: ArchiveWriteTasks
     let onSignInAgain: @MainActor (Account) -> Void
+    let onAddProtonAccount: @MainActor () -> Void
+    let onAddImapAccount: @MainActor () -> Void
+    let onAddGraphAccount: @MainActor () -> Void
+    let onImportAccounts: @MainActor () -> Void
+    let accountsRefresh: AccountsRefresh
     let onAccountsChanged: @MainActor () -> Void
     @State private var bridge: CoreBridge?
     @State private var model: BackupsModel?
     @State private var accountsModel: AccountsSettingsModel?
     @State private var diagnosticsModel: DiagnosticsModel?
     @State private var sendingModel: SendSafetySettingsModel?
+    @State private var defaultMailAppModel: DefaultMailAppModel?
     @State private var allowancesModel: RecipientAllowancesModel?
+    @State private var signatureModel: SignatureSettingsModel?
     @State private var readingModel: ReadingSettingsModel?
     @State private var failure: String?
 
@@ -101,14 +119,19 @@ private struct AppearanceSettingsLoader: View {
                                 model: accountsModel, diagnostics: diagnosticsModel,
                                 editor: editor, editorRevision: editor.revision,
                                 appearance: shared.model(source: bridge),
-                                onSignInAgain: onSignInAgain
+                                onSignInAgain: onSignInAgain,
+                                onAddProtonAccount: onAddProtonAccount,
+                                onAddImapAccount: onAddImapAccount,
+                                onAddGraphAccount: onAddGraphAccount,
+                                onImportAccounts: onImportAccounts,
+                                refresh: accountsRefresh,
+                                canWrite: backups.canWrite
                             )
                             .id(editor.revision)
                         } else {
                             ProgressView("Opening accounts…")
                         }
                     }
-                    .disabled(!backups.canWrite)
                     .tabItem { Label("Accounts", systemImage: "person.crop.circle") }.tag(SettingsTab.accounts)
                     Group {
                         if model.isClosed {
@@ -131,8 +154,13 @@ private struct AppearanceSettingsLoader: View {
                         } else if backups.isRestoring {
                             ProgressView("Waiting for the restore outcome…")
                         } else if let sendingModel {
-                            SendingSettingsView(model: sendingModel, allowances: allowancesModel)
-                                .id(editor.revision)
+                            SendingSettingsView(
+                                model: sendingModel, allowances: allowancesModel,
+                                defaultMailApp: defaultMailAppModel,
+                                signatures: signatureModel, editor: editor,
+                                editorRevision: editor.revision, canWrite: backups.canWrite
+                            )
+                            .id(editor.revision)
                         } else {
                             ProgressView("Opening sending settings…")
                         }
@@ -165,6 +193,11 @@ private struct AppearanceSettingsLoader: View {
                 accountsModel = accounts
                 diagnosticsModel = DiagnosticsModel(source: bridge)
                 sendingModel = SendSafetySettingsModel(source: bridge)
+                defaultMailAppModel = DefaultMailAppModel(
+                    source: WorkspaceDefaultMailApp(),
+                    bundleIdentifier: Bundle.main.bundleIdentifier ?? "",
+                    applicationURL: Bundle.main.bundleURL)
+                signatureModel = SignatureSettingsModel(source: bridge)
                 allowancesModel = RecipientAllowancesModel(
                     source: bridge,
                     accountNames: {

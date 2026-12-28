@@ -61,6 +61,8 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
     var selectedAccountId: String? { chosenID.flatMap { model.accountId(forEntry: $0) } }
     /// The chosen entry, for the window's title.
     var chosenEntry: SidebarModel.Entry? { chosenID.flatMap(model.entry(id:)) }
+    /// The entry the chosen one is nested in.
+    var chosenParent: SidebarModel.Entry? { chosenEntry?.parentID.flatMap(model.entry(id:)) }
     /// The chosen entry's account, as its heading names it; nil in the
     /// unified section.
     var chosenAccountTitle: String? {
@@ -184,7 +186,7 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
         reloadSections()
     }
 
-    /// Keep the section disclosures and the visible selection across
+    /// Keep the disclosures and the visible selection across
     /// reloads, even though the model supplies new row objects.
     func reloadSections() {
         reloadingSections = true
@@ -192,24 +194,36 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
         nodes = model.sections.map { section in
             SectionNode(section, health: healthText(for: section.account?.accountId))
         }
-        for section in model.sections where section.account?.kind == .proton {
+        for section in model.sections where section.account?.syncs == true {
             healthTextCache[section.id] = healthText(for: section.account?.accountId)
         }
         outlineView.reloadData()
-        let collapsed = Set(defaults.stringArray(forKey: Self.collapsedSectionsKey) ?? [])
-        for node in nodes where !collapsed.contains(node.section.id) {
-            outlineView.expandItem(node)
-        }
+        let collapsed = collapsedIDs
+        for node in nodes { expand(node, except: collapsed) }
         select(entryID: chosenID)
     }
 
-    /// Re-read each Proton account's health row after the Activity
+    /// Open the section and the mailboxes nested in it, but for what the
+    /// user collapsed. Closed ones inside a closed one are opened first,
+    /// so opening that one shows them as they were left.
+    private func expand(_ section: SectionNode, except collapsed: Set<String>) {
+        func expand(_ entry: EntryNode) {
+            guard !entry.children.isEmpty else { return }
+            if !collapsed.contains(entry.entry.id) { outlineView.expandItem(entry) }
+            entry.children.forEach(expand)
+        }
+        outlineView.expandItem(section)
+        section.entries.forEach(expand)
+        if collapsed.contains(section.section.id) { outlineView.collapseItem(section) }
+    }
+
+    /// Re-read each visible account health row after the Activity
     /// model changed; only the sections whose row appeared, vanished
     /// or changed text reload.
     private func updateHealthRows() {
         var changed: [String] = []
         for section in model.sections {
-            guard let account = section.account, account.kind == .proton else { continue }
+            guard let account = section.account, account.syncs else { continue }
             let text = healthText(for: account.accountId)
             if healthTextCache[account.accountId] != text {
                 healthTextCache[account.accountId] = text
@@ -221,7 +235,10 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
                 continue
             }
             nodes[index].updateHealth(healthTextCache[accountId])
+            reloadingSections = true
             outlineView.reloadItem(nodes[index], reloadChildren: true)
+            expand(nodes[index], except: collapsedIDs)
+            reloadingSections = false
         }
         if !changed.isEmpty { select(entryID: chosenID) }
     }
@@ -229,6 +246,13 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
     /// The health row's entry id, stable across reloads.
     nonisolated static func healthEntryID(_ accountId: String) -> String {
         "\(accountId)/health"
+    }
+
+    /// The health rows the sidebar shows, by account; for tests.
+    var shownHealthRows: [String: String] {
+        nodes.reduce(into: [:]) { rows, node in
+            rows[node.section.id] = node.entries.first { $0.isHealth }?.entry.title
+        }
     }
 
     /// The health row's text for `accountId`: the breaker summary when
@@ -240,14 +264,15 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
         else { return nil }
         return Self.healthRowText(
             condition: row.condition, breakerEvents: row.breakerEvents,
-            presentation: presentation, now: Date())
+            presentation: presentation, now: Date(),
+            kind: model.sections.first { $0.id == accountId }?.account?.kind)
     }
 
     /// The row text itself, free of the sidebar's state: one line per
     /// account, summing the disappeared messages of its open events.
     static func healthRowText(
         condition: AccountCondition, breakerEvents: [AccountBreakerEvent],
-        presentation: ActivityPresentation, now: Date
+        presentation: ActivityPresentation, now: Date, kind: AccountKind? = nil
     ) -> String? {
         if !breakerEvents.isEmpty {
             let disappeared = breakerEvents.reduce(0) { $0 + $1.disappeared }
@@ -256,7 +281,7 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
                 detectedAt: now))
         }
         guard condition != .healthy else { return nil }
-        return presentation.condition(condition, lastSync: nil, now: now).title
+        return presentation.condition(condition, lastSync: nil, now: now, kind: kind).title
     }
 
     /// Rename the saved view `id`, asking first (spec/08).
@@ -373,7 +398,7 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
         report(entry)
     }
 
-    private static func isChoosable(_ entry: SidebarModel.Entry) -> Bool {
+    static func isChoosable(_ entry: SidebarModel.Entry) -> Bool {
         switch entry.target {
         case .window, .drafts, .outBox: return true
         case .unavailable: return false
@@ -397,7 +422,10 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
             outlineView.deselectAll(nil)
             return
         }
-        if revealSection { outlineView.expandItem(section) }
+        if revealSection {
+            outlineView.expandItem(section)
+            node.ancestors.forEach { outlineView.expandItem($0) }
+        }
         let row = outlineView.row(forItem: node)
         guard row >= 0 else { return }
         outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
@@ -409,23 +437,52 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
 
     private func entryNode(id: String) -> (SectionNode, EntryNode)? {
         for section in nodes {
-            if let node = section.entries.first(where: { $0.entry.id == id }) {
-                return (section, node)
-            }
+            if let node = section.entry(id: id) { return (section, node) }
         }
         return nil
     }
 
+    /// Where a Bundles flight comes down for `mailbox` (spec/08 "Keyboard
+    /// filing"), in window coordinates: its row and its account's
+    /// heading wherever they lie, nil when collapsed away or not listed,
+    /// and the part of the sidebar on screen, nil while it is hidden.
+    func landingRects(for mailbox: Mailbox) -> (row: CGRect?, heading: CGRect?, visible: CGRect?) {
+        guard view.window != nil, !view.isHiddenOrHasHiddenAncestor, outlineView.visibleRect.width >= 1
+        else { return (nil, nil, nil) }
+        let section = nodes.first { $0.section.id == mailbox.accountId }
+        let entry = section?.entries.first {
+            !$0.isHealth && model.mailbox(forEntry: $0.entry.id)?.mailboxId == mailbox.mailboxId
+        }
+        func rect(of item: Any?) -> CGRect? {
+            guard let item else { return nil }
+            let row = outlineView.row(forItem: item)
+            guard row >= 0 else { return nil }
+            return outlineView.convert(outlineView.rect(ofRow: row), to: nil)
+        }
+        return (rect(of: entry), rect(of: section), outlineView.convert(outlineView.visibleRect, to: nil))
+    }
+
     private func recordDisclosure(_ notification: Notification, expanded: Bool) {
-        guard !reloadingSections, let node = notification.userInfo?["NSObject"] as? SectionNode else { return }
-        var collapsed = Set(defaults.stringArray(forKey: Self.collapsedSectionsKey) ?? [])
+        guard !reloadingSections else { return }
+        let id: String
+        switch notification.userInfo?["NSObject"] {
+        case let section as SectionNode: id = section.section.id
+        case let entry as EntryNode: id = entry.entry.id
+        default: return
+        }
+        var collapsed = collapsedIDs
         if expanded {
-            collapsed.remove(node.section.id)
+            collapsed.remove(id)
             if !selectingInCode { select(entryID: chosenID) }
         } else {
-            collapsed.insert(node.section.id)
+            collapsed.insert(id)
         }
         defaults.set(collapsed.sorted(), forKey: Self.collapsedSectionsKey)
+    }
+
+    /// The sections and mailboxes the user collapsed, by id.
+    private var collapsedIDs: Set<String> {
+        Set(defaults.stringArray(forKey: Self.collapsedSectionsKey) ?? [])
     }
 }
 
@@ -438,20 +495,23 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
             return nodes.count
         case let section as SectionNode:
             return section.entries.count
+        case let entry as EntryNode:
+            return entry.children.count
         default:
             return 0
         }
     }
 
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
-        if let section = item as? SectionNode {
-            return section.entries[index]
+        switch item {
+        case let section as SectionNode: section.entries[index]
+        case let entry as EntryNode: entry.children[index]
+        default: nodes[index]
         }
-        return nodes[index]
     }
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
-        item is SectionNode
+        item is SectionNode || (item as? EntryNode)?.children.isEmpty == false
     }
 
     func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool {
@@ -536,7 +596,8 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
     }
 
     /// Only a saved view's row offers Rename and Delete (spec/08); only
-    /// a Proton account's heading and mailboxes offer Sign In Again.
+    /// the heading and mailboxes of an account that signs in here offer
+    /// Sign In Again or Change Password.
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === contextMenu else { return }
         let row = outlineView.clickedRow >= 0 ? outlineView.clickedRow : outlineView.selectedRow
@@ -554,16 +615,17 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
     }
 
     /// Fit the context menu to a row: its saved view, if any, and the
-    /// Proton account it belongs to.
+    /// account it belongs to.
     func updateMenu(viewId: String?, rowId: String?) {
         renameItem.isEnabled = viewId != nil
         deleteItem.isEnabled = viewId != nil
         renameItem.representedObject = viewId
         deleteItem.representedObject = viewId
-        let proton = rowId.flatMap(model.protonAccount(forRow:))
-        signInAgainItem.isHidden = proton == nil
-        signInAgainItem.isEnabled = proton != nil && onSignInAgain != nil && canWrite()
-        signInAgainItem.representedObject = proton?.accountId
+        let account = rowId.flatMap(model.signInAccount(forRow:))
+        signInAgainItem.title = account?.changesPassword == true ? "Change Password…" : "Sign In Again…"
+        signInAgainItem.isHidden = account == nil
+        signInAgainItem.isEnabled = account != nil && onSignInAgain != nil && canWrite()
+        signInAgainItem.representedObject = account?.accountId
     }
 
     @objc private func renameSavedViewItem(_ sender: NSMenuItem) {
@@ -578,7 +640,7 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
 
     @objc private func signInAgainItemChosen(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String,
-              let account = model.protonAccount(forRow: id)
+              let account = model.signInAccount(forRow: id)
         else { return }
         onSignInAgain?(account)
     }
@@ -720,6 +782,7 @@ final class SidebarMonogramView: NSView {
 /// A section as an outline item.
 private final class SectionNode: NSObject {
     let section: SidebarModel.Section
+    /// The rows directly below the heading.
     var entries: [EntryNode]
 
     init(_ section: SidebarModel.Section, health: String?) {
@@ -732,11 +795,29 @@ private final class SectionNode: NSObject {
     /// The account's mailboxes, with its health row first when it has
     /// one.
     func updateHealth(_ text: String?) {
-        var entries = section.entries.map { EntryNode($0) }
-        if let text, section.account?.kind == .proton {
+        var entries: [EntryNode] = []
+        var byID: [String: EntryNode] = [:]
+        for entry in section.entries {
+            let parent = entry.parentID.flatMap { byID[$0] }
+            let node = EntryNode(entry, parent: parent)
+            byID[entry.id] = node
+            if let parent { parent.children.append(node) } else { entries.append(node) }
+        }
+        if let text, section.account?.syncs == true {
             entries.insert(EntryNode.health(accountId: section.id, text: text), at: 0)
         }
         self.entries = entries
+    }
+
+    func entry(id: String) -> EntryNode? {
+        func find(in nodes: [EntryNode]) -> EntryNode? {
+            for node in nodes {
+                if node.entry.id == id { return node }
+                if let found = find(in: node.children) { return found }
+            }
+            return nil
+        }
+        return find(in: entries)
     }
 }
 
@@ -746,10 +827,20 @@ private final class EntryNode: NSObject {
     /// True for the synthetic account health row, which no select
     /// should change (spec/08).
     let isHealth: Bool
+    /// The mailboxes nested in this one.
+    var children: [EntryNode] = []
+    private weak var parent: EntryNode?
 
-    init(_ entry: SidebarModel.Entry, isHealth: Bool = false) {
+    init(_ entry: SidebarModel.Entry, parent: EntryNode? = nil, isHealth: Bool = false) {
         self.entry = entry
+        self.parent = parent
         self.isHealth = isHealth
+    }
+
+    /// The entries it is nested in, outermost first.
+    var ancestors: [EntryNode] {
+        guard let parent else { return [] }
+        return parent.ancestors + [parent]
     }
 
     static func health(accountId: String, text: String) -> EntryNode {
@@ -816,6 +907,7 @@ private final class SidebarEntryCellView: NSTableCellView {
             field.translatesAutoresizingMaskIntoConstraints = false
             field.lineBreakMode = .byTruncatingTail
         }
+        title.allowsExpansionToolTips = true
         addSubview(title)
         unreadBadge.translatesAutoresizingMaskIntoConstraints = false
         unreadBadge.boxType = .custom
@@ -879,7 +971,7 @@ private final class SidebarEntryCellView: NSTableCellView {
             symbol.alphaValue = 0.4
             toolTip = note
         }
-        setAccessibilityLabel(count > 0 ? "\(entry.title), \(count) unread" : entry.title)
+        setAccessibilityLabel(count > 0 ? "\(entry.path), \(count) unread" : entry.path)
     }
 }
 

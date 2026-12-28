@@ -11,7 +11,7 @@ use io_imap::types::command::CommandBody;
 use io_imap::types::extensions::uidplus::UidElement;
 use io_imap::types::fetch::{MessageDataItem, MessageDataItemName};
 use io_imap::types::flag::{Flag, StoreResponse, StoreType};
-use io_imap::types::response::{Code, Data, Response, Status};
+use io_imap::types::response::{Code, Data, Response, Status, StatusKind};
 use io_imap::types::sequence::{SeqOrUid, Sequence};
 
 use super::{Connection, ReadKind, ReadObservation};
@@ -80,8 +80,9 @@ impl Connection {
     /// `UID STORE <uid> +FLAGS.SILENT (\Seen)` or `-FLAGS.SILENT (…)`:
     /// one flag delta for one explicit UID. The server answers with a
     /// tagged completion and no flag data, so the caller confirms with
-    /// [`Connection::fetch_uid_flags`]. A tagged NO or BAD is
-    /// [`ImapError::Command`], as for any refused command.
+    /// [`Connection::fetch_uid_flags`]. A tagged NO is
+    /// [`ImapError::Refused`] and keeps the session, as for every
+    /// mutation here; a BAD is [`ImapError::Command`].
     pub async fn store_flag(
         &mut self,
         uid: NonZeroU32,
@@ -184,7 +185,8 @@ impl Connection {
             true,
         )
         .map_err(|_| ImapError::command("UID COPY", "invalid destination mailbox"))?;
-        self.copy_receipt(body, ReadKind::UidCopy).await
+        self.copy_receipt(body, ReadKind::UidCopy, uid, |_| {})
+            .await
     }
 
     /// `UID MOVE <uid> <destination>`: the server removes the source
@@ -194,6 +196,19 @@ impl Connection {
         &mut self,
         uid: NonZeroU32,
         destination: &str,
+    ) -> Result<ReadObservation<Option<CopyReceipt>>, ImapError> {
+        self.move_uid_with_receipt(uid, destination, |_| {}).await
+    }
+
+    /// Report MOVE's untagged COPYUID as soon as it arrives, even if
+    /// waiting for the tagged completion is cancelled. A receipt is
+    /// evidence for reconciliation, not proof of completion. A malformed
+    /// or conflicting mapping invalidates the evidence with `None`.
+    pub async fn move_uid_with_receipt(
+        &mut self,
+        uid: NonZeroU32,
+        destination: &str,
+        on_receipt: impl FnMut(Option<CopyReceipt>),
     ) -> Result<ReadObservation<Option<CopyReceipt>>, ImapError> {
         self.uid_context()?;
         let mailbox = destination
@@ -207,7 +222,8 @@ impl Connection {
             mailbox,
             uid: true,
         };
-        self.copy_receipt(body, ReadKind::UidMove).await
+        self.copy_receipt(body, ReadKind::UidMove, uid, on_receipt)
+            .await
     }
 
     /// `UID EXPUNGE <uid>`: remove exactly the one message the intent
@@ -233,37 +249,64 @@ impl Connection {
         &mut self,
         body: CommandBody<'static>,
         kind: ReadKind,
+        source_uid: NonZeroU32,
+        mut on_receipt: impl FnMut(Option<CopyReceipt>),
     ) -> Result<ReadObservation<Option<CopyReceipt>>, ImapError> {
         let mut receipt = None;
+        let mut malformed = false;
         let notices = self
             .read_metadata(body, kind, |response| {
-                let Response::Status(Status::Tagged(reply)) = response else {
-                    return Ok(());
+                // A COPY's receipt is in its tagged OK (RFC 4315), a
+                // MOVE's in an untagged OK before the EXPUNGE (RFC 6851).
+                let body = match response {
+                    Response::Status(Status::Tagged(reply)) => &reply.body,
+                    Response::Status(Status::Untagged(body)) if body.kind == StatusKind::Ok => body,
+                    _ => return Ok(()),
                 };
                 if let Some(Code::CopyUid {
                     uid_validity,
+                    source,
                     destination,
-                    ..
-                }) = &reply.body.code
-                    && let Some(first) = destination.clone().0.into_inner().first()
+                }) = &body.code
                 {
-                    // One explicit UID was copied, so the destination
-                    // set names the UID it was assigned.
-                    let destination_uid = match first {
-                        UidElement::Single(uid) => uid.get(),
-                        UidElement::Range(first, _) => first.get(),
-                    };
-                    receipt = Some(CopyReceipt {
-                        uid_validity: *uid_validity,
-                        destination_uid,
-                    });
+                    if malformed {
+                        return Ok(());
+                    }
+                    let source_uids = source.clone().0.into_inner();
+                    let destination_uids = destination.clone().0.into_inner();
+                    match (source_uids.as_slice(), destination_uids.as_slice()) {
+                        ([UidElement::Single(uid)], [UidElement::Single(destination_uid)])
+                            if *uid == source_uid =>
+                        {
+                            let reported = CopyReceipt {
+                                uid_validity: *uid_validity,
+                                destination_uid: destination_uid.get(),
+                            };
+                            if let Some(previous) = receipt {
+                                malformed = previous != reported;
+                            } else {
+                                receipt = Some(reported);
+                                on_receipt(receipt);
+                            }
+                        }
+                        _ => malformed = true,
+                    }
+                    if malformed {
+                        on_receipt(None);
+                    }
                 }
                 Ok(())
             })
-            .await?;
+            .await;
+        if malformed {
+            return Err(ImapError::command(
+                "UID COPY/MOVE",
+                "COPYUID did not name the one source and destination UID",
+            ));
+        }
         Ok(ReadObservation {
             observation: receipt,
-            notices,
+            notices: notices?,
         })
     }
 

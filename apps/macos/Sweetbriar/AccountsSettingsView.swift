@@ -5,6 +5,11 @@ import SweetbriarBridge
 /// management"): one row per stored account with its name, state and
 /// server commands, plus the notification previews toggle (spec/10).
 struct AccountsSettingsView: View {
+    enum Action {
+        case inspect
+        case mutate
+    }
+
     let model: AccountsSettingsModel
     let diagnostics: DiagnosticsModel
     let editor: ArchiveWriteTasks
@@ -12,6 +17,18 @@ struct AccountsSettingsView: View {
     /// The accounts' colors for each row's chip; nil keeps them neutral.
     var appearance: AppearanceModel?
     let onSignInAgain: @MainActor (Account) -> Void
+    /// File → Add Proton Account… and Add IMAP Account…, offered here
+    /// too: Settings → Accounts is where people look for them.
+    var onAddProtonAccount: @MainActor () -> Void = {}
+    var onAddImapAccount: @MainActor () -> Void = {}
+    var onAddGraphAccount: @MainActor () -> Void = {}
+    /// File → Import Accounts…, offered here too: account settings can
+    /// come from a backup instead of being typed.
+    var onImportAccounts: @MainActor () -> Void = {}
+    /// Reads the list again when an account is added on the main window.
+    var refresh: AccountsRefresh?
+    /// Read-only archives still expose account diagnostics and status.
+    var canWrite = true
 
     @State private var renaming: [String: String] = [:]
     @State private var disconnectCandidate: Account?
@@ -24,8 +41,13 @@ struct AccountsSettingsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Accounts").font(.title2.bold())
                 if let loadError = model.loadError {
-                    Text(loadError).foregroundStyle(.red)
-                        .accessibilityIdentifier("accountLoadError")
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(loadError).foregroundStyle(.red)
+                            .accessibilityIdentifier("accountLoadError")
+                        Button("Retry") { Task { await model.load() } }
+                            .disabled(model.isLoading)
+                            .accessibilityIdentifier("accountLoadRetry")
+                    }
                 }
                 if model.isLoading && model.accounts.isEmpty {
                     ProgressView("Loading accounts…")
@@ -34,8 +56,24 @@ struct AccountsSettingsView: View {
                 } else {
                     ForEach(model.accounts, id: \.accountId) { account in
                         accountRow(account)
+                            .disabled(!Self.allows(.mutate, canWrite: canWrite))
                     }
                 }
+                Menu("Add Account") {
+                    // File's commands, so they keep their identifiers
+                    // (spec/08 "Menus and commands").
+                    Button("Proton Account…") { onAddProtonAccount() }
+                        .accessibilityIdentifier(MainMenuBuilder.ItemID.addProtonAccount.rawValue)
+                    Button("Microsoft 365 Account…") { onAddGraphAccount() }
+                        .accessibilityIdentifier(MainMenuBuilder.ItemID.addGraphAccount.rawValue)
+                    Button("IMAP Account…") { onAddImapAccount() }
+                        .accessibilityIdentifier(MainMenuBuilder.ItemID.addImapAccount.rawValue)
+                    Button("Import Accounts…") { onImportAccounts() }
+                        .accessibilityIdentifier(MainMenuBuilder.ItemID.importAccounts.rawValue)
+                }
+                .fixedSize()
+                .disabled(!Self.allows(.mutate, canWrite: canWrite))
+                .accessibilityIdentifier("accounts-add")
                 if let commandError = model.commandError {
                     Text(commandError).foregroundStyle(.red)
                         .accessibilityIdentifier("accountCommandError")
@@ -50,15 +88,17 @@ struct AccountsSettingsView: View {
                 }
                 Divider()
                 previewsSection
+                    .disabled(!Self.allows(.mutate, canWrite: canWrite))
                 Divider()
                 Button("Diagnostics…") { showDiagnostics = true }
+                    .disabled(!Self.allows(.inspect, canWrite: canWrite))
                     .accessibilityIdentifier("accounts-diagnostics")
                 Spacer(minLength: 0)
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .task { await model.load() }
+        .task(id: refresh?.revision ?? 0) { await model.load() }
         .sheet(isPresented: $showDiagnostics) {
             DiagnosticsSheet(model: diagnostics)
         }
@@ -86,6 +126,12 @@ struct AccountsSettingsView: View {
                 appearance: appearance?.appearance, identifier: "account-chip-\(account.accountId)"
             )
             .font(.headline)
+            if account.kind == .graph {
+                Text(account.graphCanFile
+                     ? "Microsoft 365 · Login keychain"
+                     : "Microsoft 365 · Read-only · Login keychain. Sign in again to enable filing and sending.")
+                    .foregroundStyle(.secondary)
+            }
             Text(stateText(account))
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("account-state-\(account.accountId)")
@@ -104,16 +150,27 @@ struct AccountsSettingsView: View {
                     )
                 )
                 .accessibilityIdentifier("account-name-\(account.accountId)")
-                Button("Rename") {
-                    run {
-                        await model.rename(
-                            accountId: account.accountId,
-                            displayName: renaming[account.accountId] ?? account.displayName
-                        )
-                    }
-                }
+                .onSubmit { rename(account) }
+                Button("Rename") { rename(account) }
                 .disabled(model.busyAccountId != nil)
                 .accessibilityIdentifier("account-rename-\(account.accountId)")
+            }
+            if model.offersFolders(account), let mailboxes = model.mailboxes[account.accountId] {
+                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                    folderRow("Archive folder", .archive, of: account, in: mailboxes)
+                    folderRow("Trash folder", .trash, of: account, in: mailboxes)
+                }
+            }
+            if let mailboxError = model.mailboxErrors[account.accountId] {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Folder list: \(mailboxError)")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .accessibilityIdentifier("accountMailboxError-\(account.accountId)")
+                    Button("Retry") { Task { await model.load() } }
+                        .disabled(model.isLoading)
+                        .accessibilityIdentifier("accountMailboxRetry-\(account.accountId)")
+                }
             }
             HStack(spacing: 8) {
                 if AccountsSettingsModel.offersPause(account) {
@@ -135,13 +192,59 @@ struct AccountsSettingsView: View {
                     .accessibilityIdentifier("account-disconnect-\(account.accountId)")
                 }
                 if AccountsSettingsModel.offersSignInAgain(account) {
-                    Button("Sign in again") { onSignInAgain(account) }
+                    Button(account.signInTitle) { onSignInAgain(account) }
                         .accessibilityIdentifier("account-signin-\(account.accountId)")
                 }
             }
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 6).stroke(.secondary))
+    }
+
+    private func rename(_ account: Account) {
+        guard model.busyAccountId == nil else { return }
+        run {
+            await model.rename(
+                accountId: account.accountId,
+                displayName: renaming[account.accountId] ?? account.displayName
+            )
+        }
+    }
+
+    /// Where Archive or Move to Trash files this account's messages
+    /// (spec/08 "Settings").
+    private func folderRow(
+        _ title: String, _ role: FolderRole, of account: Account, in mailboxes: [Mailbox]
+    ) -> some View {
+        GridRow {
+            Text(title)
+            Picker(
+                title,
+                selection: Binding(
+                    get: { AccountsSettingsModel.chosenFolder(for: role, in: mailboxes)?.mailboxId },
+                    set: { mailboxId in
+                        run {
+                            await model.chooseFolder(
+                                accountId: account.accountId, role: role, mailboxId: mailboxId)
+                        }
+                    }
+                )
+            ) {
+                Text(AccountsSettingsModel.automaticTitle(for: role, in: mailboxes))
+                    .tag(Int64?.none)
+                Divider()
+                ForEach(
+                    AccountsSettingsModel.folderChoices(for: role, in: mailboxes), id: \.mailboxId
+                ) { mailbox in
+                    Text(mailbox.name).tag(Int64?.some(mailbox.mailboxId))
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .disabled(model.busyAccountId != nil)
+            .accessibilityIdentifier(
+                "account-\(role == .archive ? "archive" : "trash")-folder-\(account.accountId)")
+        }
     }
 
     private var previewsSection: some View {
@@ -183,4 +286,24 @@ struct AccountsSettingsView: View {
         }
         admissionError = nil
     }
+
+    /// Diagnostics only reads the archive and may save a separate file,
+    /// so a read-only archive keeps it available while mutations stop.
+    static func allows(_ action: Action, canWrite: Bool) -> Bool {
+        switch action {
+        case .inspect: true
+        case .mutate: canWrite
+        }
+    }
+}
+
+/// Asks an open Settings → Accounts to read the account list again.
+/// Both Add Account sheets run on the main window, so an account they
+/// add would otherwise appear here only once the tab is shown anew.
+@MainActor
+@Observable
+final class AccountsRefresh {
+    private(set) var revision: UInt64 = 0
+
+    func request() { revision &+= 1 }
 }

@@ -16,7 +16,7 @@ use sb_resources::{
     AccountKind, AddressOperand, DraftRecipient, IdentityError, IdentityResolutionInputs,
     IdentityRoute, IdentitySendable, IdentityWrite, ReaderAddress, Receipt, SourceIdentityInputs,
     SourceMessageHeaders, StoreError, WritePriority, identity_resolution_inputs, run_once,
-    set_default_identity, upsert_identity,
+    set_default_identity, set_identity_signature, upsert_identity,
 };
 
 use crate::drafts::encode_receipt_id;
@@ -26,6 +26,7 @@ use crate::{Engine, EngineError};
 /// The command names `command_receipts` records (spec/07).
 const UPSERT_IDENTITY: &str = "upsert_identity";
 const SET_DEFAULT_IDENTITY: &str = "set_default_identity";
+const SET_IDENTITY_SIGNATURE: &str = "set_identity_signature";
 /// Rolls a write back while a typed refusal travels out to the caller.
 const IDENTITY_ROLLBACK: &str = "the identity command refused the write";
 
@@ -463,6 +464,26 @@ impl Engine {
                 },
             )
         })
+        .await
+    }
+
+    /// `set_identity_signature(identity_id, expected_revision,
+    /// signature)` (spec/07): the text the composer adds to this
+    /// identity's drafts, on any account's identity; blank clears it.
+    pub async fn set_identity_signature(
+        &self,
+        idempotency_key: &str,
+        identity_id: &str,
+        expected_revision: i64,
+        signature: Option<String>,
+    ) -> Result<Receipt, EngineError> {
+        let id = identity_id.to_owned();
+        self.identity_command(
+            idempotency_key,
+            SET_IDENTITY_SIGNATURE,
+            id.clone(),
+            move |tx| set_identity_signature(tx, &id, expected_revision, signature.as_deref()),
+        )
         .await
     }
 

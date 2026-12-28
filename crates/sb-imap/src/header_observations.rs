@@ -47,7 +47,8 @@ impl fmt::Display for HeaderRequestError {
 impl std::error::Error for HeaderRequestError {}
 
 /// A validated explicit batch. Fields are ASCII upper-case, sorted and
-/// deduplicated; UIDs are sorted and deduplicated without range expansion.
+/// deduplicated; UIDs are sorted and deduplicated. The command spells
+/// neighbouring ones as a range, which names no other UID.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeaderRequest {
     uids: Vec<NonZeroU32>,
@@ -117,8 +118,14 @@ impl HeaderRequest {
         // actual bytes with `crate::metadata_encoding`.
         let sequence: Vec<Sequence> = self
             .uids
-            .iter()
-            .map(|uid| Sequence::Single(SeqOrUid::Value(*uid)))
+            .chunk_by(|uid, next| uid.checked_add(1) == Some(*next))
+            .map(|run| match run {
+                [uid] => Sequence::Single(SeqOrUid::Value(*uid)),
+                [first, .., last] => {
+                    Sequence::Range(SeqOrUid::Value(*first), SeqOrUid::Value(*last))
+                }
+                [] => unreachable!("a chunk is never empty"),
+            })
             .collect();
         CommandBody::fetch(
             sequence,

@@ -127,6 +127,12 @@ private func selection(_ parts: (String, [Int64])...) -> FilingSelection {
     })
 }
 
+/// What `perform` told the shell, in order.
+@MainActor
+private final class Heard {
+    var outcomes: [FilingPartOutcome] = []
+}
+
 @MainActor
 private func filingModel(_ source: FakeFilingSource, _ sleep: ToastSleep) -> FilingModel {
     FilingModel(source: source, sleep: { duration in
@@ -177,6 +183,44 @@ struct FilingModelTests {
         #expect(await source.calls == [.trash([3])])
         #expect(model.toast?.message == "Moved 1 message to Trash")
         await sleep.release()
+    }
+
+    /// Bundles fly or fall on each account's answer as it comes, and
+    /// the toast keeps each filed account's share (spec/08).
+    @Test func eachAccountsAnswerIsHeardAsItComes() async throws {
+        let source = FakeFilingSource()
+        await source.refuse(3, with: .invalidInput(field: "selection", message: "messages can't move"))
+        let sleep = ToastSleep()
+        let model = filingModel(source, sleep)
+        let heard = Heard()
+
+        let failures = await model.perform(
+            .archive, on: selection(("a", [1, 2]), ("b", [3]), ("local", [4])), mailboxes: directory
+        ) { heard.outcomes.append($0) }
+
+        #expect(failures.map(\.accountId) == ["b", "local"])
+        #expect(
+            heard.outcomes == [
+                .filed(accountId: "a", count: 2), .refused(accountId: "b"), .refused(accountId: "local"),
+            ])
+        let toast = try #require(model.toast)
+        #expect(toast.parts == [FilingToast.Part(accountId: "a", count: 2)])
+        await sleep.release()
+    }
+
+    /// A refusal before any call answers for no account.
+    @Test func aRefusalBeforeAnyCallIsHeardByNoAccount() async {
+        let source = FakeFilingSource()
+        let model = filingModel(source, ToastSleep())
+        let heard = Heard()
+
+        let failures = await model.perform(
+            .move(to: work), on: selection(("a", [1]), ("b", [3])), mailboxes: directory
+        ) { heard.outcomes.append($0) }
+
+        #expect(failures.map(\.accountId) == [nil])
+        #expect(heard.outcomes.isEmpty)
+        #expect(await source.calls.isEmpty)
     }
 
     @Test func anActionThatChangedNothingShowsNoToast() async {
@@ -392,11 +436,36 @@ struct FilingModelTests {
         }
     }
 
+    /// Gmail has no Archive folder; its All Mail takes archived messages
+    /// unless the user chose a folder.
+    @Test func archivingGoesToTheArchiveFolderElseToGmailsAllMail() {
+        #expect(FilingDestinations.archive(in: all) == nil)
+        var gmail = all
+        gmail[3].takesArchived = true
+        #expect(FilingDestinations.archive(in: gmail)?.mailboxId == 4)
+        gmail[4].role = .archive
+        #expect(FilingDestinations.archive(in: gmail)?.mailboxId == 5)
+    }
+
     @Test func movesListFoldersExceptSentDraftsAndTheShownOne() {
         let folders = FilingDestinations.folders(in: all, shownMailboxId: 1)
         #expect(folders.map(\.mailboxId) == [5, 6])
         #expect(FilingDestinations.folders(in: all, shownMailboxId: nil).map(\.mailboxId) == [1, 5, 6])
         #expect(FilingDestinations.labels(in: all).map(\.mailboxId) == [7])
+    }
+
+    /// A folder the server no longer lists keeps its archived messages
+    /// here, but nothing can be filed into it.
+    @Test func nothingIsFiledIntoAFolderThatIsGone() {
+        var listed = all
+        for index in listed.indices { listed[index].gone = true }
+        #expect(FilingDestinations.folders(in: listed, shownMailboxId: nil).isEmpty)
+        #expect(FilingDestinations.labels(in: listed).isEmpty)
+        listed[4].role = .archive
+        #expect(FilingDestinations.archive(in: listed) == nil)
+        #expect(throws: FilingRefusal.noLongerExists(mailbox: listed[4].name)) {
+            try FilingDestinations.dropAction(onto: listed[4], shownMailboxId: nil)
+        }
     }
 
     @Test func recentMailboxesComeFirstThenTheCoresOrder() {
@@ -420,5 +489,54 @@ struct FilingModelTests {
         #expect(recorded.count == RecentMailboxes.limit)
         #expect(recorded.first == 500)
         #expect(!recorded.contains(100))
+    }
+}
+
+/// Which lists a command empties of its rows before the core answers
+/// (spec/08 "Keyboard filing").
+@Suite("rows a filing action takes")
+struct FilingTakesRowsTests {
+    private let inbox = mailbox(1, "Inbox", role: .inbox)
+    private let archive = mailbox(10, "Archive", role: .archive)
+    private let trash = mailbox(2, "Trash", role: .trash)
+    private let allMail = mailbox(3, "All Mail", role: .all)
+    private let starred = mailbox(4, "Starred", role: .flagged)
+
+    private func takes(_ action: FilingAction, from shown: Mailbox) -> Bool {
+        action.takesRows(outOf: .mailbox(shown.mailboxId), mailbox: shown)
+    }
+
+    @Test func aFolderLosesWhatIsFiledElsewhere() {
+        for action in [FilingAction.archive, .trash, .move(to: work)] {
+            #expect(takes(action, from: inbox))
+            #expect(action.takesRows(outOf: .unified(.inbox), mailbox: nil))
+        }
+        #expect(takes(.trash, from: archive))
+        #expect(takes(.archive, from: trash))
+    }
+
+    @Test func theDestinationKeepsItsRows() {
+        #expect(!takes(.archive, from: archive))
+        #expect(!takes(.trash, from: trash))
+        #expect(!takes(.move(to: work), from: work))
+    }
+
+    @Test func aListThatIsNoFolderWaitsForTheCore() {
+        for action in [FilingAction.archive, .trash, .move(to: work)] {
+            #expect(!takes(action, from: allMail))
+            #expect(!takes(action, from: starred))
+            #expect(!takes(action, from: receipts))
+            #expect(!action.takesRows(outOf: .flagged, mailbox: nil))
+            #expect(!action.takesRows(outOf: .thread(1), mailbox: nil))
+            // A mailbox the sidebar hasn't read yet.
+            #expect(!action.takesRows(outOf: .mailbox(99), mailbox: nil))
+        }
+    }
+
+    @Test func labelsTakeRowsOnlyFromTheirOwnList() {
+        #expect(takes(.removeLabel(receipts), from: receipts))
+        #expect(!takes(.removeLabel(receipts), from: inbox))
+        #expect(!takes(.addLabel(receipts), from: inbox))
+        #expect(!FilingAction.addLabel(receipts).takesRows(outOf: .unified(.inbox), mailbox: nil))
     }
 }

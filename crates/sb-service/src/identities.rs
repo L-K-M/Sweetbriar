@@ -1,6 +1,7 @@
 //! Identity commands over the service boundary (spec/07 "Identities"):
-//! `upsert_identity` and `set_default_identity`, with a service-owned
-//! params record so no engine type crosses into L1 (spec/01 rule 3).
+//! `upsert_identity`, `set_identity_signature` and
+//! `set_default_identity`, with a service-owned params record so no
+//! engine type crosses into L1 (spec/01 rule 3).
 
 use crate::{Core, CoreError, IdentitySendable, Receipt};
 
@@ -46,6 +47,23 @@ impl Core {
                     sendable,
                 },
             )
+            .await?;
+        Ok(Receipt::from_engine(&receipt))
+    }
+
+    /// `set_identity_signature(identity_id, expected_revision,
+    /// signature)` (spec/07) under an idempotency key: on any account's
+    /// identity, a Proton one included; blank clears it.
+    pub async fn set_identity_signature(
+        &self,
+        idempotency_key: &str,
+        identity_id: &str,
+        expected_revision: i64,
+        signature: Option<String>,
+    ) -> Result<Receipt, CoreError> {
+        let receipt = self
+            .engine()
+            .set_identity_signature(idempotency_key, identity_id, expected_revision, signature)
             .await?;
         Ok(Receipt::from_engine(&receipt))
     }

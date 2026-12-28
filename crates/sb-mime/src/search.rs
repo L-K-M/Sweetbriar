@@ -3,6 +3,7 @@
 use mail_parser::{HeaderName, MimeHeaders, PartType};
 
 use crate::extract::{mailboxes, text_of};
+use crate::header_text::{declared_charset, with_whole_text};
 use crate::reader::{AdmissionError, collect, decoded_body, plain_text};
 use crate::{Limits, ParseFailure, ParseWarning, PartId};
 
@@ -122,23 +123,29 @@ fn run(bytes: &[u8], limits: &Limits) -> Result<SearchInputs, ParseFailure> {
         Err(AdmissionError::Parse(error)) => return Err(error),
         Err(AdmissionError::Limits(warnings)) => return Ok(refused(warnings)),
     };
-    let headers = &message.parts[0].headers;
-    let address_text = |name| {
-        mailboxes(headers, name)
-            .iter()
-            .flat_map(|mailbox| [mailbox.name(), mailbox.address()])
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let mut result = SearchInputs {
-        subject: text_of(headers, HeaderName::Subject).unwrap_or_default(),
-        from_text: address_text(HeaderName::From),
-        to_text: address_text(HeaderName::To),
-        cc_text: address_text(HeaderName::Cc),
-        parse_warnings: warnings,
-        ..SearchInputs::default()
-    };
+    let mut result = with_whole_text(
+        &message.parts[0].headers,
+        &message.raw_message,
+        declared_charset(&message),
+        |headers| {
+            let address_text = |name| {
+                mailboxes(headers, name)
+                    .iter()
+                    .flat_map(|mailbox| [mailbox.name(), mailbox.address()])
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            SearchInputs {
+                subject: text_of(headers, HeaderName::Subject).unwrap_or_default(),
+                from_text: address_text(HeaderName::From),
+                to_text: address_text(HeaderName::To),
+                cc_text: address_text(HeaderName::Cc),
+                ..SearchInputs::default()
+            }
+        },
+    );
+    result.parse_warnings = warnings;
     // Share identity and decoding mechanics, never the reader's selection policy.
     let mut nodes = Vec::new();
     collect(&message, 0, "1".into(), None, false, &mut nodes);

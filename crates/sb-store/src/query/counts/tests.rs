@@ -315,6 +315,92 @@ fn document_classes_queue_shared_bytes_and_literals_keep_their_meaning() {
     check(&conn, &[(text, (0, 2))]);
 }
 
+/// A Turkish word matches whichever `i` it was written with: the capitals
+/// don't say which small letter they stand for.
+#[test]
+fn turkish_dotted_and_dotless_letters_match_each_other() {
+    for subject in ["ısparta", "ISPARTA", "Isparta"] {
+        let conn = fixture(1);
+        edit(&conn, "UPDATE logical_messages SET acquisition_id=1");
+        doc(&conn, 1, "indexed", "[]", &[("subject", subject)]);
+        check(
+            &conn,
+            &[
+                (json!({"text":"ısparta"}), (1, 0)),
+                (json!({"text":"ISPARTA"}), (1, 0)),
+                (json!({"text":"isparta"}), (1, 0)),
+                (json!({"prefix":"ıspa"}), (1, 0)),
+                (json!({"prefix":"Ispa"}), (1, 0)),
+                (
+                    json!({"field":"subject","op":"contains","value":"isparta"}),
+                    (1, 0),
+                ),
+                (json!({"text":"sparta"}), (0, 0)),
+                (json!({"not":{"text":"isparta"}}), (0, 0)),
+            ],
+        );
+    }
+    // Both letters in one word: the capitals fold to `i` throughout.
+    for subject in ["Diyarbakır", "DİYARBAKIR"] {
+        let conn = fixture(1);
+        edit(&conn, "UPDATE logical_messages SET acquisition_id=1");
+        doc(&conn, 1, "indexed", "[]", &[("subject", subject)]);
+        check(
+            &conn,
+            &[
+                (json!({"text":"DİYARBAKIR"}), (1, 0)),
+                (json!({"text":"diyarbakır"}), (1, 0)),
+                (json!({"text":"diyarbakir"}), (1, 0)),
+                (json!({"prefix":"DIYARBAKI"}), (1, 0)),
+            ],
+        );
+    }
+    let conn = fixture(1);
+    edit(&conn, "UPDATE logical_messages SET acquisition_id=1");
+    doc(&conn, 1, "indexed", "[]", &[("subject", "İSTANBUL")]);
+    check(
+        &conn,
+        &[
+            (json!({"text":"istanbul"}), (1, 0)),
+            (json!({"text":"İstanbul"}), (1, 0)),
+        ],
+    );
+}
+
+/// spec/06 "Prefixes": the last token matches the terms it starts, in the
+/// value's own fields; the tokens before it stay whole and in order.
+#[test]
+fn a_prefix_matches_the_terms_its_last_token_starts() {
+    let conn = fixture(1);
+    edit(&conn, "UPDATE logical_messages SET acquisition_id=1");
+    doc(
+        &conn,
+        1,
+        "indexed",
+        "[]",
+        &[
+            ("subject", "Tax invoices, Zürich"),
+            ("body_authored", "paid"),
+        ],
+    );
+    let subject = |value: &str| json!({"field":"subject","op":"prefix","value":value});
+    check(
+        &conn,
+        &[
+            (json!({"text":"invo"}), (0, 0)),
+            (json!({"prefix":"invo"}), (1, 0)),
+            (json!({"prefix":"invoices"}), (1, 0)),
+            (json!({"prefix":"tax invo"}), (1, 0)),
+            (json!({"prefix":"ta invo"}), (0, 0)),
+            (json!({"prefix":"zuri"}), (1, 0)),
+            (json!({"prefix":"voices"}), (0, 0)),
+            (subject("invo"), (1, 0)),
+            (subject("pai"), (0, 0)),
+            (json!({"not":{"prefix":"invo"}}), (0, 0)),
+        ],
+    );
+}
+
 #[test]
 fn metadata_leaves_use_live_values_and_exact_date_endpoints() {
     let conn = fixture(4);

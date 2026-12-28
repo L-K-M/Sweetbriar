@@ -109,6 +109,20 @@ private actor FenceSource: DraftStore, ComposeCatalogSource, RecipientSource, Re
         return SendQueued(
             receipt: Receipt(command: "send_draft", resultJson: "{}", createdAtMs: 0), attemptId: "attempt-1")
     }
+    func scheduleSend(
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String],
+        sendAtMs: Int64, unlessAnswered: Bool
+    ) async throws -> SendQueued {
+        throw CoreFailure.internalError(detail: "not part of the compose send flow")
+    }
+    func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        throw CoreFailure.internalError(detail: "not part of the compose send flow")
+    }
+    func setReplyReminder(
+        idempotencyKey: String, attemptId: String, remindAtMs: Int64?
+    ) async throws -> Receipt {
+        throw CoreFailure.internalError(detail: "not part of the compose send flow")
+    }
     func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt {
         Receipt(command: "cancel_send", resultJson: "{}", createdAtMs: 0)
     }
@@ -268,6 +282,23 @@ private actor HeldAllowances: RecipientFenceSource {
 @MainActor
 @Suite(.serialized)
 struct RecipientFenceComposeTests {
+    /// While a quit counts the mail on its way, no more is added.
+    @Test func aQuitLetsNoNewSendBegin() async throws {
+        let source = FenceSource(senders: [:])
+        try await withFenceWindow(source) { controller in
+            try #require(await fenceEventually { controller.sendButton.isEnabled })
+            await controller.finishQueueing()
+            controller.sendButton.performClick(nil)
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(await source.sends == 0)
+
+            controller.quitRefused()
+            controller.sendButton.performClick(nil)
+            #expect(await fenceEventually { await source.sends == 1 })
+            _ = await controller.sendModel?.undo()
+        }
+    }
+
     @Test func theWordsListAccountsAndMatchTheCoresCanonicalForm() {
         #expect(RecipientFencePresentation.list(["Home"]) == "Home")
         #expect(RecipientFencePresentation.list(["Home", "Club"]) == "Home and Club")
@@ -277,6 +308,28 @@ struct RecipientFenceComposeTests {
                 == "them@example.test has written to Home but never to Work. Sweetbriar won't send to it from Work.")
         // The local part stays as written; the domain is lowercased.
         #expect(RecipientFencePresentation.canonical("Them@Example.TEST") == "Them@example.test")
+    }
+
+    @Test func aFenceBannerReceivesTheNeutralPlateInTintedModes() async throws {
+        let source = FenceSource(senders: [correspondent: ["home"]])
+        try await withFenceWindow(source) { controller in
+            let shown = await fenceEventually { banners(controller).count == 1 }
+            try #require(shown)
+            let banner = try #require(banners(controller).first)
+            let window = try #require(controller.window)
+            var plate: CGColor?
+            window.effectiveAppearance.performAsCurrentDrawingAppearance {
+                plate = NSColor.windowBackgroundColor.cgColor
+            }
+
+            controller.applyBannerPlate(plate)
+            #expect(banner.layer?.backgroundColor == plate)
+            #expect(banner.layer?.cornerRadius == 6)
+
+            controller.applyBannerPlate(nil)
+            #expect(banner.layer?.backgroundColor == nil)
+            #expect(banner.layer?.cornerRadius == 0)
+        }
     }
 
     @Test func aBlockedRecipientShowsItsBannerAndTokenAndDisablesSendWithTheReason() async throws {
@@ -305,6 +358,32 @@ struct RecipientFenceComposeTests {
             #expect(NSApp.sendAction(action, to: controller.sendButton.target, from: controller.sendButton))
             let sent = await fenceEventually(within: .milliseconds(250)) { await source.sends > 0 }
             #expect(!sent)
+        }
+    }
+
+    /// The body announces a file and there is none: Cancel sends nothing,
+    /// Send Anyway sends without asking again.
+    @Test func sendAsksAboutAMissingAttachment() async throws {
+        let source = FenceSource(senders: [:])
+        try await withFenceWindow(source) { controller in
+            controller.textView.string = "The report is attached."
+            controller.textDidChange(
+                Notification(name: NSText.didChangeNotification, object: controller.textView))
+            try #require(await controller.saveAndWait())
+            try #require(await fenceEventually { controller.sendButton.isEnabled })
+            for (answer, sends) in [
+                (NSApplication.ModalResponse.alertThirdButtonReturn, 0), (.alertSecondButtonReturn, 1),
+            ] {
+                controller.sendButton.performClick(nil)
+                try #require(await fenceEventually { controller.attachmentQuestion != nil })
+                let question = try #require(controller.attachmentQuestion)
+                #expect(question.buttons.map(\.title) == ["Attach…", "Send Anyway", "Cancel"])
+                #expect(await source.sends == 0)
+                controller.window?.endSheet(question.window, returnCode: answer)
+                try #require(await fenceEventually { controller.attachmentQuestion == nil })
+                #expect(await fenceEventually { await source.sends == sends })
+            }
+            _ = await controller.sendModel?.undo()
         }
     }
 

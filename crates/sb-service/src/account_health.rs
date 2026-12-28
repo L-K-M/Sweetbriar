@@ -32,6 +32,9 @@ pub enum AccountCondition {
         until_ms: i64,
     },
     Healthy,
+    /// Only an administrator can allow the app to read this Microsoft 365
+    /// mailbox.
+    AdministratorApproval,
 }
 
 /// One open breaker event as the health surface lists it.
@@ -103,6 +106,9 @@ pub struct AccountHealth {
     /// A Proton account's sync coverage; none for another kind, or
     /// before the account's Proton row exists.
     pub proton: Option<ProtonCoverage>,
+    /// Messages Microsoft 365 listed and did not deliver; 0 for another
+    /// kind.
+    pub unfetched: u64,
     pub last_sync_ms: Option<i64>,
 }
 
@@ -127,6 +133,7 @@ impl AccountCondition {
             }
             sb_engine::AccountCondition::RateLimited { until_ms } => Self::RateLimited { until_ms },
             sb_engine::AccountCondition::Healthy => Self::Healthy,
+            sb_engine::AccountCondition::AdministratorApproval => Self::AdministratorApproval,
         }
     }
 }
@@ -156,6 +163,7 @@ impl AccountHealth {
                 .collect(),
             coverage: Coverage::from_engine(&health.coverage),
             proton: health.proton.map(ProtonCoverage::from_engine),
+            unfetched: health.unfetched,
             last_sync_ms: health.last_sync_ms,
         }
     }

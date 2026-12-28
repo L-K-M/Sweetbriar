@@ -12,7 +12,7 @@ final class SearchCoverageView: NSView {
     /// The strip's padding on each side.
     private static let inset: CGFloat = 8
 
-    private let summary = NSTextField(labelWithString: "")
+    private let summary = NSTextField(wrappingLabelWithString: "")
     private let disclosure = NSButton()
     private let details = NSTextField(wrappingLabelWithString: "")
     private let failure = NSTextField(wrappingLabelWithString: "")
@@ -29,13 +29,20 @@ final class SearchCoverageView: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        // The list collapses this strip to zero height. Its content keeps
+        // an intrinsic height, so the bottom pin must yield while hidden;
+        // clipping keeps the overflowing content inside the strip.
+        clipsToBounds = true
 
         for label in [summary, details] {
             label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
             label.textColor = .secondaryLabelColor
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
-        summary.lineBreakMode = .byTruncatingTail
+        // The state matters most in narrow panes: give it two lines, then
+        // keep the complete sentence in VoiceOver and the tooltip.
+        summary.maximumNumberOfLines = 2
+        summary.lineBreakMode = .byWordWrapping
         summary.setAccessibilityIdentifier("search.coverage.summary")
         details.setAccessibilityIdentifier("search.coverage.details")
         failure.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
@@ -91,11 +98,13 @@ final class SearchCoverageView: NSView {
         stack.edgeInsets = NSEdgeInsets(top: 6, left: Self.inset, bottom: 6, right: Self.inset)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
+        let bottom = stack.bottomAnchor.constraint(equalTo: bottomAnchor)
+        bottom.priority = .defaultHigh
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: topAnchor),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            bottom,
             // Long lines wrap or truncate inside the strip, never past it.
             header.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor, constant: -2 * Self.inset),
             detailStack.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor, constant: -2 * Self.inset),
@@ -113,6 +122,7 @@ final class SearchCoverageView: NSView {
         self.offered = offered
         self.busy = busy
         summary.stringValue = note.summary
+        summary.toolTip = note.summary
         details.stringValue = note.details.joined(separator: "\n")
         for entry in buttons {
             entry.button.isHidden = !offered.contains(entry.control)

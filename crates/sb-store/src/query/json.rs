@@ -152,8 +152,8 @@ impl<'a> Parser<'a> {
         let object = self.object(
             raw,
             &[
-                "text", "field", "op", "value", "flag", "tag", "has", "date", "size", "account",
-                "mailbox", "and", "or", "not",
+                "text", "prefix", "field", "op", "value", "flag", "tag", "has", "date", "size",
+                "account", "mailbox", "and", "or", "not",
             ],
         )?;
         if object
@@ -181,6 +181,7 @@ impl<'a> Parser<'a> {
         let (key, value) = &object.entries[0];
         match key.as_str() {
             "text" => self.fulltext(value).map(Node::Text),
+            "prefix" => Ok(Node::Text(self.fulltext(value)?.into_prefix())),
             "flag" => Ok(Node::Flag(match self.decode::<String>(value)?.as_str() {
                 "seen" => Flag::Seen,
                 "flagged" => Flag::Flagged,
@@ -265,6 +266,10 @@ impl<'a> Parser<'a> {
             "contains" => FieldPredicate::Contains {
                 field,
                 value: self.fulltext(value_raw)?,
+            },
+            "prefix" => FieldPredicate::Contains {
+                field,
+                value: self.fulltext(value_raw)?.into_prefix(),
             },
             op @ ("is" | "domain") => {
                 let field = field

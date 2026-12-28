@@ -4,11 +4,13 @@ import WebKit
 import SweetbriarBridge
 @testable import Sweetbriar
 
-private final class PresentationSource: ReaderSource, @unchecked Sendable {
+final class PresentationSource: ReaderSource, @unchecked Sendable {
     let directory: URL
     var message: ReaderMessage
     let plainOnly: Bool
     var remoteContentBlocked: UInt32 = 3
+    var failedSender: String?
+    var openAttachmentHandler: (@MainActor () async -> Void)?
     /// Test hooks for the metadata writes; a handler may update `message`.
     var addTagHandler: (@MainActor (String) async throws -> Void)?
     var setNoteHandler: (@MainActor (String) async throws -> Void)?
@@ -39,11 +41,13 @@ private final class PresentationSource: ReaderSource, @unchecked Sendable {
         let kind: BodyKind = plainOnly && preferred == .sanitizedHtml ? .plainText : preferred
         let file = kind == .source ? "source.txt" : (kind == .plainText ? "body.txt" : "body.html")
         return BodyLease(leaseId: "presentation", kind: kind, filePath: directory.appendingPathComponent(file).path,
-                         byteLength: 0, remoteContentBlocked: remoteContentBlocked, warnings: [],
+                         byteLength: 0, remoteContentBlocked: remoteContentBlocked,
+                         failedSender: failedSender, warnings: [],
                          manifestPath: kind == .source ? nil : directory.appendingPathComponent("manifest.json").path)
     }
     func openAttachment(messageID: Int64, partID: String) async throws -> AttachmentLease {
-        AttachmentLease(leaseId: "attachment", filePath: directory.appendingPathComponent("attachment.txt").path,
+        await openAttachmentHandler?()
+        return AttachmentLease(leaseId: "attachment", filePath: directory.appendingPathComponent("attachment.txt").path,
                         byteLength: 10, partId: partID, displayName: "hello.txt", mediaType: "text/plain")
     }
     func releaseLease(_ leaseID: String) {}
@@ -74,6 +78,25 @@ func readerCopyUsesSingularForOneBlockedItem() async throws {
     await controller.show(selection: [42])
     #expect(!controller.remoteContent.isHidden)
     #expect(controller.remoteContent.stringValue == "1 remote content item blocked")
+    controller.close()
+}
+
+/// The warning names the domain, and the next message doesn't inherit it
+/// (spec/10 "Trust display").
+@Test @MainActor
+func aFailedSenderCheckWarnsAboveTheBody() async throws {
+    let source = try PresentationSource()
+    source.failedSender = "bank.test"
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    let controller = ReaderViewController(
+        model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    await controller.show(selection: [42])
+    #expect(controller.senderWarning.stringValue.contains("may not be from bank.test"))
+    #expect(!controller.senderWarning.isHiddenOrHasHiddenAncestor)
+
+    source.failedSender = nil
+    await controller.show(selection: [43])
+    #expect(controller.senderWarning.isHiddenOrHasHiddenAncestor)
     controller.close()
 }
 
@@ -257,6 +280,148 @@ func readerHeaderChipAttachmentsAndSourceToggle() async throws {
     controller.close()
 }
 
+/// A press that leaves the row opens nothing, as with any button.
+@Test @MainActor
+func anAttachmentOpensWhenTheButtonIsLetGoInsideItsRow() throws {
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 300, height: 100), styleMask: [.titled],
+        backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let row = AttachmentRowView()
+    row.frame = NSRect(x: 0, y: 40, width: 300, height: 30)
+    window.contentView?.addSubview(row)
+    var opens = 0
+    row.onOpen = { opens += 1 }
+    func mouse(_ type: NSEvent.EventType, _ y: CGFloat) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(
+            with: type, location: NSPoint(x: 20, y: y), modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+    row.mouseDown(with: try mouse(.leftMouseDown, 50))
+    #expect(opens == 0)
+    row.mouseUp(with: try mouse(.leftMouseUp, 5))
+    #expect(opens == 0)
+    row.mouseDown(with: try mouse(.leftMouseDown, 50))
+    row.mouseUp(with: try mouse(.leftMouseUp, 50))
+    #expect(opens == 1)
+    row.mouseUp(with: try mouse(.leftMouseUp, 50))
+    #expect(opens == 1, "a release without a press does not open the attachment")
+    #expect(row.accessibilityPerformPress())
+    #expect(opens == 2)
+    window.close()
+}
+
+@Test @MainActor
+func saveAsCopiesTheAttachmentToTheChosenPlace() async throws {
+    let source = try PresentationSource()
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer {
+        try? FileManager.default.removeItem(at: source.directory)
+        try? FileManager.default.removeItem(at: folder)
+    }
+    let controller = ReaderViewController(model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    await controller.show(selection: [42])
+    let original = source.directory.appendingPathComponent("attachment.txt")
+    let destination = folder.appendingPathComponent("saved.txt")
+    var offered: [String] = []
+    controller.chooseDestination = {
+        offered.append($0)
+        return nil
+    }
+    await controller.saveAttachment("1.2", named: "a/b.txt")
+    #expect(offered == ["a-b.txt"])
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty, "cancelled")
+
+    controller.chooseDestination = { _ in destination }
+    try Data("older".utf8).write(to: destination)
+    await controller.saveAttachment("1.2", named: "saved.txt")
+    #expect(controller.status.isHidden, "\(controller.status.stringValue)")
+    #expect(try Data(contentsOf: destination) == Data(contentsOf: original))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["saved.txt"])
+
+    controller.chooseDestination = { _ in folder.appendingPathComponent("missing/saved.txt") }
+    await controller.saveAttachment("1.2", named: "saved.txt")
+    #expect(!controller.status.isHidden, "a refused place is said")
+    controller.close()
+}
+
+/// Holds what waits for it until it opens.
+@MainActor
+private final class SaveGate {
+    private(set) var isWaiting = false
+    var isOpen = false
+    func wait() async {
+        isWaiting = true
+        while !isOpen { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+    func reached() async throws {
+        for _ in 0..<1_000 where !isWaiting { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(isWaiting)
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func anOpenSavePanelHoldsNoQuitBack() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    let controller = ReaderViewController(model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    await controller.show(selection: [42])
+    let panel = SaveGate()
+    let destination = source.directory.appendingPathComponent("late.txt")
+    controller.chooseDestination = { _ in
+        await panel.wait()
+        return destination
+    }
+    let save = Task { await controller.saveAttachment("1.2", named: "late.txt") }
+    try await panel.reached()
+    await controller.closeAndWait()
+    panel.isOpen = true
+    await save.value
+    #expect(!FileManager.default.fileExists(atPath: destination.path))
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func aClosedMessageWindowFinishesItsSave() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    let copy = SaveGate()
+    source.openAttachmentHandler = { await copy.wait() }
+    let destination = source.directory.appendingPathComponent("saved.txt")
+    let reader = ReaderViewController(model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    reader.chooseDestination = { _ in destination }
+    let windows = MessageWindows()
+    windows.open(42) {
+        MessageWindowController(occurrenceId: 42, reader: reader, markRead: nil, target: nil)
+    }
+    for _ in 0..<1_000 where reader.model.manifest == nil {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    let save = Task { await reader.saveAttachment("1.2", named: "saved.txt") }
+    try await copy.reached()
+
+    windows.closeAll(.save)
+    var finished = false
+    let closing = Task {
+        await windows.waitUntilClosed()
+        finished = true
+    }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(!finished)
+    copy.isOpen = true
+    await closing.value
+    await save.value
+    #expect(FileManager.default.fileExists(atPath: destination.path))
+}
+
+@Test @MainActor
+func aSenderCantHideOrMoveASavedFile() {
+    #expect(ReaderViewController.fileName("Report.pdf") == "Report.pdf")
+    #expect(ReaderViewController.fileName("../../.profile") == "-..-.profile")
+    #expect(ReaderViewController.fileName(" .hidden") == "hidden")
+    #expect(ReaderViewController.fileName("...") == "Attachment")
+}
+
 @Test(arguments: [false, true]) @MainActor
 func readerUsesPlainPaneForPlainBodyOrUnavailableRules(plainOnly: Bool) async throws {
     let source = try PresentationSource(plainOnly: plainOnly)
@@ -424,6 +589,177 @@ func aFailedNoteSaveDoesNotShowItsErrorOverTheNextMessage() async throws {
     controller.close()
 }
 
+/// A note still being edited when a message window closes is saved:
+/// `windowWillClose` calls the synchronous `close()`, which closes the
+/// model before the commit's task gets to run, so the write must not
+/// depend on the model staying open.
+@Test @MainActor
+func aNoteStillBeingEditedIsSavedWhenTheReaderCloses() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    var saved: [String] = []
+    source.setNoteHandler = { saved.append($0) }
+    let controller = ReaderViewController(model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+        styleMask: [.titled], backing: .buffered, defer: false
+    )
+    window.isReleasedWhenClosed = false
+    window.contentViewController = controller
+    defer { window.close() }
+    await controller.show(selection: [42])
+    #expect(window.makeFirstResponder(controller.noteEditor.textView))
+    #expect(controller.noteEditor.isEditing)
+    controller.noteEditor.text = "Typed and never committed"
+    controller.close()
+    let deadline = ContinuousClock.now + .seconds(5)
+    while saved.isEmpty, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(saved == ["Typed and never committed"])
+}
+
+@Test @MainActor
+func closingWithoutANoteEditWritesNothing() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    var saved: [String] = []
+    source.setNoteHandler = { saved.append($0) }
+    let controller = ReaderViewController(
+        model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    let window = NSWindow(contentViewController: controller)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    await controller.show(selection: [42])
+    try #require(window.makeFirstResponder(controller.noteEditor.textView))
+    try #require(controller.noteEditor.isEditing)
+    controller.close()
+    await controller.closeAndWait()
+    #expect(saved.isEmpty)
+}
+
+/// Holds a note save until the test opens it.
+private actor NoteSaveGate {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if opened { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        opened = true
+        let pending = waiters
+        waiters = []
+        for waiter in pending { waiter.resume() }
+    }
+}
+
+/// Closing every message window, as a restore or a quit does, starts
+/// the save of a note still being edited there and hands back the
+/// windows' readers. The main window's retirement awaits each one's
+/// `closeAndWait`, which must not return before that save lands:
+/// otherwise the archive can close under it.
+@Test @MainActor
+func closingEveryMessageWindowHandsBackReadersThatAwaitTheirNoteSave() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    let gate = NoteSaveGate()
+    var saved: [String] = []
+    source.setNoteHandler = { text in
+        await gate.wait()
+        saved.append(text)
+    }
+    let reader = ReaderViewController(model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    let windows = MessageWindows()
+    let controller = windows.open(42) {
+        MessageWindowController(occurrenceId: 42, reader: reader, markRead: nil, target: nil)
+    }
+    defer { windows.closeAll(.drop) }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while reader.shownSubject == nil, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(reader.shownSubject != nil)
+    #expect(controller.window?.makeFirstResponder(reader.noteEditor.textView) == true)
+    #expect(reader.noteEditor.isEditing)
+    reader.noteEditor.text = "Typed in a message window"
+
+    let readers = windows.closeAll(.save)
+    #expect(readers.count == 1 && readers.first === reader)
+    var retired = false
+    let retirement = Task { @MainActor in
+        for closed in readers { await closed.closeAndWait() }
+        retired = true
+    }
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(!retired, "the retirement finished while the note save was still held")
+    #expect(saved.isEmpty)
+
+    await gate.open()
+    await retirement.value
+    #expect(saved == ["Typed in a message window"])
+}
+
+/// A close-time note save that fails is not started again once
+/// `closeAndWait` has awaited it: the failure puts the confirmed note
+/// back, and another commit would start a write nothing awaits, which
+/// the archive could close under.
+@Test @MainActor
+func aFailedClosingNoteSaveIsNotStartedAgainAfterTheAwait() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    var attempts = 0
+    source.setNoteHandler = { _ in
+        attempts += 1
+        throw CoreFailure.internalError(detail: "writes are refused")
+    }
+    var failures: [String] = []
+    let reader = ReaderViewController(
+        model: ReaderModel(source: source, preferred: .sanitizedHtml),
+        reportClosingNoteError: { failures.append($0.localizedDescription) })
+    let windows = MessageWindows()
+    let controller = windows.open(9_044) {
+        MessageWindowController(occurrenceId: 9_044, reader: reader, markRead: nil, target: nil)
+    }
+    defer { windows.closeAll(.drop) }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while reader.shownSubject == nil, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(reader.shownSubject != nil)
+    #expect(controller.window?.makeFirstResponder(reader.noteEditor.textView) == true)
+    reader.noteEditor.text = "Never stored"
+
+    await reader.closeAndWait()
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(attempts == 1, "the failed save was started again after the await")
+    #expect(failures.count == 1)
+}
+
+/// The tag field's Add button sits beside the field it commits, in a
+/// wide reader too: the field used to take the whole pane and strand
+/// the button at its far edge.
+@Test @MainActor
+func theTagAddButtonSitsBesideItsField() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    let controller = ReaderViewController(
+        model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    await controller.show(selection: [42])
+    controller.view.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+    controller.view.layoutSubtreeIfNeeded()
+    let row = try #require(controller.tagPicker.subviews.first as? NSStackView)
+    let field = try #require(row.arrangedSubviews.dropFirst().first)
+    let add = try #require(row.arrangedSubviews.last)
+    #expect(row.arrangedSubviews.count == 3, "chips, field, button")
+    #expect(field.frame.width <= 200)
+    #expect(add.frame.minX - field.frame.maxX <= 8, "the button follows the field")
+    #expect(add.frame.maxX < controller.tagPicker.bounds.width / 2)
+    controller.close()
+}
+
 /// A tag or note write re-renders the same message over the same
 /// rendition; the body pane must not be torn down and reloaded.
 @Test @MainActor
@@ -523,5 +859,170 @@ func spacePagesTheReaderFromTheReaderBackdrop() throws {
         model: ReaderModel(source: try PresentationSource(), preferred: .sanitizedHtml))
     _ = controller.view
     #expect(controller.backdrop.onPage != nil)
+    controller.close()
+}
+
+private actor ReaderReadFlags: MessageFlagsSource {
+    private(set) var readMarks = 0
+
+    func setFlags(
+        idempotencyKey: String, selection: MessageSelection, add: [String], remove: [String]
+    ) async throws -> String? {
+        readMarks += 1
+        return nil
+    }
+
+    func selectionFlags(selection: MessageSelection) async throws -> SelectionFlags {
+        SelectionFlags(count: 1, unread: 1, flagged: 0)
+    }
+
+    func settings() async throws -> [Setting] {
+        [Setting(key: "reader.mark_read", value: "immediately", isDefault: false)]
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func messageWindowMarksReadOnlyWhenItDisplaysABody(bodyAvailable: Bool) async throws {
+    let fixture = try PresentationSource(plainOnly: true)
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let source: any ReaderSource = bodyAvailable ? fixture : UnfetchedSource(inner: fixture)
+    let reader = ReaderViewController(model: ReaderModel(source: source, preferred: .sanitizedHtml))
+    let flags = ReaderReadFlags()
+    let timer = MarkReadTimer(source: flags)
+    let controller = MessageWindowController(
+        occurrenceId: 42, reader: reader, markRead: timer,
+        target: FlagTarget(occurrenceId: 42, accountId: fixture.message.accountId, unread: true, flagged: false)
+    )
+    let window = try #require(controller.window)
+    window.title = "Loading fixture"
+    defer { controller.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: window)) }
+    controller.load()
+    let deadline = ContinuousClock.now + .seconds(5)
+    while window.title == "Loading fixture", ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(window.title != "Loading fixture")
+    await timer.pendingTask?.value
+    #expect(await flags.readMarks == (bodyAvailable ? 1 : 0))
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func htmlReaderReportsPresentationOnceAndAfterNavigation() async throws {
+    let fixture = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let reader = ReaderViewController(model: ReaderModel(source: fixture, preferred: .sanitizedHtml))
+    defer { reader.close() }
+    var bodyWasVisible: [Bool] = []
+    await reader.show(selection: [42]) {
+        bodyWasVisible.append(!reader.html.webView.isHiddenOrHasHiddenAncestor)
+    }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while bodyWasVisible.isEmpty, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(bodyWasVisible == [true])
+    await reader.setSource(true)
+    #expect(bodyWasVisible == [true])
+}
+
+@Test @MainActor
+func anExplicitReadChangeDisarmsThePendingBodyAction() async throws {
+    let fixture = try PresentationSource(plainOnly: true)
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let reader = ReaderViewController(model: ReaderModel(source: fixture, preferred: .sanitizedHtml))
+    defer { reader.close() }
+    var presentations = 0
+    let loading = reader.select([42]) { presentations += 1 }
+    reader.cancelBodyPresentationAction()
+    await loading.value
+    #expect(reader.plainText.text == "Plain fallback body")
+    #expect(presentations == 0)
+}
+
+@Test @MainActor
+func reopeningASelectionStartsAFreshBodyPresentation() async throws {
+    let fixture = try PresentationSource(plainOnly: true)
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let reader = ReaderViewController(model: ReaderModel(source: fixture, preferred: .sanitizedHtml))
+    defer { reader.close() }
+    var presentations = 0
+    let first = reader.select([42]) { presentations += 1 }
+    await reader.select([]).value
+    await first.value
+    #expect(presentations == 0)
+
+    await reader.select([42]) { presentations += 1 }.value
+    #expect(presentations == 1)
+}
+
+/// A listed `mailto:` link opens Sweetbriar's own composer (spec/08
+/// "mailto links"): the system's default app is never asked, and the
+/// reader's rules still decide whether the link opens at all.
+@Test @MainActor
+func readerOpensMailtoLinksInSweetbriarsComposer() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    try JSONSerialization.data(withJSONObject: [
+        "v": 1, "resources": [], "attachments": [],
+        "links": [
+            ["href": "https://example.test/safe", "warnings": []],
+            ["href": "mailto:reader@example.test", "warnings": []],
+            ["href": "mailto:warned@example.test", "warnings": ["text_domain"]],
+        ],
+    ]).write(to: source.directory.appendingPathComponent("manifest.json"))
+    var opened: [URL] = []
+    var composed: [URL] = []
+    var confirmations: [(URL, [String])] = []
+    let controller = ReaderViewController(
+        model: ReaderModel(source: source, preferred: .sanitizedHtml),
+        opener: { opened.append($0); return true },
+        confirmer: { url, reasons in confirmations.append((url, reasons)); return true },
+        mailComposer: { composed.append($0); return true })
+    await controller.show(selection: [42])
+    let ticket = controller.model.navigationTicket
+    let plain = try #require(URL(string: "mailto:reader@example.test"))
+    let warned = try #require(URL(string: "mailto:warned@example.test"))
+    let unlisted = try #require(URL(string: "mailto:other@example.test"))
+    let safe = try #require(URL(string: "https://example.test/safe"))
+
+    await controller.activateLink(plain, ticket: ticket)
+    #expect(composed == [plain])
+    #expect(opened.isEmpty, "the system is never asked to open an email link")
+
+    await controller.activateLink(warned, ticket: ticket)
+    #expect(confirmations.count == 1, "a warned email link still asks")
+    #expect(confirmations.first?.0 == warned)
+    #expect(composed == [plain, warned])
+
+    await controller.activateLink(unlisted, ticket: ticket)
+    #expect(composed == [plain, warned], "a destination the message doesn't list opens nothing")
+
+    await controller.activateLink(safe, ticket: ticket)
+    #expect(opened == [safe], "every other link still goes to the system")
+    #expect(composed == [plain, warned])
+    controller.close()
+}
+
+/// Without a composer to hand the link to, the reader says so instead
+/// of falling back to the system's default mail app.
+@Test @MainActor
+func readerWithoutAComposerNeverAsksTheSystemToOpenAnEmailLink() async throws {
+    let source = try PresentationSource()
+    defer { try? FileManager.default.removeItem(at: source.directory) }
+    try JSONSerialization.data(withJSONObject: [
+        "v": 1, "resources": [], "attachments": [],
+        "links": [["href": "mailto:reader@example.test", "warnings": []]],
+    ]).write(to: source.directory.appendingPathComponent("manifest.json"))
+    var opened: [URL] = []
+    let controller = ReaderViewController(
+        model: ReaderModel(source: source, preferred: .sanitizedHtml),
+        opener: { opened.append($0); return true })
+    await controller.show(selection: [42])
+    let ticket = controller.model.navigationTicket
+
+    let link = try #require(URL(string: "mailto:reader@example.test"))
+    await controller.activateLink(link, ticket: ticket)
+    #expect(opened.isEmpty)
+    #expect(!controller.status.isHidden)
     controller.close()
 }
