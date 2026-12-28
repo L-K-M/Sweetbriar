@@ -11,6 +11,13 @@ import Testing
 @MainActor
 @Suite("Accounts settings")
 struct AccountsSettingsTests {
+    @Test func readOnlyKeepsDiagnosticsAvailable() {
+        #expect(AccountsSettingsView.allows(.inspect, canWrite: false))
+        #expect(AccountsSettingsView.allows(.inspect, canWrite: true))
+        #expect(!AccountsSettingsView.allows(.mutate, canWrite: false))
+        #expect(AccountsSettingsView.allows(.mutate, canWrite: true))
+    }
+
     @Test func renameValidationRefusesWithoutACall() async {
         let account = Self.account(state: .active)
         let source = FakeAccountSettingsSource(accounts: [account])
