@@ -16,6 +16,7 @@ final class OutBoxViewController: NSViewController, NSTableViewDataSource, NSTab
     let errorLabel = NSTextField(wrappingLabelWithString: "")
     let retryButton = NSButton(title: "Retry", target: nil, action: nil)
     private let errorRow = NSStackView()
+    private let pane = ErrorTopPane()
     private let emptyLabel = NSTextField(labelWithString: "The Out Box is empty")
     private let detailsStack = NSStackView()
     private let detailsScroll = NSScrollView()
@@ -141,7 +142,8 @@ final class OutBoxViewController: NSViewController, NSTableViewDataSource, NSTab
             emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
             emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
         ])
-        view = stack
+        view = pane
+        pane.fill(with: stack)
     }
 
     override func viewDidLoad() {
@@ -230,6 +232,7 @@ final class OutBoxViewController: NSViewController, NSTableViewDataSource, NSTab
         } else {
             errorRow.isHidden = true
         }
+        pane.showsError = !errorRow.isHidden
         emptyLabel.isHidden = !model.rows.isEmpty || model.lastError != nil || model.isRetired
         renderDetails(selected)
     }

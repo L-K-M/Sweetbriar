@@ -40,6 +40,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let readingViewMemory: SharedReadingViewMemory
     private let openBackups: @MainActor () -> Void
     private let openDraft: @MainActor (String) -> Void
+    private let deleteDraft: @MainActor (String) -> Void
     private let writes = ArchiveWriteTasks()
     private(set) var bridge: CoreBridge?
     /// The message list's single selected occurrence, when the list
@@ -133,6 +134,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
          backups: SharedBackups, readingViewMemory: SharedReadingViewMemory,
          openBackups: @escaping @MainActor () -> Void = {},
          openDraft: @escaping @MainActor (String) -> Void = { _ in },
+         deleteDraft: @escaping @MainActor (String) -> Void = { _ in },
          composeCommands: MainMenuBuilder? = nil) {
         self.session = session
         self.composeCommands = composeCommands
@@ -142,6 +144,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         self.readingViewMemory = readingViewMemory
         self.openBackups = openBackups
         self.openDraft = openDraft
+        self.deleteDraft = deleteDraft
         // Full-size content: the sidebar runs the window's height under
         // the toolbar, as a Liquid Glass sidebar; the list and reader
         // panes keep their content below it through the safe area.
@@ -553,6 +556,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         drafts.onOpen = { [weak self] id in
             guard let self, contentSerial == serial else { return }
             openDraft(id)
+        }
+        drafts.onDelete = { [weak self] id in
+            guard let self, contentSerial == serial else { return }
+            deleteDraft(id)
         }
         sidebar.onChoose = { [weak self, weak messageList, weak listPane] spec in
             guard let self, contentSerial == serial else { return }

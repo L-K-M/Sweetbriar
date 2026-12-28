@@ -19,7 +19,7 @@ final class ComposeWindows {
     private let openCore: @MainActor () async throws -> any ComposeSource
     /// What failed, for the error's title.
     enum Action {
-        case create, open
+        case create, open, delete
     }
 
     private let reportError: @MainActor (Action, any Error) -> Void
@@ -30,6 +30,8 @@ final class ComposeWindows {
     private var cascade = NSPoint.zero
     /// Stored drafts being opened, by draft id.
     private var opening: [String: Task<ComposeWindowController?, Never>] = [:]
+    /// Drafts being deleted; none of them opens meanwhile.
+    private var deleting: Set<String> = []
     /// A compose window opened or closed, or an open found its draft gone:
     /// the Drafts list reloads.
     var onWindowsChanged: (@MainActor () -> Void)?
@@ -141,12 +143,45 @@ final class ComposeWindows {
     /// Open a stored draft from the Drafts list. Its window comes forward if
     /// it is open or opening; a failure is reported.
     func open(draftId: String) {
+        guard !deleting.contains(draftId) else { return }
         if let controller = windows[draftId] {
             controller.showWindow(nil)
             return
         }
         guard opening[draftId] == nil else { return }
         _ = openStored(draftId, reportsErrors: true)
+    }
+
+    /// Delete a draft from the Drafts list, once the user agreed: its
+    /// window, if open, closes without saving first.
+    func delete(draftId: String) {
+        guard !isQuitting, opening[draftId] == nil, !deleting.contains(draftId), backups.beginCompose()
+        else { return NSSound.beep() }
+        deleting.insert(draftId)
+        let request = UUID()
+        pending[request] = Task { [self] in
+            defer {
+                pending[request] = nil
+                deleting.remove(draftId)
+                backups.endCompose()
+                onWindowsChanged?()
+            }
+            do {
+                let core = try await openCore()
+                // It may have been sent while the question was open.
+                switch try await core.draft(id: draftId).state {
+                case .editing: break
+                case .queued:
+                    throw CoreFailure.unavailable(
+                        reason: "It is being sent. Cancel it in the Out Box first.")
+                default: return
+                }
+                if let window = windows[draftId], !(await window.closeForDeletionAndWait()) { return }
+                _ = try await core.discardDraft(idempotencyKey: request.uuidString, draftId: draftId)
+            } catch {
+                if !isQuitting { reportError(.delete, error) }
+            }
+        }
     }
 
     /// AppKit restoration (spec/08 "Windows"): the same admission and
@@ -161,7 +196,7 @@ final class ComposeWindows {
     private func openStored(
         _ draftId: String, reportsErrors: Bool
     ) -> Task<ComposeWindowController?, Never>? {
-        guard !isQuitting, backups.beginCompose() else { return nil }
+        guard !isQuitting, !deleting.contains(draftId), backups.beginCompose() else { return nil }
         let task = Task { [self] () -> ComposeWindowController? in
             defer { opening[draftId] = nil }
             do {

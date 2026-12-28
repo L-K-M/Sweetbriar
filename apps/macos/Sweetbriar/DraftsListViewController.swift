@@ -1,6 +1,7 @@
 // The Drafts (local) list (spec/08 "Drafts (local)"): one row per local
 // draft over `DraftListModel`, in the core's order. Double-click or
-// Return opens the row's draft through `onOpen`; a failed reload keeps
+// Return opens the row's draft through `onOpen`, Delete asks and removes
+// it through `onDelete`; a failed reload keeps
 // the rows and shows the error with Retry. `ListPaneController` puts it,
 // or the Out Box, in the main window's list pane in place of the
 // message list.
@@ -10,14 +11,28 @@ import SwiftUI
 import SweetbriarBridge
 
 @MainActor
-final class DraftsListViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+final class DraftsListViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate,
+    NSMenuItemValidation
+{
     let model: DraftListModel
     /// Open the draft with this id.
     var onOpen: (@MainActor (String) -> Void)?
+    /// Delete the draft with this id; the user has agreed.
+    var onDelete: (@MainActor (String) -> Void)?
+    /// Asks before a draft is deleted; tests answer for the user.
+    lazy var confirmDelete: @MainActor (DraftListModel.Row) async -> Bool = { [weak self] in
+        await self?.askToDelete($0) ?? false
+    }
+    private var asking: Task<Void, Never>?
+    /// The chosen draft. The table's selected row can't stand in for it: a
+    /// save moves a draft to the top, and the row number then names another.
+    private var selectedID: String?
+    private var rendering = false
     let tableView = DraftsTableView()
     let errorLabel = NSTextField(wrappingLabelWithString: "")
     let retryButton = NSButton(title: "Retry", target: nil, action: nil)
     private let errorRow = NSStackView()
+    private let pane = ErrorTopPane()
     private let emptyLabel = NSTextField(labelWithString: "No local drafts")
     private var reloads: [UUID: Task<Void, Never>] = [:]
     private static let columnID = NSUserInterfaceItemIdentifier("draft")
@@ -60,6 +75,12 @@ final class DraftsListViewController: NSViewController, NSTableViewDataSource, N
         tableView.target = self
         tableView.doubleAction = #selector(openClicked)
         tableView.onReturn = { [weak self] in self?.openChosen() }
+        tableView.onDelete = { [weak self] in self?.deleteDraft(at: self?.tableView.selectedRow ?? -1) }
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Open Draft", action: #selector(openFromMenu), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Delete Draft…", action: #selector(deleteFromMenu), keyEquivalent: "").target = self
+        tableView.menu = menu
         tableView.setAccessibilityIdentifier("draftsList")
         let scroll = NSScrollView()
         scroll.documentView = tableView
@@ -93,7 +114,8 @@ final class DraftsListViewController: NSViewController, NSTableViewDataSource, N
             emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
             emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
         ])
-        view = stack
+        view = pane
+        pane.fill(with: stack)
     }
 
     /// Re-read the list, then show it. Reloads coalesce in the model, so
@@ -113,6 +135,8 @@ final class DraftsListViewController: NSViewController, NSTableViewDataSource, N
     /// dropped.
     func retire() {
         onOpen = nil
+        onDelete = nil
+        asking?.cancel()
         model.retire()
         render()
     }
@@ -123,13 +147,18 @@ final class DraftsListViewController: NSViewController, NSTableViewDataSource, N
 
     func render() {
         guard isViewLoaded else { return }
+        rendering = true
         tableView.reloadData()
+        let row = model.rows.firstIndex { $0.id == selectedID }
+        tableView.selectRowIndexes(row.map { [$0] } ?? [], byExtendingSelection: false)
+        rendering = false
         if let error = model.lastError {
             errorLabel.stringValue = "Couldn't load drafts: \(error.localizedDescription)"
             errorRow.isHidden = false
         } else {
             errorRow.isHidden = true
         }
+        pane.showsError = !errorRow.isHidden
         emptyLabel.isHidden = !model.rows.isEmpty || model.lastError != nil || model.isRetired
     }
 
@@ -154,6 +183,54 @@ final class DraftsListViewController: NSViewController, NSTableViewDataSource, N
         onOpen?(id)
     }
 
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !rendering else { return }
+        let row = tableView.selectedRow
+        selectedID = model.rows.indices.contains(row) ? model.rows[row].id : nil
+    }
+
+    // MARK: Deleting
+
+    @objc private func openFromMenu() { open(row: tableView.clickedRow) }
+    @objc private func deleteFromMenu() { deleteDraft(at: tableView.clickedRow) }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        let row = tableView.clickedRow
+        guard model.rows.indices.contains(row) else { return false }
+        return menuItem.action != #selector(deleteFromMenu) || canDelete(model.rows[row])
+    }
+
+    /// A queued draft belongs to the Out Box, which cancels its send first.
+    private func canDelete(_ row: DraftListModel.Row) -> Bool { onDelete != nil && !row.isQueued }
+
+    /// Ask, then delete the draft at `row`; its neighbour is chosen next.
+    func deleteDraft(at row: Int) {
+        guard asking == nil, model.rows.indices.contains(row), canDelete(model.rows[row]) else {
+            return NSSound.beep()
+        }
+        let draft = model.rows[row]
+        asking = Task { [weak self] in
+            guard let self else { return }
+            defer { asking = nil }
+            guard await confirmDelete(draft), !Task.isCancelled else { return }
+            if let index = model.rows.firstIndex(where: { $0.id == draft.id }) {
+                let rest = model.rows[(index + 1)...].first ?? model.rows[..<index].last
+                if selectedID == draft.id { selectedID = rest?.id }
+            }
+            onDelete?(draft.id)
+        }
+    }
+
+    private func askToDelete(_ draft: DraftListModel.Row) async -> Bool {
+        guard let window = view.window, window.attachedSheet == nil else { return false }
+        let alert = NSAlert()
+        alert.messageText = "Delete the draft “\(draft.subject)”?"
+        alert.informativeText = "You can't undo this."
+        alert.addButton(withTitle: "Delete").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        return await alert.beginSheetModal(for: window) == .alertFirstButtonReturn
+    }
+
     func numberOfRows(in tableView: NSTableView) -> Int { model.rows.count }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -166,15 +243,53 @@ final class DraftsListViewController: NSViewController, NSTableViewDataSource, N
     }
 }
 
-/// A table that opens its selection on Return.
+/// A list with an error row above it. The window's content reaches under
+/// its toolbar: a scroll view insets its rows by itself, but an error row
+/// at the top would be covered, so the list starts below it meanwhile.
+@MainActor
+final class ErrorTopPane: NSView {
+    private var underToolbar: NSLayoutConstraint?
+    private var belowToolbar: NSLayoutConstraint?
+
+    var showsError = false {
+        didSet {
+            guard showsError != oldValue else { return }
+            (showsError ? underToolbar : belowToolbar)?.isActive = false
+            (showsError ? belowToolbar : underToolbar)?.isActive = true
+        }
+    }
+
+    func fill(with list: NSView) {
+        list.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(list)
+        underToolbar = list.topAnchor.constraint(equalTo: topAnchor)
+        belowToolbar = list.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor)
+        underToolbar?.isActive = true
+        NSLayoutConstraint.activate([
+            list.leadingAnchor.constraint(equalTo: leadingAnchor),
+            list.trailingAnchor.constraint(equalTo: trailingAnchor),
+            list.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+}
+
+/// A table that opens its selection on Return and deletes it on Delete.
 @MainActor
 final class DraftsTableView: NSTableView {
     var onReturn: (@MainActor () -> Void)?
+    var onDelete: (@MainActor () -> Void)?
 
     override func keyDown(with event: NSEvent) {
         // Return, or Enter on the keypad.
         if ["\r", "\u{3}"].contains(event.charactersIgnoringModifiers), let onReturn {
             onReturn()
+            return
+        }
+        // Delete, or the forward one, without a modifier.
+        if ["\u{7F}", "\u{F728}"].contains(event.charactersIgnoringModifiers),
+            event.modifierFlags.isDisjoint(with: [.command, .option, .control]), let onDelete
+        {
+            onDelete()
             return
         }
         super.keyDown(with: event)

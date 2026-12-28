@@ -943,13 +943,30 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     /// saved revisions, including a late receipt, remain in the archive.
     func closeWithoutSavingAndWait() async -> Bool { await close(mode: .abandonEdits) }
 
-    private enum CloseMode { case save, abandonEdits }
+    /// Close for the Drafts list's Delete, which discards the draft itself.
+    func closeForDeletionAndWait() async -> Bool { await close(mode: .deletion) }
+
+    private enum CloseMode { case save, abandonEdits, deletion }
 
     private func close(mode: CloseMode) async -> Bool {
         if finished { return true }
         if mode == .save, !(await settleExternalEdit()) { return false }
         guard let task = beginClose(mode: mode) else { return false }
         return await task.value
+    }
+
+    /// Whether a new message closes with nothing worth keeping: nothing
+    /// written, or nothing saved and the rest given up. Its empty draft
+    /// would stay in Drafts (local) for good.
+    private func leavesNothing(_ mode: CloseMode) -> Bool {
+        guard opening == .newMessage, model.draft?.state == .editing, model.failure == nil else {
+            return false
+        }
+        switch mode {
+        case .save: return identityControls.model.isBlank
+        case .abandonEdits: return model.baseRevisionId == nil
+        case .deletion: return false
+        }
     }
 
     /// Synchronous admission also fences a deadline in the sheet's response
@@ -1020,6 +1037,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
             await autosave.stopAndWait()
             for field in recipientFields { await field.stopAndWait() }
             await identityControls.stopAndWait()
+            if leavesNothing(mode) { await model.discard() }
             model.stop()
             finished = true
             replyAccountTask?.cancel()
@@ -1730,7 +1748,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         renderChrome()
         window?.title = IdentityStripContent.windowTitle(
             subject: model.content?.subject ?? "", identity: identityControls.model.selectedIdentity)
-        if closeIntent == .abandonEdits {
+        if closeIntent == .abandonEdits || closeIntent == .deletion {
             statusLabel.stringValue =
                 model.isSaving ? "Waiting for an in-progress save…" : "Closing without another save…"
         } else if keepingBoth != nil {

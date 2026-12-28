@@ -228,6 +228,20 @@ public final class ComposeIdentityModel {
         ownedSignature = ("", quote, opened.body, opened.version)
     }
 
+    /// Whether the draft holds nothing its author put there: no recipient,
+    /// subject or file, and no text besides the signature added here.
+    public var isBlank: Bool {
+        guard let content = draft.content else { return false }
+        let isOwnSignature = ownedSignature.map {
+            $0.prefix.isEmpty && $0.suffix.isEmpty
+                && $0.body.utf8.elementsEqual(content.bodySource.utf8)
+        }
+        return content.to.isEmpty && content.cc.isEmpty && content.bcc.isEmpty
+            && content.attachments.isEmpty
+            && content.subject.allSatisfy(\.isWhitespace)
+            && (content.bodySource.isEmpty || isOwnSignature == true)
+    }
+
     private func applyDefaultIfNeeded() {
         guard !defaultDecided, !explicitChoice, editable else { return }
         defaultDecided = true
