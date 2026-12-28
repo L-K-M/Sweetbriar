@@ -705,6 +705,22 @@ func htmlFindBarKeysStepTheBodyAndAHiddenPaneLetsGo() async throws {
     #expect(pane.findBar.performKeyEquivalent(with: try command("f")))
     #expect(editor.selectedRange() == NSRange(location: 0, length: 4))
 
+    // Marked text belongs to the input method. Find must neither search
+    // its intermediate bytes nor consume the keys that commit or cancel it.
+    editor.setMarkedText(
+        "に", selectedRange: NSRange(location: 1, length: 0),
+        replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+    #expect(editor.hasMarkedText())
+    pane.findBar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    #expect(!pane.findBar.performKeyEquivalent(with: try command("g")))
+    #expect(!pane.findBar.control(
+        pane.findBar.field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+    #expect(!pane.findBar.control(
+        pane.findBar.field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+    #expect(steps == [false, true, false])
+    #expect(pane.isShowingFindBar)
+    editor.unmarkText()
+
     // A new message keeps the bar open and clears the old result.
     find("absent", false)
     #expect(await waitForHTML { pane.lastFindFound == false })
