@@ -94,12 +94,12 @@ private actor FakeOutBoxSource: SendSource {
     }
 }
 
-private func heldRow(_ attemptId: String) -> OutBoxRow {
+private func heldRow(_ attemptId: String, sendAtMs: Int64? = nil) -> OutBoxRow {
     OutBoxRow(
         attemptId: attemptId, draftId: "draft-\(attemptId)", accountId: "a1",
         identityId: "i1", envelopeFrom: "me@example.test", subject: "Subject \(attemptId)", recipients: [], state: .held,
         createdAtMs: 1_699_999_999_000, updatedAtMs: 1_700_000_000_000,
-        holdUntilMs: 1_700_000_005_000, resolvedAtMs: nil, sendRequestedAtMs: nil,
+        holdUntilMs: 1_700_000_005_000, sendAtMs: sendAtMs, resolvedAtMs: nil, sendRequestedAtMs: nil,
         protonDraftId: nil, finalReply: nil, resolution: nil,
         sentCopy: .serverSaves, waitsForConfirmation: false,
         sentCopyAppeared: true, sentCopyWarning: false, evidence: [])
@@ -138,6 +138,31 @@ private func heldRow(_ attemptId: String) -> OutBoxRow {
         let unknown = OutBoxRecipient(address: "kim@example.org", kind: .to, state: .pending)
         #expect(
             OutBoxViewController.recipientLine(unknown) == "To: kim@example.org — Pending")
+    }
+
+    /// VoiceOver gets the same update time the row draws, while a
+    /// scheduled row keeps its single send-time phrase.
+    @MainActor
+    @Test func outBoxVoiceOverIncludesTheDisplayedUpdateTime() async throws {
+        let fake = FakeOutBoxSource()
+        await fake.set(OutBox(
+            live: [heldRow("plain")],
+            history: [heldRow("scheduled", sendAtMs: 1_700_000_000_000)]))
+        let model = OutBoxModel(source: fake)
+        await model.reload()
+
+        let plain = OutBoxRowView(identifier: NSUserInterfaceItemIdentifier("plain"))
+        plain.configure(model.rows[0], appearance: nil)
+        let updated = Date(timeIntervalSince1970: 1_700_000_000).formatted(
+            Date.FormatStyle(date: .abbreviated, time: .shortened))
+        let plainLabel = try #require(plain.accessibilityLabel())
+        #expect(plainLabel.contains("Updated \(updated)"))
+
+        let scheduled = OutBoxRowView(identifier: NSUserInterfaceItemIdentifier("scheduled"))
+        scheduled.configure(model.rows[1], appearance: nil)
+        let scheduledLabel = try #require(scheduled.accessibilityLabel())
+        #expect(!scheduledLabel.contains("Updated"))
+        #expect(scheduledLabel.contains(model.rows[1].status))
     }
 
     /// A new attempt above the selected one moves it down a row; the
