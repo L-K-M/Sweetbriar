@@ -254,6 +254,29 @@ struct ListAppearanceTests {
         #expect(HoverRowView.hoverAlpha(hovering: false, selected: true) == 0)
     }
 
+    @Test func theHoverFillHonorsReduceMotion() {
+        let row = HoverRowView(frame: NSRect(x: 0, y: 0, width: 300, height: 56))
+        var checks = 0
+        row.reduceMotion = {
+            checks += 1
+            return true
+        }
+
+        row.setHovering(true)
+        #expect(checks == 1)
+        #expect(row.hoverFill.alphaValue == 1)
+        #expect(row.hoverFill.layer?.animationKeys()?.isEmpty ?? true)
+
+        row.isSelected = true
+        #expect(row.hoverFill.alphaValue == 0)
+        #expect(row.hoverFill.layer?.animationKeys()?.isEmpty ?? true)
+
+        row.isSelected = false
+        row.setHovering(false)
+        #expect(row.hoverFill.alphaValue == 0)
+        #expect(row.hoverFill.layer?.animationKeys()?.isEmpty ?? true)
+    }
+
     /// The paperclip and the chips are drawn, not accessibility
     /// elements, so the cell's own label is where VoiceOver hears them:
     /// after the shared label, before the account.
