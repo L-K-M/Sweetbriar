@@ -262,14 +262,19 @@ final class NewMailNotifier {
             // prompt isn't delayed behind them.
             authorized = await poster.requestAuthorization()
         }
-        guard authorized else { return }
-        let unseen = Self.adding(mail.count, to: unseenCounts[mail.accountId] ?? 0)
+        guard authorized, !Task.isCancelled else { return }
+        let accountName = await accountName(for: mail.accountId)
         let previewEnabled = await previewsEnabled()
+        // Nothing is awaited between this check and the count below
+        // unless the message is the only unseen one and stays it.
         var preview: MessagePreview?
-        if previewEnabled, unseen == 1, mail.messageIds.count == 1 {
+        if previewEnabled, unseenCounts[mail.accountId] == nil, mail.count == 1, mail.messageIds.count == 1 {
             preview = await loadPreview(messageId: mail.messageIds[0])
         }
-        let accountName = await accountName(for: mail.accountId)
+        // The permission prompt and the reads take time. The Inbox may
+        // have been opened, or the last notification tapped, since.
+        guard !Task.isCancelled, !inboxState.showsInbox(mail.accountId) else { return }
+        let unseen = Self.adding(mail.count, to: unseenCounts[mail.accountId] ?? 0)
         unseenCounts[mail.accountId] = unseen
         countsCaughtUp.remove(mail.accountId)
         let text = NewMailNotificationText.make(

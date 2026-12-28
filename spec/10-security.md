@@ -267,7 +267,9 @@ and D24, D29.
     Inbox count falls to zero after it has shown the arrival. The All
     Inboxes view shows every account's Inbox; a closed or minimized
     window shows none. An arrival in an account whose Inbox the app is
-    showing while active posts nothing.
+    showing while active posts nothing. What the app shows is read again
+    just before posting, since the permission prompt and the reads take
+    time.
   - The counts live in memory for the session. Nothing is written to
     disk and no notification text is logged.
   - The Out Box posts one notification per session for each scheduled send
