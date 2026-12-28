@@ -170,6 +170,30 @@ private func shellImport(_ bridge: CoreBridge, label: String) async throws -> In
 }
 
 @MainActor
+private func shellMainWindow(_ bridge: CoreBridge, appearance: SharedAppearance) -> MainWindowController {
+    MainWindowController(
+        session: CoreSession { bridge }, appearance: appearance,
+        backups: SharedBackups(didRestore: {}, didClose: {}),
+        readingViewMemory: SharedReadingViewMemory()
+    )
+}
+
+/// Open message `id` in its own window from `controller` and give its
+/// note editor the keyboard; answers the window's reader. Each test
+/// uses its own `id`: the window is found among the app's windows.
+@MainActor
+private func shellNoteWindow(_ controller: MainWindowController, id: Int64) async throws -> ReaderViewController {
+    controller.openMessageWindow(id)
+    let window = try #require(
+        NSApp.windows.lazy.compactMap { $0.windowController as? MessageWindowController }
+            .first { $0.occurrenceId == id })
+    let reader = window.reader
+    try #require(await shellEventually { reader.shownSubject != nil })
+    #expect(window.window?.makeFirstResponder(reader.noteEditor.textView) == true)
+    return reader
+}
+
+@MainActor
 private final class ShellMainOwner {
     let appearance: SharedAppearance
     var controller: MainWindowController?
@@ -179,7 +203,7 @@ private final class ShellMainOwner {
 
     func restore() async {
         restores += 1
-        await controller?.retireContent()
+        await controller?.retireContent(.drop)
         await appearance.reset()
         await controller?.rebuildAfterRestore()
     }
@@ -271,6 +295,249 @@ struct ArchiveShellLifecycleTests {
     /// The default Unified Inbox choice waits for the sidebar's first
     /// reload, so a list chosen meanwhile must not be replaced by it
     /// (the restore test below raced exactly this).
+    /// A quit's retirement closes every message window and waits for
+    /// the save of a note still being edited there: the archive closes
+    /// right after, and would close under the save.
+    @Test
+    func aQuitsRetirementWaitsForAMessageWindowsNoteSave() async throws {
+        try await withShellBridge { bridge in
+            let appearance = SharedAppearance()
+            let controller = shellMainWindow(bridge, appearance: appearance)
+            let source = try PresentationSource()
+            defer { try? FileManager.default.removeItem(at: source.directory) }
+            let gate = ShellGate()
+            var saved: [String] = []
+            source.setNoteHandler = { text in
+                await gate.wait()
+                saved.append(text)
+            }
+            controller.messageReaderSource = source
+            do {
+                controller.start()
+                try #require(await shellEventually { controller.messageList != nil })
+                let reader = try await shellNoteWindow(controller, id: 9_042)
+                reader.noteEditor.text = "Typed in a message window"
+
+                var retired = false
+                let retirement = Task { @MainActor in
+                    await controller.retireContent(.save)
+                    retired = true
+                }
+                try await Task.sleep(for: .milliseconds(300))
+                #expect(!retired, "the retirement finished while the note save was held")
+                #expect(saved.isEmpty)
+                await gate.open()
+                await retirement.value
+                #expect(saved == ["Typed in a message window"])
+                await appearance.reset()
+                controller.window?.close()
+            } catch {
+                await gate.open()
+                await controller.retireContent(.drop)
+                await appearance.reset()
+                controller.window?.close()
+                throw error
+            }
+        }
+    }
+
+    /// After a restore's swap the archive a note was typed against is
+    /// gone, so the retirement drops a note still being edited in a
+    /// message window rather than save it into the restored archive
+    /// (spec/08 "Backups and restore").
+    @Test
+    func aRestoresRetirementDropsAMessageWindowsNote() async throws {
+        try await withShellBridge { bridge in
+            let appearance = SharedAppearance()
+            let controller = shellMainWindow(bridge, appearance: appearance)
+            let source = try PresentationSource()
+            defer { try? FileManager.default.removeItem(at: source.directory) }
+            var saved: [String] = []
+            source.setNoteHandler = { text in saved.append(text) }
+            controller.messageReaderSource = source
+            do {
+                controller.start()
+                try #require(await shellEventually { controller.messageList != nil })
+                let reader = try await shellNoteWindow(controller, id: 9_043)
+                reader.noteEditor.text = "Typed against the replaced archive"
+
+                await controller.retireContent(.drop)
+                try await Task.sleep(for: .milliseconds(300))
+                #expect(saved.isEmpty, "a note from the replaced archive was saved")
+                await appearance.reset()
+                controller.window?.close()
+            } catch {
+                await controller.retireContent(.drop)
+                await appearance.reset()
+                controller.window?.close()
+                throw error
+            }
+        }
+    }
+
+    /// A message window the user closed is gone at once, but the note
+    /// save its close started may still run: a quit's retirement waits
+    /// for that save too, or the archive would close under it.
+    @Test
+    func aQuitsRetirementWaitsForAClosedMessageWindowsNoteSave() async throws {
+        try await withShellBridge { bridge in
+            let appearance = SharedAppearance()
+            let controller = shellMainWindow(bridge, appearance: appearance)
+            let source = try PresentationSource()
+            defer { try? FileManager.default.removeItem(at: source.directory) }
+            let gate = ShellGate()
+            let state = ShellWaitState()
+            var saved: [String] = []
+            source.setNoteHandler = { text in
+                state.entered = true
+                await gate.wait()
+                saved.append(text)
+            }
+            controller.messageReaderSource = source
+            do {
+                controller.start()
+                try #require(await shellEventually { controller.messageList != nil })
+                let reader = try await shellNoteWindow(controller, id: 9_047)
+                reader.noteEditor.text = "Typed, then the window closed"
+                reader.view.window?.close()
+                try #require(await shellEventually { state.entered })
+
+                var retired = false
+                let retirement = Task { @MainActor in
+                    await controller.retireContent(.save)
+                    retired = true
+                }
+                try await Task.sleep(for: .milliseconds(300))
+                #expect(!retired, "the retirement finished while a closed window's note save was held")
+                await gate.open()
+                await retirement.value
+                #expect(saved == ["Typed, then the window closed"])
+                await appearance.reset()
+                controller.window?.close()
+            } catch {
+                await gate.open()
+                await controller.retireContent(.drop)
+                await appearance.reset()
+                controller.window?.close()
+                throw error
+            }
+        }
+    }
+
+    /// Restore admission cancels a closed message window's note save
+    /// that hasn't reached the core: it would wait out the swap and land
+    /// in the restored archive (spec/08 "Backups and restore"). The
+    /// held handler stands for the core's lock, where the save's token
+    /// stops it.
+    @Test
+    func restoreAdmissionCancelsAClosedMessageWindowsNoteSave() async throws {
+        try await withShellBridge { bridge in
+            let appearance = SharedAppearance()
+            let controller = shellMainWindow(bridge, appearance: appearance)
+            let source = try PresentationSource()
+            defer { try? FileManager.default.removeItem(at: source.directory) }
+            let gate = ShellGate()
+            let state = ShellWaitState()
+            var saved: [String] = []
+            source.setNoteHandler = { text in
+                state.entered = true
+                await gate.wait()
+                if Task.isCancelled {
+                    state.cancelled = true
+                    throw CancellationError()
+                }
+                saved.append(text)
+            }
+            controller.messageReaderSource = source
+            do {
+                controller.start()
+                try #require(await shellEventually { controller.messageList != nil })
+                let reader = try await shellNoteWindow(controller, id: 9_045)
+                reader.noteEditor.text = "Typed, then closed before a restore"
+                reader.view.window?.close()
+                try #require(await shellEventually { state.entered })
+
+                controller.retireWritersForRestore(.drop)
+                await gate.open()
+                try #require(await shellEventually { state.cancelled || !saved.isEmpty })
+                #expect(state.cancelled)
+                #expect(saved.isEmpty, "a closed window's note save crossed restore admission")
+                await controller.retireContent(.drop)
+                await appearance.reset()
+                controller.window?.close()
+            } catch {
+                await gate.open()
+                await controller.retireContent(.drop)
+                await appearance.reset()
+                controller.window?.close()
+                throw error
+            }
+        }
+    }
+
+    /// While a restore runs, from its admission to its outcome, closing
+    /// a message window saves no note: the save could wait out the swap
+    /// on the core's lock and land in the restored archive (spec/08
+    /// "Backups and restore"). The restore is held before its native
+    /// call, then cancelled.
+    @Test
+    func aMessageWindowClosedWhileARestoreRunsSavesNoNote() async throws {
+        try await withShellBridge { bridge in
+            let appearance = SharedAppearance()
+            let owner = ShellMainOwner(appearance: appearance)
+            let gate = ShellGate()
+            let backups = SharedBackups(
+                beforeRestore: { [weak owner] in owner?.controller?.retireWritersForRestore(.drop) },
+                prepareRestore: { await gate.wait() },
+                didRestore: {}, didClose: {})
+            let controller = MainWindowController(
+                session: CoreSession { bridge }, appearance: appearance, backups: backups,
+                readingViewMemory: SharedReadingViewMemory())
+            owner.controller = controller
+            let source = try PresentationSource()
+            defer { try? FileManager.default.removeItem(at: source.directory) }
+            var saved: [String] = []
+            source.setNoteHandler = { text in saved.append(text) }
+            controller.messageReaderSource = source
+            do {
+                controller.start()
+                try #require(await shellEventually { controller.messageList != nil })
+                let model = try #require(backups.model(source: bridge))
+                await model.refresh()
+                try #require(await shellEventually { model.canWrite })
+                model.backUpNow()
+                try #require(await shellEventually { !model.isBusy })
+                guard case .backup(let generation, .complete) = model.lastResult else {
+                    throw CoreFailure.internalError(detail: "the fixture backup did not complete")
+                }
+                let reader = try await shellNoteWindow(controller, id: 9_046)
+                reader.noteEditor.text = "Typed while a restore runs"
+                model.selectedGenerationId = generation
+                model.requestRestore()
+                try #require(backups.confirmRestore())
+                try #require(backups.isRestoring)
+
+                reader.view.window?.close()
+                try await Task.sleep(for: .milliseconds(300))
+                #expect(saved.isEmpty, "a message window closed during a restore saved its note")
+                model.cancelRestore()
+                await gate.open()
+                try #require(await shellEventually { !backups.isRestoring })
+            } catch {
+                await gate.open()
+                await backups.cancelAndWait()
+                await controller.retireContent(.drop)
+                await appearance.reset()
+                controller.window?.close()
+                throw error
+            }
+            await backups.cancelAndWait()
+            await controller.retireContent(.drop)
+            await appearance.reset()
+            controller.window?.close()
+        }
+    }
+
     @Test
     func aListChosenBeforeTheSidebarLoadsSurvivesTheDefaultChoice() async throws {
         try await withShellBridge { bridge in
@@ -299,12 +566,12 @@ struct ArchiveShellLifecycleTests {
                 try await Task.sleep(for: .milliseconds(100))
                 #expect(list.shownSpec == .mailbox(mailbox))
                 #expect(list.model?.ids.count == 1)
-                await controller.retireContent()
+                await controller.retireContent(.drop)
                 await appearance.reset()
                 controller.window?.close()
             } catch {
                 await gate.open()
-                await controller.retireContent()
+                await controller.retireContent(.drop)
                 await appearance.reset()
                 controller.window?.close()
                 throw error
@@ -373,12 +640,12 @@ struct ArchiveShellLifecycleTests {
                 #expect(try #require(fresh.model?.generation) < previousGeneration)
                 #expect(try await shellMailboxes(bridge).count == 1)
                 await backups.cancelAndWait()
-                await controller.retireContent()
+                await controller.retireContent(.drop)
                 await appearance.reset()
                 controller.window?.close()
             } catch {
                 await backups.cancelAndWait()
-                await controller.retireContent()
+                await controller.retireContent(.drop)
                 await appearance.reset()
                 controller.window?.close()
                 throw error
@@ -406,7 +673,7 @@ struct ArchiveShellLifecycleTests {
                 #expect(controller.activity == nil)
                 #expect(controller.activitySourceID == nil)
             } catch {
-                await controller.retireContent()
+                await controller.retireContent(.drop)
                 await appearance.reset()
                 controller.window?.close()
                 throw error
@@ -527,13 +794,13 @@ struct DraftsPaneShellTests {
                 #expect(drafts.view.isHidden)
                 #expect(controller.messageList?.view.isHidden == false)
 
-                await controller.retireContent()
+                await controller.retireContent(.drop)
                 #expect(drafts.model.isRetired)
                 #expect(controller.drafts == nil)
                 drafts.openChosen()
                 #expect(opened.ids == [created.draftId])
             } catch {
-                await controller.retireContent()
+                await controller.retireContent(.drop)
                 await backups.cancelAndWait()
                 await appearance.reset()
                 controller.window?.close()

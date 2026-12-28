@@ -114,7 +114,7 @@ struct MessageWindowTests {
         #expect(first.window?.title == "Synthetic subject")
         #expect(first.window?.isRestorable == false)
 
-        windows.closeAll()
+        windows.closeAll(.drop)
         #expect(windows.controllers.isEmpty)
         #expect(first.window?.isVisible == false)
     }
