@@ -83,6 +83,8 @@ final class MainMenuBuilder: NSObject {
     private let onAddGraphAccount: @MainActor () -> Void
     /// File → Import Accounts… (spec/08 "Importing account settings").
     private let onImportAccounts: @MainActor () -> Void
+    /// Mailbox → Get New Mail (spec/07 `check_for_new_mail`).
+    private let onGetNewMail: @MainActor () -> Void
     private let onSettings: @MainActor () -> Void
     private let onShowActivity: @MainActor () -> Void
     private let onShowViewer: @MainActor () -> Void
@@ -120,6 +122,8 @@ final class MainMenuBuilder: NSObject {
         static let importAccounts = command("importAccounts")
         /// File → Import… (spec/09).
         static let importMail = command("importMail")
+        /// Mailbox → Get New Mail (spec/07 `check_for_new_mail`).
+        static let getNewMail = command("getNewMail")
         /// File → Save: the key compose window's draft (spec/08 "Saving").
         static let saveDraft = command("saveDraft")
         /// File → Attach Files… (spec/08 "Attachments").
@@ -236,6 +240,8 @@ final class MainMenuBuilder: NSObject {
     ///     M2.14b; the Bridge sheet is no longer offered, spec/08).
     ///   - onAddImapAccount: File → Add IMAP Account… (plan M2.18).
     ///   - onImportAccounts: File → Import Accounts… (plan M2.19).
+    ///   - onGetNewMail: Mailbox → Get New Mail: every account syncs
+    ///     now (spec/07 `check_for_new_mail`).
     ///   - onReply: Message → Reply, from the message list's single
     ///     selection (spec/08 "Cross-account check").
     ///   - onReplyAll: Message → Reply All.
@@ -258,6 +264,7 @@ final class MainMenuBuilder: NSObject {
         onAddImapAccount: @escaping @MainActor () -> Void = {},
         onAddGraphAccount: @escaping @MainActor () -> Void = {},
         onImportAccounts: @escaping @MainActor () -> Void = {},
+        onGetNewMail: @escaping @MainActor () -> Void = {},
         onSettings: @escaping @MainActor () -> Void = {},
         onShowActivity: @escaping @MainActor () -> Void = {},
         onShowShortcuts: @escaping @MainActor () -> Void = {},
@@ -293,6 +300,7 @@ final class MainMenuBuilder: NSObject {
         self.onAddImapAccount = onAddImapAccount
         self.onAddGraphAccount = onAddGraphAccount
         self.onImportAccounts = onImportAccounts
+        self.onGetNewMail = onGetNewMail
         self.onSettings = onSettings
         self.onShowActivity = onShowActivity
         self.onShowShortcuts = onShowShortcuts
@@ -528,11 +536,16 @@ final class MainMenuBuilder: NSObject {
         return item
     }
 
-    /// Mailbox: go to the unified mailboxes with ⌘1–⌘4, as Mail's
-    /// favorites do; the key main window's sidebar answers.
+    /// Mailbox: Get New Mail (⇧⌘N, Mail's Get All New Mail), then go
+    /// to the unified mailboxes with ⌘1–⌘4, as Mail's favorites do; the
+    /// key main window's sidebar answers.
     private func makeMailboxMenu() -> NSMenuItem {
         let item = NSMenuItem()
         let menu = NSMenu(title: "Mailbox")
+        menu.addItem(Self.item(
+            "Get New Mail", action: #selector(getNewMail(_:)), key: "N", target: self,
+            id: ItemID.getNewMail))
+        menu.addItem(.separator())
         for (index, destination) in MailboxDestination.allCases.enumerated() {
             let goTo = Self.item(
                 destination.title, action: #selector(MailboxCommands.goToMailbox(_:)),
@@ -872,6 +885,7 @@ final class MainMenuBuilder: NSObject {
     private func importAccounts(_ sender: NSMenuItem) {
         onImportAccounts()
     }
+    @objc func getNewMail(_ sender: Any?) { onGetNewMail() }
 
     @objc func newMessage(_ sender: Any?) { onNewMessage() }
 
