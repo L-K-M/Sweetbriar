@@ -451,7 +451,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func beginImapPasswordChange(for account: Account) {
         guard backups.canWrite else { return }
         configureWriters()
-        imapPassword?.begin(for: account)
+        guard let bridge else {
+            imapPassword?.begin(for: account)
+            return
+        }
+        Task { [weak self] in
+            let identities = try? await bridge.composeCatalog(preferredAccountId: nil).identities
+            guard let self, !self.closed else { return }
+            let address = identities?.first {
+                $0.accountId == account.accountId && $0.isDefault
+            }?.email ?? identities?.first { $0.accountId == account.accountId }?.email
+            self.imapPassword?.begin(for: account, address: address)
+        }
     }
 
     /// File → Import Accounts… and Settings → Accounts → Add Account →
