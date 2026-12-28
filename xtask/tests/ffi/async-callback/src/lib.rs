@@ -2,10 +2,8 @@
 //! spec/07 — a trait Swift implements whose method is `async`
 //! (UniFFI's "foreign async callback", declared the way UniFFI's own
 //! futures fixture declares it: `with_foreign` over
-//! `#[async_trait]`). UniFFI 0.32.2's Swift 6 async-callback fix is
-//! unreleased, which is why `cargo xtask check-ffi` must flag exactly
-//! this shape. Nothing here is called; the metadata alone is the
-//! test.
+//! `#[async_trait]`). The metadata alone must trigger the spec/07
+//! check in `cargo xtask check-ffi`. Nothing here is called.
 
 use std::sync::Arc;
 

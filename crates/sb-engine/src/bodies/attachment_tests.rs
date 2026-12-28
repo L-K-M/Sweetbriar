@@ -81,17 +81,44 @@ fn directory(lease: &AttachmentLease) -> PathBuf {
 }
 
 #[test]
+fn attachment_file_names_follow_the_safe_display_name() {
+    let scratch = ScratchDir::new("attachment-file-names");
+    let engine = block_on(Engine::open_with_cache(
+        scratch.path().join("data"),
+        scratch.path().join("cache"),
+    ))
+    .unwrap();
+    let bodies = [
+        fixture("Lease agreement.pdf", "JVBERi0xLjQ="),
+        fixture(".pdf", "JVBERi0xLjQ="),
+    ];
+    let ids = import_bodies(&engine, &scratch.path().join("named.mbox"), &bodies);
+    assert_eq!(ids.len(), 2);
+
+    let lease = block_on(engine.open_attachment(ids[0], "1.2".into())).unwrap();
+    assert_eq!(
+        Path::new(&lease.file_path).file_name().unwrap(),
+        "Lease-agreement.pdf"
+    );
+    let lease = block_on(engine.open_attachment(ids[1], "1.2".into())).unwrap();
+    assert_eq!(
+        Path::new(&lease.file_path).file_name().unwrap(),
+        "attachment.pdf"
+    );
+}
+
+#[test]
 fn attachment_bytes_metadata_and_generated_names() {
     let scratch = ScratchDir::new("attachment-fields");
     let (engine, ids) = imported(&scratch);
-    for (id, name) in [(ids[0], ".._x"), (ids[1], "_etc_passwd")] {
+    for (id, name, file_name) in [(ids[0], ".._x", "x"), (ids[1], "_etc_passwd", "etc-passwd")] {
         let lease = block_on(engine.open_attachment(id, "1.2".into())).unwrap();
         assert_eq!(lease.part_id, "1.2");
         assert_eq!(lease.display_name, name);
         assert_eq!(lease.media_type, "application/pdf");
         assert_eq!(lease.byte_length, 8);
         assert_eq!(fs::read(&lease.file_path).unwrap(), b"%PDF-1.4");
-        assert_eq!(Path::new(&lease.file_path).file_name().unwrap(), "file-0");
+        assert_eq!(Path::new(&lease.file_path).file_name().unwrap(), file_name);
         assert_eq!(
             directory(&lease).file_name().unwrap().to_str().unwrap(),
             lease.lease_id
@@ -181,7 +208,7 @@ fn dropped_attachment_open_after_publication_leaves_nothing_live() {
     wait(|| {
         fs::read_dir(&namespace)
             .unwrap()
-            .any(|e| e.unwrap().path().join("file-0").exists())
+            .any(|e| e.unwrap().path().join("x").exists())
     });
     drop(future);
     wait(|| {

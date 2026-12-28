@@ -123,6 +123,8 @@ final class SendOffView: NSView, NSMenuItemValidation {
     /// Where the envelope's center is now: at rest, pulled down, or on
     /// its way out.
     var envelopeCenter: CGPoint { packet.position }
+    /// How strongly the envelope shows once its animations have run.
+    var envelopeOpacity: Float { packet.opacity }
     /// The envelope is still springing back from a pull.
     var isSettling: Bool { packet.animation(forKey: "settle") != nil }
     /// Where the folded letter lies before it turns over.
@@ -869,12 +871,15 @@ final class SendOffView: NSView, NSMenuItemValidation {
     /// message's text, and reading it again should not take an undo.
     override func keyDown(with event: NSEvent) {
         guard Self.isPlainSpace(event) else { return super.keyDown(with: event) }
+        // The key may still be down when the envelope goes.
+        SpaceHold.begin(event)
         spaceIsDown = true
         setPeeking(true)
     }
 
     override func keyUp(with event: NSEvent) {
         guard event.charactersIgnoringModifiers == " " else { return super.keyUp(with: event) }
+        SpaceHold.end()
         spaceIsDown = false
         setPeeking(false)
     }
@@ -1154,13 +1159,17 @@ final class SendOffView: NSView, NSMenuItemValidation {
         phase = .gone
     }
 
-    /// The plain way back: the letter fades in over everything. Without
-    /// a picture of the letter that still fits the window, the envelope
-    /// fades out instead and the editor takes its place.
+    /// The plain way back: the letter fades in over everything and the
+    /// envelope out, each from where it shows: a letter still folding
+    /// is already in sight, and the envelope may not be yet. Without a
+    /// picture of the letter that still fits the window, both fade out
+    /// and the editor takes their place.
     private func dissolveToLetter() async {
         let clock = Clock(layer: stage)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        let letterShows = (sheet.presentation() ?? sheet).opacity
+        let envelopeShows = (packet.presentation() ?? packet).opacity
         if scene.snapshot != nil, builtSize == bounds.size {
             for panel in panels {
                 panel.layer.removeAllAnimations()
@@ -1172,9 +1181,13 @@ final class SendOffView: NSView, NSMenuItemValidation {
             sheet.transform = CATransform3DIdentity
             sheet.shadowOpacity = 0
             sheet.zPosition = 10
-            clock.animate(sheet, "opacity", from: 0, to: 1, at: 0, for: Timing.dissolve, .easeInEaseOut)
+            clock.animate(sheet, "opacity", from: letterShows, to: 1, at: 0, for: Timing.dissolve, .easeInEaseOut)
+            clock.animate(
+                packet, "opacity", from: envelopeShows, to: 0, at: 0, for: Timing.dissolve, .easeInEaseOut)
         } else {
-            clock.animate(packet, "opacity", from: 1, to: 0, at: 0, for: Timing.dissolve, .easeInEaseOut)
+            clock.animate(packet, "opacity", from: envelopeShows, to: 0, at: 0, for: Timing.dissolve, .easeInEaseOut)
+            // A letter caught folding, in a window resized since, goes too.
+            clock.animate(sheet, "opacity", from: letterShows, to: 0, at: 0, for: Timing.dissolve, .easeInEaseOut)
         }
         CATransaction.commit()
         try? await Task.sleep(for: .seconds(Timing.dissolve))

@@ -105,7 +105,10 @@ fn ffi_attachment_fields_release_and_part_errors() {
         directory.file_name().unwrap().to_str().unwrap(),
         lease.lease_id
     );
-    assert_eq!(Path::new(&lease.file_path).file_name().unwrap(), "file-0");
+    assert_eq!(
+        Path::new(&lease.file_path).file_name().unwrap(),
+        "report.pdf"
+    );
 
     // The same releaser serves both lease types without revoking the sibling.
     let body = block_on(core.open_body(CancelToken::new(), ids[0], BodyKind::PlainText)).unwrap();
@@ -150,7 +153,7 @@ fn attachment_token_cancelled_after_publication_leaves_no_lease() {
     wait(|| {
         fs::read_dir(cache.join("renditions"))
             .unwrap()
-            .any(|entry| entry.unwrap().path().join("file-0").exists())
+            .any(|entry| entry.unwrap().path().join("report.pdf").exists())
     });
     token.cancel();
     assert!(matches!(block_on(future), Err(CoreError::Cancelled)));

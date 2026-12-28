@@ -61,7 +61,7 @@ final class AccountSettingsFlowTests: XCTestCase {
         nameField.typeKey("a", modifierFlags: .command)
         nameField.typeKey(.delete, modifierFlags: [])
         nameField.typeText(Self.renamedName)
-        settings.buttons["account-rename-\(Self.accountID)"].click()
+        nameField.typeKey(.return, modifierFlags: [])
 
         // The rename's status lands only after its re-read, so the busy
         // window is closed when it appears and the pause click is taken.

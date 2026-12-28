@@ -150,14 +150,8 @@ struct AccountsSettingsView: View {
                     )
                 )
                 .accessibilityIdentifier("account-name-\(account.accountId)")
-                Button("Rename") {
-                    run {
-                        await model.rename(
-                            accountId: account.accountId,
-                            displayName: renaming[account.accountId] ?? account.displayName
-                        )
-                    }
-                }
+                .onSubmit { rename(account) }
+                Button("Rename") { rename(account) }
                 .disabled(model.busyAccountId != nil)
                 .accessibilityIdentifier("account-rename-\(account.accountId)")
             }
@@ -205,6 +199,16 @@ struct AccountsSettingsView: View {
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 6).stroke(.secondary))
+    }
+
+    private func rename(_ account: Account) {
+        guard model.busyAccountId == nil else { return }
+        run {
+            await model.rename(
+                accountId: account.accountId,
+                displayName: renaming[account.accountId] ?? account.displayName
+            )
+        }
     }
 
     /// Where Archive or Move to Trash files this account's messages

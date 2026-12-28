@@ -14,8 +14,7 @@
 //! files byte for byte; checks the Swift imports the FFI module the
 //! modulemap declares; on macOS type-checks the committed Swift
 //! against the committed headers; and lints the exported surface: no
-//! callback interface or foreign trait may have an async method,
-//! because UniFFI 0.32.2's Swift 6 async-callback fix is unreleased
+//! callback interface or foreign trait may have an async method
 //! (spec/07 "Threading, cancellation and FFI rules"). The lint reads
 //! UniFFI's own metadata from the cdylib — the same bytes the
 //! bindgen reads — so it can't drift from what the bindings contain.

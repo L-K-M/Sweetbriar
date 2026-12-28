@@ -650,6 +650,8 @@ private actor FakePoster: NewMailPoster {
         withdrawals.append(accountId)
     }
 
+    func withdraw(identifier: String) async {}
+
     /// Wait for `count` posts; the loop runs on the main actor, so the
     /// test's await lets it proceed.
     func waitForNotifications(_ count: Int) async -> Bool {

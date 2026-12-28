@@ -33,6 +33,15 @@ private actor AmbiguousImport: ImportJobSource {
 }
 
 @MainActor
+private func button(withIdentifier identifier: String, in view: NSView) -> NSButton? {
+    if view.accessibilityIdentifier() == identifier { return view as? NSButton }
+    for child in view.subviews {
+        if let found = button(withIdentifier: identifier, in: child) { return found }
+    }
+    return nil
+}
+
+@MainActor
 private func variantPopup(in view: NSView) -> NSPopUpButton? {
     if view.accessibilityIdentifier() == "importVariant-1" { return view as? NSPopUpButton }
     for child in view.subviews {
@@ -75,6 +84,31 @@ struct ImportVariantLayoutTests {
         #expect(popup.accessibilityLabel()?.contains(mailbox) == true)
         #expect(label.toolTip?.contains(mailbox) == true)
         #expect(label.toolTip?.contains("/tmp/mail.mbox") == true)
+    }
+
+    @Test func theActionRowUsesTheSheetTrailingEdge() async throws {
+        let source = AmbiguousImport()
+        let session = ImportSession(source: source, pollInterval: .milliseconds(10))
+        session.attach(jobId: "synthetic")
+        defer { session.detach() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while session.job == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(session.job != nil)
+        let controller = ImportSheetController(session: session)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = controller.view
+        controller.view.layoutSubtreeIfNeeded()
+
+        let confirm = try #require(button(withIdentifier: "importConfirm", in: controller.view))
+        let close = try #require(button(withIdentifier: "importClose", in: controller.view))
+        let confirmFrame = confirm.convert(confirm.bounds, to: controller.view)
+        let closeFrame = close.convert(close.bounds, to: controller.view)
+        let trailingContentEdge = controller.view.bounds.maxX - 20
+        #expect(abs(confirmFrame.maxX - trailingContentEdge) < 0.5)
+        #expect(confirmFrame.minX >= closeFrame.maxX - 0.5)
     }
 
     /// The dismiss button names its state: "Later" while the import is

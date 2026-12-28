@@ -19,4 +19,4 @@ crate-type = ["cdylib"]
 # `async_trait` desugars the trait's async method into the
 # dyn-compatible form UniFFI's generated callback handler implements.
 async-trait = "=0.1.92"
-uniffi = { version = "=0.32.2", default-features = false }
+uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }

@@ -1424,7 +1424,12 @@ fn release_lease(lease_id: LeaseId);
 - **`AttachmentLease`** `{ lease_id, file_path, byte_length, part_id,
   display_name, media_type }`: the decoded part under a generated file
   name, with the quarantine attribute set before it is returned (10).
-  It lives until released, independent of any body lease.
+  The display name is never trusted as a path component. The generated name
+  derives from it: a stem keeps only ASCII alphanumerics, collapses
+  every other run to one dash, falls back to `attachment` and is capped
+  at 48 characters; a final extension is lowercased and kept only when
+  it is no longer than 12 ASCII alphanumerics. It lives until released,
+  independent of any body lease.
 - **`RenderWarning`** is a code with an optional part id:
   `partial_parse`, `charset_replaced`, `unsupported_content`,
   `missing_cid`, `ambiguous_cid`, `unsafe_url`, `rendition_limit`,
@@ -1440,7 +1445,7 @@ fn release_lease(lease_id: LeaseId);
   in memory. The Swift adapter wraps each call in
   `withTaskCancellationHandler` and cancels the token when the task is
   cancelled; the core then stops at the next await point with
-  `Cancelled`. UniFFI 0.32.2's generated Swift never cancels the Rust
+  `Cancelled`. UniFFI 0.33.0's generated Swift never cancels the Rust
   future, so the token is the only cancel path. The lifecycle signals
   `set_app_active` and `check_for_new_mail` take none: they raise a
   signal and return, so there is nothing to cancel.
