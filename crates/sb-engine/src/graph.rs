@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sb_resources::graph::{
-    self, Client, Error, Grant, GraphAccount, GraphMessage, UnfetchedReason,
+    self, Client, Error, Grant, GraphAccount, GraphMessage, OmittedScope, UnfetchedReason,
 };
 use sb_resources::{Secret, StoreError, WritePriority, receipt_account_id, replay, run_once};
 use tokio::sync::watch;
@@ -18,8 +18,14 @@ use crate::{Engine, EngineError};
 
 const COMMAND: &str = "connect_graph";
 const POLL: u64 = 300;
+/// The first wait after the account store cannot be read; it doubles
+/// up to the normal poll interval.
+const ACCOUNT_READ_RETRY: Duration = Duration::from_secs(1);
 /// How many refused messages one sync asks for again.
 const MAX_RETRIES_PER_SYNC: usize = 50;
+/// The most characters of a folder's name that are kept.
+const MAX_FOLDER_NAME: usize = 255;
+const UNNAMED_FOLDER: &str = "Unnamed folder";
 const KEYCHAIN: &str = "Unlock the Keychain and sign in to Microsoft 365 again.";
 pub(crate) const SIGN_IN: &str = "Sign in again using Add Microsoft 365 Account. Your administrator may need to approve mail access.";
 pub(crate) const ADMINISTRATOR: &str =
@@ -83,9 +89,14 @@ impl Engine {
             {
                 return Ok(receipt_account_id(&saved)?);
             }
-            let (mut api, refresh) = Client::sign_in(tenant.as_deref(), &client, grant)
-                .await
-                .map_err(setup_error)?;
+            let (mut api, refresh) = Client::sign_in(
+                tenant.as_deref(),
+                &client,
+                grant,
+                OmittedScope::Requested,
+            )
+            .await
+            .map_err(setup_error)?;
             if !api.can_file() || !api.can_send() {
                 return Err(EngineError::unavailable(
                     "Ask your administrator to allow Mail.ReadWrite and Mail.Send, then sign in again.",
@@ -260,14 +271,64 @@ async fn run(
     worker: &Worker,
     id: &str,
     threads: &Arc<ThreadRebuilds>,
-    mut stop: watch::Receiver<bool>,
+    stop: watch::Receiver<bool>,
     poll: &mut watch::Receiver<()>,
 ) {
+    run_with(worker, id, threads, stop, poll, |resources| {
+        resources.read(graph::graph_accounts)
+    })
+    .await;
+}
+
+async fn run_with<F>(
+    worker: &Worker,
+    id: &str,
+    threads: &Arc<ThreadRebuilds>,
+    mut stop: watch::Receiver<bool>,
+    poll: &mut watch::Receiver<()>,
+    read_accounts: F,
+) where
+    F: Fn(&sb_resources::Resources) -> Result<Vec<GraphAccount>, StoreError>
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
     let mut last_sync_ms = None;
     let mut api = None;
+    let mut read_backoff = ACCOUNT_READ_RETRY;
     while !*stop.borrow() {
-        let Ok(Ok(active)) = worker.blocking(|r| r.read(graph::graph_accounts)).await else {
+        let read = read_accounts.clone();
+        let accounts = worker.blocking(move |r| read(r)).await;
+        if *stop.borrow() {
             return;
+        }
+        let active = match accounts {
+            Ok(Ok(active)) => {
+                read_backoff = ACCOUNT_READ_RETRY;
+                active
+            }
+            Ok(Err(_)) | Err(_) => {
+                let wait = read_backoff;
+                let seconds = wait.as_secs();
+                read_backoff = (read_backoff * 2).min(Duration::from_secs(POLL));
+                let now = worker.resources().now().as_millis();
+                worker.statuses().set(
+                    id,
+                    LiveStatus {
+                        last_sync_ms,
+                        condition: LiveCondition::NotAnswering {
+                            next_retry_ms: now + seconds as i64 * 1000,
+                        },
+                    },
+                );
+                tokio::select! {
+                    _ = stop.changed() => return,
+                    _ = poll.changed() => {},
+                    _ = tokio::time::sleep(wait) => {},
+                }
+                continue;
+            }
         };
         let Some(account) = active.into_iter().find(|a| a.account_id == id) else {
             return;
@@ -367,17 +428,6 @@ async fn restore(
         .blocking(move |r| r.graph_secrets().get(&reference))
         .await?
         .map_err(|_| Failure::Keychain)?;
-    // A refresh does not revoke the previous Microsoft token. On a
-    // cancelled or unverified response retain it for the next attempt.
-    let (mut api, rotated) = request(
-        stop,
-        Client::sign_in(
-            Some(&account.tenant),
-            &account.client,
-            Grant::Refresh(refresh),
-        ),
-    )
-    .await?;
     let local_id = account.account_id.clone();
     let (needs_write, needs_send) = worker
         .blocking(move |r| {
@@ -389,6 +439,18 @@ async fn restore(
             })
         })
         .await??;
+    // A refresh does not revoke the previous Microsoft token. On a
+    // cancelled or unverified response retain it for the next attempt.
+    let (mut api, rotated) = request(
+        stop,
+        Client::sign_in(
+            Some(&account.tenant),
+            &account.client,
+            Grant::Refresh(refresh),
+            stored_scope(needs_write, needs_send),
+        ),
+    )
+    .await?;
     if (needs_write == Some(true) && !api.can_file())
         || (needs_send && !api.can_send())
         || request(stop, api.profile()).await?.id != account.object_id
@@ -400,6 +462,34 @@ async fn restore(
         .await?
         .map_err(|_| Failure::Keychain)?;
     Ok(api)
+}
+
+/// What a folder is called here. Its name is only shown, so one that
+/// can't be shown as it is must not cost the folder's mail.
+fn folder_name(raw: Option<String>) -> String {
+    let shown: String = raw
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_FOLDER_NAME)
+        .collect();
+    if shown.is_empty() {
+        UNNAMED_FOLDER.to_owned()
+    } else {
+        shown
+    }
+}
+
+/// The capabilities an omitted refresh scope preserves. A legacy row
+/// without a recorded filing grant keeps writes refused.
+fn stored_scope(needs_write: Option<bool>, needs_send: bool) -> OmittedScope {
+    OmittedScope::Stored {
+        can_file: needs_write.unwrap_or(false),
+        can_send: needs_send,
+    }
 }
 
 fn valid(id: &str) -> bool {
@@ -457,7 +547,18 @@ async fn sync(
         let (next, done) = page.checkpoint()?;
         cursor = Some(next.to_owned());
         for entry in page.value {
-            if entry.removed.is_some() || entry.id == inbox_key || entry.is_hidden() {
+            if entry.removed.is_some() {
+                let account = id.clone();
+                let key = entry.id.clone();
+                worker
+                    .resources()
+                    .write(WritePriority::Sync, move |tx| {
+                        graph::retire_graph_mailbox(tx, &account, &key)
+                    })
+                    .await?;
+                continue;
+            }
+            if entry.id == inbox_key || entry.is_hidden() {
                 continue;
             }
             if entry.is_search() {
@@ -470,7 +571,11 @@ async fn sync(
                     .await?;
                 continue;
             }
-            folder(worker, account, api, threads, stop, entry, false).await?;
+            match folder(worker, account, api, threads, stop, entry, false).await {
+                // Its listing makes no sense. The others still can.
+                Err(Failure::Remote(Error::Invalid)) => {}
+                result => result?,
+            }
         }
         if done {
             retry_unfetched(worker, id, api, threads, stop).await?;
@@ -546,8 +651,8 @@ enum Fetched {
 }
 
 /// Bring one listed message into the archive. A refusal of this message
-/// alone, or one over the download limit, is recorded so that the rest
-/// of the account goes on; every other failure ends the sync.
+/// alone, an answer that can't be used, or one over the download limit,
+/// is recorded so that the rest of the account goes on; every other failure ends the sync.
 async fn fetch(
     worker: &Worker,
     api: &mut Client,
@@ -586,7 +691,8 @@ async fn fetch(
             return Ok(Fetched::Acquired);
         }
         Err(Error::Missing) => return Ok(Fetched::Gone),
-        Err(Error::Access) => UnfetchedReason::Refused,
+        // Asked again later, as one unusable answer may be the last.
+        Err(Error::Access | Error::Invalid) => UnfetchedReason::Refused,
         Err(Error::TooLarge) => UnfetchedReason::TooLarge,
         Err(error) => return Err(error.into()),
     };
@@ -611,10 +717,7 @@ async fn folder(
     inbox: bool,
 ) -> Result<(), Failure> {
     let id = owner.account_id.as_str();
-    let name = entry
-        .display_name
-        .filter(|s| valid(s))
-        .ok_or(Error::Invalid)?;
+    let name = folder_name(entry.display_name);
     if !valid(&entry.id) {
         return Err(Error::Invalid.into());
     }
@@ -649,7 +752,7 @@ async fn folder(
         }
         cursor = Some(link.to_owned());
         let mut acquired = false;
-        let mut removed = Vec::new();
+        let mut removed = std::collections::BTreeSet::new();
         // Earlier writes remain committed if a later fetch on the page fails.
         let applied = async {
             for change in page.value {
@@ -657,11 +760,22 @@ async fn folder(
                     return Err(Failure::Local);
                 }
                 if change.removed.is_some() {
-                    removed.push(change.id);
+                    removed.insert(change.id);
                     continue;
                 }
-                let message = observation(id, mailbox.id, change)?;
-                acquired |= matches!(fetch(worker, api, stop, message).await?, Fetched::Acquired);
+                // Without a usable id there is nothing to ask for.
+                let Some(message) = observation(id, mailbox.id, change) else {
+                    continue;
+                };
+                let key = message.key.clone();
+                removed.remove(&key);
+                match fetch(worker, api, stop, message).await? {
+                    Fetched::Acquired => acquired = true,
+                    Fetched::Gone => {
+                        removed.insert(key);
+                    }
+                    Fetched::Current | Fetched::Unfetched => {}
+                }
             }
             Ok::<_, Failure>(())
         }
@@ -678,7 +792,8 @@ async fn folder(
         worker
             .resources()
             .write(WritePriority::Sync, move |tx| {
-                graph::forget_unfetched(tx, &account, mailbox.id, &removed)?;
+                let removed: Vec<_> = removed.into_iter().collect();
+                graph::vanish_graph_messages(tx, &account, mailbox.id, &removed)?;
                 graph::graph_checkpoint(tx, mailbox.id, checkpoint.as_deref(), done)
             })
             .await?;
@@ -690,11 +805,8 @@ async fn folder(
 
 const FLAGGED: &str = "flagged";
 
-fn observation(id: &str, mailbox: i64, change: graph::Message) -> Result<GraphMessage, Error> {
-    if !valid(&change.id) {
-        return Err(Error::Invalid);
-    }
-    Ok(GraphMessage {
+fn observation(id: &str, mailbox: i64, change: graph::Message) -> Option<GraphMessage> {
+    valid(&change.id).then(|| GraphMessage {
         account: id.to_owned(),
         mailbox,
         key: change.id,

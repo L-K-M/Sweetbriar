@@ -24,11 +24,15 @@ import Testing
         var answer = UnsentMailCheck.Answer.cancel
         private(set) var asked: [Int] = []
         private(set) var quits = 0
+        var failure: (any Error)?
         init(_ live: [OutBoxRow]) { self.live = live }
 
         func check(patience: Duration = .seconds(60)) -> UnsentMailCheck {
             UnsentMailCheck(
-                outBox: { OutBox(live: self.live, history: []) },
+                outBox: {
+                    if let failure = self.failure { throw failure }
+                    return OutBox(live: self.live, history: [])
+                },
                 interval: .milliseconds(1), patience: patience,
                 ask: { count in
                     self.asked.append(count)
@@ -82,6 +86,28 @@ import Testing
             bench.live = []
             try await bench.untilQuit()
             #expect(await check.mayQuit(), "that quit goes through")
+        }
+
+        /// An Out Box that can't be read says nothing about the mail in it.
+        @Test func quitWhenSentOutlastsAFailedRead() async throws {
+            let bench = Bench([row(.held)])
+            bench.answer = .quitWhenSent
+            let check = bench.check()
+            #expect(await !check.mayQuit())
+            bench.failure = CoreFailure.unavailable(reason: "The store is busy.")
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(bench.quits == 0)
+
+            bench.failure = nil
+            bench.live = []
+            try await bench.untilQuit()
+        }
+
+        @Test func anUnreadableOutBoxHoldsNoQuitBack() async {
+            let bench = Bench([row(.held)])
+            bench.failure = CoreFailure.unavailable(reason: "The store is closed.")
+            #expect(await bench.check().mayQuit())
+            #expect(bench.asked.isEmpty)
         }
 
         /// A message that can't be sent: the quit comes back, and asks.

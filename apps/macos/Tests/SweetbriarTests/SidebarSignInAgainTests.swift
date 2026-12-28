@@ -1,5 +1,5 @@
 // The sidebar's Sign In Again… (plan M2.14b, spec/08 "Signing in
-// again"): offered on a Proton account's heading and mailboxes only,
+// again"): offered on the heading and mailboxes of accounts that sign in here,
 // disabled while the archive takes no writes, and it hands that
 // account, username included, to the sign-in sheet.
 
@@ -21,8 +21,21 @@ private let local = Account(
     stateReason: nil, sortOrder: 0
 )
 
-private actor TwoAccountSource: SidebarSource {
-    func accounts() async throws -> [Account] { [local, proton] }
+private let graph = Account(
+    accountId: "graph-1", kind: .graph, displayName: "Office", state: .needsAttention,
+    stateReason: nil, sortOrder: 2
+)
+private let imap = Account(
+    accountId: "imap-1", kind: .imap, displayName: "Club", state: .needsAttention,
+    stateReason: nil, sortOrder: 3, username: "owner@example.net"
+)
+private let bridge = Account(
+    accountId: "bridge-1", kind: .imap, displayName: "Bridge", state: .needsAttention,
+    stateReason: nil, sortOrder: 4
+)
+
+private actor AccountSource: SidebarSource {
+    func accounts() async throws -> [Account] { [local, proton, graph, imap, bridge] }
 
     func mailboxes(accountId: String) async throws -> Mailboxes {
         Mailboxes(generation: 1, mailboxes: [
@@ -47,8 +60,8 @@ private actor TwoAccountSource: SidebarSource {
 @MainActor
 @Suite("Sidebar Sign In Again")
 struct SidebarSignInAgainTests {
-    @Test func onlyAProtonAccountsRowsOfferSignInAgain() async throws {
-        let model = SidebarModel(source: TwoAccountSource())
+    @Test func everyAccountThatSignsInHereOffersIt() async throws {
+        let model = SidebarModel(source: AccountSource())
         await model.reload()
         let sidebar = SidebarViewController(
             model: model, appearance: AppearanceModel(source: SidebarAppearanceSource())
@@ -75,7 +88,17 @@ struct SidebarSignInAgainTests {
         #expect(opened == [proton])
         #expect(opened.first?.username == "owner@example.org")
 
-        for row in [local.accountId, "\(local.accountId)/1", SidebarModel.unifiedInboxID, nil] {
+        for (account, title) in [(graph, "Sign In Again…"), (imap, "Change Password…")] {
+            sidebar.updateMenu(viewId: nil, rowId: account.accountId)
+            #expect(!item.isHidden && item.isEnabled && item.title == title, "\(account)")
+            #expect(NSApp.sendAction(action, to: item.target, from: item))
+            #expect(opened.last == account)
+        }
+        sidebar.updateMenu(viewId: nil, rowId: proton.accountId)
+        #expect(item.title == "Sign In Again…")
+
+        // Bridge's password comes from Bridge.
+        for row in [bridge.accountId, local.accountId, "\(local.accountId)/1", SidebarModel.unifiedInboxID, nil] {
             sidebar.updateMenu(viewId: nil, rowId: row)
             #expect(item.isHidden && !item.isEnabled, "\(String(describing: row))")
         }

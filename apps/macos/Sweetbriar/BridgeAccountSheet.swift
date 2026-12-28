@@ -45,6 +45,7 @@ final class BridgeAccountSheet {
             self.sheet = nil
         }
         guard let window else { return }
+        guard window.attachedSheet == nil else { return }
         let model = BridgeAccountSetupModel(source: source)
         let view = BridgeAccountSetupView(
             model: model,

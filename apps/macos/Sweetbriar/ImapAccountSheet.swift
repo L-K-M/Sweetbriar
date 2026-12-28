@@ -47,6 +47,7 @@ final class ImapAccountSheet {
             self.sheet = nil
         }
         guard let window else { return }
+        guard window.attachedSheet == nil else { return }
         let finish: (Bool) -> Void = { [weak self] added in self?.end(added: added) }
         let sheet: NSWindow
         switch start {

@@ -228,7 +228,9 @@ conversation; the Bridge account sheet is no longer offered.
   link to Proton's 2FA settings page in the default browser.
 - **Signing in again** (from the account's health row, "Sign in again",
   and the account's sidebar context menu, "Sign In Again…") opens the
-  same sheet for that account, with the username fixed.
+  same sheet for that account, with the username fixed. The context menu
+  offers it for a Microsoft 365 account too, and "Change Password…" for an
+  IMAP one that signs in here.
 - **Verifying during sync** (04-sync-proton "Human verification during
   sync"): while the engine holds Proton's challenge, the account's
   health row offers "Verify…", which opens the human-verification sheet
@@ -491,7 +493,11 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   takes over a minute, it asks again. **Quit Anyway** leaves it in the Out
   Box until the next launch. The question belongs to no window: a compose
   window closes by itself when its undo window ends. A scheduled message, one that waits for the
-  user, and a logout, restart or shutdown don't ask.
+  user, and a logout, restart or shutdown don't ask. A Send that was
+  just clicked reaches the Out Box before the quit looks there, and a
+  compose window that closes waits for the same; one that waits for the
+  user's confirmation stays a draft. While Quit When Sent waits, an Out Box
+  that can't be read is read again.
 
 ## Message list
 
@@ -583,6 +589,13 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
 - **Keyboard:**
   - arrows, Return to open the message in its own window, Space to
     page the reader (Message window, below);
+  - `⌘↓` and `⌘↑` (Message → Next Message and Previous Message) select
+    the row below or above the first selected one from wherever the
+    keyboard is, the reader included, and leave the keyboard there. With
+    nothing selected, `⌘↓` takes the first row and `⌘↑` the last, or the
+    row an arrow would continue from after a filing. They are disabled
+    while text is edited, when the list has no row, while the list pane
+    shows Drafts (local) or the Out Box, and in a message window;
   - `⌘⌫` delete to trash, `⌃⌘A` archive (Keyboard filing, below);
   - `⇧⌘U` mark read or unread, `⇧⌘L` star or unstar (M3.2). Each
     toggles the selection: when any selected row is unread (unstarred)
@@ -705,7 +718,14 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   model destruction therefore release body leases, not attachment files
   already handed out. Stale attachment completions are released before
   handoff. The normal lease quotas (07) still apply; no untracked copies
-  or timed eviction are used.
+  or timed eviction are used. A click opens an attachment when the button
+  is let go inside its row.
+- **Saving an attachment:** "Save As…" in the row's context menu asks for
+  a place and copies the lease's file there, then releases the lease. The
+  copy keeps the quarantine mark (10). It appears whole or not at all, and
+  replaces a file only after the save panel asked. A quit or a restore
+  waits for a copy that has begun, also a message window's, not for the
+  save panel.
 - **Plain text** renders natively in an `NSTextView` (TextKit 2):
   literal, no Markdown interpretation, with quotes styled by depth.
   An address written out with `http://`, `https://` or `mailto:` is a
@@ -997,7 +1017,7 @@ A message window is the reader for one message on its own, with its own
   it, and "Remind Me If Nobody Replies" with never, 1 day, 3 days or 1 week
   after sending, which Send uses too. The send bar repeats what is chosen.
   A reminder that can't be set never holds the message back; the bar says
-  so.
+  so. A scheduled message's window then stays open for it, frozen.
 - **Composer probes (M0):** CJK marked text, right-to-left text, and undo
   across formatting. Pasted HTML, inline images and the external editor
   came in M4.4e.
@@ -1384,7 +1404,8 @@ another sheet.
   - **Mailbox:** Inbox, Flagged, Drafts (local) and Out Box (⌘1–⌘4),
     chosen as a sidebar click chooses them;
   - **Message:** Send (⇧⌘D), Send Later…, Open in New Window (⌘O),
-    Reply (⌘R), Reply All (⇧⌘R), Forward (⇧⌘F), then the flag and filing commands;
+    Next Message (⌘↓), Previous Message (⌘↑), Reply (⌘R), Reply All
+    (⇧⌘R), Forward (⇧⌘F), then the flag and filing commands;
   - **Format:** Make Plain Text or Make Markdown (⇧⌘T), Bold, Italic;
   - **Window:** Minimize, Zoom, Message Viewer (⌘0, the main window
     again once it was closed, as Mail's), Activity (⌥⌘0), Bring All to

@@ -146,7 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 self?.retireActivityWindow()
                 self?.composeCues?.freezeForRestore()
                 self?.settingsWindow?.retireEditor()
-                self?.mainWindow?.retireWritersForRestore()
+                self?.mainWindow?.retireWritersForRestore(.drop)
             },
             prepareRestore: { [weak self] in await self?.composeCues?.waitForRetirement() },
             didKeepArchive: { [weak self] in await self?.composeCues?.reset() },
@@ -173,9 +173,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                                               composeCommands: menuBuilder)
         composeWindows?.onWindowsChanged = { [weak mainWindow] in mainWindow?.draftsChanged() }
         self.mainWindow = mainWindow
+        composeWindows?.onOpenOutBox = { [weak self] in
+            guard let self, let mainWindow = self.mainWindow else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            mainWindow.showWindow(nil)
+            mainWindow.showOutBox()
+        }
         mainWindow.onOpenActivity = { [weak self] in self?.showActivity() }
         mainWindow.onAccountAdded = { [weak self] in self?.settingsWindow?.reloadAccounts() }
         mainWindow.onComposeFromMessage = { [weak self] in self?.composeFromMessage($0) }
+        mainWindow.onNoteSaveFailure = { [weak self] error in
+            guard let self else { return }
+            presentError("Couldn't save the note", error, blocking: terminating)
+        }
         mainWindow.onInboxStateChanged = { [weak self] in
             self?.reconcileNewMailNotifications(isActive: NSApplication.shared.isActive)
         }
@@ -418,20 +428,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func signInAgain(_ account: Account) {
-        switch account.kind {
-        case .graph:
-            addGraphAccount(signingInAgain: account)
-        case .imap:
-            mainWindow?.showWindow(nil)
-            mainWindow?.beginImapPasswordChange(for: account)
-        default:
-            mainWindow?.beginProtonSignIn(signingInAgain: account)
-        }
+        mainWindow?.showWindow(nil)
+        mainWindow?.signInAgain(account)
     }
 
-    private func addGraphAccount(signingInAgain account: Account? = nil) {
+    private func addGraphAccount() {
         mainWindow?.showWindow(nil)
-        mainWindow?.beginGraphAccountSetup(signingInAgain: account)
+        mainWindow?.beginGraphAccountSetup()
     }
 
     /// File → Import Accounts… and Settings → Accounts → Add Account →
@@ -620,7 +623,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         await composeCues?.reset()
         await prototypeController?.closeAndAwaitModel()
         prototypeController = nil
-        await mainWindow?.retireContent()
+        await mainWindow?.retireContent(.drop)
         await appearance.reset()
         readingViewMemory.reset()
         if !terminating { await mainWindow?.rebuildAfterRestore() }
@@ -647,14 +650,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         readingViewMemory.reset()
     }
 
-    /// Debug failures surface as an alert — a sheet when a window can
-    /// host it, modal otherwise.
-    private func presentError(_ title: String, _ error: any Error) {
+    /// A sheet when a window can host it. During quit, show the error
+    /// before replying to AppKit's termination request.
+    private func presentError(_ title: String, _ error: any Error, blocking: Bool = false) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = error.localizedDescription
         alert.alertStyle = .warning
-        if let keyWindow = NSApplication.shared.keyWindow {
+        if !blocking, let keyWindow = NSApplication.shared.keyWindow {
             alert.beginSheetModal(for: keyWindow, completionHandler: nil)
         } else {
             _ = alert.runModal()
@@ -704,9 +707,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         terminating = true
         let asksAboutMail = !UnsentMailCheck.isSystemQuit
         Task { @MainActor in
+            if asksAboutMail { await composeWindows?.finishQueueing() }
             let mayQuit = asksAboutMail ? await unsentMail?.mayQuit() : nil
             guard mayQuit != false, await composeWindows?.closeForQuit() != false else {
                 terminating = false
+                composeWindows?.quitRefused()
                 NSApplication.shared.reply(toApplicationShouldTerminate: false)
                 return
             }
@@ -721,7 +726,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             hangWatch?.stop()
             await newMailNotifier?.stop()
             await outBoxNotifier?.stop()
-            await mainWindow?.retireContent()
+            await mainWindow?.retireContent(.save)
             await appearance.reset()
             await session.shutdown()
             removePrivateRoots()

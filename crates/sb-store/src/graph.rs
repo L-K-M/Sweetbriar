@@ -324,10 +324,15 @@ pub fn graph_mailbox(
     name: &str,
     inbox: bool,
 ) -> Result<GraphMailbox, StoreError> {
-    let previous: Option<(i64, String, Option<String>)> = tx.query_row(
-        "SELECT mailbox_id,remote_name,graph_cursor FROM mailboxes WHERE account_id=?1 AND provider_key=?2",
-        params![id, key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    ).optional().map_err(sql)?;
+    let previous: Option<(i64, String, Option<String>, String)> = tx
+        .query_row(
+            "SELECT mailbox_id,remote_name,graph_cursor,sync_state FROM mailboxes
+         WHERE account_id=?1 AND provider_key=?2",
+            params![id, key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(sql)?;
     // Two folders with the same name can have different parents. Never
     // conflate them or use their display name as a sync key.
     let mut label = name.to_string();
@@ -344,13 +349,29 @@ pub fn graph_mailbox(
         suffix += 1;
         label = format!("{name} ({suffix})");
     }
-    if let Some((mailbox, old, cursor)) = previous {
+    if let Some((mailbox, old, cursor, sync_state)) = previous {
+        let mut changed = false;
         if old != label {
             tx.execute(
                 "UPDATE mailboxes SET remote_name=?2,revision=revision+1 WHERE mailbox_id=?1",
                 params![mailbox, label],
             )
             .map_err(sql)?;
+            changed = true;
+        }
+        let cursor = if sync_state == "gone" {
+            tx.execute(
+                "UPDATE mailboxes SET sync_state='backfilling',graph_cursor=NULL,
+                     revision=revision+1 WHERE mailbox_id=?1",
+                [mailbox],
+            )
+            .map_err(sql)?;
+            changed = true;
+            None
+        } else {
+            cursor
+        };
+        if changed {
             list_rows::advance_generation(tx)?;
         }
         return Ok(GraphMailbox {
@@ -370,6 +391,87 @@ pub fn graph_mailbox(
         id: mailbox,
         cursor: None,
     })
+}
+
+/// Mark a folder Microsoft 365 no longer lists as gone. It stays for
+/// history and is excluded from filing pickers; if it returns, its
+/// next sync starts fresh.
+pub fn retire_graph_mailbox(
+    tx: &Transaction,
+    account_id: &str,
+    key: &str,
+) -> Result<bool, StoreError> {
+    let Some(mailbox_id) = tx
+        .query_row(
+            "SELECT mailbox_id FROM mailboxes WHERE account_id=?1 AND provider_key=?2",
+            params![account_id, key],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(sql)?
+    else {
+        return Ok(false);
+    };
+    let changed = tx
+        .execute(
+            "UPDATE mailboxes SET graph_cursor=NULL,sync_state='gone',revision=revision+1
+             WHERE mailbox_id=?1 AND sync_state<>'gone'",
+            [mailbox_id],
+        )
+        .map_err(sql)?;
+    let dropped = tx
+        .execute(
+            "DELETE FROM graph_unfetched WHERE mailbox_id=?1",
+            [mailbox_id],
+        )
+        .map_err(sql)?;
+    if changed > 0 {
+        list_rows::advance_generation(tx)?;
+    }
+    Ok(changed + dropped > 0)
+}
+
+/// A Graph delta removal takes matching occurrences in this folder out
+/// of the list while keeping the archived logical message and object.
+pub fn vanish_graph_messages(
+    tx: &Transaction,
+    account: &str,
+    mailbox: i64,
+    keys: &[String],
+) -> Result<(), StoreError> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    forget_unfetched(tx, account, mailbox, keys)?;
+    let mut affected = BTreeSet::new();
+    let mut statement = tx
+        .prepare(
+            "SELECT o.occurrence_id FROM occurrences o
+             JOIN logical_messages l USING(message_id)
+             WHERE l.account_id=?1 AND l.provider_key=?2 AND o.mailbox_id=?3
+               AND o.state IN ('present','vanish_pending')",
+        )
+        .map_err(sql)?;
+    for key in keys {
+        let rows = statement
+            .query_map(params![account, key, mailbox], |row| row.get::<_, i64>(0))
+            .map_err(sql)?;
+        for occurrence in rows {
+            affected.insert(occurrence.map_err(sql)?);
+        }
+    }
+    drop(statement);
+    for occurrence in &affected {
+        tx.execute(
+            "UPDATE occurrences SET state='vanished' WHERE occurrence_id=?1",
+            [occurrence],
+        )
+        .map_err(sql)?;
+    }
+    if !affected.is_empty() {
+        refresh(tx, &affected)?;
+    }
+    Ok(())
 }
 
 /// A search folder shows messages that live in other folders. One synced
