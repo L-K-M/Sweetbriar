@@ -380,6 +380,19 @@ func htmlReaderCanvasMatchesTheWindowSurface() throws {
     #expect(surface != text)
 }
 
+/// The body begins where the reader's header does: the pane insets it
+/// already, so WebKit's default 8 px body margin adds nothing, on
+/// either canvas (spec/08 "Reader", "Canvas").
+@Test @MainActor
+func htmlReaderBodyAddsNoMarginOfItsOwn() {
+    typealias View = HTMLReaderView
+    for paint in [View.CanvasPaint.adaptive, .page] {
+        let style = View.canvasStyle(NSApp.effectiveAppearance, paint: paint)
+        #expect(style.contains("body{color:#"), "\(paint)")
+        #expect(style.contains(";margin:0;padding:0}"), "\(paint)")
+    }
+}
+
 /// Only a colour, background colour or background image the sanitizer
 /// kept in a `style` attribute makes a body "coloured"; borders, fonts and
 /// text that merely mentions CSS don't (spec/08 "Reader", "Canvas").
