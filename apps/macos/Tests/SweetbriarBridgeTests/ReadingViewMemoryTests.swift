@@ -7,11 +7,15 @@ private final class MemorySource: ReadingViewMemorySource, @unchecked Sendable {
     var stored: [String]
     var writes = 0
     var error: (any Error)?
+    var readError: (any Error)?
     init(_ stored: [String] = [], error: (any Error)? = nil) {
         self.stored = stored
         self.error = error
     }
-    func readingViewSenders() async throws -> [String] { stored }
+    func readingViewSenders() async throws -> [String] {
+        if let readError { throw readError }
+        return stored
+    }
     func setReadingViewSenders(_ senders: [String]) async throws -> Receipt {
         writes += 1
         if let error { throw error }
@@ -89,6 +93,56 @@ struct ReadingViewMemoryTests {
         #expect(source.writes == 3)
         try await memory.removeSender("absent@example")
         #expect(source.writes == 3)
+    }
+
+    @Test func anUnavailableSenderListCannotBeOverwritten() async throws {
+        let source = MemorySource(["old@x"])
+        let memory = ReadingViewMemory(source: source)
+        source.readError = CoreFailure.unavailable(reason: "offline")
+        await memory.reload()
+        await #expect(throws: CoreFailure.self) { try await memory.addSender("new@x") }
+        #expect(source.writes == 0)
+        #expect(source.stored == ["old@x"])
+
+        source.readError = nil
+        try await memory.addSender("new@x")
+        // The fake records the input before CoreBridge encodes it.
+        #expect(source.stored.sorted() == ["new@x", "old@x"])
+        #expect(memory.senders == ["new@x", "old@x"])
+    }
+
+    @Test func aFailedReloadKeepsTheDisplayButInvalidatesTheSnapshot() async throws {
+        let source = MemorySource(["old@x"])
+        let memory = ReadingViewMemory(source: source)
+        await memory.reload()
+        source.readError = CoreFailure.unavailable(reason: "offline")
+        await memory.reload()
+        #expect(memory.opensReadingView(from: "old@x"))
+
+        source.readError = nil
+        source.stored = (0..<ReadingViewMemory.limit).map { "u\($0)@x" }
+        #expect(try await memory.addSender("new@x") == .listFull)
+        #expect(source.writes == 0)
+    }
+
+    @Test func removingBeforeTheFirstLoadPreservesOtherSenders() async throws {
+        let source = MemorySource(["keep@x", "remove@x"])
+        let memory = ReadingViewMemory(source: source)
+        try await memory.removeSender("remove@x")
+        #expect(source.stored == ["keep@x"])
+        #expect(memory.senders == source.stored)
+    }
+
+    @Test func aLostWriteAnswerMakesTheNextEditReadAgain() async throws {
+        let source = MemorySource(["a@x"], error: CoreFailure.unavailable(reason: "offline"))
+        let memory = ReadingViewMemory(source: source)
+        await memory.reload()
+        await #expect(throws: CoreFailure.self) { try await memory.addSender("b@x") }
+        // The write reached the store even though the receipt was lost.
+        source.stored = ["a@x", "b@x"]
+        source.error = nil
+        try await memory.addSender("c@x")
+        #expect(source.stored == ["a@x", "b@x", "c@x"])
     }
 
     @Test func rememberedSenderOpensReadingViewAndUnknownDoesNot() async throws {

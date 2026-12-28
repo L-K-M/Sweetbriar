@@ -9,6 +9,7 @@ import Testing
     private actor StaticOutBox: SendSource {
         private var box: OutBox
         init(_ rows: [OutBoxRow], history: [OutBoxRow] = []) { box = OutBox(live: rows, history: history) }
+        func set(_ box: OutBox) { self.box = box }
         func outBox() async throws -> OutBox { box }
 
         private func unused() -> CoreFailure { .unavailable(reason: "not part of this test") }
@@ -44,11 +45,13 @@ import Testing
 
     private actor RecordingPoster: NewMailPoster {
         private(set) var notifications: [NewMailNotification] = []
+        private(set) var withdrawnIdentifiers: [String] = []
         private var grants: [Bool]
         init(grants: [Bool] = []) { self.grants = grants }
         func requestAuthorization() async -> Bool { grants.isEmpty ? true : grants.removeFirst() }
         func post(_ notification: NewMailNotification) async { notifications.append(notification) }
         func withdraw(accountId: String) async {}
+        func withdraw(identifier: String) async { withdrawnIdentifiers.append(identifier) }
     }
 
     private func scheduled(
@@ -105,7 +108,13 @@ import Testing
 
             let posted = await poster.notifications
             #expect(posted.map(\.identifier) == ["no-reply.quiet.5", "answered-send.since"])
+            #expect(posted.last?.title == "A scheduled message was cancelled")
             #expect(!"\(posted)".contains("Private plans"))
+            let cancelled = try #require(
+                posted.first { $0.identifier == "answered-send.since" })
+            #expect(
+                cancelled.body.contains(
+                    SendLater.formatted(Date(timeIntervalSince1970: 1_700_000_000))))
         }
 
         /// Refused permission isn't an announcement: a later grant shows it.
@@ -118,6 +127,50 @@ import Testing
             #expect(await poster.notifications.isEmpty)
             await notifier.check()
             #expect(await poster.notifications.count == 1)
+        }
+
+        /// Resolved news is taken out of Notification Center without
+        /// disturbing unrelated entries.
+        @Test func resolvedNotificationsAreWithdrawn() async {
+            let source = StaticOutBox(
+                [scheduled("late", missed: true)],
+                history: [
+                    scheduled(
+                        "quiet", missed: false, state: .accepted, remindAtMs: 5,
+                        unanswered: true)
+                ])
+            let poster = RecordingPoster()
+            let notifier = OutBoxNotifier(source: source, poster: poster)
+
+            await notifier.check()
+            #expect(await poster.notifications.count == 2)
+            await source.set(OutBox(
+                live: [scheduled("late", missed: false, state: .accepted)], history: []))
+            await notifier.check()
+
+            #expect(
+                await poster.withdrawnIdentifiers
+                    == ["missed-send.late", "no-reply.quiet.5"])
+            #expect(await poster.notifications.count == 2)
+        }
+
+        /// Tapping one banner removes that attempt's entries and does
+        /// not let the next poll post the absorbed news again.
+        @Test func aTapWithdrawsOnlyThatAttempt() async {
+            let source = StaticOutBox([
+                scheduled("first", missed: true),
+                scheduled("second", missed: true),
+            ])
+            let poster = RecordingPoster()
+            let notifier = OutBoxNotifier(source: source, poster: poster)
+
+            await notifier.check()
+            await notifier.withdraw(attemptId: "first")
+            #expect(await poster.withdrawnIdentifiers == ["missed-send.first"])
+            #expect(await poster.notifications.count == 2)
+
+            await notifier.check()
+            #expect(await poster.notifications.count == 2)
         }
     }
 #endif

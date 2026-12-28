@@ -108,7 +108,8 @@ enum ThunderbirdProfile {
 
         init(_ text: String) {
             var current = ""
-            for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            // Swift treats CRLF as one Character, distinct from LF.
+            for raw in text.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" }) {
                 let trimmed = String(raw).trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed.isEmpty || trimmed.hasPrefix(";") || trimmed.hasPrefix("#") { continue }
                 if trimmed.hasPrefix("["), let end = trimmed.firstIndex(of: "]") {

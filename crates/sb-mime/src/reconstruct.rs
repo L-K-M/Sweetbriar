@@ -87,13 +87,21 @@ pub fn reconstruct(
     }
     let cleaned = clean_header(input.header);
     let limit = limits.max_message_bytes();
-    // A lower bound on the output before any encoding work: the body is
-    // at least its own length and each attachment exactly its base64
-    // length, so a message that fits is never refused here. The final
-    // check below enforces the limit exactly.
+    // A lower bound on the output before any encoding work: the text
+    // body is its exact quoted-printable or base64 length and each
+    // attachment exactly its base64 length, so a message that fits is
+    // never refused here. The final check below enforces the limit
+    // exactly, including MIME framing.
     // A multipart body already holds its parts, so its attachments
     // aren't added again (`reconstruct_multipart`).
-    let mut bound = input.header.len().saturating_add(input.body.len());
+    let encoded_body = if multipart {
+        input.body.len()
+    } else if std::str::from_utf8(input.body).is_ok() {
+        quoted_printable_len(input.body)
+    } else {
+        base64_len(input.body.len())
+    };
+    let mut bound = input.header.len().saturating_add(encoded_body);
     if !multipart {
         for part in input.attachments {
             bound = bound.saturating_add(base64_len(part.data.len()));
@@ -510,7 +518,7 @@ fn content_type_charset(line: &[u8], continuations: &[&[u8]]) -> Option<String> 
 /// Quoted-printable with 76-character lines, CRLF line endings and
 /// soft breaks. Trailing whitespace is encoded so it survives.
 fn quoted_printable(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len() * 2);
+    let mut out = Vec::with_capacity(quoted_printable_len(bytes));
     let mut line_len = 0usize;
     for (index, &byte) in bytes.iter().enumerate() {
         let previous = if index == 0 { 0 } else { bytes[index - 1] };
@@ -522,27 +530,11 @@ fn quoted_printable(bytes: &[u8]) -> Vec<u8> {
             line_len = 0;
             continue;
         }
-        let encoded: [u8; 3];
-        let chunk: &[u8] = if byte == b'=' {
-            encoded = *b"=3D";
-            &encoded
-        } else if matches!(byte, b'\t' | b' ')
-            && bytes
-                .get(index + 1)
-                .is_none_or(|next| matches!(next, b'\r' | b'\n'))
-        {
-            encoded = if byte == b'\t' { *b"=09" } else { *b"=20" };
-            &encoded
-        } else if (33..=126).contains(&byte) || matches!(byte, b' ' | b'\t') {
-            // Whitespace mid-line is literal; trailing whitespace was
-            // encoded above.
-            encoded = [byte, 0, 0];
-            &encoded[..1]
-        } else {
-            const HEX: &[u8; 16] = b"0123456789ABCDEF";
-            encoded = [b'=', HEX[(byte >> 4) as usize], HEX[(byte & 0x0f) as usize]];
-            &encoded
-        };
+        let trailing = bytes
+            .get(index + 1)
+            .is_none_or(|next| matches!(next, b'\r' | b'\n'));
+        let (encoded, length) = quoted_printable_chunk(byte, trailing);
+        let chunk = &encoded[..length];
         // A soft break's `=` counts toward the 76 (RFC 2045 6.7).
         if line_len + chunk.len() > 75 {
             out.extend_from_slice(b"=\r\n");
@@ -552,6 +544,56 @@ fn quoted_printable(bytes: &[u8]) -> Vec<u8> {
         line_len += chunk.len();
     }
     out
+}
+
+/// The exact output length of [`quoted_printable`], without allocating.
+fn quoted_printable_len(bytes: &[u8]) -> usize {
+    let mut length = 0usize;
+    let mut line_len = 0usize;
+    for (index, &byte) in bytes.iter().enumerate() {
+        let previous = if index == 0 { 0 } else { bytes[index - 1] };
+        if byte == b'\n' && previous == b'\r' {
+            continue;
+        }
+        if matches!(byte, b'\r' | b'\n') {
+            length = length.saturating_add(2);
+            line_len = 0;
+            continue;
+        }
+        let trailing = bytes
+            .get(index + 1)
+            .is_none_or(|next| matches!(next, b'\r' | b'\n'));
+        let (_, chunk_len) = quoted_printable_chunk(byte, trailing);
+        if line_len + chunk_len > 75 {
+            length = length.saturating_add(3);
+            line_len = 0;
+        }
+        length = length.saturating_add(chunk_len);
+        line_len += chunk_len;
+    }
+    length
+}
+
+/// One quoted-printable input byte and the bytes that encode it.
+fn quoted_printable_chunk(byte: u8, trailing: bool) -> ([u8; 3], usize) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+    if byte == b'=' {
+        (*b"=3D", 3)
+    } else if trailing && byte == b'\t' {
+        (*b"=09", 3)
+    } else if trailing && byte == b' ' {
+        (*b"=20", 3)
+    } else if (33..=126).contains(&byte) || matches!(byte, b' ' | b'\t') {
+        // Whitespace mid-line is literal; trailing whitespace was
+        // encoded above.
+        ([byte, 0, 0], 1)
+    } else {
+        (
+            [b'=', HEX[(byte >> 4) as usize], HEX[(byte & 0x0f) as usize]],
+            3,
+        )
+    }
 }
 
 /// The length [`base64_encode`] gives `len` bytes: four per three, and

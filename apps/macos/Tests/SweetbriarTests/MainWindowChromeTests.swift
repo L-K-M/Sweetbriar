@@ -125,6 +125,17 @@ struct MainWindowChromeTests {
         #expect(MainToolbar.isEnabled(archive, target: target, item: item))
     }
 
+    /// The toolbar teaches the keys; a command without any names itself.
+    @Test func theHelpTagsNameTheKeys() throws {
+        let filing = try #require(
+            MainToolbar.item(MainToolbar.filingGroup, composeTarget: nil) as? NSToolbarItemGroup)
+        #expect(filing.subitems.map(\.toolTip) == ["Archive (⌃⌘A)", "Move to Trash (⌘⌫)", "Move to… (⇧⌘M)"])
+        #expect(MainToolbar.tip(for: "New Message") == "New Message (⌘N)")
+        #expect(MainToolbar.tip(for: "Mark as Unread") == "Mark as Unread (⇧⌘U)")
+        #expect(MainToolbar.tip(for: "Unstar") == "Unstar (⇧⌘L)")
+        #expect(MainToolbar.tip(for: "Labels") == "Labels")
+    }
+
     @Test func theFlagButtonsShowWhatAClickDoes() {
         #expect(MainToolbar.flagSymbol(for: "Mark as Read") == "envelope.open")
         #expect(MainToolbar.flagSymbol(for: "Mark as Unread") == "envelope.badge")

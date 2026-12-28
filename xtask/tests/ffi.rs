@@ -7,11 +7,38 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use xtask::ffi::{
     LibraryKind, binding_drift, build_library, forbidden_swift_imports, headers_dir,
     lint_async_foreign_callbacks, swift_sources_dir, unresolved_ffi_imports,
 };
+
+/// The spec/01 licence exception for UniFFI's parser is confined to
+/// tooling. Resolve the two runtime roots separately from the tools so
+/// their Cargo features cannot be unified with the generator's.
+#[test]
+fn bindings_target_parser_stays_out_of_both_runtimes() {
+    let tree = Command::new(env!("CARGO"))
+        .args([
+            "tree", "--locked", "--target", "all", "--edges", "normal", "--prefix", "none", "-p",
+            "sb-ffi", "-p", "sb-cli",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        tree.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tree.stderr)
+    );
+    let packages = String::from_utf8(tree.stdout).unwrap();
+    assert!(
+        !packages
+            .lines()
+            .any(|line| line.starts_with("target-lexicon ")),
+        "target-lexicon is allowed only in the UniFFI bindings tools"
+    );
+}
 
 /// A fresh scratch dir under the system temp dir, unique per test.
 fn scratch(label: &str) -> PathBuf {

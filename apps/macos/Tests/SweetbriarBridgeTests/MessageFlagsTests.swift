@@ -281,3 +281,25 @@ private actor ManualSleep {
         #expect(reported == 1)
     }
 }
+
+@Suite("Accounts whose mail takes flags")
+struct AccountFlagsTests {
+    private func account(_ kind: AccountKind, graphCanFile: Bool = false) -> Account {
+        Account(
+            accountId: "account", kind: kind, displayName: "Work", state: .active,
+            stateReason: nil, sortOrder: 0, graphCanFile: graphCanFile)
+    }
+
+    @Test("every synced account's mail can be marked read and starred")
+    func synced() {
+        #expect(account(.proton).takesFlags)
+        #expect(account(.imap).takesFlags)
+        #expect(account(.graph, graphCanFile: true).takesFlags)
+    }
+
+    @Test("a read-only Microsoft 365 account and the local archive can't")
+    func readOnly() {
+        #expect(!account(.graph).takesFlags)
+        #expect(!account(.local).takesFlags)
+    }
+}

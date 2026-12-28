@@ -58,6 +58,9 @@ public final class ReadingViewMemory {
     public static let limit = 1_000
 
     public private(set) var senders: [String] = []
+    // A failed read leaves the last list useful for display, but the
+    // next edit must not replace the whole setting from that snapshot.
+    private var needsRead = true
     private let source: any ReadingViewMemorySource
     private let executor = SerialExecutor()
 
@@ -80,7 +83,8 @@ public final class ReadingViewMemory {
     public func reload() async {
         let task = executor.add { [weak self] in
             guard let self else { return }
-            if let loaded = try? await self.source.readingViewSenders() { self.senders = loaded }
+            self.needsRead = true
+            try? await self.readIfNeeded()
         }
         await task.value
     }
@@ -99,9 +103,10 @@ public final class ReadingViewMemory {
                 box.value = .failure(CoreFailure.unavailable(reason: "The memory was released."))
                 return
             }
-            guard !self.senders.contains(address) else { box.value = .success(nil); return }
-            guard self.senders.count < Self.limit else { box.value = .success(.listFull); return }
             do {
+                try await self.readIfNeeded()
+                guard !self.senders.contains(address) else { box.value = .success(nil); return }
+                guard self.senders.count < Self.limit else { box.value = .success(.listFull); return }
                 try await self.write(self.senders + [address])
                 box.value = .success(nil)
             } catch {
@@ -121,8 +126,9 @@ public final class ReadingViewMemory {
                 box.value = .failure(CoreFailure.unavailable(reason: "The memory was released."))
                 return
             }
-            guard self.senders.contains(address) else { box.value = .success(()); return }
             do {
+                try await self.readIfNeeded()
+                guard self.senders.contains(address) else { box.value = .success(()); return }
                 try await self.write(self.senders.filter { $0 != address })
                 box.value = .success(())
             } catch {
@@ -134,8 +140,17 @@ public final class ReadingViewMemory {
         try result.get()
     }
 
+    private func readIfNeeded() async throws {
+        guard needsRead else { return }
+        senders = try await source.readingViewSenders()
+        needsRead = false
+    }
+
     private func write(_ list: [String]) async throws {
+        // If the receipt is lost, the store may already have changed.
+        needsRead = true
         _ = try await source.setReadingViewSenders(list)
         senders = Self.decode(Self.encode(list))
+        needsRead = false
     }
 }

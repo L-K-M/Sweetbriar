@@ -253,6 +253,25 @@ struct ThunderbirdProfileTests {
         #expect(preview.accounts[0].email == "owner@example.org")
     }
 
+    @Test(arguments: ["\n", "\r\n"])
+    func profileSelectionAcceptsBothLineEndings(_ newline: String) throws {
+        let root = try base()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try profile(root, "Profiles/work", host: "work.example.org")
+        try profile(root, "Profiles/home", host: "home.example.org")
+        let ini = root.appending(path: "profiles.ini")
+        let profiles = [
+            "[Profile0]", "Path=Profiles/home", "Default=1",
+            "[Profile1]", "Path=Profiles/work",
+        ].joined(separator: newline)
+        try write(profiles, to: ini)
+        #expect(try defaultHost(root) == "home.example.org")
+
+        // profiles.ini can also have been edited on another platform.
+        try write(profiles + "\n[InstallABC]\r\nDefault=Profiles/work\r\n", to: ini)
+        #expect(try defaultHost(root) == "work.example.org")
+    }
+
     @Test func defaultProfilePrefersTheInstallSection() throws {
         let root = try base()
         defer { try? FileManager.default.removeItem(at: root) }

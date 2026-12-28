@@ -232,6 +232,67 @@ struct SavedViewUITests {
         #expect(await waitUntil { savedName == "Typed view" })
     }
 
+    @Test func aSaveInFlightRefusesASecondName() async throws {
+        let model = SearchFieldModel(parser: StubSearchParser())
+        let controller = SearchFieldController(model: model, scopes: { [] })
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 200),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        defer { window.close() }
+        window.contentView = controller.view
+        model.updateText("hello")
+        #expect(await waitUntil { model.queryJSON != nil })
+        let save = try #require(find(in: controller.view, id: "search.saveView") as? NSButton)
+        #expect(await waitUntil { save.isEnabled })
+
+        let (release, continuation) = AsyncStream<Void>.makeStream()
+        var saves = 0
+        controller.promptForName = { confirm in confirm("Saved search") }
+        controller.onSaveAsView = { _ in
+            saves += 1
+            for await _ in release { break }
+        }
+
+        save.performClick(nil)
+        #expect(!save.isEnabled)
+        #expect(await waitUntil { saves == 1 })
+        let action = try #require(save.action)
+        #expect(NSApp.sendAction(action, to: save.target, from: save))
+        #expect(saves == 1)
+
+        continuation.yield()
+        #expect(await waitUntil { save.isEnabled })
+        #expect(saves == 1)
+    }
+
+    @Test func aFailedSaveStaysUntilTheQueryOrSortChanges() async throws {
+        let model = SearchFieldModel(parser: StubSearchParser())
+        let controller = SearchFieldController(model: model, scopes: { [] })
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 200),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        defer { window.close() }
+        window.contentView = controller.view
+        model.updateText("hello")
+        #expect(await waitUntil { model.queryJSON != nil })
+        let save = try #require(find(in: controller.view, id: "search.saveView") as? NSButton)
+        let status = try #require(find(in: controller.view, id: "search.status") as? NSTextField)
+        controller.promptForName = { confirm in confirm("Saved search") }
+        controller.onSaveAsView = { _ in
+            throw CoreFailure.unavailable(reason: "saved views unavailable")
+        }
+
+        #expect(await waitUntil { save.isEnabled })
+        save.performClick(nil)
+        #expect(await waitUntil { !status.isHidden && status.stringValue.contains("unavailable") })
+
+        controller.applyModel()
+        #expect(status.stringValue.contains("unavailable"))
+
+        model.chooseSort(.date)
+        #expect(await waitUntil { status.isHidden })
+    }
+
     /// The search strip's command saves through the sidebar model and
     /// selects the new view, which opens its window.
     @Test func savingASearchListsAViewAndSelectingItOpensItsWindow() async throws {
@@ -336,6 +397,26 @@ struct SavedViewUITests {
         #expect(await waitUntil { !controller.status.isHidden })
         #expect(controller.status.stringValue.contains("too long"))
         #expect(controller.tagPicker.tagNames.isEmpty)
+    }
+
+    /// A narrow reader keeps every tag reachable instead of clipping the
+    /// trailing chips outside the picker.
+    @Test func theTagPickerScrollsLongTagListsInANarrowReader() throws {
+        let picker = TagPickerView(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        picker.configure(tags: (0 ..< 8).map {
+            ReaderTag(tagId: "tag-\($0)", name: "Long tag name \($0)", colorSrgb: nil)
+        })
+        picker.layoutSubtreeIfNeeded()
+
+        let scroll = try #require(find(in: picker, id: "readerTag.chips") as? NSScrollView)
+        let documentWidth = scroll.documentView?.frame.width ?? 0
+        #expect(documentWidth > scroll.contentView.bounds.width)
+
+        scroll.contentView.scroll(to: NSPoint(
+            x: documentWidth - scroll.contentView.bounds.width, y: 0))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let last = try #require(find(in: picker, id: "readerTag.remove.tag-7") as? NSButton)
+        #expect(scroll.contentView.bounds.intersects(last.convert(last.bounds, to: scroll.contentView)))
     }
 
     /// The note editor saves on end-editing and clears an empty note.

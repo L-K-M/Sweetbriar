@@ -100,7 +100,7 @@ enum ReadKind {
 /// Asks for the selected mailbox's changes as they happen, which is what a
 /// client gets without NOTIFY, and for a STATUS of any other mailbox whose
 /// messages or flags change (RFC 5465). The codec knows no NOTIFY.
-const NOTIFY_SET: &str = "NOTIFY SET (selected (MessageNew MessageExpunge FlagChange)) \
+const NOTIFY_SET: &str = "NOTIFY SET STATUS (selected (MessageNew MessageExpunge FlagChange)) \
                           (personal (MessageNew MessageExpunge FlagChange))";
 
 impl ReadKind {

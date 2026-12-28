@@ -126,7 +126,9 @@ final class IndexControlFlowTests: XCTestCase {
         let window = app.windows["Sweetbriar"]
         XCTAssertTrue(window.outlines["sidebar"].staticTexts["Local Archive"].waitForExistence(timeout: Self.timeout))
         // The launch's own list settles first: showing it resets the field.
-        XCTAssertTrue(window.staticTexts["No messages"].waitForExistence(timeout: Self.timeout))
+        let emptyList = window.staticTexts.matching(
+            NSPredicate(format: "label IN %@", ["No messages", "No messages in Unified Inbox"]))
+        XCTAssertTrue(emptyList.firstMatch.waitForExistence(timeout: Self.timeout))
         return app
     }
 

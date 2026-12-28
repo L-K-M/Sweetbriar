@@ -92,9 +92,16 @@ struct AccountChip: View {
     let appearance: Appearance?
     /// The element's accessibility identifier; empty for none.
     var identifier = ""
+    /// Whether a long label truncates to the room given, as a lane's
+    /// header needs, rather than taking its whole width.
+    var truncates = false
 
-    init(label: String, accountId: String, appearance: Appearance?, identifier: String = "") {
+    init(
+        label: String, accountId: String, appearance: Appearance?, identifier: String = "",
+        truncates: Bool = false
+    ) {
         self.init(label: label, owner: .account(accountId), appearance: appearance, identifier: identifier)
+        self.truncates = truncates
     }
 
     init(label: String, owner: Owner, appearance: Appearance?, identifier: String = "") {
@@ -126,6 +133,7 @@ struct AccountChip: View {
                 Text(monogram).bold().foregroundStyle(Color(nsColor: appearanceColor(colors.marker)))
             }
             Text(chip.label)
+                .lineLimit(1)
                 .foregroundStyle(chip.colors.map { Color(nsColor: appearanceColor($0.foreground)) } ?? .secondary)
         }
         .padding(.horizontal, chip.colors == nil ? 0 : 6)
@@ -141,7 +149,7 @@ struct AccountChip: View {
                     .stroke(Color(nsColor: appearanceColor(colors.outline)), lineWidth: 1)
             }
         }
-        .fixedSize()
+        .fixedSize(horizontal: !truncates, vertical: true)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: chip.label))
         .accessibilityIdentifier(identifier)

@@ -114,6 +114,10 @@ pub struct Engine {
     /// so a crash-cut child can die inside the transaction (spec/11).
     #[cfg(test)]
     pub(crate) drafts_hook: Mutex<Option<crate::drafts::DraftWriteHook>>,
+    /// Fires after a send captures its composition time and before it
+    /// composes and publishes MIME, so a test can advance its clock.
+    #[cfg(test)]
+    pub(crate) send_publish_hook: Mutex<Option<Box<dyn FnOnce() + Send + 'static>>>,
     #[cfg(test)]
     accepted_commands: std::sync::atomic::AtomicUsize,
     /// The worker reserved at open that closes the store if the engine
@@ -708,6 +712,8 @@ impl Engine {
                         search_memo: Arc::default(),
                         #[cfg(test)]
                         drafts_hook: Mutex::new(None),
+                        #[cfg(test)]
+                        send_publish_hook: Mutex::new(None),
                         #[cfg(test)]
                         accepted_commands: std::sync::atomic::AtomicUsize::new(0),
                         cleanup: start_cleanup_worker()?,

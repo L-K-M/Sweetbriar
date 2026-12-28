@@ -100,6 +100,7 @@ final class ReaderFindBar: NSView, NSSearchFieldDelegate {
 
     // Typing searches forwards from the current match, as Safari does.
     func controlTextDidChange(_ notification: Notification) {
+        guard (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
         guard !field.stringValue.isEmpty else {
             onClearQuery?()
             return
@@ -110,6 +111,7 @@ final class ReaderFindBar: NSView, NSSearchFieldDelegate {
     /// Return finds the next match and Shift-Return the previous one;
     /// Escape closes the bar rather than only clearing the field.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard !textView.hasMarkedText() else { return false }
         switch selector {
         case #selector(NSResponder.insertNewline(_:)):
             let backwards = NSApp.currentEvent?.modifierFlags.contains(.shift) == true
@@ -128,7 +130,10 @@ final class ReaderFindBar: NSView, NSSearchFieldDelegate {
     /// itself, so they would never reach the HTML view; a window offers
     /// key equivalents to its views before the menu bar.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard !isHidden, let editor = field.currentEditor(), window?.firstResponder === editor else {
+        guard !isHidden, let editor = field.currentEditor() as? NSTextView,
+              window?.firstResponder === editor,
+              !editor.hasMarkedText()
+        else {
             return super.performKeyEquivalent(with: event)
         }
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)

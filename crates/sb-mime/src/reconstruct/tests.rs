@@ -393,6 +393,51 @@ fn encoded_lengths_and_line_widths_hold() {
     for line in encoded.split(|byte| *byte == b'\n') {
         assert!(line.len() <= 77, "{}", line.len()); // 76 plus the CR
     }
+    for len in 0..256 {
+        let sample: Vec<u8> = (0..len).map(|index| (index * 37) as u8).collect();
+        assert_eq!(
+            quoted_printable_len(&sample),
+            quoted_printable(&sample).len(),
+            "{len}"
+        );
+    }
+    let edge_cases = b" \t=\r\n \t\n\xc3\xa9";
+    assert_eq!(
+        quoted_printable_len(edge_cases),
+        quoted_printable(edge_cases).len()
+    );
+}
+
+#[test]
+fn quoted_printable_preflight_rejects_before_encoding() {
+    let body = "\u{e9}".repeat(200_000);
+    let input = ReconstructInput {
+        header: b"",
+        body: body.as_bytes(),
+        ..expanding_input("msg-1", "text/plain")
+    };
+    assert!(matches!(
+        reconstruct(&input, &Limits::default().with_max_message_bytes(500_000)),
+        Err(ReconstructError::TooLarge)
+    ));
+}
+
+#[test]
+fn an_exactly_fitting_quoted_printable_message_succeeds() {
+    let input = ReconstructInput {
+        header: b"",
+        body: "\u{e9}\u{e9}\u{e9}".as_bytes(),
+        ..expanding_input("msg-1", "text/plain")
+    };
+    let out = reconstruct(&input, &Limits::default()).expect("it fits");
+    assert!(reconstruct(&input, &Limits::default().with_max_message_bytes(out.len())).is_ok());
+    assert!(matches!(
+        reconstruct(
+            &input,
+            &Limits::default().with_max_message_bytes(out.len() - 1)
+        ),
+        Err(ReconstructError::TooLarge)
+    ));
 }
 
 #[test]

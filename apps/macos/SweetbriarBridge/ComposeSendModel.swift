@@ -23,6 +23,10 @@ public final class ComposeSendModel {
         /// The send committed, but the window remains open to explain a
         /// late warning. It is frozen: editing or sending again is unsafe.
         case committed(message: String)
+        /// The message is queued for later; the draft is no longer editable.
+        /// A warning explains a missing reminder while the Out Box still
+        /// owns the attempt.
+        case scheduled(message: String?)
         case failed(message: String)
     }
 
@@ -57,17 +61,26 @@ public final class ComposeSendModel {
     private let confirmCrossAccount: ConfirmCrossAccount
     private let isCrossAccountAcknowledged: CrossAccountAcknowledged
     private let now: @MainActor () -> Date
+    private let holdNow: @Sendable () -> ContinuousClock.Instant
     private let sleep: @Sendable (Duration) async throws -> Void
 
-    /// The action's key, revision and time: a retry of the same action
-    /// replays the key, a new saved revision or another time starts a new
-    /// action (spec/07).
+    /// The action's key, revision, time and scheduled condition: a retry
+    /// of the same action replays the key, while a new saved revision,
+    /// another time or a changed "unless someone replies" choice starts a
+    /// new action (spec/07).
     private var sendKey: String?
     private var sendRevision: String?
     private var sendTime: Date?
+    private var sendUnlessAnswered: Bool?
     private var cancelKey: String?
     private var cancelAttemptId: String?
     private var holdTask: Task<Void, Never>?
+    /// The send that is being queued.
+    private var queueing: Task<Bool, Never>?
+    /// When the core's hold ends, as this model's countdown started it.
+    /// A countdown restarted after a failed Undo runs to this deadline,
+    /// not to a fresh one, so it never outlasts the core's hold.
+    private var holdDeadline: ContinuousClock.Instant?
 
     public init(
         source: any SendSource,
@@ -78,6 +91,7 @@ public final class ComposeSendModel {
         confirmCrossAccount: @escaping ConfirmCrossAccount = { _ in false },
         isCrossAccountAcknowledged: @escaping CrossAccountAcknowledged = { _ in false },
         now: @escaping @MainActor () -> Date = { Date() },
+        holdNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.source = source
@@ -88,6 +102,7 @@ public final class ComposeSendModel {
         self.confirmCrossAccount = confirmCrossAccount
         self.isCrossAccountAcknowledged = isCrossAccountAcknowledged
         self.now = now
+        self.holdNow = holdNow
         self.sleep = sleep
     }
 
@@ -95,7 +110,7 @@ public final class ComposeSendModel {
     /// window: the editor stays frozen and the Send button disabled.
     public var isBusy: Bool {
         switch state {
-        case .sending, .held, .committed: return true
+        case .sending, .held, .committed, .scheduled: return true
         case .idle, .failed: return false
         }
     }
@@ -113,6 +128,18 @@ public final class ComposeSendModel {
     private func send(at time: Date?) async -> Bool {
         guard !isBusy else { return false }
         state = .sending
+        let task = Task { await queue(at: time) }
+        queueing = task
+        defer { if queueing == task { queueing = nil } }
+        return await task.value
+    }
+
+    /// Returns once a send that has begun is in the Out Box or was given
+    /// up, never waiting for its undo window. A window that closes and a
+    /// quit wait for this, or the message stays behind as a draft.
+    public func waitUntilQueued() async { _ = await queueing?.value }
+
+    private func queue(at time: Date?) async -> Bool {
         let revision: String
         do {
             guard let settled = try await settlePendingSave() else {
@@ -123,9 +150,13 @@ public final class ComposeSendModel {
             fail(with: error)
             return false
         }
-        if sendRevision != revision || sendTime != time {
+        let condition = time == nil ? nil : unlessAnswered
+        if sendRevision != revision || sendTime != time
+            || sendUnlessAnswered != condition
+        {
             sendRevision = revision
             sendTime = time
+            sendUnlessAnswered = condition
             sendKey = UUID().uuidString
         }
         guard let key = sendKey else {
@@ -143,12 +174,12 @@ public final class ComposeSendModel {
                 await setReminder(for: queued.attemptId, sentAt: time)
                 clearAction()
                 if let reminderError {
-                    // Scheduled all the same: say what is missing while
-                    // keeping the committed message frozen.
-                    state = .committed(message: "The message is scheduled. \(reminderError)")
+                    // Scheduled all the same: say what is missing first.
+                    state = .scheduled(
+                        message: "The message is scheduled. \(reminderError)")
                     return true
                 }
-                state = .idle
+                state = .scheduled(message: nil)
                 closeAfterHold()
                 return true
             }
@@ -207,7 +238,7 @@ public final class ComposeSendModel {
     /// still counting down in the core.
     @discardableResult
     public func undo() async -> Bool {
-        guard case .held(let attemptId, let remaining) = state else { return false }
+        guard case .held(let attemptId, _) = state, let holdDeadline else { return false }
         holdTask?.cancel()
         holdTask = nil
         if cancelAttemptId != attemptId {
@@ -233,39 +264,50 @@ public final class ComposeSendModel {
             return false
         } catch {
             // Anything else leaves the attempt held and counting down in
-            // the core, so Undo stays offered and a retry replays the key.
-            hold(attemptId, for: remaining)
-            undoError = (error as? CoreFailure)?.errorDescription ?? error.localizedDescription
+            // the core, so Undo stays offered and a retry replays the key
+            // — for as long as the core's hold still has to run. The
+            // request may have taken longer than that: the countdown
+            // then ends at once instead of starting over from the value
+            // Undo was clicked at.
+            hold(attemptId, until: holdDeadline)
+            if holdNow() < holdDeadline {
+                undoError = (error as? CoreFailure)?.errorDescription ?? error.localizedDescription
+            }
             return false
         }
     }
 
     private func beginHold(_ attemptId: String) async {
-        hold(attemptId, for: await currentUndoSeconds())
+        let seconds = await currentUndoSeconds()
+        hold(attemptId, until: holdNow() + .seconds(seconds))
     }
 
-    private func hold(_ attemptId: String, for seconds: Int) {
+    private func hold(_ attemptId: String, until deadline: ContinuousClock.Instant) {
         undoError = nil
+        holdDeadline = deadline
         let sleep = sleep
-        let task = Task { [weak self] in
-            var remaining = seconds
-            while remaining > 0 {
-                guard !Task.isCancelled else { return }
-                self?.state = .held(attemptId: attemptId, remaining: remaining)
+        let now = holdNow
+        state = .held(attemptId: attemptId, remaining: Self.secondsRemaining(deadline - now()))
+        holdTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let remaining = deadline - now()
+                guard remaining > .zero else { break }
+                self?.state = .held(attemptId: attemptId, remaining: Self.secondsRemaining(remaining))
                 do {
-                    try await sleep(.seconds(1))
+                    try await sleep(min(remaining, .seconds(1)))
                 } catch {
                     return
                 }
-                remaining -= 1
             }
             guard !Task.isCancelled, let self else { return }
             self.state = .idle
             self.clearAction()
             self.closeAfterHold()
         }
-        holdTask = task
-        state = .held(attemptId: attemptId, remaining: seconds)
+    }
+
+    private static func secondsRemaining(_ duration: Duration) -> Int {
+        max(0, Int((duration / .seconds(1)).rounded(.up)))
     }
 
     /// The window mirrors the attempt's hold from the setting read at
@@ -281,10 +323,12 @@ public final class ComposeSendModel {
     }
 
     private func clearAction() {
+        holdDeadline = nil
         undoError = nil
         sendKey = nil
         sendRevision = nil
         sendTime = nil
+        sendUnlessAnswered = nil
         cancelKey = nil
         cancelAttemptId = nil
     }

@@ -285,12 +285,30 @@ pub fn certificate_fingerprint_from_pem(pem: Vec<u8>) -> Result<String, CoreErro
 }
 
 /// The next state of a Proton sign-in (spec/07).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ProtonSignInState {
     NeedsSecondFactor,
     NeedsMailboxPassword,
     NeedsHumanVerification { url: String, methods: Vec<String> },
     Complete { account_id: String },
+}
+
+impl fmt::Debug for ProtonSignInState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NeedsSecondFactor => f.write_str("NeedsSecondFactor"),
+            Self::NeedsMailboxPassword => f.write_str("NeedsMailboxPassword"),
+            Self::NeedsHumanVerification { url: _, methods } => f
+                .debug_struct("NeedsHumanVerification")
+                .field("url", &"[redacted]")
+                .field("methods", methods)
+                .finish(),
+            Self::Complete { account_id } => f
+                .debug_struct("Complete")
+                .field("account_id", account_id)
+                .finish(),
+        }
+    }
 }
 
 impl ProtonSignInState {
@@ -440,7 +458,7 @@ impl BreakerResolution {
 
 /// `begin_proton_sign_in`'s answer: the open conversation, or a
 /// replayed key's stored receipt after completion (spec/07).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum BeginProtonSignIn {
     Open {
         sign_in_id: String,
@@ -449,6 +467,22 @@ pub enum BeginProtonSignIn {
     Complete {
         receipt: Receipt,
     },
+}
+
+impl fmt::Debug for BeginProtonSignIn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Open { sign_in_id, state } => f
+                .debug_struct("Open")
+                .field("sign_in_id", sign_in_id)
+                .field("state", state)
+                .finish(),
+            Self::Complete { receipt } => f
+                .debug_struct("Complete")
+                .field("receipt", receipt)
+                .finish(),
+        }
+    }
 }
 
 impl BeginProtonSignIn {
@@ -728,6 +762,19 @@ impl Core {
             return Err(CoreError::unavailable_shut_down());
         };
         core.set_app_active(active);
+        Ok(())
+    }
+
+    /// `check_for_new_mail()` (spec/07 "Account management"): a
+    /// lifecycle signal like `set_app_active`, for Mailbox → Get New
+    /// Mail. Every account worker resting between polls syncs now; a
+    /// call within 5 s of one that woke them changes nothing.
+    pub async fn check_for_new_mail(&self) -> Result<(), CoreError> {
+        let guard = self.service.read().await;
+        let Some(core) = guard.as_ref() else {
+            return Err(CoreError::unavailable_shut_down());
+        };
+        core.check_for_new_mail();
         Ok(())
     }
 }
@@ -1017,7 +1064,7 @@ mod tests {
     /// `resolve_breaker_event` crosses the FFI under a key: Accept and
     /// Keep leave the event `accepted`/`kept`, a repeated key answers
     /// the stored receipt, an unknown event is `NotFound`, and
-    /// `set_app_active`, `retry_connections` and `report_hang` are
+    /// `set_app_active`, `retry_connections` `check_for_new_mail` and `report_hang` are
     /// signals that store nothing.
     #[test]
     fn breaker_events_and_the_activity_signal_cross_the_ffi() {
@@ -1108,6 +1155,7 @@ mod tests {
         block_on(core.set_app_active(true)).expect("the signal");
         block_on(core.retry_connections()).expect("the signal");
         block_on(core.report_hang(1_500)).expect("the signal");
+        block_on(core.check_for_new_mail()).expect("Get New Mail's signal");
         assert_eq!(
             count_rows(&db, "SELECT COUNT(*) FROM command_receipts"),
             2,
@@ -1169,5 +1217,28 @@ mod tests {
                 "{field}"
             );
         }
+    }
+
+    #[test]
+    fn sign_in_debug_redacts_the_human_verification_url() {
+        let token = "proton-secret-token-123";
+        let state = ProtonSignInState::NeedsHumanVerification {
+            url: format!("https://account.proton.me/verify?token={token}"),
+            methods: vec!["captcha".to_owned()],
+        };
+        let printed = format!("{state:?}");
+        assert!(!printed.contains(token), "{printed}");
+        assert!(printed.contains("[redacted]"), "{printed}");
+        assert!(printed.contains("captcha"), "{printed}");
+
+        let outer = format!(
+            "{:?}",
+            BeginProtonSignIn::Open {
+                sign_in_id: "sign-in-1".to_owned(),
+                state,
+            }
+        );
+        assert!(!outer.contains(token), "{outer}");
+        assert!(outer.contains("[redacted]"), "{outer}");
     }
 }

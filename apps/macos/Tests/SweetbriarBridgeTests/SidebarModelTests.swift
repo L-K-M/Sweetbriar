@@ -81,6 +81,35 @@ private func mailbox(_ id: Int64, _ name: String, unread: UInt64, selectable: Bo
     )
 }
 
+@MainActor
+@Test func localArchiveEntryFindsImportedMailButNotVirtualOrRemoteMailboxes() async {
+    let fake = FakeSidebarSource()
+    let model = SidebarModel(source: fake)
+    await fake.set(archive, [], generation: 1)
+    await model.reload()
+    #expect(model.isFreshArchive)
+    #expect(model.localArchiveEntry == nil)
+
+    await fake.set(
+        archive,
+        [mailbox(1, "All", unread: 0, selectable: false), mailbox(2, "Imported", unread: 4)],
+        generation: 2
+    )
+    await model.reload()
+    #expect(!model.isFreshArchive)
+    #expect(model.localArchiveEntry?.title == "Imported")
+    #expect(model.localArchiveEntry?.target == .window(.mailbox(2)))
+
+    let remote = Account(
+        accountId: "p1", kind: .proton, displayName: "Proton", state: .active,
+        stateReason: nil, sortOrder: 1
+    )
+    await fake.set(remote, [mailbox(3, "Inbox", unread: 1)], generation: 3)
+    await fake.set(archive, [], generation: 3)
+    await model.reload()
+    #expect(model.localArchiveEntry == nil)
+}
+
 /// The unified section comes first with Inbox and Flagged open,
 /// Drafts (local) and Out Box opening their lists; each account
 /// follows with its mailboxes, unread counts, and an unselectable
