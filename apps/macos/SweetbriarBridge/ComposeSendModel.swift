@@ -128,7 +128,10 @@ public final class ComposeSendModel {
     private func send(at time: Date?) async -> Bool {
         guard !isBusy else { return false }
         state = .sending
-        let task = Task { await queue(at: time) }
+        // Started immediately: the settle has to read the window before
+        // the window sees `sending` and freezes its editor, which would
+        // commit the text an input method is still composing.
+        let task = Task.immediate { await queue(at: time) }
         queueing = task
         defer { if queueing == task { queueing = nil } }
         return await task.value

@@ -262,8 +262,40 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
     return close.calls == count
 }
 
+/// What the window would have seen of a send, at each of its renders.
+@MainActor
+private final class BusyLog {
+    var seen: [Bool] = []
+}
+
 @MainActor
 @Suite(.serialized) struct ComposeSendModelTests {
+    /// The window freezes its editor once it sees a send begin, and a
+    /// text view that is frozen commits what an input method is still
+    /// composing. The settle refuses such text, so it comes first.
+    @Test(arguments: [false, true])
+    func aSendTheWindowRefusesNeverFreezesIt(scheduled: Bool) async {
+        let log = BusyLog()
+        let source = FakeSendSource()
+        let model = ComposeSendModel(
+            source: source, settingsSource: FakeSendSettingsSource(), draftId: "draft-1",
+            settlePendingSave: { throw CoreFailure.localRefusal(reason: "Still composing.") })
+        withObservationTracking {
+            _ = model.state
+        } onChange: {
+            Task { @MainActor in log.seen.append(model.isBusy) }
+        }
+
+        let sent =
+            scheduled
+            ? await model.schedule(at: Date(timeIntervalSince1970: 1_900_000_000)) : await model.send()
+        #expect(!sent)
+        #expect(await eventually { !log.seen.isEmpty })
+        #expect(log.seen == [false])
+        #expect(model.state == .failed(message: "Still composing."))
+        #expect(await source.sends.isEmpty)
+    }
+
     @Test func sendSettlesThenQueuesTheCurrentRevisionWithNoAcks() async throws {
         let source = FakeSendSource()
         let settings = FakeSendSettingsSource()
