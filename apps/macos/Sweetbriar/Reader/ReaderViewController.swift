@@ -842,7 +842,7 @@ final class ReaderViewController: NSViewController {
         let limit = showsAllRecipients ? nil : Self.collapsedRecipientLimit
         header.attributedStringValue = Self.headerText(
             message, primary: headerTint?.foreground ?? .labelColor,
-            secondary: headerTint?.foreground.withAlphaComponent(0.75) ?? .secondaryLabelColor,
+            secondary: headerTint?.foreground ?? .secondaryLabelColor,
             recipientLimit: limit)
         recipientsButton.isHidden = !Self.hidesRecipients(message)
         recipientsButton.title = showsAllRecipients ? "Show Fewer" : "Show All Recipients"
