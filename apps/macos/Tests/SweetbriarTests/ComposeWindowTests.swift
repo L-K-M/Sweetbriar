@@ -1750,6 +1750,23 @@ struct ComposeAttachmentWindowTests {
         }
     }
 
+    @Test func undoAndRedoAnAttachmentAfterSave() async throws {
+        try await withComposeFixture { f in
+            let controller = try await f.makeWindow()
+            let undo = try #require(controller.window?.undoManager)
+            controller.attachmentControls.attach([try attachmentFile("saved.txt", "saved")])
+            try #require(await composeEventually { controller.model.content?.attachments.count == 1 })
+            try #require(await controller.saveAndWait())
+            undo.undo()
+            #expect(controller.model.content?.attachments.isEmpty == true)
+            undo.redo()
+            #expect(controller.model.content?.attachments.count == 1)
+            undo.undo()
+            try #require(await controller.saveAndWait())
+            #expect(try await storedAttachmentNames(f, controller.model.draftId).isEmpty)
+        }
+    }
+
     @Test func anUndoWhoseAttachmentMovedDoesNothing() async throws {
         try await withComposeFixture { f in
             let controller = try await f.makeWindow()
