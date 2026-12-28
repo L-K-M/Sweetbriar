@@ -117,8 +117,9 @@ fn date_of(headers: &[Header<'_>]) -> Option<Timestamp> {
 /// Whether a program sent the message by itself, such as an
 /// out-of-office reply or a delivery report (RFC 3834). Every
 /// `Auto-Submitted` value but `no` says so, whatever parameters or
-/// comment follow it; of `Precedence` only `auto_reply` does, since
-/// mailing lists carry the others.
+/// comment follow it; `X-Autoreply` and `X-Autorespond` say so by
+/// presence, whatever their value; of `Precedence` only `auto_reply`
+/// does, since mailing lists carry the others.
 fn is_automatic(headers: &[Header<'_>]) -> bool {
     let first_word = |name: &'static str| {
         let text = text_of(headers, HeaderName::from(name))?;
@@ -131,7 +132,7 @@ fn is_automatic(headers: &[Header<'_>]) -> bool {
     first_word(AUTO_SUBMITTED).is_some_and(|word| word != "no")
         || [X_AUTOREPLY, X_AUTORESPOND]
             .into_iter()
-            .any(|name| first_word(name).is_some_and(|word| word != "no"))
+            .any(|name| field(headers, HeaderName::from(name)).is_some())
         || first_word(PRECEDENCE).is_some_and(|word| word == "auto_reply")
 }
 
