@@ -37,8 +37,12 @@ fn credential(id: &str) -> String {
 
 fn setup_error(error: Error) -> EngineError {
     EngineError::unavailable(match error {
-        Error::Network => "Microsoft 365 is unreachable. Check your connection and try again.",
-        Error::Throttle(_) => "Microsoft 365 is busy. Wait a few minutes and sign in again.",
+        Error::Network | Error::NotSent => {
+            "Microsoft 365 is unreachable. Check your connection and try again."
+        }
+        Error::Throttle(_) | Error::ThrottleAfterSend(_) => {
+            "Microsoft 365 is busy. Wait a few minutes and sign in again."
+        }
         Error::Missing => "Microsoft could not find an Exchange Online mailbox for this account.",
         Error::Administrator => ADMINISTRATOR,
         _ => SIGN_IN,
@@ -375,7 +379,7 @@ async fn run_with<F>(
                     },
                 )
             }
-            Err(Failure::Remote(Error::Throttle(seconds))) => {
+            Err(Failure::Remote(Error::Throttle(seconds) | Error::ThrottleAfterSend(seconds))) => {
                 let seconds = seconds.min(86400);
                 (
                     seconds,
@@ -384,7 +388,7 @@ async fn run_with<F>(
                     },
                 )
             }
-            Err(Failure::Remote(Error::Network)) => (
+            Err(Failure::Remote(Error::Network | Error::NotSent)) => (
                 60,
                 LiveCondition::Offline {
                     next_retry_ms: now + 60_000,
