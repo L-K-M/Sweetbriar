@@ -65,6 +65,7 @@ enum ShortcutCatalog {
         ShortcutCatalogSection(title: "View", rows: [
             ShortcutCatalogRow(action: "Go to or Run…", keys: "⌘K"),
             ShortcutCatalogRow(action: "Show or Hide Sidebar", keys: "⌃⌘S"),
+            ShortcutCatalogRow(action: "Separate Accounts", keys: "⌥⌘S"),
             ShortcutCatalogRow(action: "Message Source", keys: "⌥⌘U"),
             ShortcutCatalogRow(action: "Reading View", keys: "⌥⌘R"),
             ShortcutCatalogRow(action: "Bigger Text", keys: "⌘+"),

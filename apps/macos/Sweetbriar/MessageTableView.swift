@@ -3,8 +3,8 @@
 // (spec/08 "Keyboard filing": "Afterwards"), Return opens the selected
 // message, and Space pages the reader (spec/08 "Message window"). With
 // Separate Accounts each row's cell sits in its account's lane: the lane
-// alone takes the row's clicks, and each lane's spine runs under its
-// rows.
+// alone takes the row's clicks, Left and Right change lanes, a pinch
+// separates or joins, and each lane's spine runs under its rows.
 
 import AppKit
 import Carbon.HIToolbox
@@ -31,6 +31,12 @@ final class MessageTableView: NSTableView {
     /// Separate Accounts (spec/08): where a row's cell goes, given where
     /// it goes in one list; nil while the row is in one list.
     var laneFrame: (@MainActor (Int, NSRect) -> NSRect?)?
+
+    /// Offered a plain Left (-1) or Right (+1); true when handled.
+    var laneStep: (@MainActor (Int) -> Bool)?
+
+    /// Offered every pinch; true when the lanes took it.
+    var pinch: (@MainActor (NSEvent) -> Bool)?
 
     /// One lane's spine: where it runs and its colors in each appearance.
     struct Spine: Equatable {
@@ -68,6 +74,9 @@ final class MessageTableView: NSTableView {
         if selectedRowIndexes.isEmpty, let step = Self.step(event), resumeSelection?(step) == true {
             return
         }
+        if let lane = Self.laneStep(event), laneStep?(lane) == true {
+            return
+        }
         if let command = Self.command(event), perform?(command) == true {
             return
         }
@@ -86,6 +95,15 @@ final class MessageTableView: NSTableView {
             return .page(held.contains(.shift) ? .up : .down)
         default:
             return nil
+        }
+    }
+
+    private static func laneStep(_ event: NSEvent) -> Int? {
+        guard event.modifierFlags.isDisjoint(with: commandModifiers) else { return nil }
+        switch Int(event.keyCode) {
+        case kVK_LeftArrow: return -1
+        case kVK_RightArrow: return 1
+        default: return nil
         }
     }
 
@@ -119,6 +137,11 @@ final class MessageTableView: NSTableView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         besideLane(event) ? nil : super.menu(for: event)
+    }
+
+    override func magnify(with event: NSEvent) {
+        if pinch?(event) == true { return }
+        super.magnify(with: event)
     }
 
     private static func step(_ event: NSEvent) -> Step? {
