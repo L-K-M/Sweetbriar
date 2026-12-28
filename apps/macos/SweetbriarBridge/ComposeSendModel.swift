@@ -23,6 +23,10 @@ public final class ComposeSendModel {
         /// The send committed, but the window remains open to explain a
         /// late warning. It is frozen: editing or sending again is unsafe.
         case committed(message: String)
+        /// The message is queued for later; the draft is no longer editable.
+        /// A warning explains a missing reminder while the Out Box still
+        /// owns the attempt.
+        case scheduled(message: String?)
         case failed(message: String)
     }
 
@@ -95,7 +99,7 @@ public final class ComposeSendModel {
     /// window: the editor stays frozen and the Send button disabled.
     public var isBusy: Bool {
         switch state {
-        case .sending, .held, .committed: return true
+        case .sending, .held, .committed, .scheduled: return true
         case .idle, .failed: return false
         }
     }
@@ -143,12 +147,12 @@ public final class ComposeSendModel {
                 await setReminder(for: queued.attemptId, sentAt: time)
                 clearAction()
                 if let reminderError {
-                    // Scheduled all the same: say what is missing while
-                    // keeping the committed message frozen.
-                    state = .committed(message: "The message is scheduled. \(reminderError)")
+                    // Scheduled all the same: say what is missing first.
+                    state = .scheduled(
+                        message: "The message is scheduled. \(reminderError)")
                     return true
                 }
-                state = .idle
+                state = .scheduled(message: nil)
                 closeAfterHold()
                 return true
             }
