@@ -338,6 +338,26 @@ struct SavedViewUITests {
         #expect(controller.tagPicker.tagNames.isEmpty)
     }
 
+    /// A narrow reader keeps every tag reachable instead of clipping the
+    /// trailing chips outside the picker.
+    @Test func theTagPickerScrollsLongTagListsInANarrowReader() throws {
+        let picker = TagPickerView(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        picker.configure(tags: (0 ..< 8).map {
+            ReaderTag(tagId: "tag-\($0)", name: "Long tag name \($0)", colorSrgb: nil)
+        })
+        picker.layoutSubtreeIfNeeded()
+
+        let scroll = try #require(find(in: picker, id: "readerTag.chips") as? NSScrollView)
+        let documentWidth = scroll.documentView?.frame.width ?? 0
+        #expect(documentWidth > scroll.contentView.bounds.width)
+
+        scroll.contentView.scroll(to: NSPoint(
+            x: documentWidth - scroll.contentView.bounds.width, y: 0))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let last = try #require(find(in: picker, id: "readerTag.remove.tag-7") as? NSButton)
+        #expect(scroll.contentView.bounds.intersects(last.convert(last.bounds, to: scroll.contentView)))
+    }
+
     /// The note editor saves on end-editing and clears an empty note.
     @Test func theNoteEditorSavesAndClearsOnEndEditing() async throws {
         let file = try readerFile()
