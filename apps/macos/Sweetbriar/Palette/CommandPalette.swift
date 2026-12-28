@@ -168,14 +168,15 @@ final class CommandPaletteController: NSObject {
     /// Every mailbox and saved view the sidebar can choose, in sidebar
     /// order, with the account's name as the secondary text.
     private func places() -> [CommandPaletteEntry<CommandPaletteTarget>] {
-        model.sections.flatMap { section in
-            section.entries
+        let sections = model.sections
+        return sections.flatMap { section in
+            let label = SidebarViewController.accountLabel(section, among: sections)
+            return section.entries
                 .filter { SidebarViewController.isChoosable($0) }
                 .map { entry in
-                    CommandPaletteEntry(
+                    CommandPaletteEntry<CommandPaletteTarget>(
                         kind: .place, title: entry.path,
-                        secondaryText: SidebarViewController.accountLabel(
-                            section, among: model.sections),
+                        secondaryText: label,
                         payload: .place(entry.id))
                 }
         }

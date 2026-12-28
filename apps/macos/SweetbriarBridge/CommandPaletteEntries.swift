@@ -45,9 +45,6 @@ public struct CommandPaletteEntry<Payload> {
     public enum Kind: Sendable, Equatable {
         case place
         case command
-
-        /// Places come before commands.
-        var order: Int { self == .place ? 0 : 1 }
     }
 
     public var kind: Kind
@@ -82,20 +79,25 @@ public enum CommandPaletteEntries {
         _ entries: [CommandPaletteEntry<Payload>], query: String
     ) -> [CommandPaletteEntry<Payload>] {
         let words = PaletteQuery.words(in: query)
-        return entries.enumerated()
-            .filter { _, entry in
-                words.allSatisfy {
-                    PaletteQuery.contains(entry.title, $0)
-                        || PaletteQuery.contains(entry.secondaryText, $0)
-                }
+        // Appending in source order keeps ties stable and tests word
+        // boundaries once per match, even for very broad searches.
+        var leadingPlaces: [CommandPaletteEntry<Payload>] = []
+        var leadingCommands: [CommandPaletteEntry<Payload>] = []
+        var otherPlaces: [CommandPaletteEntry<Payload>] = []
+        var otherCommands: [CommandPaletteEntry<Payload>] = []
+        for entry in entries {
+            guard words.allSatisfy({
+                PaletteQuery.contains(entry.title, $0)
+                    || PaletteQuery.contains(entry.secondaryText, $0)
+            }) else { continue }
+            switch (startsWord(entry, words), entry.kind) {
+            case (true, .place): leadingPlaces.append(entry)
+            case (true, .command): leadingCommands.append(entry)
+            case (false, .place): otherPlaces.append(entry)
+            case (false, .command): otherCommands.append(entry)
             }
-            .sorted { left, right in
-                let leftStarts = startsWord(left.element, words)
-                let rightStarts = startsWord(right.element, words)
-                return (leftStarts ? 0 : 1, left.element.kind.order, left.offset)
-                    < (rightStarts ? 0 : 1, right.element.kind.order, right.offset)
-            }
-            .map(\.element)
+        }
+        return leadingPlaces + leadingCommands + otherPlaces + otherCommands
     }
 
     private static func startsWord<Payload>(
