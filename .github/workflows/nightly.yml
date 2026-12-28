@@ -272,6 +272,9 @@ jobs:
           if-no-files-found: ignore
 
   macos:
+    # GitHub has few Mac machines. Only releases and runs started by hand use
+    # them: gh workflow run nightly.yml --ref <branch>
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:

@@ -1,9 +1,13 @@
 name: macos
 
+# GitHub has few Mac machines. The Linux path-filter and aggregate jobs still
+# run on pull requests and main; Mac jobs run only when started by hand:
+# gh workflow run macos.yml --ref <branch>
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -65,7 +69,8 @@ jobs:
   # artifact (spec/11).
   build:
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    # Hand-started runs ignore the filter outputs and exercise the full suite.
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
     runs-on: macos-26
     # Runs that passed on 2026-11-21 and 22 took 71 to 89 minutes on a
     # hosted runner: the Rust tests 38 to 49, the list benchmark 11 to
@@ -132,7 +137,7 @@ jobs:
             build test
 
       # The M1.4 import flow (spec/11 "UI"): a bundled .mbox through
-      # File → Import… into fresh roots, on every PR. The reader canary
+      # File → Import… into fresh roots. The reader canary
       # also runs below; other UI tests stay in the nightly lane.
       - name: XCUITest import flow
         run: |
@@ -419,14 +424,12 @@ jobs:
           path: ${{ runner.temp }}/search-benchmark.json
           if-no-files-found: warn
 
-  # Aggregate merge gate: always runs so the check exists on every PR;
-  # succeeds when the build job succeeded or was skipped by the filter.
   # scripts/build.sh runs on the owner's Mac under the system bash 3.2,
   # so its install test runs there too, against fakes: a short job of
   # its own, not the build's hour.
   scripts:
     needs: changes
-    if: needs.changes.outputs.scripts == 'true'
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
     runs-on: macos-26
     timeout-minutes: 10
     steps:
@@ -438,6 +441,8 @@ jobs:
       - name: build.sh --install (bash 3.2)
         run: /bin/bash scripts/test-build-install.sh
 
+  # Aggregate merge gate: always runs so the check exists on every PR;
+  # succeeds when the build jobs succeeded or were skipped by the Mac gate.
   macos:
     if: always()
     needs: [changes, build, scripts]

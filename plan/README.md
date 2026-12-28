@@ -170,7 +170,9 @@ Each PR follows the owner's standing loop:
    reviews by Codex and Devin are posted as PR comments.
 3. Address the findings holistically.
 4. Repeat until there are no blocking findings and the `ci` and `macos`
-   checks are green, then merge.
+   aggregate checks are green. If the change needs the macOS checks (spec/11,
+   merge gate), run them on a Mac or start `macos.yml` by hand and wait for
+   its Mac jobs. Then merge.
 
 `main` has no branch protection (owner decision, 2026-10-12): agents
 check CI themselves before merging.
