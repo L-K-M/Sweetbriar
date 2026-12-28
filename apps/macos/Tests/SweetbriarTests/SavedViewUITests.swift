@@ -232,6 +232,67 @@ struct SavedViewUITests {
         #expect(await waitUntil { savedName == "Typed view" })
     }
 
+    @Test func aSaveInFlightRefusesASecondName() async throws {
+        let model = SearchFieldModel(parser: StubSearchParser())
+        let controller = SearchFieldController(model: model, scopes: { [] })
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 200),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        defer { window.close() }
+        window.contentView = controller.view
+        model.updateText("hello")
+        #expect(await waitUntil { model.queryJSON != nil })
+        let save = try #require(find(in: controller.view, id: "search.saveView") as? NSButton)
+        #expect(await waitUntil { save.isEnabled })
+
+        let (release, continuation) = AsyncStream<Void>.makeStream()
+        var saves = 0
+        controller.promptForName = { confirm in confirm("Saved search") }
+        controller.onSaveAsView = { _ in
+            saves += 1
+            for await _ in release { break }
+        }
+
+        save.performClick(nil)
+        #expect(!save.isEnabled)
+        #expect(await waitUntil { saves == 1 })
+        let action = try #require(save.action)
+        #expect(NSApp.sendAction(action, to: save.target, from: save))
+        #expect(saves == 1)
+
+        continuation.yield()
+        #expect(await waitUntil { save.isEnabled })
+        #expect(saves == 1)
+    }
+
+    @Test func aFailedSaveStaysUntilTheQueryOrSortChanges() async throws {
+        let model = SearchFieldModel(parser: StubSearchParser())
+        let controller = SearchFieldController(model: model, scopes: { [] })
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 200),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        defer { window.close() }
+        window.contentView = controller.view
+        model.updateText("hello")
+        #expect(await waitUntil { model.queryJSON != nil })
+        let save = try #require(find(in: controller.view, id: "search.saveView") as? NSButton)
+        let status = try #require(find(in: controller.view, id: "search.status") as? NSTextField)
+        controller.promptForName = { confirm in confirm("Saved search") }
+        controller.onSaveAsView = { _ in
+            throw CoreFailure.unavailable(reason: "saved views unavailable")
+        }
+
+        #expect(await waitUntil { save.isEnabled })
+        save.performClick(nil)
+        #expect(await waitUntil { !status.isHidden && status.stringValue.contains("unavailable") })
+
+        controller.applyModel()
+        #expect(status.stringValue.contains("unavailable"))
+
+        model.chooseSort(.date)
+        #expect(await waitUntil { status.isHidden })
+    }
+
     /// The search strip's command saves through the sidebar model and
     /// selects the new view, which opens its window.
     @Test func savingASearchListsAViewAndSelectingItOpensItsWindow() async throws {
