@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sb_resources::graph::{
-    self, Client, Error, Grant, GraphAccount, GraphMessage, UnfetchedReason,
+    self, Client, Error, Grant, GraphAccount, GraphMessage, OmittedScope, UnfetchedReason,
 };
 use sb_resources::{Secret, StoreError, WritePriority, receipt_account_id, replay, run_once};
 use tokio::sync::watch;
@@ -85,9 +85,14 @@ impl Engine {
             {
                 return Ok(receipt_account_id(&saved)?);
             }
-            let (mut api, refresh) = Client::sign_in(tenant.as_deref(), &client, grant)
-                .await
-                .map_err(setup_error)?;
+            let (mut api, refresh) = Client::sign_in(
+                tenant.as_deref(),
+                &client,
+                grant,
+                OmittedScope::Requested,
+            )
+            .await
+            .map_err(setup_error)?;
             if !api.can_file() || !api.can_send() {
                 return Err(EngineError::unavailable(
                     "Ask your administrator to allow Mail.ReadWrite and Mail.Send, then sign in again.",
@@ -419,17 +424,6 @@ async fn restore(
         .blocking(move |r| r.graph_secrets().get(&reference))
         .await?
         .map_err(|_| Failure::Keychain)?;
-    // A refresh does not revoke the previous Microsoft token. On a
-    // cancelled or unverified response retain it for the next attempt.
-    let (mut api, rotated) = request(
-        stop,
-        Client::sign_in(
-            Some(&account.tenant),
-            &account.client,
-            Grant::Refresh(refresh),
-        ),
-    )
-    .await?;
     let local_id = account.account_id.clone();
     let (needs_write, needs_send) = worker
         .blocking(move |r| {
@@ -441,6 +435,18 @@ async fn restore(
             })
         })
         .await??;
+    // A refresh does not revoke the previous Microsoft token. On a
+    // cancelled or unverified response retain it for the next attempt.
+    let (mut api, rotated) = request(
+        stop,
+        Client::sign_in(
+            Some(&account.tenant),
+            &account.client,
+            Grant::Refresh(refresh),
+            stored_scope(needs_write, needs_send),
+        ),
+    )
+    .await?;
     if (needs_write == Some(true) && !api.can_file())
         || (needs_send && !api.can_send())
         || request(stop, api.profile()).await?.id != account.object_id
@@ -470,6 +476,15 @@ fn folder_name(raw: Option<String>) -> String {
         UNNAMED_FOLDER.to_owned()
     } else {
         shown
+    }
+}
+
+/// The capabilities an omitted refresh scope preserves. A legacy row
+/// without a recorded filing grant keeps writes refused.
+fn stored_scope(needs_write: Option<bool>, needs_send: bool) -> OmittedScope {
+    OmittedScope::Stored {
+        can_file: needs_write.unwrap_or(false),
+        can_send: needs_send,
     }
 }
 

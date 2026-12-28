@@ -131,6 +131,15 @@ pub enum Grant {
     Refresh(Secret),
 }
 
+/// What an omitted OAuth `scope` field means (RFC 6749 §5.1): the
+/// requested grants on a fresh code exchange, or the account's stored
+/// grants on a refresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OmittedScope {
+    Requested,
+    Stored { can_file: bool, can_send: bool },
+}
+
 /// Where a grant is redeemed: the tenant's own address, or the shared one
 /// that takes a work or school account of any tenant.
 fn token_path(tenant: Option<&str>) -> Result<String, Error> {
@@ -178,8 +187,7 @@ pub struct Client {
 
 #[derive(Deserialize)]
 struct Tokens {
-    #[serde(default)]
-    scope: String,
+    scope: Option<String>,
     access_token: String,
     refresh_token: Option<String>,
 }
@@ -192,7 +200,11 @@ fn has_scope(scopes: &str, required: &str) -> bool {
     })
 }
 
-fn session(bytes: &[u8], grant: Grant) -> Result<(Client, Secret), Error> {
+fn session(
+    bytes: &[u8],
+    grant: Grant,
+    omitted_scope: OmittedScope,
+) -> Result<(Client, Secret), Error> {
     let tokens: Tokens = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
     let access = Secret::new(tokens.access_token.into_bytes());
     let refresh = match (tokens.refresh_token, grant) {
@@ -203,12 +215,22 @@ fn session(bytes: &[u8], grant: Grant) -> Result<(Client, Secret), Error> {
     if access.expose().is_empty() || refresh.expose().is_empty() {
         return Err(Error::Access);
     }
+    let (can_file, can_send) = match tokens.scope.as_deref() {
+        Some(scopes) => (
+            has_scope(scopes, "Mail.ReadWrite"),
+            has_scope(scopes, "Mail.Send"),
+        ),
+        None => match omitted_scope {
+            OmittedScope::Requested => (true, true),
+            OmittedScope::Stored { can_file, can_send } => (can_file, can_send),
+        },
+    };
     Ok((
         Client {
             graph: Endpoint::new(GRAPH),
             access,
-            can_send: has_scope(&tokens.scope, "Mail.Send"),
-            can_file: has_scope(&tokens.scope, "Mail.ReadWrite"),
+            can_file,
+            can_send,
         },
         refresh,
     ))
@@ -361,6 +383,7 @@ impl Client {
         tenant: Option<&str>,
         client: &str,
         grant: Grant,
+        omitted_scope: OmittedScope,
     ) -> Result<(Self, Secret), Error> {
         let body = form(client, &grant)?;
         let request = Request::post(token_path(tenant)?)
@@ -371,7 +394,7 @@ impl Client {
             ))))
             .map_err(|_| Error::Invalid)?;
         let response = Endpoint::new(LOGIN).send(request, 256 * 1024).await?;
-        session(&response, grant)
+        session(&response, grant, omitted_scope)
     }
 
     fn request(&self, url: &Url) -> Result<Request<Full<Bytes>>, Error> {
