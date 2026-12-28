@@ -112,6 +112,14 @@ public final class ActivityModel {
         follow()
     }
 
+    /// Read every section again now, coalescing with a read in flight.
+    /// Window presentation uses this for changes that don't announce
+    /// on the account-health stream, such as a finished import or index
+    /// pass.
+    public func refresh() {
+        _ = beginRead()
+    }
+
     /// Resolve one breaker event. Each user action takes a fresh key;
     /// a second call for an event already in flight is ignored. A
     /// success clears any previous action error and re-reads health.
