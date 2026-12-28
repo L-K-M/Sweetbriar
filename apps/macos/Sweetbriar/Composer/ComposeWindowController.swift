@@ -116,6 +116,8 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
     /// while it shows.
     private var washBelowSubject: NSLayoutConstraint?
     private var washBelowReplyLine: NSLayoutConstraint?
+    /// The neutral plate every warning banner draws in a tinted mode.
+    private var bannerPlate: CGColor?
     /// What Send shows now; nil is the plain Send.
     private(set) var sendAsAccount: ComposeCuePresentation.SendAsAccount?
     /// The recipient check (spec/08 "Recipient check"): its source, the
@@ -1283,6 +1285,7 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         for case let banner as RecipientFenceBanner in recipientFenceBanners.arrangedSubviews {
             banner.setControlsEnabled(enabled)
         }
+        applyBannerPlate(bannerPlate)
         let blocked = Set(recipientFence.blocked.map { RecipientFencePresentation.canonical($0.address) })
         for field in recipientFields { field.blockedAddresses = blocked }
     }
@@ -1603,7 +1606,16 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         if tinted {
             appearance.performAsCurrentDrawingAppearance { plate = NSColor.windowBackgroundColor.cgColor }
         }
-        for banner in [crossAccountBannerView, externalEditBanner] {
+        applyBannerPlate(plate)
+    }
+
+    /// Tinted modes put every warning banner on the window's neutral
+    /// plate, including recipient-fence banners created later.
+    func applyBannerPlate(_ plate: CGColor?) {
+        bannerPlate = plate
+        let banners: [NSView] = [crossAccountBannerView, externalEditBanner]
+            + recipientFenceBanners.arrangedSubviews
+        for banner in banners {
             banner.wantsLayer = true
             banner.layer?.backgroundColor = plate
             banner.layer?.cornerRadius = plate == nil ? 0 : 6
