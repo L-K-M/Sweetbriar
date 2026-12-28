@@ -298,7 +298,11 @@ impl Engine {
             })
             .await?;
         let attempt_id = self.resources().new_uuid_string();
-        let now = self.resources().now();
+        let compose_time = self.resources().now();
+        #[cfg(test)]
+        if let Some(hook) = self.send_publish_hook.lock().unwrap().take() {
+            hook();
+        }
         let resources = Arc::clone(self.resources());
         let compose_revision = revision.clone();
         let compose_identity = identity.clone();
@@ -310,10 +314,11 @@ impl Engine {
                     &compose_identity,
                     in_reply_to,
                     references,
-                    schedule.map_or(now, |schedule| schedule.at),
+                    schedule.map_or(compose_time, |schedule| schedule.at),
                 )
             })
             .await?;
+        let queued_at = self.resources().now();
         let attempt = SendAttempt {
             attempt_id: attempt_id.clone(),
             draft_id,
@@ -332,13 +337,20 @@ impl Engine {
         let receipt = self
             .resources()
             .write(WritePriority::User, move |tx| {
-                let receipt = run_once(tx, &key, command, now, |tx| {
+                let receipt = run_once(tx, &key, command, queued_at, |tx| {
                     refuse_blocked(tx, &fenced)?;
                     match schedule {
                         Some(schedule) => {
-                            schedule_send(tx, &attempt, &object, schedule, undo_seconds, now)?;
+                            schedule_send(
+                                tx,
+                                &attempt,
+                                &object,
+                                schedule,
+                                undo_seconds,
+                                queued_at,
+                            )?;
                         }
-                        None => send_draft(tx, &attempt, &object, undo_seconds, now)?,
+                        None => send_draft(tx, &attempt, &object, undo_seconds, queued_at)?,
                     }
                     Ok(encode_receipt_id("attempt_id", &attempt.attempt_id))
                 })?;
