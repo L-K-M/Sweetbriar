@@ -123,6 +123,39 @@ func htmlReaderInstallsItsRuleListOnce() async throws {
     #expect(pane.rulesAddedCount == 1)
 }
 
+/// WebKit ends a page's process when memory is short. The message comes
+/// back by itself; a body that ends it again is reported instead.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func htmlReaderShowsABodyAgainAfterItsProcessEnds() async throws {
+    var ticket: UInt64 = 1
+    let pane = HTMLReaderView(currentTicket: { ticket })
+    let body = try htmlFixture("<html><body>Body</body></html>")
+    defer { try? FileManager.default.removeItem(at: body.directory) }
+    var failures: [any Error] = []
+    pane.loadFailed = { _, error in failures.append(error) }
+    pane.webViewWebContentProcessDidTerminate(pane.webView)
+    #expect(pane.showCount == 0, "nothing was shown")
+
+    await pane.show(body, ticket: ticket)
+    try #require(await waitForHTML { !pane.webView.isHidden })
+    pane.webViewWebContentProcessDidTerminate(pane.webView)
+    try #require(await waitForHTML { pane.showCount == 2 && !pane.webView.isHidden })
+    #expect(failures.isEmpty)
+
+    pane.webViewWebContentProcessDidTerminate(pane.webView)
+    #expect(pane.webView.isHidden)
+    #expect(failures.count == 1 && failures[0] is HTMLReaderView.BodyProcessEnded)
+    #expect(pane.showCount == 2)
+
+    // Another message still shows, and has its own second chance.
+    ticket = 2
+    await pane.show(body, ticket: ticket)
+    try #require(await waitForHTML { !pane.webView.isHidden })
+    pane.webViewWebContentProcessDidTerminate(pane.webView)
+    try #require(await waitForHTML { pane.showCount == 4 && !pane.webView.isHidden })
+    #expect(failures.count == 1)
+}
+
 private final class ConnectionCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
@@ -671,6 +704,22 @@ func htmlFindBarKeysStepTheBodyAndAHiddenPaneLetsGo() async throws {
     // the field editor's own find.
     #expect(pane.findBar.performKeyEquivalent(with: try command("f")))
     #expect(editor.selectedRange() == NSRange(location: 0, length: 4))
+
+    // Marked text belongs to the input method. Find must neither search
+    // its intermediate bytes nor consume the keys that commit or cancel it.
+    editor.setMarkedText(
+        "に", selectedRange: NSRange(location: 1, length: 0),
+        replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+    #expect(editor.hasMarkedText())
+    pane.findBar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    #expect(!pane.findBar.performKeyEquivalent(with: try command("g")))
+    #expect(!pane.findBar.control(
+        pane.findBar.field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+    #expect(!pane.findBar.control(
+        pane.findBar.field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+    #expect(steps == [false, true, false])
+    #expect(pane.isShowingFindBar)
+    editor.unmarkText()
 
     // A new message keeps the bar open and clears the old result.
     find("absent", false)

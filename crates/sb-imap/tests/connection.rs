@@ -85,7 +85,11 @@ async fn implicit_tls_setup() {
             "T1 CAPABILITY",
             "T2 LOGIN owner@example.org bridge-password",
             "T3 CAPABILITY",
-            "T4 ID (\"name Sweetbriar version 0.0.1\")",
+            concat!(
+                "T4 ID (\"name Sweetbriar version ",
+                env!("CARGO_PKG_VERSION"),
+                "\")"
+            ),
         ],
         "no STARTTLS in the implicit-TLS sequence"
     );
@@ -642,7 +646,11 @@ async fn login_capabilities_skip_refresh() {
         [
             "T1 CAPABILITY",
             "T2 LOGIN owner@example.org bridge-password",
-            "T3 ID (\"name Sweetbriar version 0.0.1\")",
+            concat!(
+                "T3 ID (\"name Sweetbriar version ",
+                env!("CARGO_PKG_VERSION"),
+                "\")"
+            ),
         ]
     );
     assert_eq!(server.unexpected_count(), 0);
@@ -832,7 +840,11 @@ async fn starttls_setup_and_logout() {
             "T3 CAPABILITY",
             "T4 LOGIN owner@example.org bridge-password",
             "T5 CAPABILITY",
-            "T6 ID (\"name Sweetbriar version 0.0.1\")",
+            concat!(
+                "T6 ID (\"name Sweetbriar version ",
+                env!("CARGO_PKG_VERSION"),
+                "\")"
+            ),
         ],
         "greeting, pre-TLS CAPABILITY, upgrade, post-TLS setup; no second greeting"
     );

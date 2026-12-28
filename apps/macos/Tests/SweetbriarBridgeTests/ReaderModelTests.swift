@@ -415,6 +415,35 @@ func handedAttachmentsSurviveSelectionClearCloseAndDeinit() async throws {
     #expect(!fake.released.contains("attachment-4"))
 }
 
+/// The copy is a file of its own: whole, still marked as downloaded, and
+/// its lease goes back at once.
+@Test @MainActor
+func readerSavesAnAttachmentAndReleasesItsLease() async throws {
+    let file = try readerFile()
+    let manifest = try attachmentManifestFile(for: file)
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer {
+        for url in [file, manifest, folder] { try? FileManager.default.removeItem(at: url) }
+    }
+    let mark = Array("0083;00000000;Sweetbriar;".utf8)
+    #expect(setxattr(file.path, "com.apple.quarantine", mark, mark.count, 0, 0) == 0)
+    let fake = FakeReaderSource(path: file.path)
+    let model = ReaderModel(source: fake, preferred: .sanitizedHtml)
+    await model.show(occurrenceID: 1)
+    let destination = folder.appendingPathComponent("copy.txt")
+    for _ in 0..<2 {
+        try await model.saveAttachment(partID: "1.2", to: destination)
+        #expect(try Data(contentsOf: destination) == Data(contentsOf: file))
+        #expect(getxattr(destination.path, "com.apple.quarantine", nil, 0, 0, 0) > 0)
+    }
+    #expect(fake.released.filter { $0 == "attachment-1" }.count == 2)
+    await #expect(throws: CoreFailure.self) {
+        try await model.saveAttachment(partID: "unknown", to: destination)
+    }
+    model.close()
+}
+
 @Test(arguments: [false, true]) @MainActor
 func readerReleasesLateAttachmentWithoutHandingOutFile(close: Bool) async throws {
     let file = try readerFile()
@@ -479,4 +508,96 @@ func handedAttachmentFileLivesUntilCoreShutdown() async throws {
     await bridge.closeWindow(id: window.windowId)
     await bridge.shutdown()
     #expect(!FileManager.default.fileExists(atPath: url.path))
+}
+
+/// A reader source whose metadata writes commit but whose follow-up
+/// metadata read can be failed independently.
+private final class MetadataWriteSource: ReaderSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private let path: String
+    private var message: ReaderMessage
+    private var failingReads = false
+
+    init(path: String, message: ReaderMessage) {
+        self.path = path
+        self.message = message
+    }
+
+    func failReads(_ failing: Bool) {
+        lock.withLock { failingReads = failing }
+    }
+
+    func messageForOccurrence(occurrenceId: Int64) async throws -> Int64 { occurrenceId }
+
+    func getMessage(messageId: Int64) async throws -> ReaderMessage {
+        try lock.withLock {
+            if failingReads {
+                throw CoreFailure.unavailable(reason: "metadata unavailable")
+            }
+            return message
+        }
+    }
+
+    func openBody(messageID: Int64, preferred: BodyKind) async throws -> BodyLease {
+        BodyLease(
+            leaseId: "\(messageID)-\(preferred)", kind: preferred, filePath: path,
+            byteLength: 0, remoteContentBlocked: 0, warnings: [], manifestPath: nil)
+    }
+
+    func openAttachment(messageID: Int64, partID: String) async throws -> AttachmentLease {
+        throw CoreFailure.unavailable(reason: "no attachment in this fixture")
+    }
+
+    func releaseLease(_ leaseID: String) {}
+
+    func addTag(idempotencyKey: String, selection: MessageSelection, tag: String) async throws
+        -> Receipt
+    {
+        lock.withLock {
+            message.tags.append(ReaderTag(tagId: "tag-1", name: tag, colorSrgb: "#112233"))
+        }
+        return Receipt(
+            command: "add_tag",
+            resultJson: "{\"tag_id\":\"tag-1\",\"added\":1}", createdAtMs: 1)
+    }
+
+    func removeTag(idempotencyKey: String, selection: MessageSelection, tag: String) async throws
+        -> Receipt
+    {
+        lock.withLock { message.tags.removeAll { $0.name == tag } }
+        return Receipt(
+            command: "remove_tag",
+            resultJson: "{\"tag_id\":\"tag-1\",\"removed\":1}", createdAtMs: 1)
+    }
+
+    func setNote(idempotencyKey: String, messageId: Int64, text: String) async throws -> Receipt {
+        lock.withLock { message.note = text.isEmpty ? nil : text }
+        return Receipt(command: "set_note", resultJson: "{}", createdAtMs: 1)
+    }
+}
+
+@Test @MainActor
+func readerCommittedNoteAndTagSurviveAFailedMetadataRefresh() async throws {
+    let file = try readerFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let message = ReaderMessage(
+        messageId: 1,
+        headers: .init(from: [], to: [], cc: [], date: nil, subject: "Message 1", messageId: nil),
+        accountId: "test", accountDisplayName: "Test", occurrences: [],
+        threadId: nil, tags: [], note: "old note", bodyAvailability: .acquired)
+    let source = MetadataWriteSource(path: file.path, message: message)
+    let model = ReaderModel(source: source)
+    await model.show(occurrenceID: 1)
+    source.failReads(true)
+
+    try await model.setNote("new note", messageID: 1)
+    #expect(model.currentMessage?.note == "new note")
+
+    try await model.setTag("Work", applied: true, occurrenceID: 1, messageID: 1)
+    #expect(model.currentMessage?.tags.map(\.name) == ["Work"])
+    #expect(model.currentMessage?.tags.first?.tagId == "tag-1")
+
+    try await model.setTag("Work", applied: false, occurrenceID: 1, messageID: 1)
+    #expect(model.currentMessage?.tags.isEmpty == true)
+    model.close()
 }

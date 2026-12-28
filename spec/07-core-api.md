@@ -91,10 +91,12 @@ async fn Core::shutdown(self);   // flush writer, release the lease
   flags `\Seen` and `\Flagged`, as in the intent payload (02); another
   name, a name given twice (in one list or in both), or two empty lists
   is `InvalidInput`. The
-  selection's occurrences must belong to one Proton (`proton_api`)
-  account; an empty selection, occurrences of several accounts, or of
-  the local archive are `InvalidInput` on `selection`, and the shell
-  calls once per account. Changing the local archive's flags is
+  selection's occurrences must belong to one Proton (`proton_api`) or
+  IMAP account, or one Microsoft 365 account that may file; an empty
+  selection, occurrences of several accounts, or of the local archive
+  are `InvalidInput` on `selection`, and the shell calls once per
+  account. An IMAP account's change applies to the occurrences given and
+  answers no `UndoToken`, as its inverse is another flag change. Changing the local archive's flags is
   deferred to a later step.
   Each change is planned per logical message in one transaction
   (04-sync-proton "Running an intent"), skipping messages whose flag
@@ -458,6 +460,14 @@ async fn Core::shutdown(self);   // flush writer, release the lease
     (`Retry-After`) keeps its time.
   - `report_hang(milliseconds)` is a signal too: the shell's main thread
     didn't answer for that long. It adds a line to the event log (10).
+  - `check_for_new_mail()` is a lifecycle signal too, for Mailbox → Get
+    New Mail (08): no key, no receipt, nothing stored. It wakes every
+    account worker resting between polls, as a local change does: a
+    Proton worker polls its events at once (04-sync-proton) and an
+    IMAP worker, Bridge or generic, runs its intents and body queue,
+    then an INBOX pass (04-sync-imap "Pace"). A call within 5 s either side of one
+    that woke them changes nothing, so a held key or repeated presses
+    can't stream polls at a server.
 - **Identities (M4.1):** the commands take an idempotency key and
   return a receipt naming the identity.
   - `upsert_identity(params)` inserts or updates the identity its id
@@ -1431,7 +1441,9 @@ fn release_lease(lease_id: LeaseId);
   `withTaskCancellationHandler` and cancels the token when the task is
   cancelled; the core then stops at the next await point with
   `Cancelled`. UniFFI 0.32.2's generated Swift never cancels the Rust
-  future, so the token is the only cancel path.
+  future, so the token is the only cancel path. The lifecycle signals
+  `set_app_active` and `check_for_new_mail` take none: they raise a
+  signal and return, so there is nothing to cancel.
   - A query stops wherever it waits.
   - A command honours the token only until the core begins it. Once
     begun it runs to completion, so commands that already committed

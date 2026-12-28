@@ -271,7 +271,7 @@ public final class ReadingSettingsModel {
 }
 
 /// The reader's mark-read timer (spec/08 "Reader" Marking read): a shown
-/// unread message of a Proton account is marked read as
+/// unread message of an account that takes flags is marked read as
 /// `reader.mark_read` says. Each `show` cancels the pending mark, so
 /// another selection, a multi-row selection, a closed pane or marking
 /// the message unread ends it; a message marked unread while shown
@@ -298,8 +298,8 @@ public final class MarkReadTimer {
         self.sleep = sleep
     }
 
-    /// The reader shows `target`, a Proton account's message, or nil for
-    /// nothing, several rows or another account kind.
+    /// The reader shows `target`, or nil for nothing, several rows or an
+    /// account whose mail takes no flags.
     public func show(_ target: FlagTarget?) {
         cancel()
         guard let target, target.unread else { return }
