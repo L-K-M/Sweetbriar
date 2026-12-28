@@ -256,6 +256,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         windowFlags = nil
         mailboxFlags = nil
         pendingAccountReveal = nil
+        pendingPaneReveal = nil
+        explicitChoiceBeforeDefault = false
         let windowReaders = messageWindows.closeAll(notes)
         filing?.retire()
         filing = nil
@@ -515,6 +517,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         sidebar.onChoose = { [weak self, weak messageList, weak listPane] spec in
             guard let self, contentSerial == serial else { return }
+            self.pendingPaneReveal = nil
+            self.explicitChoiceBeforeDefault = true
             let wasNonMessage = listPane?.pane == .drafts || listPane?.pane == .outBox
             listPane?.show(.messages)
             self.admitSearchField()
@@ -524,6 +528,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         sidebar.onChooseDrafts = { [weak self, weak drafts, weak listPane] in
             guard let self, contentSerial == serial else { return }
+            self.pendingPaneReveal = nil
+            self.explicitChoiceBeforeDefault = true
             listPane?.show(.drafts)
             self.admitSearchField()
             self.reader?.select([])
@@ -534,6 +540,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         sidebar.onChooseOutBox = { [weak self, weak outBox, weak listPane] in
             guard let self, contentSerial == serial else { return }
+            self.pendingPaneReveal = nil
+            self.explicitChoiceBeforeDefault = true
             listPane?.show(.outBox)
             self.admitSearchField()
             self.reader?.select([])
@@ -653,12 +661,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             sidebar.reloadSections()
             updateTitle()
             onInboxStateChanged?()
+            if let id = self.pendingPaneReveal {
+                self.pendingPaneReveal = nil
+                sidebar.choose(entryID: id)
+            }
             await beforeDefaultChoice?()
             guard !Task.isCancelled, contentSerial == serial else { return }
             // A list chosen while the sidebar loaded stays chosen.
-            if messageList.shownSpec == nil {
+            if messageList.shownSpec == nil && !explicitChoiceBeforeDefault {
                 sidebar.choose(entryID: SidebarModel.unifiedInboxID, revealSection: false)
             }
+            explicitChoiceBeforeDefault = false
             // A notification tapped during the open lands after the
             // sidebar exists.
             revealPendingAccountInbox()
@@ -753,14 +766,39 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// opening is remembered and consumed once the sidebar exists; one
     /// that names no listed destination after one reload is dropped.
     func revealAccountInbox(accountId: String) {
+        pendingPaneReveal = nil
         pendingAccountReveal = accountId
         revealPendingAccountInbox()
     }
 
     /// Show the Out Box, for a notification about a missed send.
     func showOutBox() {
-        sidebar?.choose(entryID: SidebarModel.unifiedOutBoxID)
+        pendingAccountReveal = nil
+        _ = chooseEntryID(SidebarModel.unifiedOutBoxID)
     }
+
+    /// Choose an entry now when the sidebar knows it, or remember a
+    /// fixed unified entry until startup installs the sidebar.
+    @discardableResult
+    private func chooseEntryID(_ id: String) -> Bool {
+        if let sidebar, sidebarModel?.entry(id: id) != nil {
+            pendingPaneReveal = nil
+            explicitChoiceBeforeDefault = true
+            sidebar.choose(entryID: id)
+            return true
+        }
+        guard Self.fixedUnifiedEntryIDs.contains(id) else { return false }
+        pendingPaneReveal = id
+        explicitChoiceBeforeDefault = true
+        return true
+    }
+
+    private static let fixedUnifiedEntryIDs: Set<String> = [
+        SidebarModel.unifiedInboxID,
+        SidebarModel.unifiedFlaggedID,
+        SidebarModel.unifiedDraftsID,
+        SidebarModel.unifiedOutBoxID,
+    ]
 
     /// What the window shows of the accounts' Inboxes, as the new-mail
     /// notifier's withdrawal rule needs it (spec/10 "Notifications").
@@ -803,6 +841,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// A notification's account whose inbox is not open yet; a tap during
     /// a cold launch is served once `install` has built the sidebar.
     private var pendingAccountReveal: String?
+    /// A unified pane chosen before the sidebar was installed, consumed
+    /// after its first reload; a later explicit choice replaces it.
+    private var pendingPaneReveal: String?
+    /// Whether an explicit choice arrived before the startup Inbox
+    /// default, so that default must not overwrite it.
+    private var explicitChoiceBeforeDefault = false
 
     /// Settings renamed, paused, resumed or disconnected an account:
     /// re-read the sidebar, which also refreshes the window's title and
@@ -1435,10 +1479,9 @@ extension MainWindowController: ReaderCommands, MailboxCommands {
     /// Mailbox → Inbox, Flagged, Drafts (local) or Out Box (⌘1–⌘4):
     /// chosen as a click in the sidebar would.
     @objc func goToMailbox(_ sender: Any?) {
-        guard let id = (sender as? NSMenuItem)?.representedObject as? String, let sidebar,
-            sidebarModel?.entry(id: id) != nil
+        guard let id = (sender as? NSMenuItem)?.representedObject as? String,
+            chooseEntryID(id)
         else { return NSSound.beep() }
-        sidebar.choose(entryID: id)
     }
 
     /// Whether a View or Mailbox command is live, checking the reader's
