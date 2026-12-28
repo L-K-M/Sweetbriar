@@ -124,14 +124,14 @@ private struct AppearanceSettingsLoader: View {
                                 onAddImapAccount: onAddImapAccount,
                                 onAddGraphAccount: onAddGraphAccount,
                                 onImportAccounts: onImportAccounts,
-                                refresh: accountsRefresh
+                                refresh: accountsRefresh,
+                                canWrite: backups.canWrite
                             )
                             .id(editor.revision)
                         } else {
                             ProgressView("Opening accounts…")
                         }
                     }
-                    .disabled(!backups.canWrite)
                     .tabItem { Label("Accounts", systemImage: "person.crop.circle") }.tag(SettingsTab.accounts)
                     Group {
                         if model.isClosed {

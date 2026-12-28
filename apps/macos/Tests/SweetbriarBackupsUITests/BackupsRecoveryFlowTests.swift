@@ -18,9 +18,7 @@ final class BackupsRecoveryFlowTests: XCTestCase {
         archive.wait(field, "value == %@", "")
         field.typeText(missing.path)
         archive.wait(field, "value == %@", missing.path)
-        field.typeKey(.tab, modifierFlags: [])
-        archive.wait(field, "value == %@", missing.path)
-        archive.settings.buttons["backupApply"].click()
+        field.typeKey(.return, modifierFlags: [])
         archive.wait(archive.settings.staticTexts["backupResult"], "value == %@", "Destination saved.")
         XCTAssertTrue(archive.quit())
 

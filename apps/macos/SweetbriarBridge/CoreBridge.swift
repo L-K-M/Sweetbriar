@@ -764,6 +764,14 @@ public final class CoreBridge: Sendable {
         try await core.setAppActive(active: active)
     }
 
+    /// `check_for_new_mail` (spec/07 "Account management"): a lifecycle
+    /// signal for Mailbox → Get New Mail. Every account worker resting
+    /// between polls syncs now; a repeat within 5 s changes nothing.
+    public func checkForNewMail() async throws {
+        // Like `setAppActive`, it only raises a signal: no cancel token.
+        try await core.checkForNewMail()
+    }
+
     /// Take a generation under a caller-made key. Once begun, cancellation
     /// cannot hide its receipt. Await the optional copy handle separately.
     public func startBackup(idempotencyKey: String) async throws -> BackupStarted {
@@ -1178,16 +1186,20 @@ public protocol GraphAccountSetupSource: Sendable {
     /// The connected account's ID. Microsoft's page decides which mailbox
     /// that is, and without a `tenant` which organization.
     @discardableResult
-    func connectGraph(tenant: String?, client: String, code: Data, verifier: Data) async throws -> String
+    func connectGraph(
+        idempotencyKey: String, tenant: String?, client: String, code: Data, verifier: Data
+    ) async throws -> String
 }
 
 extension CoreBridge: GraphAccountSetupSource {
     @discardableResult
-    public func connectGraph(tenant: String?, client: String, code: Data, verifier: Data) async throws -> String {
+    public func connectGraph(
+        idempotencyKey: String, tenant: String?, client: String, code: Data, verifier: Data
+    ) async throws -> String {
         let token = SweetbriarCore.CancelToken()
         return try await Self.withCancellation(token: token) {
             try await self.core.connectGraph(
-                token: token, key: UUID().uuidString.lowercased(), tenant: tenant,
+                token: token, key: idempotencyKey, tenant: tenant,
                 client: client, code: code, verifier: verifier
             )
         }

@@ -14,6 +14,7 @@ final class TagPickerView: NSView {
     var onRemove: (@MainActor (ReaderTag) -> Void)?
 
     private let chips = NSStackView()
+    private let chipScroll = NSScrollView()
     private let field = NSTextField(string: "")
     private let addButton = NSButton(title: "Add", target: nil, action: nil)
 
@@ -38,7 +39,22 @@ final class TagPickerView: NSView {
         addButton.setAccessibilityIdentifier("readerTag.add")
         addButton.setAccessibilityLabel("Add tag")
 
-        let row = NSStackView(views: [chips, field, addButton])
+        chipScroll.documentView = chips
+        chipScroll.hasHorizontalScroller = true
+        chipScroll.hasVerticalScroller = false
+        chipScroll.autohidesScrollers = true
+        chipScroll.borderType = .noBorder
+        chipScroll.drawsBackground = false
+        chipScroll.setAccessibilityIdentifier("readerTag.chips")
+        chips.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            chips.leadingAnchor.constraint(equalTo: chipScroll.contentView.leadingAnchor),
+            chips.topAnchor.constraint(equalTo: chipScroll.contentView.topAnchor),
+            chips.bottomAnchor.constraint(equalTo: chipScroll.contentView.bottomAnchor),
+            chips.trailingAnchor.constraint(greaterThanOrEqualTo: chipScroll.contentView.trailingAnchor),
+        ])
+
+        let row = NSStackView(views: [chipScroll, field, addButton])
         row.orientation = .horizontal
         row.spacing = 6
         row.alignment = .centerY
@@ -46,15 +62,17 @@ final class TagPickerView: NSView {
         addSubview(row)
         NSLayoutConstraint.activate([
             row.leadingAnchor.constraint(equalTo: leadingAnchor),
-            row.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor),
             row.topAnchor.constraint(equalTo: topAnchor),
             row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            chipScroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 40),
+            chipScroll.widthAnchor.constraint(lessThanOrEqualToConstant: 240),
+            chipScroll.heightAnchor.constraint(equalToConstant: 24),
             field.widthAnchor.constraint(greaterThanOrEqualToConstant: 80),
             // The field takes what is left of the row, so without a cap
             // it spans the whole reader and strands the button that
             // commits it at the far edge.
             field.widthAnchor.constraint(lessThanOrEqualToConstant: 200),
-            chips.widthAnchor.constraint(lessThanOrEqualToConstant: 240),
         ])
         setAccessibilityIdentifier("readerTag.picker")
     }

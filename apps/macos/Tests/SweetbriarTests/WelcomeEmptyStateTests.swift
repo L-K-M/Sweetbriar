@@ -80,7 +80,7 @@ struct WelcomeEmptyStateTests {
                 .fixedSize(horizontal: false, vertical: true))
                 .sizeThatFits(in: CGSize(width: host.frame.width, height: .greatestFiniteMagnitude))
         }
-        await controller.retireContent()
+        await controller.retireContent(.save)
         await appearance.reset()
         window?.close()
         await bridge.shutdown()

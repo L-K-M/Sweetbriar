@@ -192,7 +192,8 @@ There is no CONDSTORE, so sync per mailbox works like this:
 8. **Use IDLE notifications** (`EXISTS`, `EXPUNGE`, `FETCH`) as triggers
    to run steps 3–6 for that mailbox. They are not a journal.
    - A server with `NOTIFY` (RFC 5465) is asked on the IDLE connection to
-     report the other mailboxes too. A `STATUS` of one is a hint that
+     report the other mailboxes too, with the `STATUS` indicator so the
+     server sends their status updates. A `STATUS` of one is a hint that
      brings step 5's look forward; its numbers aren't used. A refusal
      leaves the look to its interval, as does a session that fails with
      `NOTIFY`, which isn't asked for again while Sweetbriar runs.
@@ -201,7 +202,8 @@ There is no CONDSTORE, so sync per mailbox works like this:
 everything else follows the intervals above. Interactive fetches (opening
 a message) always run before background work.
 
-- A local change (a flag, a filing, a send) or an opened body wakes the
+- A local change (a flag, a filing, a send) an opened body or Get New Mail (07
+  `check_for_new_mail`) wakes the
   account's worker: the intents run, then the body queue, then an INBOX
   pass. A running pass stops for them between two mailboxes and between
   two header batches, then goes on where it was, after checking the

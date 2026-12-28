@@ -171,6 +171,16 @@ struct MessageWindowTintTests {
             #expect(near(reader.header.textColor, "#000000"))
             #expect(near(reader.remoteContent.textColor, "#000000"))
             #expect(controller.tint?.outline == nil)
+            var headerColors: [NSColor] = []
+            reader.header.attributedStringValue.enumerateAttribute(
+                .foregroundColor,
+                in: NSRange(location: 0, length: reader.header.attributedStringValue.length),
+                options: []
+            ) { value, _, _ in
+                if let color = value as? NSColor { headerColors.append(color) }
+            }
+            #expect(!headerColors.isEmpty)
+            #expect(headerColors.allSatisfy { $0 == controller.tint?.foreground })
 
             let backdrop = reader.backdrop
             backdrop.layoutSubtreeIfNeeded()

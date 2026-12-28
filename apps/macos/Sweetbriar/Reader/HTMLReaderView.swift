@@ -136,6 +136,9 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// The rendition the web view currently holds, so an appearance
     /// change can re-load it with the re-resolved canvas color.
     private var currentRendition: HTMLRendition?
+    /// Which body was last loaded again because its process had ended,
+    /// and when.
+    private var recovered: (ticket: UInt64, at: ContinuousClock.Instant)?
     private let compileRules: @MainActor () async throws -> WKContentRuleList
     /// How many rule lists were installed. The rules never change, so a
     /// web view installs them once; tests assert it.
@@ -443,14 +446,17 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// scheme, as Mail shows a message that doesn't adapt: half a design
     /// on a dark canvas can leave dark text on it. The base font is the
     /// plain-text reader's; a font the sender sets wins, as does a
-    /// background set later in the document.
+    /// background set later in the document. The body adds no margin of
+    /// its own: the pane already insets it beside the header, and
+    /// WebKit's default 8 px moved every line out of step with it.
     static func canvasStyle(_ appearance: NSAppearance, paint: CanvasPaint) -> String {
         let font = "font-family:-apple-system,sans-serif;font-size:\(Int(NSFont.systemFontSize))px"
+        let body = "\(font);margin:0;padding:0"
         let doctype = "<!DOCTYPE html>"
         switch paint {
         case .page:
             return doctype + "<style>:root{color-scheme:light}html,body{background:#ffffff}"
-                + "body{color:#000000;\(font)}</style>"
+                + "body{color:#000000;\(body)}</style>"
         case .adaptive:
             let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             var surface = "#ffffff", text = "#000000", link = "#0068da"
@@ -460,7 +466,7 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
                 link = hex(.linkColor)
             }
             return doctype + "<style>:root{color-scheme:\(dark ? "dark" : "light")}"
-                + "html,body{background:\(surface)}body{color:\(text);\(font)}"
+                + "html,body{background:\(surface)}body{color:\(text);\(body)}"
                 + "a[href]{color:\(link)}</style>"
         }
     }
@@ -542,6 +548,29 @@ final class HTMLReaderView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
         report(error, navigation: navigation)
+    }
+
+    /// WebKit's process ended, for want of memory or over this body, and
+    /// took the page with it. The body is loaded again once; one that ends
+    /// the process again soon is reported, not retried forever.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let (rendition, ticket) = (currentRendition, ticket)
+        guard let rendition, ticket == currentTicket() else { return }
+        let now = ContinuousClock.now
+        if let recovered, recovered.ticket == ticket, now - recovered.at < .seconds(30) {
+            clear(ticket: ticket)
+            loadFailed?(ticket, BodyProcessEnded())
+            return
+        }
+        recovered = (ticket, now)
+        Task { await show(rendition, ticket: ticket) }
+    }
+
+    /// Two ends in a row: this body can't be shown as HTML here.
+    struct BodyProcessEnded: LocalizedError {
+        var errorDescription: String? {
+            "it stopped the web view twice. View → Message Source still shows it."
+        }
     }
 
     private func isCurrent(_ candidate: WKNavigation?) -> Bool {

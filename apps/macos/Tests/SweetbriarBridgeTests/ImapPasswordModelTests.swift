@@ -39,14 +39,17 @@ private final class FakeImapPasswordSource: ImapPasswordSource, @unchecked Senda
 @MainActor
 @Suite("IMAP password change")
 struct ImapPasswordModelTests {
-    private func model(_ source: FakeImapPasswordSource) -> ImapPasswordModel {
+    private func model(
+        _ source: FakeImapPasswordSource, address: String? = nil,
+        username: String = "owner@example.org"
+    ) -> ImapPasswordModel {
         ImapPasswordModel(
             source: source,
             account: Account(
                 accountId: "account-1", kind: .imap, displayName: "Work", state: .needsAttention,
                 stateReason: "The server refused the username or password", sortOrder: 1,
-                username: "owner@example.org"),
-            idempotencyKey: "sheet-key")
+                username: username),
+            address: address, idempotencyKey: "sheet-key")
     }
 
     @Test func anEmptyPasswordCantBeSent() async {
@@ -80,5 +83,43 @@ struct ImapPasswordModelTests {
         #expect(model.password.isEmpty, "an accepted password is forgotten")
         let call = FakeImapPasswordSource.Call(key: "sheet-key", accountId: "account-1", bytes: 7)
         #expect(source.calls == [call, call])
+    }
+
+    @Test func aGroupedGmailAppPasswordIsCleanedBeforeTheServerSeesIt() async {
+        let source = FakeImapPasswordSource()
+        let model = model(source, address: "owner@gmail.com")
+        model.password = "abcd efgh ijkl mnop"
+
+        #expect(model.providerNote == "Gmail needs an app password. "
+            + "Create one in your Google Account settings.")
+
+        await model.submit()
+
+        #expect(model.phase == .changed)
+        #expect(source.calls.map(\.bytes) == [16])
+    }
+
+    @Test func aGmailUsernameSuppliesTheProviderWhenNoIdentityIsKnown() async {
+        let source = FakeImapPasswordSource()
+        let model = model(source, username: "Owner@GMAIL.com")
+        model.password = "abcd efgh ijkl mnop"
+
+        await model.submit()
+
+        #expect(model.phase == .changed)
+        #expect(source.calls.map(\.bytes) == [16])
+    }
+
+    @Test func anUnknownProviderKeepsAnInnerSpace() async {
+        let source = FakeImapPasswordSource()
+        let model = model(source, address: "owner@example.org")
+        model.password = "two words"
+
+        #expect(model.providerNote == nil)
+
+        await model.submit()
+
+        #expect(model.phase == .changed)
+        #expect(source.calls.map(\.bytes) == [9])
     }
 }

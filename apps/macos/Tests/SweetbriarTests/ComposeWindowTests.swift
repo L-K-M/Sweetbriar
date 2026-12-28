@@ -150,7 +150,9 @@ private actor HoldingSendSource: SendSource {
     private var gate: ComposeGate?
     /// The revisions handed to the queue, in order.
     private(set) var queuedRevisions: [String] = []
+    private var reminderError: (any Error)?
     func hold(_ gate: ComposeGate) { self.gate = gate }
+    func refuseReminder(_ error: any Error) { reminderError = error }
 
     func sendDraft(
         idempotencyKey: String, draftId: String, revisionId: String, acks: [String]
@@ -165,7 +167,10 @@ private actor HoldingSendSource: SendSource {
         idempotencyKey: String, draftId: String, revisionId: String, acks: [String],
         sendAtMs: Int64, unlessAnswered: Bool
     ) async throws -> SendQueued {
-        fatalError("not part of this test")
+        queuedRevisions.append(revisionId)
+        return SendQueued(
+            receipt: Receipt(command: "schedule_send", resultJson: "{}", createdAtMs: 0),
+            attemptId: "attempt-1")
     }
     func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt {
         fatalError("not part of this test")
@@ -173,7 +178,8 @@ private actor HoldingSendSource: SendSource {
     func setReplyReminder(
         idempotencyKey: String, attemptId: String, remindAtMs: Int64?
     ) async throws -> Receipt {
-        fatalError("not part of this test")
+        if let reminderError { throw reminderError }
+        return Receipt(command: "set_reply_reminder", resultJson: "{}", createdAtMs: 0)
     }
     func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt {
         Receipt(command: "cancel_send", resultJson: "{}", createdAtMs: 0)
@@ -547,6 +553,21 @@ struct ComposeWindowTests {
                 owner.windows.values.allSatisfy {
                     $0.window?.styleMask.contains(.fullSizeContentView) == false
                 })
+        }
+    }
+
+    @Test func newComposeWindowsCascadeInsteadOfStacking() async throws {
+        try await withComposeFixture { f in
+            let owner = f.makeOwner()
+            owner.newMessage()
+            owner.newMessage()
+            try #require(
+                await composeEventually {
+                    owner.windows.count == 2 && owner.windows.values.allSatisfy { $0.model.content != nil }
+                })
+            let origins = owner.windows.values.compactMap { $0.window?.frame.origin }
+            #expect(origins.count == 2)
+            #expect(origins.first != origins.last)
         }
     }
 
@@ -987,7 +1008,8 @@ struct ComposeWindowTests {
             let gate = ComposeGate()
             await f.source.holdCreate(gate)
             let owner = f.makeOwner()
-            owner.newMessage()
+            // A message with nothing in it would leave no draft to look for.
+            owner.newMessage(link: MailtoLink(subject: "Drained"))
             try #require(await composeEventually { await f.source.creates == 1 })
             #expect(owner.windows.isEmpty && f.backups.restoreBlockedReason?.contains("compose") == true)
             let completion = ComposeCompletion()
@@ -1006,7 +1028,7 @@ struct ComposeWindowTests {
             let drafts = try await f.bridge.drafts()
             let row = try #require(drafts.first)
             #expect(drafts.count == 1)
-            #expect(try await f.bridge.draft(id: row.draftId).revision?.seq == 1)
+            #expect(try await f.bridge.draft(id: row.draftId).revision?.subject == "Drained")
         }
     }
 
@@ -1072,7 +1094,11 @@ struct ComposeWindowTests {
             #expect(controller.attachmentControls.attachButton.isEnabled)
 
             let sending = Task { await controller.sendModel?.send() }
-            try #require(await composeEventually { controller.sendModel?.isBusy == true })
+            try #require(await composeEventually {
+                controller.sendModel?.isBusy == true
+                    && !controller.identityControls.popup.isEnabled
+                    && !controller.attachmentControls.attachButton.isEnabled
+            })
             // The send freezes the editor, recipients and subject; the
             // From popup and Attach… belong to the same fence. The window
             // follows the send in a task of its own.
@@ -1088,6 +1114,126 @@ struct ComposeWindowTests {
             try #require(await composeEventually { controller.sendModel?.isBusy == false })
             try #require(await composeEventually { controller.identityControls.popup.isEnabled })
             #expect(controller.attachmentControls.attachButton.isEnabled)
+        }
+    }
+
+    @Test func aReminderFailureAfterSchedulingFreezesTheComposerAndOffersOutBox() async throws {
+        let sendSource = HoldingSendSource()
+        await sendSource.refuseReminder(CoreFailure.unavailable(reason: "not now"))
+        try await withComposeFixture { f in
+            let controller = try await f.makeWindow(
+                sendSource: sendSource, settingsSource: StaticSendSettings())
+            try #require(await composeEventually { controller.identityControls.popup.isEnabled })
+            editCompose(controller, subject: "Later", body: "Body")
+            let openedOutBox = ComposeCompletion()
+            controller.onOpenOutBox = { openedOutBox.started = true }
+            controller.sendModel?.reminder = .oneDay
+
+            #expect(
+                await controller.sendModel?.schedule(
+                    at: Date(timeIntervalSince1970: 1_900_000_000)) == true)
+            try #require(await composeEventually {
+                controller.sendModel?.isBusy == true && !controller.subjectField.isEditable
+            })
+            #expect(!controller.textView.isEditable)
+            #expect(!controller.identityControls.popup.isEnabled)
+            #expect(!controller.attachmentControls.attachButton.isEnabled)
+            #expect(!controller.sendButton.isEnabled)
+            #expect(!controller.sendLaterButton.isEnabled)
+            #expect(await controller.sendModel?.send() == false)
+            #expect(await sendSource.queuedRevisions.count == 1)
+
+            let content = try #require(controller.window?.contentView)
+            let status = try #require(
+                firstComposeView(NSTextField.self, in: content) {
+                    $0.accessibilityIdentifier() == "composeSendStatus"
+                })
+            #expect(status.stringValue.hasPrefix("The message is scheduled."))
+            let openOutBox = try #require(
+                firstComposeView(NSButton.self, in: content) {
+                    $0.accessibilityIdentifier() == "composeOpenOutBox"
+                })
+            #expect(!openOutBox.isHiddenOrHasHiddenAncestor)
+            openOutBox.performClick(nil)
+            #expect(openedOutBox.started)
+        }
+    }
+
+    @Test func markedBodyTextDefersAutosaveSaveAndSendUntilCommit() async throws {
+        let sendSource = HoldingSendSource()
+        try await withComposeFixture { f in
+            let controller = try await f.makeWindow(
+                sendSource: sendSource, settingsSource: StaticSendSettings())
+            controller.window?.makeFirstResponder(controller.textView)
+            controller.textView.string = "Committed"
+            controller.textDidChange(
+                Notification(name: NSText.didChangeNotification, object: controller.textView))
+            controller.textView.setMarkedText(
+                "編集中", selectedRange: .init(location: 3, length: 0),
+                replacementRange: .init(location: 9, length: 0))
+            controller.textDidChange(
+                Notification(name: NSText.didChangeNotification, object: controller.textView))
+            #expect(controller.textView.hasMarkedText())
+            let markedRange = controller.textView.markedRange()
+
+            try await Task.sleep(for: .milliseconds(1_800))
+            #expect(await f.source.saves == 0)
+            #expect(controller.model.content?.bodySource == "Committed")
+            #expect(await controller.saveAndWait() == false)
+            #expect(await controller.sendModel?.send() == false)
+            #expect(await sendSource.queuedRevisions.isEmpty)
+            #expect(controller.textView.hasMarkedText() && controller.textView.markedRange() == markedRange)
+            #expect(controller.window?.firstResponder === controller.textView)
+
+            controller.textView.unmarkText()
+            controller.textDidChange(
+                Notification(name: NSText.didChangeNotification, object: controller.textView))
+            #expect(!controller.textView.hasMarkedText())
+            #expect(controller.model.content?.bodySource == "Committed編集中")
+
+            try await Task.sleep(for: .milliseconds(1_800))
+            #expect(await f.source.saves == 1)
+            let draft = try await f.bridge.draft(id: controller.model.draftId)
+            #expect(draft.revision?.bodySource == "Committed編集中")
+
+            #expect(await controller.sendModel?.send() == true)
+            try #require(await composeEventually {
+                if case .held = controller.sendModel?.state { return true } else { return false }
+            })
+            #expect(await sendSource.queuedRevisions.count == 1)
+            #expect(await controller.sendModel?.undo() == true)
+        }
+    }
+
+    @Test func markedSubjectTextIsNotSavedUntilCommit() async throws {
+        try await withComposeFixture { f in
+            let controller = try await f.makeWindow()
+            controller.showWindow(nil)
+            controller.window?.makeKeyAndOrderFront(nil)
+            controller.window?.makeFirstResponder(controller.subjectField)
+            let editor = try #require(controller.subjectField.currentEditor() as? NSTextView)
+            controller.subjectField.stringValue = "Committed subject"
+            editor.string = "Committed subject"
+            controller.controlTextDidChange(
+                Notification(name: NSControl.textDidChangeNotification, object: controller.subjectField))
+            editor.setMarkedText(
+                "編集中", selectedRange: .init(location: 3, length: 0),
+                replacementRange: .init(location: 17, length: 0))
+            controller.controlTextDidChange(
+                Notification(name: NSControl.textDidChangeNotification, object: controller.subjectField))
+            #expect(editor.hasMarkedText())
+            #expect(controller.model.content?.subject == "Committed subject")
+            #expect(await controller.saveAndWait() == false)
+            #expect(await f.source.saves == 0)
+
+            editor.unmarkText()
+            controller.subjectField.stringValue = editor.string
+            controller.controlTextDidChange(
+                Notification(name: NSControl.textDidChangeNotification, object: controller.subjectField))
+            #expect(!editor.hasMarkedText())
+            #expect(controller.model.content?.subject == "Committed subject編集中")
+            #expect(await controller.saveAndWait() == true)
+            #expect(await f.source.saves == 1)
         }
     }
 
@@ -1185,6 +1331,38 @@ struct ComposeWindowTests {
             #expect(await sendSource.queuedRevisions == [revision?.revisionId].compactMap { $0 })
             if case .held = controller.sendModel?.state { _ = await controller.sendModel?.undo() }
             _ = await sending.value
+        }
+    }
+
+    /// A send that has left the editor but not reached the Out Box: the
+    /// close and a quit both wait for it, and neither for the undo window.
+    @Test func aCloseWaitsUntilTheSendIsQueued() async throws {
+        let sendSource = HoldingSendSource()
+        try await withComposeFixture { f in
+            let controller = try await f.makeWindow(
+                sendSource: sendSource, settingsSource: StaticSendSettings())
+            editCompose(controller, subject: "Lunch", body: "At noon?")
+            let gate = ComposeGate()
+            await sendSource.hold(gate)
+            let sending = Task { await controller.sendModel?.send() }
+            try #require(await composeEventually { await sendSource.queuedRevisions.count == 1 })
+
+            var queued = false
+            let quit = Task {
+                await controller.finishQueueing()
+                queued = true
+            }
+            let close = Task { await controller.closeAndWait() }
+            try #require(await composeEventually { controller.isClosing })
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(!queued)
+            #expect(controller.sendModel?.state == .sending)
+
+            await gate.open()
+            await quit.value
+            #expect(await close.value)
+            #expect(await sending.value == true)
+            if case .held = controller.sendModel?.state { _ = await controller.sendModel?.undo() }
         }
     }
 
@@ -1899,8 +2077,10 @@ private final class RestoredWindows { var results: [(window: NSWindow?, refused:
 private actor ListedDrafts: DraftListSource {
     private var rows: [DraftSummary]
     private var failure: CoreFailure?
-    init(_ ids: [String]) {
-        rows = ids.map {
+    init(_ ids: [String]) { rows = Self.rows(ids) }
+    func list(_ ids: [String]) { rows = Self.rows(ids) }
+    private static func rows(_ ids: [String]) -> [DraftSummary] {
+        ids.map {
             DraftSummary(
                 draftId: $0, state: .editing, accountId: nil, identityId: nil, subject: "Subject \($0)",
                 to: [], cc: [], bcc: [], updatedAtMs: 0, attempt: nil)
@@ -2040,6 +2220,128 @@ struct ComposeDraftsNavigationTests {
         #expect(opened.ids == ["d2", "d2"])
     }
 
+    /// A save moves a draft to the top; Return must still open the draft
+    /// that was chosen, not the one now in its row.
+    @Test func theChosenDraftStaysChosenWhenTheOrderChanges() async throws {
+        let source = ListedDrafts(["d1", "d2", "d3"])
+        let list = DraftsListViewController(model: DraftListModel(source: source))
+        _ = list.view
+        let opened = OpenedRows()
+        list.onOpen = { opened.ids.append($0) }
+        list.reload()
+        try #require(await composeEventually { list.tableView.numberOfRows == 3 })
+        list.tableView.selectRowIndexes([1], byExtendingSelection: false)
+
+        await source.list(["d3", "d1", "d2"])
+        list.reload()
+        try #require(await composeEventually { list.model.rows.first?.id == "d3" })
+        try #require(await composeEventually { list.tableView.selectedRow == 2 })
+        list.openChosen()
+        #expect(opened.ids == ["d2"])
+
+        await source.list(["d3", "d1"])
+        list.reload()
+        try #require(await composeEventually { list.tableView.numberOfRows == 2 })
+        #expect(list.tableView.selectedRow == -1)
+        list.openChosen()
+        #expect(opened.ids == ["d2"])
+    }
+
+    @Test func deleteAsksAndChoosesTheNextDraft() async throws {
+        let source = ListedDrafts(["d1", "d2", "d3"])
+        let list = DraftsListViewController(model: DraftListModel(source: source))
+        _ = list.view
+        let deleted = OpenedRows()
+        list.onDelete = { deleted.ids.append($0) }
+        let question = DeleteQuestion()
+        list.confirmDelete = {
+            question.asked.append($0.id)
+            return question.answer
+        }
+        list.reload()
+        try #require(await composeEventually { list.tableView.numberOfRows == 3 })
+        list.tableView.selectRowIndexes([1], byExtendingSelection: false)
+        let key = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                context: nil, characters: "\u{7F}", charactersIgnoringModifiers: "\u{7F}",
+                isARepeat: false, keyCode: 51))
+        list.tableView.keyDown(with: key)
+        try #require(await composeEventually { question.asked == ["d2"] })
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(deleted.ids.isEmpty)
+
+        question.answer = true
+        list.tableView.keyDown(with: key)
+        try #require(await composeEventually { deleted.ids == ["d2"] })
+        await source.list(["d1", "d3"])
+        list.reload()
+        try #require(await composeEventually { list.tableView.numberOfRows == 2 })
+        #expect(list.tableView.selectedRow == 1, "d3 is chosen next")
+    }
+
+    /// The window's content reaches under the toolbar, which must not
+    /// cover the error and its Retry button.
+    @Test func theErrorSitsBelowTheToolbar() async throws {
+        let source = ListedDrafts(["d1"])
+        await source.fail(.unavailable(reason: "offline"))
+        let list = DraftsListViewController(model: DraftListModel(source: source))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 400),
+            styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.toolbar = NSToolbar(identifier: "test")
+        window.contentViewController = list
+        window.setContentSize(NSSize(width: 400, height: 400))
+        list.reload()
+        try #require(await composeEventually { !list.errorLabel.isHiddenOrHasHiddenAncestor })
+        list.view.layoutSubtreeIfNeeded()
+        let error = list.errorLabel.convert(list.errorLabel.bounds, to: nil)
+        #expect(window.contentLayoutRect.height < 400, "a toolbar covers the top")
+        #expect(error.maxY <= window.contentLayoutRect.maxY)
+
+        await source.fail(nil)
+        list.reload()
+        try #require(await composeEventually { list.errorLabel.isHiddenOrHasHiddenAncestor })
+        window.close()
+    }
+
+    /// ⌘N and ⌘W leave nothing behind; a word does.
+    @Test func aNewMessageWithNothingInItLeavesNoDraft() async throws {
+        try await withComposeFixture { f in
+            let owner = f.makeOwner()
+            owner.newMessage()
+            try #require(await composeEventually { owner.windows.values.first?.textView.isEditable == true })
+            let empty = try #require(owner.windows.values.first)
+            #expect(await empty.closeAndWait())
+            #expect(try await f.bridge.drafts().isEmpty)
+
+            owner.newMessage()
+            try #require(await composeEventually { owner.windows.values.first?.textView.isEditable == true })
+            let written = try #require(owner.windows.values.first)
+            editCompose(written, subject: "", body: "x")
+            #expect(await written.closeAndWait())
+            #expect(try await f.bridge.drafts().map(\.draftId) == [written.model.draftId])
+
+            owner.open(draftId: written.model.draftId)
+            try #require(await composeEventually { !owner.windows.isEmpty })
+            owner.delete(draftId: written.model.draftId)
+            try #require(await composeEventually { owner.windows.isEmpty })
+            // A double-click on the row that is going away opens nothing.
+            owner.open(draftId: written.model.draftId)
+            try #require(await composeEventually { (try? await f.bridge.drafts().isEmpty) == true })
+            #expect(owner.windows.isEmpty)
+
+            // One that was never saved is deleted once, not twice.
+            owner.newMessage()
+            try #require(await composeEventually { owner.windows.values.first?.textView.isEditable == true })
+            owner.delete(draftId: try #require(owner.windows.keys.first))
+            try #require(await composeEventually { owner.windows.isEmpty })
+            try #require(await composeEventually { (try? await f.bridge.drafts().isEmpty) == true })
+            #expect(f.errors.isEmpty)
+        }
+    }
+
     @Test func aDoubleClickOnNoRowOpensNothing() async throws {
         let list = DraftsListViewController(model: DraftListModel(source: ListedDrafts(["d1", "d2"])))
         _ = list.view
@@ -2075,3 +2377,9 @@ struct ComposeDraftsNavigationTests {
 
 @MainActor
 private final class OpenedRows { var ids: [String] = [] }
+
+@MainActor
+private final class DeleteQuestion {
+    var answer = false
+    var asked: [String] = []
+}

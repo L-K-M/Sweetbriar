@@ -5,6 +5,11 @@ import SweetbriarBridge
 /// management"): one row per stored account with its name, state and
 /// server commands, plus the notification previews toggle (spec/10).
 struct AccountsSettingsView: View {
+    enum Action {
+        case inspect
+        case mutate
+    }
+
     let model: AccountsSettingsModel
     let diagnostics: DiagnosticsModel
     let editor: ArchiveWriteTasks
@@ -22,6 +27,8 @@ struct AccountsSettingsView: View {
     var onImportAccounts: @MainActor () -> Void = {}
     /// Reads the list again when an account is added on the main window.
     var refresh: AccountsRefresh?
+    /// Read-only archives still expose account diagnostics and status.
+    var canWrite = true
 
     @State private var renaming: [String: String] = [:]
     @State private var disconnectCandidate: Account?
@@ -34,8 +41,13 @@ struct AccountsSettingsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Accounts").font(.title2.bold())
                 if let loadError = model.loadError {
-                    Text(loadError).foregroundStyle(.red)
-                        .accessibilityIdentifier("accountLoadError")
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(loadError).foregroundStyle(.red)
+                            .accessibilityIdentifier("accountLoadError")
+                        Button("Retry") { Task { await model.load() } }
+                            .disabled(model.isLoading)
+                            .accessibilityIdentifier("accountLoadRetry")
+                    }
                 }
                 if model.isLoading && model.accounts.isEmpty {
                     ProgressView("Loading accounts…")
@@ -44,6 +56,7 @@ struct AccountsSettingsView: View {
                 } else {
                     ForEach(model.accounts, id: \.accountId) { account in
                         accountRow(account)
+                            .disabled(!Self.allows(.mutate, canWrite: canWrite))
                     }
                 }
                 Menu("Add Account") {
@@ -59,6 +72,7 @@ struct AccountsSettingsView: View {
                         .accessibilityIdentifier(MainMenuBuilder.ItemID.importAccounts.rawValue)
                 }
                 .fixedSize()
+                .disabled(!Self.allows(.mutate, canWrite: canWrite))
                 .accessibilityIdentifier("accounts-add")
                 if let commandError = model.commandError {
                     Text(commandError).foregroundStyle(.red)
@@ -74,8 +88,10 @@ struct AccountsSettingsView: View {
                 }
                 Divider()
                 previewsSection
+                    .disabled(!Self.allows(.mutate, canWrite: canWrite))
                 Divider()
                 Button("Diagnostics…") { showDiagnostics = true }
+                    .disabled(!Self.allows(.inspect, canWrite: canWrite))
                     .accessibilityIdentifier("accounts-diagnostics")
                 Spacer(minLength: 0)
             }
@@ -134,14 +150,8 @@ struct AccountsSettingsView: View {
                     )
                 )
                 .accessibilityIdentifier("account-name-\(account.accountId)")
-                Button("Rename") {
-                    run {
-                        await model.rename(
-                            accountId: account.accountId,
-                            displayName: renaming[account.accountId] ?? account.displayName
-                        )
-                    }
-                }
+                .onSubmit { rename(account) }
+                Button("Rename") { rename(account) }
                 .disabled(model.busyAccountId != nil)
                 .accessibilityIdentifier("account-rename-\(account.accountId)")
             }
@@ -149,6 +159,17 @@ struct AccountsSettingsView: View {
                 Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
                     folderRow("Archive folder", .archive, of: account, in: mailboxes)
                     folderRow("Trash folder", .trash, of: account, in: mailboxes)
+                }
+            }
+            if let mailboxError = model.mailboxErrors[account.accountId] {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Folder list: \(mailboxError)")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .accessibilityIdentifier("accountMailboxError-\(account.accountId)")
+                    Button("Retry") { Task { await model.load() } }
+                        .disabled(model.isLoading)
+                        .accessibilityIdentifier("accountMailboxRetry-\(account.accountId)")
                 }
             }
             HStack(spacing: 8) {
@@ -178,6 +199,16 @@ struct AccountsSettingsView: View {
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 6).stroke(.secondary))
+    }
+
+    private func rename(_ account: Account) {
+        guard model.busyAccountId == nil else { return }
+        run {
+            await model.rename(
+                accountId: account.accountId,
+                displayName: renaming[account.accountId] ?? account.displayName
+            )
+        }
     }
 
     /// Where Archive or Move to Trash files this account's messages
@@ -254,6 +285,15 @@ struct AccountsSettingsView: View {
             return
         }
         admissionError = nil
+    }
+
+    /// Diagnostics only reads the archive and may save a separate file,
+    /// so a read-only archive keeps it available while mutations stop.
+    static func allows(_ action: Action, canWrite: Bool) -> Bool {
+        switch action {
+        case .inspect: true
+        case .mutate: canWrite
+        }
     }
 }
 

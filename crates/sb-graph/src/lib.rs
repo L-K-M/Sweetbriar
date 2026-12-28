@@ -20,12 +20,18 @@ const REDIRECT: &str = "ch.lkmc.sweetbriar://auth";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Invalid,
+    /// No connection was established, so no request byte could have
+    /// been written.
+    NotSent,
     Network,
     Access,
     /// Only an administrator can allow the app or this user to use it.
     Administrator,
     Unauthorized,
     Throttle(u64),
+    /// A send submission reached Microsoft, which answered 503 with
+    /// this delay. Its outcome is unknown, so it must not be retried.
+    ThrottleAfterSend(u64),
     Missing,
     Expired,
     TooLarge,
@@ -86,8 +92,26 @@ pub struct Flag {
     pub status: String,
 }
 
+/// The entries that say which item they are about. One that doesn't can't
+/// be stored or asked for again, and must not cost the page its others.
+fn identified<'de, D, T>(from: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Vec::<serde_json::Value>::deserialize(from)?
+        .into_iter()
+        .filter(|entry| entry.get("id").is_some_and(serde_json::Value::is_string))
+        .map(|entry| serde_json::from_value(entry).map_err(serde::de::Error::custom))
+        .collect()
+}
+
 #[derive(Deserialize)]
 pub struct Page<T> {
+    #[serde(
+        deserialize_with = "identified",
+        bound(deserialize = "T: serde::de::DeserializeOwned")
+    )]
     pub value: Vec<T>,
     #[serde(rename = "@odata.nextLink")]
     next: Option<String>,
@@ -111,6 +135,15 @@ impl<T> Page<T> {
 pub enum Grant {
     Code { code: Secret, verifier: Secret },
     Refresh(Secret),
+}
+
+/// What an omitted OAuth `scope` field means (RFC 6749 §5.1): the
+/// requested grants on a fresh code exchange, or the account's stored
+/// grants on a refresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OmittedScope {
+    Requested,
+    Stored { can_file: bool, can_send: bool },
 }
 
 /// Where a grant is redeemed: the tenant's own address, or the shared one
@@ -160,8 +193,7 @@ pub struct Client {
 
 #[derive(Deserialize)]
 struct Tokens {
-    #[serde(default)]
-    scope: String,
+    scope: Option<String>,
     access_token: String,
     refresh_token: Option<String>,
 }
@@ -174,7 +206,11 @@ fn has_scope(scopes: &str, required: &str) -> bool {
     })
 }
 
-fn session(bytes: &[u8], grant: Grant) -> Result<(Client, Secret), Error> {
+fn session(
+    bytes: &[u8],
+    grant: Grant,
+    omitted_scope: OmittedScope,
+) -> Result<(Client, Secret), Error> {
     let tokens: Tokens = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
     let access = Secret::new(tokens.access_token.into_bytes());
     let refresh = match (tokens.refresh_token, grant) {
@@ -185,12 +221,22 @@ fn session(bytes: &[u8], grant: Grant) -> Result<(Client, Secret), Error> {
     if access.expose().is_empty() || refresh.expose().is_empty() {
         return Err(Error::Access);
     }
+    let (can_file, can_send) = match tokens.scope.as_deref() {
+        Some(scopes) => (
+            has_scope(scopes, "Mail.ReadWrite"),
+            has_scope(scopes, "Mail.Send"),
+        ),
+        None => match omitted_scope {
+            OmittedScope::Requested => (true, true),
+            OmittedScope::Stored { can_file, can_send } => (can_file, can_send),
+        },
+    };
     Ok((
         Client {
             graph: Endpoint::new(GRAPH),
             access,
-            can_send: has_scope(&tokens.scope, "Mail.Send"),
-            can_file: has_scope(&tokens.scope, "Mail.ReadWrite"),
+            can_file,
+            can_send,
         },
         refresh,
     ))
@@ -343,6 +389,7 @@ impl Client {
         tenant: Option<&str>,
         client: &str,
         grant: Grant,
+        omitted_scope: OmittedScope,
     ) -> Result<(Self, Secret), Error> {
         let body = form(client, &grant)?;
         let request = Request::post(token_path(tenant)?)
@@ -353,7 +400,7 @@ impl Client {
             ))))
             .map_err(|_| Error::Invalid)?;
         let response = Endpoint::new(LOGIN).send(request, 256 * 1024).await?;
-        session(&response, grant)
+        session(&response, grant, omitted_scope)
     }
 
     fn request(&self, url: &Url) -> Result<Request<Full<Bytes>>, Error> {

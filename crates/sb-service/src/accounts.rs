@@ -358,12 +358,30 @@ pub fn certificate_fingerprint_from_pem(pem: &[u8]) -> Result<String, CoreError>
 }
 
 /// The next state of a Proton sign-in (spec/07).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum SignInState {
     NeedsSecondFactor,
     NeedsMailboxPassword,
     NeedsHumanVerification { url: String, methods: Vec<String> },
     Complete { account_id: String },
+}
+
+impl fmt::Debug for SignInState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NeedsSecondFactor => f.write_str("NeedsSecondFactor"),
+            Self::NeedsMailboxPassword => f.write_str("NeedsMailboxPassword"),
+            Self::NeedsHumanVerification { url: _, methods } => f
+                .debug_struct("NeedsHumanVerification")
+                .field("url", &"[redacted]")
+                .field("methods", methods)
+                .finish(),
+            Self::Complete { account_id } => f
+                .debug_struct("Complete")
+                .field("account_id", account_id)
+                .finish(),
+        }
+    }
 }
 
 impl SignInState {
@@ -496,7 +514,7 @@ pub enum BreakerResolution {
 
 /// `begin_proton_sign_in`'s answer: the open conversation, or a
 /// replayed key's stored receipt after completion (spec/07).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum BeginProtonSignIn {
     Open {
         sign_in_id: String,
@@ -505,6 +523,22 @@ pub enum BeginProtonSignIn {
     Complete {
         receipt: Receipt,
     },
+}
+
+impl fmt::Debug for BeginProtonSignIn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Open { sign_in_id, state } => f
+                .debug_struct("Open")
+                .field("sign_in_id", sign_in_id)
+                .field("state", state)
+                .finish(),
+            Self::Complete { receipt } => f
+                .debug_struct("Complete")
+                .field("receipt", receipt)
+                .finish(),
+        }
+    }
 }
 
 impl Core {
@@ -743,6 +777,14 @@ impl Core {
     pub fn set_app_active(&self, active: bool) {
         self.engine().set_app_active(active);
     }
+
+    /// `check_for_new_mail()` (spec/07 "Account management"): a
+    /// lifecycle signal like `set_app_active`. Every account worker
+    /// resting between polls syncs now; a call within 5 s of one that
+    /// woke them changes nothing.
+    pub fn check_for_new_mail(&self) {
+        self.engine().check_for_new_mail();
+    }
 }
 
 #[cfg(test)]
@@ -805,5 +847,28 @@ mod tests {
         let printed = format!("{params:?}");
         assert!(!printed.contains("do-not-print-me"), "{printed}");
         assert!(printed.contains("[redacted]"), "{printed}");
+    }
+
+    #[test]
+    fn sign_in_debug_redacts_the_human_verification_url() {
+        let token = "proton-secret-token-123";
+        let state = SignInState::NeedsHumanVerification {
+            url: format!("https://account.proton.me/verify?token={token}"),
+            methods: vec!["captcha".to_owned()],
+        };
+        let printed = format!("{state:?}");
+        assert!(!printed.contains(token), "{printed}");
+        assert!(printed.contains("[redacted]"), "{printed}");
+        assert!(printed.contains("captcha"), "{printed}");
+
+        let outer = format!(
+            "{:?}",
+            BeginProtonSignIn::Open {
+                sign_in_id: "sign-in-1".to_owned(),
+                state,
+            }
+        );
+        assert!(!outer.contains(token), "{outer}");
+        assert!(outer.contains("[redacted]"), "{outer}");
     }
 }

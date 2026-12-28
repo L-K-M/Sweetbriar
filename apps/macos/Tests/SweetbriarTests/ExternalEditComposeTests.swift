@@ -36,10 +36,81 @@ private func saveInvalid(to file: URL) throws {
 
 private struct ExternalClock: FrameClock { func nextFrame() async { await Task.yield() } }
 
+private actor ExternalRecordingSendSource: SendSource {
+    private(set) var revisions: [String] = []
+
+    func sendDraft(
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String]
+    ) async throws -> SendQueued {
+        revisions.append(revisionId)
+        return SendQueued(
+            receipt: Receipt(command: "send_draft", resultJson: "{}", createdAtMs: 0),
+            attemptId: "attempt-1")
+    }
+
+    func scheduleSend(
+        idempotencyKey: String, draftId: String, revisionId: String, acks: [String],
+        sendAtMs: Int64, unlessAnswered: Bool
+    ) async throws -> SendQueued {
+        revisions.append(revisionId)
+        return SendQueued(
+            receipt: Receipt(command: "schedule_send", resultJson: "{}", createdAtMs: 0),
+            attemptId: "attempt-1")
+    }
+
+    func sendScheduledNow(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        fatalError("not part of this test")
+    }
+
+    func setReplyReminder(
+        idempotencyKey: String, attemptId: String, remindAtMs: Int64?
+    ) async throws -> Receipt {
+        Receipt(command: "set_reply_reminder", resultJson: "{}", createdAtMs: 0)
+    }
+
+    func cancelSend(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        Receipt(command: "cancel_send", resultJson: "{}", createdAtMs: 0)
+    }
+
+    func resolveUnknownSend(
+        idempotencyKey: String, attemptId: String, resolution: UnknownResolution
+    ) async throws -> ResolvedUnknown {
+        fatalError("not part of this test")
+    }
+
+    func confirmSendRoute(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        fatalError("not part of this test")
+    }
+
+    func retryRejectedRecipients(idempotencyKey: String, attemptId: String) async throws -> Receipt {
+        fatalError("not part of this test")
+    }
+
+    func outBox() async throws -> OutBox {
+        fatalError("not part of this test")
+    }
+
+    func crossAccountNotice(draftId: String, revisionId: String) async throws -> CrossAccountNotice? {
+        nil
+    }
+}
+
+private actor ExternalSendSettings: SendSafetySettingsSource {
+    func settings() async throws -> [Setting] {
+        [Setting(key: SendSafety.undoSecondsKey, value: "7", isDefault: true)]
+    }
+
+    func setSetting(key: String, value: String) async throws -> Receipt {
+        throw CoreFailure.unavailable(reason: "the test never writes settings")
+    }
+}
+
 /// A Markdown draft holding "Hello ", open in a window whose external
 /// edits go under the fixture's cache root and open in `opener`.
 @MainActor
 private func withExternalWindow(
+    sendSource: (any SendSource)? = nil,
+    settingsSource: (any SendSafetySettingsSource)? = nil,
     test: @MainActor (ComposeWindowController, CoreBridge, FakeEditorOpener, URL) async throws -> Void
 ) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("sb-external-\(UUID().uuidString)")
@@ -60,6 +131,7 @@ private func withExternalWindow(
                 to: [], cc: [], bcc: [], bodySource: "Hello ", attachments: []))
         let window = ComposeWindowController(
             source: bridge, draftId: created.draftId,
+            sendSource: sendSource, settingsSource: settingsSource,
             externalEditor: ExternalEditor(root: bridge.externalEditRoot, opener: opener))
         controller = window
         window.showWindow(nil)
@@ -203,6 +275,71 @@ struct ExternalEditComposeTests {
             #expect(editsLeft(in: root).isEmpty)
             let draft = try await bridge.draft(id: controller.model.draftId)
             #expect(draft.revision?.bodySource == "Hello ")
+        }
+    }
+
+    @Test func sendingSettlesTheLastExternalSaveBeforeQueueing() async throws {
+        let sendSource = ExternalRecordingSendSource()
+        try await withExternalWindow(
+            sendSource: sendSource, settingsSource: ExternalSendSettings()
+        ) { controller, bridge, opener, root in
+            controller.editInExternalEditor(nil)
+            try #require(await externalEventually { opener.opened.count == 1 })
+            try save("Last external words", to: opener.opened[0])
+
+            #expect(await controller.sendModel?.send() == true)
+            try #require(await externalEventually {
+                if case .held = controller.sendModel?.state { return true } else { return false }
+            })
+            #expect(controller.externalEdit == nil)
+            #expect(editsLeft(in: root).isEmpty)
+            let draft = try await bridge.draft(id: controller.model.draftId)
+            #expect(draft.revision?.bodySource == "Last external words")
+            let revision = try #require(draft.revision)
+            #expect(await sendSource.revisions == [revision.revisionId])
+            #expect(await controller.sendModel?.undo() == true)
+        }
+    }
+
+    @Test func schedulingSettlesTheLastExternalSaveBeforeQueueing() async throws {
+        let sendSource = ExternalRecordingSendSource()
+        try await withExternalWindow(
+            sendSource: sendSource, settingsSource: ExternalSendSettings()
+        ) { controller, bridge, opener, root in
+            controller.editInExternalEditor(nil)
+            try #require(await externalEventually { opener.opened.count == 1 })
+            try save("Later external words", to: opener.opened[0])
+
+            #expect(
+                await controller.sendModel?.schedule(
+                    at: Date(timeIntervalSince1970: 1_900_000_000)) == true)
+            #expect(controller.externalEdit == nil)
+            #expect(editsLeft(in: root).isEmpty)
+            #expect(await sendSource.revisions.count == 1)
+            let draft = try await bridge.draft(id: controller.model.draftId)
+            #expect(draft.revision?.bodySource == "Later external words")
+        }
+    }
+
+    @Test func sendingOverAnInvalidExternalSaveKeepsTheEditAndSendsNothing() async throws {
+        let sendSource = ExternalRecordingSendSource()
+        try await withExternalWindow(
+            sendSource: sendSource, settingsSource: ExternalSendSettings()
+        ) { controller, _, opener, root in
+            controller.editInExternalEditor(nil)
+            try #require(await externalEventually { opener.opened.count == 1 })
+            let file = opener.opened[0]
+            try saveInvalid(to: file)
+
+            #expect(await controller.sendModel?.send() == false)
+            #expect(controller.externalEdit != nil)
+            #expect(FileManager.default.fileExists(atPath: file.path))
+            #expect(!editsLeft(in: root).isEmpty)
+            #expect(bannerText(controller) == ExternalEditFiles.ReadFailure.notUTF8.message)
+            #expect(
+                controller.sendModel?.state
+                    == .failed(message: ExternalEditFiles.ReadFailure.notUTF8.message))
+            #expect(await sendSource.revisions.isEmpty)
         }
     }
 

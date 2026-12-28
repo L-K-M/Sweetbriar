@@ -1523,6 +1523,7 @@ fn a_refused_flag_change_waits_unless_the_refusal_lasts() {
 /// Archive with `UID MOVE` (spec/04 "Generic IMAP policy"). The look that
 /// follows finds no other mailbox changed.
 fn move_intent_script(kind: Kind) -> Script {
+    let profile = Profile::bridge();
     let mut script = woken_script(
         kind,
         vec![
@@ -1533,6 +1534,35 @@ fn move_intent_script(kind: Kind) -> Script {
                     Reply::ok("MOVE completed"),
                 ],
             ),
+            // The receipt names Archive UID 12: prove it before the move
+            // completes, then return to the source to see UID 7 gone.
+            Step::on(
+                Expect::command("UNSELECT"),
+                vec![Reply::ok("UNSELECT completed")],
+            ),
+            Step::on(
+                Expect::command("EXAMINE Archive"),
+                vec![
+                    Reply::untagged("FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)"),
+                    Reply::untagged("1 EXISTS"),
+                    Reply::untagged("0 RECENT"),
+                    Reply::untagged("OK [UIDVALIDITY 4100] UIDs valid"),
+                    Reply::untagged("OK [UIDNEXT 13] Predicted next UID"),
+                    Reply::ok("[READ-ONLY] EXAMINE completed"),
+                ],
+            ),
+            Step::on(
+                Expect::command("UID FETCH 12 UID"),
+                vec![
+                    Reply::untagged("1 FETCH (UID 12)"),
+                    Reply::ok("UID FETCH completed"),
+                ],
+            ),
+            Step::on(
+                Expect::command("UNSELECT"),
+                vec![Reply::ok("UNSELECT completed")],
+            ),
+            profile.select_step("INBOX"),
             // The source UID is gone: no FETCH row answers.
             Step::on(
                 Expect::command("UID FETCH 7 UID"),
@@ -1541,7 +1571,6 @@ fn move_intent_script(kind: Kind) -> Script {
         ],
         emptied_inbox(),
     );
-    let profile = Profile::bridge();
     script.steps.push(Step::on(
         Expect::command("UNSELECT"),
         vec![Reply::ok("UNSELECT completed")],
@@ -1715,7 +1744,9 @@ fn a_filed_message_shows_in_its_new_mailbox_at_once(kind: Kind) {
         .iter()
         .filter_map(|line| line.strip_prefix("EXAMINE "))
         .collect();
-    assert_eq!(read, ["INBOX", "INBOX", "Archive"]);
+    // The first Archive is the move's COPYUID destination proof; the
+    // look then reads INBOX and the changed Archive.
+    assert_eq!(read, ["Archive", "INBOX", "INBOX", "Archive"]);
     assert_eq!(server.unexpected_count(), 0);
     shutdown_promptly(engine);
 }
@@ -2387,7 +2418,10 @@ fn a_hint_about_another_mailbox_brings_the_look_at_them() {
         Reply::untagged("STATUS Archive (MESSAGES 1 UIDNEXT 13 UIDVALIDITY 4100)"),
     ]);
     script.steps.extend([
-        Step::on(Expect::command("NOTIFY SET"), vec![Reply::ok("notifying")]),
+        Step::on(
+            Expect::command("NOTIFY SET STATUS"),
+            vec![Reply::ok("notifying")],
+        ),
         Step::on(
             Expect::command("UNSELECT"),
             vec![Reply::ok("UNSELECT completed")],
@@ -3157,5 +3191,89 @@ fn an_opened_message_interrupts_a_long_pass() {
         .iter()
         .position(|line| line.contains("EXAMINE Zuletzt"));
     assert!(body < next, "{body:?} before {next:?}");
+    shutdown_promptly(engine);
+}
+
+/// Get New Mail wakes every resting worker at once, then not again for
+/// `CHECK_INTERVAL_MS`, so a held key can't stream polls at a server
+/// (spec/07 `check_for_new_mail`). A local change's wake is never held.
+#[test]
+fn get_new_mail_wakes_the_workers_at_most_once_per_interval() {
+    use crate::account_sync::{AccountJobs, CHECK_INTERVAL_MS};
+
+    let jobs = AccountJobs::default();
+    let mut poll = jobs.poll_signal();
+    let mut woken = || {
+        let changed = poll.has_changed().unwrap();
+        poll.borrow_and_update();
+        changed
+    };
+
+    assert!(jobs.check_for_new_mail(10_000));
+    assert!(woken(), "the first check wakes the workers");
+    assert!(!jobs.check_for_new_mail(10_000 + CHECK_INTERVAL_MS - 1));
+    assert!(!woken(), "a repeat inside the interval changes nothing");
+    jobs.wake();
+    assert!(woken(), "a local change still wakes them");
+    assert!(jobs.check_for_new_mail(10_000 + CHECK_INTERVAL_MS));
+    assert!(woken(), "the interval is over");
+    assert!(!jobs.check_for_new_mail(10_000 + CHECK_INTERVAL_MS - 2));
+    assert!(
+        !woken(),
+        "a press that lost the race for the lock is held too"
+    );
+    assert!(jobs.check_for_new_mail(0));
+    assert!(woken(), "a clock that moved back holds nothing");
+}
+
+/// The woken worker's INBOX pass alone: `woken_flag_script` without a
+/// change to store.
+const FLAG_SWEEP: &str = "UID FETCH 1:* (UID FLAGS)";
+
+fn woken_pass_script() -> Script {
+    let mut script = sync_script(Inbox::Listed);
+    let profile = Profile::bridge();
+    let mut sweep = profile.fetch_flags_step("INBOX");
+    sweep.expect = Expect::command(FLAG_SWEEP);
+    script.steps.extend([
+        Step::on(
+            Expect::command("UNSELECT"),
+            vec![Reply::ok("UNSELECT completed")],
+        ),
+        profile.examine_step("INBOX"),
+        profile.uid_search_step("INBOX"),
+        sweep,
+    ]);
+    script
+}
+
+/// spec/07 `check_for_new_mail` on an IMAP account: Get New Mail wakes
+/// a worker resting under an IDLE that never hints, and it runs an
+/// INBOX pass at once instead of at its next full pass, a quarter of an
+/// hour away. The account is a Bridge one, as in the other worker
+/// tests; the wake sits in the session loop both IMAP policies share.
+#[test]
+fn get_new_mail_runs_an_inbox_pass_on_a_resting_imap_worker() {
+    let scratch = ScratchDir::new("account-worker-get-new-mail");
+    let secrets = Arc::new(FakeSecrets::new());
+    let server = FakeImapServer::serve(vec![bridge_script(true), woken_pass_script()]).unwrap();
+    let engine = open(&scratch, &secrets);
+    let account = add(&engine, server.port());
+    eventually("the first pass", || all_synced(&engine, &account));
+    eventually("the body and the idle", || {
+        acquired(&engine, &account) == 1 && commands(&server, "IDLE") >= 1
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let examined = commands(&server, "EXAMINE");
+    let fetched = commands(&server, FLAG_SWEEP);
+
+    engine.check_for_new_mail();
+
+    // The pass ends with its flag sweep, so every command it sent has
+    // been checked against the script.
+    eventually("the woken worker's INBOX pass", || {
+        commands(&server, "EXAMINE") > examined && commands(&server, FLAG_SWEEP) > fetched
+    });
+    assert_eq!(server.unexpected_count(), 0);
     shutdown_promptly(engine);
 }

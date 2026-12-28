@@ -113,6 +113,32 @@ struct ReaderPreparationTests {
         }
     }
 
+    @Test("A slow selection cannot discard a later selection's preparation")
+    func lateSelectionLeavesNewPreparationAlone() async throws {
+        try await withBody { file in
+            let source = PreparationSource(file: file, delayedID: 2)
+            let model = ReaderModel(source: source, preferred: .sanitizedHtml)
+            await model.show(occurrenceID: 1)
+            model.prepare(occurrenceID: 2)
+            try #require(await eventually { source.opened == [1, 2] })
+            let slow = Task { await model.show(occurrenceID: 2) }
+            try #require(await eventually { await model.occurrenceID == 2 })
+
+            try #require(await model.show(occurrenceID: 3))
+            model.prepare(occurrenceID: 4)
+            try #require(await eventually { source.opened == [1, 2, 3, 4] })
+            await source.gate.open()
+            #expect(!(await slow.value))
+            #expect(shownLease(model) == "3#3")
+
+            try #require(await model.show(occurrenceID: 4))
+            #expect(shownLease(model) == "4#4")
+            #expect(source.opened == [1, 2, 3, 4])
+            model.close()
+            #expect(await eventually { source.released.sorted() == ["1#1", "2#2", "3#3", "4#4"] })
+        }
+    }
+
     @Test("Selecting another message releases an unused body")
     func anotherSelectionReleasesTheUnusedBody() async throws {
         try await withBody { file in
