@@ -12,7 +12,7 @@ rust-version.workspace = true
 crate-type = ["lib", "staticlib", "cdylib"]
 
 [dependencies]
-sb-service = { version = "0.1.0", path = "../sb-service" }
+sb-service = { version = "0.1.1", path = "../sb-service" }
 # The FFI object's shared-state lock only (spec/07 "the core is a
 # shared object"): `sync` alone, no runtime — the engine below owns
 # the one runtime, and the futures this crate exports are driven by
@@ -23,8 +23,8 @@ tokio = { version = "=1.54.1", default-features = false, features = ["sync"] }
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }
 
 [dev-dependencies]
-sb-test-support = { version = "0.1.0", path = "../sb-test-support" }
+sb-test-support = { version = "0.1.1", path = "../sb-test-support" }
 # First-poll tests hold the engine's lease table through the service.
-sb-service = { version = "0.1.0", path = "../sb-service", features = ["test-seams"] }
+sb-service = { version = "0.1.1", path = "../sb-service", features = ["test-seams"] }
 # Durable-state inspection in the save tests: row and receipt counts.
 rusqlite = "=0.41.1"

@@ -8,7 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 base64 = "=0.23.1"
-sb-types = { version = "0.1.0", path = "../sb-types" }
+sb-types = { version = "0.1.1", path = "../sb-types" }
 hyper = { version = "=1.12.0", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
 http-body-util = "=0.1.5"

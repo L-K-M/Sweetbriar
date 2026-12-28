@@ -7,7 +7,7 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-sb-types = { version = "0.1.0", path = "../sb-types" }
+sb-types = { version = "0.1.1", path = "../sb-types" }
 # M2.1's chosen IMAP client (spec/01's Crates table). `client` is the
 # std-blocking pump the committed spike test drives; M2.2 drives the
 # I/O-free coroutines directly over its own transport.
@@ -38,6 +38,6 @@ secrecy = "=0.10.3"
 log = { version = "=0.4.34", features = ["max_level_debug"] }
 
 [dev-dependencies]
-sb-test-support = { version = "0.1.0", path = "../sb-test-support" }
+sb-test-support = { version = "0.1.1", path = "../sb-test-support" }
 # Current-thread async tests and deterministic operation-deadline clocks.
 tokio = { version = "=1.54.1", default-features = false, features = ["macros", "rt", "test-util"] }

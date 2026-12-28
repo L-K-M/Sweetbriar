@@ -604,10 +604,11 @@ pub enum Fault {
         retry_after: u16,
         bytes: usize,
     },
-    /// Two one-shot faults in sequence: the first ([`Fault::Once`] or
-    /// [`Fault::OnceAt`]) applies as it would alone, and once it fired
-    /// the second takes the slot, so a test can fail a request and then
-    /// the request it triggers (a 401, then its refresh).
+    /// Two one-shot faults in sequence: the first ([`Fault::Once`],
+    /// [`Fault::OnceAt`] or [`Fault::OnceSend`]) applies as it would
+    /// alone, and once it fired the second takes the slot, so a test can
+    /// fail a request and then the request it triggers (a 401, then its
+    /// refresh).
     Then(Box<Fault>, Box<Fault>),
 }
 
@@ -1668,9 +1669,13 @@ async fn dispatch(
                     *slot = Some(*then);
                     Some(*fault)
                 }
+                Fault::OnceSend(inner) if is_send => {
+                    *slot = Some(*then);
+                    Some(*inner)
+                }
                 waiting => {
                     debug_assert!(
-                        matches!(waiting, Fault::OnceAt { .. }),
+                        matches!(waiting, Fault::OnceAt { .. } | Fault::OnceSend(_)),
                         "Fault::Then requires a one-shot first fault"
                     );
                     *slot = Some(Fault::Then(Box::new(waiting), then));

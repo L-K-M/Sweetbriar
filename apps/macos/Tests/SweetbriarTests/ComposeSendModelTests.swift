@@ -264,18 +264,34 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
     return close.calls == count
 }
 
+/// What the window would have seen of a send, at each of its renders.
+@MainActor
+private final class BusyLog {
+    var seen: [Bool] = []
+}
+
 @MainActor
 @Suite(.serialized) struct ComposeSendModelTests {
+    /// Refusing marked input happens before `.sending`, so the window
+    /// never freezes the editor and commits the composition.
     @Test func aRefusedStartDoesNotPublishBusyOrSettleTheDraft() async throws {
+        let log = BusyLog()
         let source = FakeSendSource()
         let settings = FakeSendSettingsSource()
         let settle = SettleSpy()
         let close = CloseSpy()
         let model = makeModel(
             source, settings, GatedSleep(), settle, close, canBegin: { false })
+        withObservationTracking {
+            _ = model.state
+        } onChange: {
+            Task { @MainActor in log.seen.append(model.isBusy) }
+        }
 
         #expect(await model.send() == false)
         #expect(await model.schedule(at: Date(timeIntervalSince1970: 1_900_000_000)) == false)
+        try await Task.sleep(for: .milliseconds(10))
+        #expect(log.seen.allSatisfy { !$0 })
         #expect(model.state == .idle)
         #expect(!model.isBusy)
         #expect(settle.calls == 0)
