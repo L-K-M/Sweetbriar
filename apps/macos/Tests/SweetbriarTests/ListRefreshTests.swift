@@ -61,6 +61,62 @@ private actor MailRows: ListWindowSource, WindowEventSource {
     }
 }
 
+private actor SearchRows: ListWindowSource, WindowEventSource {
+    private var ids: [Int64]
+    private var generation: UInt64 = 1
+
+    init(ids: [Int64]) { self.ids = ids }
+
+    func remove(_ id: Int64) {
+        ids.removeAll { $0 == id }
+        generation += 1
+    }
+
+    private func row(_ id: Int64) -> ListRow {
+        ListRow(
+            occurrenceId: id, messageId: id, accountId: "account-1", mailboxId: 1,
+            sortDate: id, sender: "Sender", subject: "Subject \(id)", snippet: "Snippet",
+            unread: false, flagged: false, hasAttachments: false, tags: [])
+    }
+
+    private func page(anchor: SweetbriarBridge.Anchor, limit: UInt32) -> ListWindow {
+        let selected: [ListRow]
+        switch anchor {
+        case .top:
+            selected = ids.prefix(Int(limit)).map(row)
+        case .around(let id):
+            selected = ids.contains(id) ? [row(id)] : []
+        case .before, .after:
+            selected = []
+        }
+        return ListWindow(
+            windowId: 1, generation: generation, rows: selected, before: nil, after: nil,
+            hasMoreAfter: false, hasMoreBefore: false, total: .exact(n: UInt64(ids.count)),
+            search: nil)
+    }
+
+    func openWindow(
+        spec: WindowSpec, anchor: SweetbriarBridge.Anchor, limit: UInt32
+    ) async throws -> ListWindow { page(anchor: anchor, limit: limit) }
+
+    func readWindow(
+        id: UInt64, generation: UInt64, anchor: SweetbriarBridge.Anchor, limit: UInt32
+    ) async throws -> ListWindow { page(anchor: anchor, limit: limit) }
+
+    func windowIDs(id: UInt64) async throws -> WindowIDs {
+        WindowIDs(generation: generation, ids: ids)
+    }
+
+    func closeWindow(id: UInt64) async {}
+
+    func windowEvents(id: UInt64) async throws -> any WindowEventSource { self }
+
+    func next() async throws -> WindowEvent {
+        try await Task.sleep(for: .seconds(3600))
+        throw CancellationError()
+    }
+}
+
 private struct SoonFrames: FrameClock {
     func nextFrame() async { try? await Task.sleep(for: .milliseconds(1)) }
 }
@@ -142,6 +198,37 @@ struct ListRefreshTests {
             #expect(table.selectedRowIndexes == [1])
             try await expectSubject("Subject 99", table, row: 1)
         }
+    }
+
+    @Test func losingTheSelectedSearchHitReturnsToTheTop() async throws {
+        let source = SearchRows(ids: (1 ... 100).reversed().map { Int64($0) })
+        let spec = WindowSpec.search(
+            SearchSpec(
+                queryJSON: #"{"v":1,"q":{"and":[]}}"#, scope: .all, sort: .date))
+        let model = ListWindowModel(source: source, spec: spec, clock: SoonFrames())
+        let list = AppKitPrototypeList(
+            model: model, formatter: MessageRowFormatter(), selectionLoss: .reopenAtTop)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 400),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = list
+        window.layoutIfNeeded()
+        try await model.open()
+        let table = try #require((list.listView as? NSScrollView)?.documentView as? NSTableView)
+        let clip = try #require(table.enclosingScrollView).contentView
+        list.scrollToRank(80)
+        try #require(await eventually { clip.bounds.minY > 0 })
+        table.selectRowIndexes([80], byExtendingSelection: false)
+        let selected = try #require(list.selectedIDs.first)
+
+        await source.remove(selected)
+        try await model.rebuild()
+
+        #expect(await eventually { model.selection.isEmpty && list.selectedIDs.isEmpty })
+        #expect(clip.bounds.minY == 0)
+        await model.close()
     }
 
     private func cell(_ table: NSTableView, _ row: Int) -> MessageRowCellView? {
