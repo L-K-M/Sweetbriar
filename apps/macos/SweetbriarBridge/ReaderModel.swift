@@ -239,11 +239,25 @@ public final class ReaderModel {
         let key = UUID().uuidString
         let selection = MessageSelection.occurrenceIds([occurrenceID])
         if applied {
-            _ = try await source.addTag(idempotencyKey: key, selection: selection, tag: name)
+            let receipt = try await source.addTag(
+                idempotencyKey: key, selection: selection, tag: name)
+            if let message = currentMessage, message.messageId == messageID,
+                !message.tags.contains(where: { $0.name == name }),
+                let tagId = Self.tagId(from: receipt.resultJson)
+            {
+                var updated = message
+                updated.tags.append(ReaderTag(tagId: tagId, name: name, colorSrgb: nil))
+                replaceCurrentMessage(messageID, updated)
+            }
         } else {
             _ = try await source.removeTag(idempotencyKey: key, selection: selection, tag: name)
+            if let message = currentMessage, message.messageId == messageID {
+                var updated = message
+                updated.tags.removeAll { $0.name == name }
+                replaceCurrentMessage(messageID, updated)
+            }
         }
-        try await refreshMessage(messageID)
+        await refreshMessage(messageID)
     }
 
     /// The write that saves a note as the reader closes. It holds the
@@ -266,14 +280,24 @@ public final class ReaderModel {
         _ = try await source.setNote(
             idempotencyKey: UUID().uuidString, messageId: messageID, text: text
         )
-        try await refreshMessage(messageID)
+        if let message = currentMessage, message.messageId == messageID {
+            var updated = message
+            updated.note = text.isEmpty ? nil : text
+            replaceCurrentMessage(messageID, updated)
+        }
+        await refreshMessage(messageID)
     }
 
     /// Re-read the message's metadata after a write, if it is still the
-    /// shown one.
-    private func refreshMessage(_ messageID: Int64) async throws {
+    /// shown one. A read failure keeps the committed optimistic metadata:
+    /// the write already succeeded and must not be reported as lost.
+    private func refreshMessage(_ messageID: Int64) async {
         guard currentMessage?.messageId == messageID else { return }
-        let fresh = try await source.getMessage(messageId: messageID)
+        guard let fresh = try? await source.getMessage(messageId: messageID) else { return }
+        replaceCurrentMessage(messageID, fresh)
+    }
+
+    private func replaceCurrentMessage(_ messageID: Int64, _ fresh: ReaderMessage) {
         guard currentMessage?.messageId == messageID else { return }
         switch state {
         case .plainText(_, let text):
@@ -285,6 +309,13 @@ public final class ReaderModel {
         default:
             break
         }
+    }
+
+    private static func tagId(from resultJson: String) -> String? {
+        guard let data = resultJson.data(using: .utf8),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return object["tag_id"] as? String
     }
 
     private func invalidate() {
