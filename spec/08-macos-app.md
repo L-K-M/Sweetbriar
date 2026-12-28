@@ -1172,7 +1172,8 @@ Implements [15-account-colors](../research/15-account-colors.md):
     guess signature delimiters in saved/user-edited text. Replace or remove
     only an exact insertion this editor owns and which has not been edited
     since. Otherwise offer Keep Text as the safe default or explicit append;
-    fence that decision against intervening editor changes. Existing saved
+    Cancel leaves the previous From route and text unchanged. Fence that
+    decision against intervening editor changes. Existing saved
     nil/unavailable routes remain; only a fresh draft without an explicit
     route choice may take its captured account/global default;
   - prepare displayed input before the explicit choice and refuse marked
