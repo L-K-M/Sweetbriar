@@ -194,7 +194,7 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
         nodes = model.sections.map { section in
             SectionNode(section, health: healthText(for: section.account?.accountId))
         }
-        for section in model.sections where section.account?.kind == .proton || section.account?.kind == .graph {
+        for section in model.sections where section.account?.syncs == true {
             healthTextCache[section.id] = healthText(for: section.account?.accountId)
         }
         outlineView.reloadData()
@@ -223,7 +223,7 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
     private func updateHealthRows() {
         var changed: [String] = []
         for section in model.sections {
-            guard let account = section.account, account.kind == .proton || account.kind == .graph else { continue }
+            guard let account = section.account, account.syncs else { continue }
             let text = healthText(for: account.accountId)
             if healthTextCache[account.accountId] != text {
                 healthTextCache[account.accountId] = text
@@ -246,6 +246,13 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
     /// The health row's entry id, stable across reloads.
     nonisolated static func healthEntryID(_ accountId: String) -> String {
         "\(accountId)/health"
+    }
+
+    /// The health rows the sidebar shows, by account; for tests.
+    var shownHealthRows: [String: String] {
+        nodes.reduce(into: [:]) { rows, node in
+            rows[node.section.id] = node.entries.first { $0.isHealth }?.entry.title
+        }
     }
 
     /// The health row's text for `accountId`: the breaker summary when
@@ -435,6 +442,26 @@ final class SidebarViewController: NSViewController, NSMenuDelegate {
         return nil
     }
 
+    /// Where a Bundles flight comes down for `mailbox` (spec/08 "Keyboard
+    /// filing"), in window coordinates: its row and its account's
+    /// heading wherever they lie, nil when collapsed away or not listed,
+    /// and the part of the sidebar on screen, nil while it is hidden.
+    func landingRects(for mailbox: Mailbox) -> (row: CGRect?, heading: CGRect?, visible: CGRect?) {
+        guard view.window != nil, !view.isHiddenOrHasHiddenAncestor, outlineView.visibleRect.width >= 1
+        else { return (nil, nil, nil) }
+        let section = nodes.first { $0.section.id == mailbox.accountId }
+        let entry = section?.entries.first {
+            !$0.isHealth && model.mailbox(forEntry: $0.entry.id)?.mailboxId == mailbox.mailboxId
+        }
+        func rect(of item: Any?) -> CGRect? {
+            guard let item else { return nil }
+            let row = outlineView.row(forItem: item)
+            guard row >= 0 else { return nil }
+            return outlineView.convert(outlineView.rect(ofRow: row), to: nil)
+        }
+        return (rect(of: entry), rect(of: section), outlineView.convert(outlineView.visibleRect, to: nil))
+    }
+
     private func recordDisclosure(_ notification: Notification, expanded: Bool) {
         guard !reloadingSections else { return }
         let id: String
@@ -569,7 +596,8 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
     }
 
     /// Only a saved view's row offers Rename and Delete (spec/08); only
-    /// a Proton account's heading and mailboxes offer Sign In Again.
+    /// the heading and mailboxes of an account that signs in here offer
+    /// Sign In Again or Change Password.
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === contextMenu else { return }
         let row = outlineView.clickedRow >= 0 ? outlineView.clickedRow : outlineView.selectedRow
@@ -587,16 +615,17 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
     }
 
     /// Fit the context menu to a row: its saved view, if any, and the
-    /// Proton account it belongs to.
+    /// account it belongs to.
     func updateMenu(viewId: String?, rowId: String?) {
         renameItem.isEnabled = viewId != nil
         deleteItem.isEnabled = viewId != nil
         renameItem.representedObject = viewId
         deleteItem.representedObject = viewId
-        let proton = rowId.flatMap(model.protonAccount(forRow:))
-        signInAgainItem.isHidden = proton == nil
-        signInAgainItem.isEnabled = proton != nil && onSignInAgain != nil && canWrite()
-        signInAgainItem.representedObject = proton?.accountId
+        let account = rowId.flatMap(model.signInAccount(forRow:))
+        signInAgainItem.title = account?.changesPassword == true ? "Change Password…" : "Sign In Again…"
+        signInAgainItem.isHidden = account == nil
+        signInAgainItem.isEnabled = account != nil && onSignInAgain != nil && canWrite()
+        signInAgainItem.representedObject = account?.accountId
     }
 
     @objc private func renameSavedViewItem(_ sender: NSMenuItem) {
@@ -611,7 +640,7 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
 
     @objc private func signInAgainItemChosen(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String,
-              let account = model.protonAccount(forRow: id)
+              let account = model.signInAccount(forRow: id)
         else { return }
         onSignInAgain?(account)
     }
@@ -774,7 +803,7 @@ private final class SectionNode: NSObject {
             byID[entry.id] = node
             if let parent { parent.children.append(node) } else { entries.append(node) }
         }
-        if let text, section.account?.kind == .proton || section.account?.kind == .graph {
+        if let text, section.account?.syncs == true {
             entries.insert(EntryNode.health(accountId: section.id, text: text), at: 0)
         }
         self.entries = entries
@@ -942,7 +971,7 @@ private final class SidebarEntryCellView: NSTableCellView {
             symbol.alphaValue = 0.4
             toolTip = note
         }
-        setAccessibilityLabel(count > 0 ? "\(entry.title), \(count) unread" : entry.title)
+        setAccessibilityLabel(count > 0 ? "\(entry.path), \(count) unread" : entry.path)
     }
 }
 

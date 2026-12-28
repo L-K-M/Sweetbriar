@@ -136,6 +136,8 @@ final class MainMenuBuilder: NSObject {
         static let messageSource = command("messageSource")
         /// View → Reading View.
         static let readingView = command("readingView")
+        /// View → Separate Accounts (spec/08 "Message list").
+        static let separateAccounts = command("separateAccounts")
         /// Message → Mark All as Read.
         static let markAllRead = command("markAllRead")
         /// View → Bigger Text.
@@ -158,6 +160,9 @@ final class MainMenuBuilder: NSObject {
         static let italic = command("italic")
         /// Message → Open in New Window (spec/08 "Message window").
         static let openMessage = command("openMessage")
+        /// Message → Next Message (⌘↓) and Previous Message (⌘↑).
+        static let nextMessage = command("nextMessage")
+        static let previousMessage = command("previousMessage")
         /// Message → Reply (spec/08 "Cross-account check").
         static let reply = command("reply")
         /// Message → Reply All.
@@ -471,7 +476,7 @@ final class MainMenuBuilder: NSObject {
         return item
     }
 
-    /// View: the command palette, the window's sidebar and toolbar, the
+    /// View: the command palette, the window's sidebar, lanes and toolbar, the
     /// reader's renditions (spec/08 "Reader") and full screen. AppKit's
     /// own items retitle themselves (Show or Hide Sidebar, Show or Hide
     /// Toolbar).
@@ -485,6 +490,10 @@ final class MainMenuBuilder: NSObject {
         menu.addItem(Self.item(
             "Show Sidebar", action: #selector(NSSplitViewController.toggleSidebar(_:)), key: "s",
             modifiers: [.control, .command]))
+        // Nil-target: the key main window's list answers.
+        menu.addItem(Self.item(
+            "Separate Accounts", action: #selector(ListLayoutCommands.toggleSeparateAccounts(_:)), key: "s",
+            modifiers: [.option, .command], id: ItemID.separateAccounts))
         menu.addItem(.separator())
         // Nil-target: the key main or message window's reader answers.
         menu.addItem(Self.item(
@@ -579,6 +588,19 @@ final class MainMenuBuilder: NSObject {
             key: "o")
         open.identifier = ItemID.openMessage
         menu.addItem(open)
+        // ⌘↓ and ⌘↑, nil-target: the main window moves its list's
+        // selection from wherever the keyboard is, the reader included
+        // (spec/08 "Message list" Keyboard).
+        let next = Self.item(
+            "Next Message", action: #selector(MessageNavigationCommands.nextMessage(_:)),
+            key: "\u{f701}")
+        next.identifier = ItemID.nextMessage
+        menu.addItem(next)
+        let previous = Self.item(
+            "Previous Message", action: #selector(MessageNavigationCommands.previousMessage(_:)),
+            key: "\u{f700}")
+        previous.identifier = ItemID.previousMessage
+        menu.addItem(previous)
         menu.addItem(.separator())
         let reply = Self.item("Reply", action: #selector(reply(_:)), key: "r", target: self)
         reply.identifier = ItemID.reply
@@ -1017,6 +1039,13 @@ extension MainMenuBuilder: NSMenuItemValidation {
     func focusSearch(_ sender: Any?)
 }
 
+/// View → Separate Accounts (⌥⌘S), answered by the key main window for
+/// its list (spec/08 "Message list").
+@MainActor
+@objc protocol ListLayoutCommands {
+    func toggleSeparateAccounts(_ sender: Any?)
+}
+
 /// Mailbox → the unified mailboxes, answered by the key main window's
 /// sidebar; the item's represented object is the entry's id.
 @MainActor
@@ -1156,6 +1185,15 @@ enum StandardTextMenus {
 @MainActor
 @objc protocol MessageWindowCommands {
     func openMessage(_ sender: Any?)
+}
+
+/// The main window's Next Message and Previous Message, named here so
+/// the menu's nil-target items reach it down the responder chain from
+/// the reader as from the list (spec/08 "Message list" Keyboard).
+@MainActor
+@objc protocol MessageNavigationCommands {
+    func nextMessage(_ sender: Any?)
+    func previousMessage(_ sender: Any?)
 }
 
 /// The main window's read and star commands, named here so the menu's

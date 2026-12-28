@@ -3,6 +3,7 @@ import AuthenticationServices
 import CryptoKit
 import Security
 import SwiftUI
+import SweetbriarBridge
 
 enum GraphAuthError: LocalizedError, Equatable {
     case malformedCallback, stateMismatch, administrator, denied, refused, busy, cancelled, unavailable
@@ -16,6 +17,21 @@ enum GraphAuthError: LocalizedError, Equatable {
         case .busy: "Microsoft's sign-in isn't available right now. Try again in a few minutes."
         case .cancelled: "Sign-in was cancelled. Nothing was connected."
         case .unavailable: "The sign-in page couldn't open. Try again."
+        }
+    }
+}
+
+/// Why a sign-in that already reached Microsoft could not connect its
+/// mailbox. These are not user cancellations and must say what to do.
+enum GraphSetupError: LocalizedError, Equatable {
+    case archiveReadOnly, archiveChanged
+
+    var errorDescription: String? {
+        switch self {
+        case .archiveReadOnly:
+            "The archive is read-only or closed, so nothing was connected. Reopen it for writing, then try again."
+        case .archiveChanged:
+            "The archive changed while Microsoft sign-in was in progress, so nothing was connected. Close this sheet and try again."
         }
     }
 }
@@ -269,20 +285,46 @@ struct GraphRegistration: Equatable {
 struct GraphAccountSheet: View {
     let writes: ArchiveWriteTasks
     let revision: UInt64
-    let connect: @MainActor (_ tenant: String?, _ client: String, _ code: Data, _ verifier: Data) async throws -> Void
+    let connected: @MainActor (_ accountId: String, _ tenant: String?, _ client: String) async -> Void
     let dismiss: @MainActor () -> Void
     /// The address of an account that is imported or signs in again.
     var address: String?
+    /// Whether this sheet is reauthorizing an existing mailbox.
+    var signingInAgain = false
     /// Leaves the form with the registration as it stands.
     var back: ((GraphRegistration) -> Void)?
-    @State var registration = GraphRegistration()
+    @State private var registration: GraphRegistration
+    @State private var model: GraphAccountSetupModel
     @State private var message: String?
     @State private var session: GraphAuthSession?
     @State private var connecting = false
 
+    init(
+        source: any GraphAccountSetupSource,
+        writes: ArchiveWriteTasks,
+        revision: UInt64,
+        connected: @escaping @MainActor (_ accountId: String, _ tenant: String?, _ client: String) async -> Void,
+        dismiss: @escaping @MainActor () -> Void,
+        address: String? = nil,
+        signingInAgain: Bool = false,
+        back: ((GraphRegistration) -> Void)? = nil,
+        registration: GraphRegistration = GraphRegistration(),
+        prepare: @escaping @MainActor () throws -> Void = {}
+    ) {
+        self.writes = writes
+        self.revision = revision
+        self.connected = connected
+        self.dismiss = dismiss
+        self.address = address
+        self.signingInAgain = signingInAgain
+        self.back = back
+        _registration = State(initialValue: registration)
+        _model = State(initialValue: GraphAccountSetupModel(source: source, prepare: prepare))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Add Microsoft 365 Account").font(.headline)
+            Text(Self.title(signingInAgain: signingInAgain)).font(.headline)
             if let address {
                 Text(verbatim: address).fontWeight(.medium).textSelection(.enabled)
             }
@@ -345,6 +387,15 @@ struct GraphAccountSheet: View {
     /// The page is open in a browser that won't tell when it closes.
     private var waitsForLink: Bool { session?.opensAsLink == true && !connecting }
 
+    /// Keep a setup refusal actionable, and give an unexpected cancellation
+    /// a human recovery path rather than a raw Cocoa error string.
+    nonisolated static func connectFailureMessage(_ error: any Error) -> String {
+        if error is CancellationError {
+            return "Sign-in stopped before the mailbox connected. Close this sheet and try again."
+        }
+        return error.localizedDescription
+    }
+
     private func signIn() {
         var tenantID: String?
         var clientID = GraphAuth.client
@@ -382,10 +433,14 @@ struct GraphAccountSheet: View {
                 if !writes.run(revision: revision, {
                     defer { connecting = false }
                     do {
-                        try await connect(tenant, client, Data(code.utf8), Data(verifier.utf8))
+                        let accountId = try await model.connect(
+                            tenant: tenant, client: client,
+                            code: Data(code.utf8), verifier: Data(verifier.utf8)
+                        )
+                        await connected(accountId, tenant, client)
                         dismiss()
                     } catch {
-                        message = error.localizedDescription
+                        message = Self.connectFailureMessage(error)
                     }
                 }) {
                     connecting = false
@@ -397,5 +452,9 @@ struct GraphAccountSheet: View {
                 message = error.localizedDescription
             }
         }
+    }
+
+    nonisolated static func title(signingInAgain: Bool) -> String {
+        signingInAgain ? "Sign In to Microsoft 365" : "Add Microsoft 365 Account"
     }
 }

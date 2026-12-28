@@ -35,6 +35,7 @@ final class MessageListViewController: NSViewController {
     private let onAddImapAccount: @MainActor () -> Void
     private let onAddGraphAccount: @MainActor () -> Void
     private let onImport: @MainActor () -> Void
+    private let onShowLocalArchive: @MainActor () -> Void
     private var clock: DisplayLinkClock?
     private(set) var model: ListWindowModel?
     private(set) var list: AppKitPrototypeList?
@@ -59,8 +60,11 @@ final class MessageListViewController: NSViewController {
             onAddAccount: onAddAccount, onImport: onImport, onAddImapAccount: onAddImapAccount,
             onAddGraphAccount: onAddGraphAccount)
     )
+    let localArchiveEmpty = NSStackView()
+    private let localArchiveButton = NSButton(title: "Show Local Archive", target: nil, action: nil)
     /// Whether the welcome is covering the list now; tests read it.
     private(set) var isShowingWelcome = false
+    private(set) var isShowingLocalArchiveHint = false
 
     /// Search coverage, collapsed while no Search status shows.
     private let coverage = SearchCoverageView()
@@ -95,6 +99,10 @@ final class MessageListViewController: NSViewController {
 
     /// A search was saved as a view; the shell selects it (spec/08).
     var onViewSaved: (@MainActor (SavedView) -> Void)?
+
+    /// Separate Accounts (spec/08): each list's lanes, and the window's
+    /// room for them.
+    var strands: StrandsCoordinator?
 
     /// Measurement hooks are installed before each model opens.
     var onPagesDeliveredForBenchmark: (@MainActor ([Int]) -> Void)?
@@ -139,6 +147,9 @@ final class MessageListViewController: NSViewController {
 
     /// Escape cleared Search; the window collapses its search item.
     var onSearchCancel: (@MainActor () -> Void)?
+    /// Another list is about to show, or the shown one to open again:
+    /// whatever is drawn over the old rows ends.
+    var onShowList: (@MainActor () -> Void)?
 
     /// Escape cleared Search while the list it returns to was still
     /// opening: that list takes the keyboard once installed.
@@ -154,6 +165,7 @@ final class MessageListViewController: NSViewController {
          latency: LatencyRecorder = .shared,
          onAddAccount: @escaping @MainActor () -> Void = {},
          onImport: @escaping @MainActor () -> Void = {},
+         onShowLocalArchive: @escaping @MainActor () -> Void = {},
          onAddImapAccount: @escaping @MainActor () -> Void = {},
          onAddGraphAccount: @escaping @MainActor () -> Void = {}) {
         self.bridge = bridge
@@ -166,31 +178,16 @@ final class MessageListViewController: NSViewController {
         self.sidebar = sidebar
         self.onAddAccount = onAddAccount
         self.onImport = onImport
+        self.onShowLocalArchive = onShowLocalArchive
         self.onAddImapAccount = onAddImapAccount
         self.onAddGraphAccount = onAddGraphAccount
         let model = SearchFieldModel(parser: bridge, label: { reference in
-            switch reference {
-            case .account(let id): return sidebar.sections.first { $0.id == id }?.title
-            case .mailbox(let id):
-                return sidebar.sections.flatMap(\.entries).first {
-                    $0.target == .window(.mailbox(id))
-                }?.title
-            case .tag: return nil
-            }
+            Self.searchReferenceLabel(reference, in: sidebar.sections)
         })
         searchModel = model
         indexControls = IndexControlModel(source: bridge)
         search = SearchFieldController(model: model, scopes: {
-            var values: [(label: String, scope: SearchScope)] = [("All accounts", .all)]
-            for section in sidebar.sections where section.id != SidebarModel.unifiedSectionID {
-                values.append((section.title, .account(section.id)))
-                for entry in section.entries {
-                    if case .window(.mailbox(let id)) = entry.target {
-                        values.append(("\(section.title): \(entry.title)", .mailbox(id)))
-                    }
-                }
-            }
-            return values
+            Self.searchScopeChoices(for: sidebar.sections)
         })
         super.init(nibName: nil, bundle: nil)
         coverage.onCommand = { [weak self] command in
@@ -210,6 +207,40 @@ final class MessageListViewController: NSViewController {
         // Escape in the search field clears it and hands the keyboard
         // back to the list, as Mail does.
         search.onCancel = { [weak self] in self?.searchCancelled() }
+    }
+
+    /// A mailbox on its own in Search needs the path the tree supplies
+    /// visually, so duplicate leaf names cannot be confused.
+    static func searchReferenceLabel(
+        _ reference: SearchClauseReference, in sections: [SidebarModel.Section]
+    ) -> String? {
+        switch reference {
+        case .account(let id):
+            return sections.first { $0.id == id }?.title
+        case .mailbox(let id):
+            return sections.flatMap(\.entries).first {
+                $0.target == .window(.mailbox(id))
+            }?.path
+        case .tag:
+            return nil
+        }
+    }
+
+    /// Full paths in the Search scope menu, while each account remains
+    /// grouped under its own section title.
+    static func searchScopeChoices(
+        for sections: [SidebarModel.Section]
+    ) -> [(label: String, scope: SearchScope)] {
+        var values: [(label: String, scope: SearchScope)] = [("All accounts", .all)]
+        for section in sections where section.id != SidebarModel.unifiedSectionID {
+            values.append((section.title, .account(section.id)))
+            for entry in section.entries {
+                if case .window(.mailbox(let id)) = entry.target {
+                    values.append(("\(section.title): \(entry.path)", .mailbox(id)))
+                }
+            }
+        }
+        return values
     }
 
     /// Save the search field's current query and sort as a view
@@ -252,6 +283,27 @@ final class MessageListViewController: NSViewController {
         welcomeView.translatesAutoresizingMaskIntoConstraints = false
         welcomeView.isHidden = true
         content.addSubview(welcomeView)
+        let localTitle = NSTextField(wrappingLabelWithString: "No messages in Unified Inbox")
+        localTitle.font = .preferredFont(forTextStyle: .title2)
+        localTitle.alignment = .center
+        let localHint = NSTextField(wrappingLabelWithString: "Imported mail is in Local Archive.")
+        localHint.font = .preferredFont(forTextStyle: .callout)
+        localHint.textColor = .secondaryLabelColor
+        localHint.alignment = .center
+        localArchiveButton.bezelStyle = .rounded
+        localArchiveButton.target = self
+        localArchiveButton.action = #selector(showLocalArchive(_:))
+        localArchiveButton.setAccessibilityIdentifier("showLocalArchive")
+        localArchiveEmpty.orientation = .vertical
+        localArchiveEmpty.alignment = .centerX
+        localArchiveEmpty.spacing = 12
+        localArchiveEmpty.addArrangedSubview(localTitle)
+        localArchiveEmpty.addArrangedSubview(localHint)
+        localArchiveEmpty.addArrangedSubview(localArchiveButton)
+        localArchiveEmpty.translatesAutoresizingMaskIntoConstraints = false
+        localArchiveEmpty.isHidden = true
+        localArchiveEmpty.setAccessibilityIdentifier("localArchiveEmpty")
+        content.addSubview(localArchiveEmpty)
         coverage.isHidden = true
         coverage.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(coverage)
@@ -284,6 +336,11 @@ final class MessageListViewController: NSViewController {
             welcomeView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             welcomeView.topAnchor.constraint(equalTo: search.view.bottomAnchor),
             welcomeView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            localArchiveEmpty.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            localArchiveEmpty.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            localArchiveEmpty.widthAnchor.constraint(lessThanOrEqualToConstant: 460),
+            localArchiveEmpty.leadingAnchor.constraint(greaterThanOrEqualTo: content.leadingAnchor, constant: 20),
+            localArchiveEmpty.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -20),
         ])
         view = content
     }
@@ -371,6 +428,7 @@ final class MessageListViewController: NSViewController {
     /// Start opening `spec` for `ticket`. The status line says it is
     /// opening at once: a failure of the last open no longer applies.
     private func open(_ spec: WindowSpec, ticket: Int) {
+        onShowList?()
         standalone = false
         indexControls.stopPolling()
         shownSpec = spec
@@ -477,9 +535,15 @@ final class MessageListViewController: NSViewController {
         // list no longer observes `SidebarModel.sections`, which is
         // replaced on every list-generation change (spec/08).
         list.reloadAccountLabels(Self.accountLabels(for: sidebar))
+        if let strands {
+            list.lanes.delegate = strands
+            list.lanes.configure(accounts: strands.accounts(for: spec), wanted: strands.wanted)
+        }
         sidebar.onSectionsRead = { [weak self, weak list] in
             guard let self, let list else { return }
+            self.updateStatus()
             list.reloadAccountLabels(Self.accountLabels(for: sidebar))
+            if let strands { list.lanes.update(accounts: strands.accounts(for: spec)) }
         }
         list.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(list, positioned: .below, relativeTo: statusLabel)
@@ -745,11 +809,14 @@ final class MessageListViewController: NSViewController {
         let failed = !standalone && (openError != nil || (!opening && model?.lastError != nil))
         retryButton.isHidden = !failed
         let welcome = shouldShowWelcome()
+        let localArchive = shouldShowLocalArchiveHint()
         isShowingWelcome = welcome
+        isShowingLocalArchiveHint = localArchive
         welcomeView.isHidden = !welcome
+        localArchiveEmpty.isHidden = !localArchive
         // The welcome replaces the "No messages" line; an error or a
         // search always keeps its own status.
-        statusLabel.isHidden = text == nil || welcome
+        statusLabel.isHidden = text == nil || welcome || localArchive
         // The count belongs to the spec that is shown. While a new
         // choice is opening, `model` is still the previous list, so
         // reporting it would put the old count under the new title
@@ -778,12 +845,25 @@ final class MessageListViewController: NSViewController {
     /// archive: no account beyond the local one and no imported
     /// mailboxes yet. Any row, error, search or mailbox choice hides it.
     private func shouldShowWelcome() -> Bool {
-        guard shownSpec == .unified(.inbox), !standalone, openError == nil,
+        guard shownSpec == .unified(.inbox), !standalone, !opening, openError == nil,
               model?.lastError == nil, sidebar.lastError == nil,
               model?.hasExactIndex == true, model?.count == 0,
               sidebar.isFreshArchive
         else { return false }
         return true
+    }
+
+    private func shouldShowLocalArchiveHint() -> Bool {
+        guard shownSpec == .unified(.inbox), !standalone, !opening, openError == nil,
+              model?.lastError == nil, sidebar.lastError == nil,
+              model?.hasExactIndex == true, model?.count == 0,
+              !sidebar.isFreshArchive, sidebar.localArchiveEntry != nil
+        else { return false }
+        return true
+    }
+
+    @objc private func showLocalArchive(_ sender: Any?) {
+        onShowLocalArchive()
     }
 
     /// Why Search can't open, from the index's own state (spec/08), or

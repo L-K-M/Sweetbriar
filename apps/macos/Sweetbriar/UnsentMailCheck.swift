@@ -40,8 +40,8 @@ final class UnsentMailCheck {
     func mayQuit() async -> Bool {
         waiting?.cancel()
         waiting = nil
-        let count = await unsent()
-        guard count > 0 else { return true }
+        // An Out Box that can't be read holds no quit back.
+        guard let count = await unsent(), count > 0 else { return true }
         switch await ask(count) {
         case .quitAnyway:
             return true
@@ -58,7 +58,8 @@ final class UnsentMailCheck {
     /// later under the user's hands.
     private func quitWhenSent() async {
         let deadline = ContinuousClock.now + patience
-        while await unsent() > 0, ContinuousClock.now < deadline {
+        // A failed read isn't an empty Out Box: look again.
+        while await unsent() != 0, ContinuousClock.now < deadline {
             try? await Task.sleep(for: interval)
             if Task.isCancelled { return }
         }
@@ -66,9 +67,9 @@ final class UnsentMailCheck {
         quit()
     }
 
-    /// An Out Box that can't be read holds no quit back.
-    private func unsent() async -> Int {
-        guard let box = try? await outBox() else { return 0 }
+    /// How many messages are on their way; nil when that can't be read.
+    private func unsent() async -> Int? {
+        guard let box = try? await outBox() else { return nil }
         return Self.count(in: box)
     }
 

@@ -1066,7 +1066,8 @@ pub fn commit_send_requested(
 
 /// `requeue_before_request(attempt_id, now)` (spec/05 step 4): a
 /// connection never established or any failure before the send request
-/// returns the attempt to `queued` and clears `send_requested_at`,
+/// returns the attempt to `queued` and clears the request boundary
+/// (`send_requested_at` for Proton, `graph_requested_at` for Graph),
 /// keeping the recorded draft and uploads for the retry. Returns
 /// whether it applied.
 pub fn requeue_before_request(
@@ -1078,7 +1079,8 @@ pub fn requeue_before_request(
     let applied = tx
         .execute(
             "UPDATE send_attempts
-             SET state = 'queued', send_requested_at = NULL, updated_at = ?2
+             SET state = 'queued', send_requested_at = NULL, graph_requested_at = NULL,
+                 updated_at = ?2
              WHERE attempt_id = ?1 AND state = 'submitting'",
             params![attempt_id, now.as_millis()],
         )

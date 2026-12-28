@@ -34,7 +34,7 @@ final class ImportCoordinator {
     /// File → Import…: choose what to import, then start the job. With
     /// a job already under way, show its sheet again instead.
     func chooseAndImport() async {
-        guard !retired, let window else { return }
+        guard !retired, let window, window.attachedSheet == nil else { return }
         if let session, let jobId = session.jobId {
             guard sheet == nil else { return }
             session.attach(jobId: jobId)
@@ -66,7 +66,7 @@ final class ImportCoordinator {
 
     /// Start a job over `paths` and show its sheet.
     func start(paths: [String]) async {
-        guard !retired else { return }
+        guard !retired, window?.attachedSheet == nil else { return }
         let session = makeSession()
         do {
             try await session.start(paths: paths)
@@ -126,7 +126,7 @@ final class ImportCoordinator {
     }
 
     private func showSheet() {
-        guard !retired, let window, let session else { return }
+        guard !retired, let window, window.attachedSheet == nil, let session else { return }
         let controller = ImportSheetController(session: session)
         controller.onClose = { [weak self] in
             self?.closeSheet()

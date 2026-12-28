@@ -28,6 +28,9 @@ when the user closes a link's page, so offer to open it again.
 
 For an account imported from another app (spec/08), and for one that signs
 in again, show its address and pass it as `login_hint`; otherwise ask Microsoft's page to offer a choice of accounts.
+For an existing account, the same sheet is offered from Settings, Activity
+and the account's sidebar context menu. It says that it is signing in to
+Microsoft 365 rather than adding an account.
 Reject malformed or mismatched callbacks. Microsoft puts a slash after the
 registered address. Request delegated User.Read, Mail.ReadWrite, Mail.Send
 and offline_access. No client secret.
@@ -47,8 +50,12 @@ signing work in M6.5. Keep access tokens in memory. Never
 log codes, tokens, cursor URLs or message content. Use platform TLS
 verification with fixed Microsoft hosts and no redirects. Validate the
 origin of every continuation before attaching a bearer token. Bound
-response sizes and deadlines. A revoked grant or unavailable credential
-pauses the account with recovery guidance.
+response sizes and deadlines: one for an answer's head, one for each
+wait for a piece of its body, and one generous budget for the whole
+body, 30 minutes, so that a message at the size limit lands on a slow
+link while a connection that only trickles holds no account. A revoked
+grant or unavailable credential pauses the account with recovery
+guidance.
 
 Tell what only an administrator can resolve from what signing in again
 resolves: the sign-in codes 50105 (the user isn't assigned to the app),
@@ -89,16 +96,23 @@ place, so it isn't synced. One that was synced as a folder before becomes
 a `virtual` mailbox, and the account's folders are listed from the start
 once, which puts its messages back; the records of what it couldn't
 deliver go, as that listing makes them again. A hidden folder (`isHidden`) isn't
-synced either.
+synced either. A folder the folder delta removes becomes `gone`: its
+archived messages stay, its records of undelivered messages go, and no
+later sync asks for it.
 
 One message or folder must not stop the account. A 403 on /me or the
 Inbox pauses the account. A 403 or a 404 on another folder leaves that
-folder as it is until the next sync. A message whose MIME fetch gets a
-403, or exceeds the download limit, is recorded in `graph_unfetched` in
-the same way that a stored one is committed: before the folder's link
-advances. Ask for a refused message again after 1 h, then 4 h, 16 h and
+folder as it is until the next sync, and so does a listing of it that
+can't be used. An item without a usable ID is passed over. A folder's name is only
+shown: control characters become spaces, it keeps 255 characters, and
+one with nothing to show is "Unnamed folder". A message whose MIME fetch
+gets a 403 or an unusable answer, or exceeds the download limit, is
+recorded in `graph_unfetched` in the same way that a stored one is
+committed: before the folder's link advances. Ask for a refused message again after 1 h, then 4 h, 16 h and
 every 24 h. A message over the limit is not asked for again. The record
 goes when the message is stored, moves out of the folder or is gone.
+The account's worker outlives a failed read of its own row and tries
+again after 5 s.
 Account health counts the records and Activity shows the count.
 
 ## Filing and flags (G3)

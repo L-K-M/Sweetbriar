@@ -116,6 +116,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var closed = false
     /// The split of the installed content, for View → Show Sidebar.
     private var split: NSSplitViewController?
+    /// View → Separate Accounts for the installed content (spec/08).
+    private var strands: StrandsCoordinator?
     /// The integrity banner, under the toolbar across the window.
     private var banner: IntegrityBannerAccessory?
     /// The toolbar's search item; its field is the installed list's.
@@ -234,7 +236,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Retire all old-context work before the shell opens any new handles.
-    func retireContent() async {
+    /// `notes` says what becomes of notes still being edited: a quit
+    /// saves them; after a restore's swap, or once the core has closed,
+    /// they are dropped.
+    func retireContent(_ notes: PendingNotes) async {
         if let retirement { await retirement.value; return }
         contentSerial &+= 1
         contentTasks.retire()
@@ -255,14 +260,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         windowFlags = nil
         mailboxFlags = nil
         pendingAccountReveal = nil
-        messageWindows.closeAll()
+        pendingPaneReveal = nil
+        explicitChoiceBeforeDefault = false
+        let windowReaders = messageWindows.closeAll(notes)
         filing?.retire()
         filing = nil
         commandPalette?.dismiss()
         commandPalette = nil
-        retireWritersForRestore()
+        retireWritersForRestore(notes)
+        let closedWindowSaves = messageWindows.noteSavesInFlight
         let list = messageList
         let reader = self.reader
+        if notes == .drop { reader?.dropNoteDraft() }
         reader?.close()
         sidebarModel = nil
         sidebar = nil
@@ -281,12 +290,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         showArchiveStatus("Updating the archive…")
         let tasks = contentTasks
         let writes = self.writes
+        let messageWindows = self.messageWindows
         let task = Task {
             await writes.waitForRetirement()
             await list?.close()
             await drafts?.waitForRetirement()
             await outBox?.waitForRetirement()
+            // Notes typed in message windows save before the archive
+            // closes, like the main reader's below, and so do those of
+            // windows the user closed earlier.
+            for windowReader in windowReaders { await windowReader.closeAndWait() }
+            for save in closedWindowSaves { await save.value }
             await reader?.closeAndWait()
+            await messageWindows.waitUntilClosed()
             await tasks.waitForRetirement()
         }
         retirement = task
@@ -303,7 +319,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func rebuildAfterRestore() async {
-        await retireContent()
+        await retireContent(.drop)
         do {
             let bridge = try await session.bridge()
             guard !backups.isStopping else { return }
@@ -314,7 +330,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func archiveClosed() async {
-        await retireContent()
+        await retireContent(.drop)
         showArchiveStatus("The archive is closed. Quit and reopen Sweetbriar to settle the restore.")
     }
 
@@ -338,8 +354,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Fence UI writers before the native restore is scheduled. Reader/list
     /// queries remain usable during preparation; fresh actions can resume after
     /// a refusal, but retired dialogs and queued writes cannot cross the swap.
-    func retireWritersForRestore() {
+    /// `notes` covers the note saves of message windows already closed: a
+    /// quit's retirement awaits them; restore admission and a restore's
+    /// retirement cancel those that haven't reached the core.
+    func retireWritersForRestore(_ notes: PendingNotes) {
         writes.retire()
+        if notes == .drop { messageWindows.cancelNoteSaves() }
         imports?.retire()
         imports = nil
         signIn?.retire()
@@ -362,40 +382,58 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         signIn?.begin(signingInAgain: account)
     }
 
-    /// File → Add Microsoft 365 Account…, or Sign In Again for `account`,
-    /// whose address the sheet and Microsoft's page then name.
-    func beginGraphAccountSetup(signingInAgain account: Account? = nil) {
-        guard let account, let bridge else { return showGraphAccountSheet(address: nil) }
-        Task {
-            let identities = try? await bridge.composeCatalog(preferredAccountId: nil).identities
-            showGraphAccountSheet(address: identities?.first {
-                $0.accountId == account.accountId && $0.isDefault
-            }?.email)
+    /// Renew `account`'s sign-in the way its kind does (spec/08): from the
+    /// sidebar, Activity or Settings.
+    func signInAgain(_ account: Account) {
+        switch account.kind {
+        case .proton: beginProtonSignIn(signingInAgain: account)
+        case .graph: beginGraphAccountSetup(signingInAgain: account)
+        case .imap: beginImapPasswordChange(for: account)
+        case .local: break
         }
     }
 
-    private func showGraphAccountSheet(address: String?) {
+    /// File → Add Microsoft 365 Account…, or Sign In Again for `account`,
+    /// whose address the sheet and Microsoft's page then name.
+    func beginGraphAccountSetup(signingInAgain account: Account? = nil) {
+        guard let account else { return showGraphAccountSheet(address: nil) }
+        guard let bridge else { return }
+        Task {
+            let identities = try? await bridge.composeCatalog(preferredAccountId: nil).identities
+            showGraphAccountSheet(
+                address: identities?.first {
+                    $0.accountId == account.accountId && $0.isDefault
+                }?.email,
+                signingInAgain: true)
+        }
+    }
+
+    private func showGraphAccountSheet(address: String?, signingInAgain: Bool = false) {
         guard backups.canWrite, let window, window.attachedSheet == nil, let bridge else { return }
         let serial = contentSerial
         let sheet = NSWindow()
         let view = GraphAccountSheet(
+            source: bridge,
             writes: writes, revision: writes.revision,
-            connect: { [weak self] tenant, client, code, verifier in
-                guard let self, backups.canWrite, serial == contentSerial else { throw CancellationError() }
-                try await bridge.connectGraph(tenant: tenant, client: client, code: code, verifier: verifier)
-                guard serial == contentSerial else { return }
-                reloadSidebar()
-                onAccountAdded?()
+            connected: { [weak self] _, _, _ in
+                guard let self, serial == self.contentSerial else { return }
+                self.reloadSidebar()
+                self.onAccountAdded?()
             },
             dismiss: { [weak sheet] in
                 if let sheet { sheet.sheetParent?.endSheet(sheet) }
             },
-            address: address
+            address: address, signingInAgain: signingInAgain,
+            prepare: { [weak self] in
+                guard let self else { throw CancellationError() }
+                guard self.backups.canWrite else { throw GraphSetupError.archiveReadOnly }
+                guard serial == self.contentSerial else { throw GraphSetupError.archiveChanged }
+            }
         )
         let host = NSHostingController(rootView: view)
         sheet.contentViewController = host
         sheet.setContentSize(host.view.fittingSize)
-        sheet.title = "Add Microsoft 365 Account"
+        sheet.title = GraphAccountSheet.title(signingInAgain: signingInAgain)
         sheet.styleMask.remove([.closable, .miniaturizable, .resizable])
         window.beginSheet(sheet)
     }
@@ -428,6 +466,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// The sidebar's health row asks for the Activity window (spec/08
     /// "Activity / account health").
     var onOpenActivity: (@MainActor () -> Void)?
+    var onNoteSaveFailure: (@MainActor (any Error) -> Void)?
     /// A sign-in or the IMAP setup sheet added an account; Settings →
     /// Accounts re-reads its list.
     var onAccountAdded: (@MainActor () -> Void)?
@@ -442,6 +481,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Tests hold the default Unified Inbox choice here, after the
     /// sidebar's first reload, to order it against an explicit choice.
     var beforeDefaultChoice: (@MainActor () async -> Void)?
+
+    /// Tests stand a fake in for the core as message windows' reader
+    /// source, to hold a note save while the content retires.
+    var messageReaderSource: (any ReaderSource)?
 
     /// File → Import…, once the core is up.
     func beginImport() {
@@ -462,7 +505,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let appearanceModel = appearance.model(source: bridge)
         let sidebar = SidebarViewController(
             model: sidebarModel, appearance: appearanceModel, activity: activity)
-        sidebar.onSignInAgain = { [weak self] account in self?.beginProtonSignIn(signingInAgain: account) }
+        sidebar.onSignInAgain = { [weak self] account in self?.signInAgain(account) }
         sidebar.onOpenActivity = { [weak self] in self?.onOpenActivity?() }
         let policy = backups
         sidebar.canWrite = { policy.canWrite }
@@ -470,13 +513,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                      writes: writes, canWrite: { policy.canWrite },
                                                      onAddAccount: { [weak self] in self?.beginProtonSignIn() },
                                                      onImport: { [weak self] in self?.beginImport() },
+                                                     onShowLocalArchive: { [weak self] in self?.showLocalArchive() },
                                                      onAddImapAccount: { [weak self] in self?.beginImapAccountSetup() },
                                                      onAddGraphAccount: { [weak self] in self?.beginGraphAccountSetup() })
         let reader = ReaderViewController(
             model: ReaderModel(source: bridge, preferred: .sanitizedHtml),
             memory: readingViewMemory.model(source: bridge),
             appearance: appearanceModel,
-            mailComposer: { [weak self] url in self?.onOpenMailto?(url) ?? false }
+            mailComposer: { [weak self] url in self?.onOpenMailto?(url) ?? false },
+            isRestoring: { policy.isRestoring },
+            reportClosingNoteError: { [weak self] in self?.onNoteSaveFailure?($0) }
         )
         reader.neighbour = { [weak messageList] shown, previous in
             messageList?.model?.neighbour(of: shown, comingFrom: previous)
@@ -488,12 +534,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             model: OutBoxModel(source: bridge, catalog: bridge, canWrite: { policy.canWrite }),
             appearance: appearanceModel)
         let listPane = ListPaneController(messages: messageList, drafts: drafts, outBox: outBox)
+        let strands = StrandsCoordinator(sidebar: sidebarModel) { [weak sidebar] entry in
+            sidebar?.choose(entryID: entry)
+        }
+        messageList.strands = strands
+        self.strands = strands
         drafts.onOpen = { [weak self] id in
             guard let self, contentSerial == serial else { return }
             openDraft(id)
         }
         sidebar.onChoose = { [weak self, weak messageList, weak listPane] spec in
             guard let self, contentSerial == serial else { return }
+            self.pendingPaneReveal = nil
+            self.explicitChoiceBeforeDefault = true
             let wasNonMessage = listPane?.pane == .drafts || listPane?.pane == .outBox
             listPane?.show(.messages)
             self.admitSearchField()
@@ -503,6 +556,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         sidebar.onChooseDrafts = { [weak self, weak drafts, weak listPane] in
             guard let self, contentSerial == serial else { return }
+            self.pendingPaneReveal = nil
+            self.explicitChoiceBeforeDefault = true
             listPane?.show(.drafts)
             self.admitSearchField()
             self.reader?.select([])
@@ -513,6 +568,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         sidebar.onChooseOutBox = { [weak self, weak outBox, weak listPane] in
             guard let self, contentSerial == serial else { return }
+            self.pendingPaneReveal = nil
+            self.explicitChoiceBeforeDefault = true
             listPane?.show(.outBox)
             self.admitSearchField()
             self.reader?.select([])
@@ -580,6 +637,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             split.view.bottomAnchor.constraint(equalTo: root.view.bottomAnchor),
         ])
         self.split = split
+        strands.split = split
         let filing = FilingController(
             source: bridge, window: window, list: messageList, sidebar: sidebarModel,
             appearance: appearanceModel, writes: writes, canWrite: { policy.canWrite },
@@ -589,6 +647,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         sidebar.dropTarget = filing
         messageList.contextActions = { [weak self] ids in self?.contextActions(for: ids) ?? [] }
         messageList.filingUndoManager = filing.undoManager
+        // Bundles fly over the panes and under the toast (spec/08
+        // "Keyboard filing"); the overlay takes no clicks.
+        let flight = FilingFlightView()
+        flight.split = split.splitView
+        root.view.addSubview(flight)
+        NSLayoutConstraint.activate([
+            flight.topAnchor.constraint(equalTo: root.view.topAnchor),
+            flight.leadingAnchor.constraint(equalTo: root.view.leadingAnchor),
+            flight.trailingAnchor.constraint(equalTo: root.view.trailingAnchor),
+            flight.bottomAnchor.constraint(equalTo: root.view.bottomAnchor),
+        ])
+        filing.flightView = flight
+        filing.landingRects = { [weak sidebar] mailbox in
+            sidebar?.landingRects(for: mailbox) ?? (nil, nil, nil)
+        }
+        // Another list or pane ends the flight over the old rows at once.
+        messageList.onShowList = { [weak filing] in filing?.endFlight() }
+        listPane.onShow = { [weak filing] _ in filing?.endFlight() }
         root.view.addSubview(filing.toastView)
         NSLayoutConstraint.activate([
             filing.toastView.centerXAnchor.constraint(equalTo: root.view.centerXAnchor),
@@ -632,12 +708,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             sidebar.reloadSections()
             updateTitle()
             onInboxStateChanged?()
+            if let id = self.pendingPaneReveal {
+                self.pendingPaneReveal = nil
+                sidebar.choose(entryID: id)
+            }
             await beforeDefaultChoice?()
             guard !Task.isCancelled, contentSerial == serial else { return }
             // A list chosen while the sidebar loaded stays chosen.
-            if messageList.shownSpec == nil {
+            if messageList.shownSpec == nil && !explicitChoiceBeforeDefault {
                 sidebar.choose(entryID: SidebarModel.unifiedInboxID, revealSection: false)
             }
+            explicitChoiceBeforeDefault = false
             // A notification tapped during the open lands after the
             // sidebar exists.
             revealPendingAccountInbox()
@@ -732,14 +813,39 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// opening is remembered and consumed once the sidebar exists; one
     /// that names no listed destination after one reload is dropped.
     func revealAccountInbox(accountId: String) {
+        pendingPaneReveal = nil
         pendingAccountReveal = accountId
         revealPendingAccountInbox()
     }
 
     /// Show the Out Box, for a notification about a missed send.
     func showOutBox() {
-        sidebar?.choose(entryID: SidebarModel.unifiedOutBoxID)
+        pendingAccountReveal = nil
+        _ = chooseEntryID(SidebarModel.unifiedOutBoxID)
     }
+
+    /// Choose an entry now when the sidebar knows it, or remember a
+    /// fixed unified entry until startup installs the sidebar.
+    @discardableResult
+    private func chooseEntryID(_ id: String) -> Bool {
+        if let sidebar, sidebarModel?.entry(id: id) != nil {
+            pendingPaneReveal = nil
+            explicitChoiceBeforeDefault = true
+            sidebar.choose(entryID: id)
+            return true
+        }
+        guard Self.fixedUnifiedEntryIDs.contains(id) else { return false }
+        pendingPaneReveal = id
+        explicitChoiceBeforeDefault = true
+        return true
+    }
+
+    private static let fixedUnifiedEntryIDs: Set<String> = [
+        SidebarModel.unifiedInboxID,
+        SidebarModel.unifiedFlaggedID,
+        SidebarModel.unifiedDraftsID,
+        SidebarModel.unifiedOutBoxID,
+    ]
 
     /// What the window shows of the accounts' Inboxes, as the new-mail
     /// notifier's withdrawal rule needs it (spec/10 "Notifications").
@@ -782,12 +888,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// A notification's account whose inbox is not open yet; a tap during
     /// a cold launch is served once `install` has built the sidebar.
     private var pendingAccountReveal: String?
+    /// A unified pane chosen before the sidebar was installed, consumed
+    /// after its first reload; a later explicit choice replaces it.
+    private var pendingPaneReveal: String?
+    /// Whether an explicit choice arrived before the startup Inbox
+    /// default, so that default must not overwrite it.
+    private var explicitChoiceBeforeDefault = false
 
     /// Settings renamed, paused, resumed or disconnected an account:
     /// re-read the sidebar, which also refreshes the window's title and
     /// the rows' account chips.
     func accountsChanged() {
         reloadSidebar()
+    }
+
+    /// An empty Unified Inbox after an import leads to the local archive
+    /// rather than leaving the user at a bare "No messages".
+    private func showLocalArchive() {
+        guard let sidebar, let entry = sidebarModel?.localArchiveEntry else { return }
+        sidebar.choose(entryID: entry.id)
     }
 
     /// Re-read the sidebar: an import changed what it lists.
@@ -1328,6 +1447,7 @@ extension MainWindowController: MessageWindowCommands {
     /// The row the list showed decides whether it is marked read.
     func openMessageWindow(_ id: Int64) {
         guard let bridge else { return }
+        let policy = backups
         // Built only for a new window; an open one just comes forward.
         messageWindows.open(id) {
             let memory = readingViewMemory.model(source: bridge)
@@ -1335,9 +1455,12 @@ extension MainWindowController: MessageWindowCommands {
             return MessageWindowController(
                 occurrenceId: id,
                 reader: ReaderViewController(
-                    model: ReaderModel(source: bridge, preferred: .sanitizedHtml), memory: memory,
+                    model: ReaderModel(source: messageReaderSource ?? bridge, preferred: .sanitizedHtml),
+                    memory: memory,
                     appearance: appearanceModel,
-                    mailComposer: { [weak self] url in self?.onOpenMailto?(url) ?? false }),
+                    mailComposer: { [weak self] url in self?.onOpenMailto?(url) ?? false },
+                    isRestoring: { policy.isRestoring },
+                    reportClosingNoteError: { [weak self] in self?.onNoteSaveFailure?($0) }),
                 markRead: backups.canWrite ? MarkReadTimer(source: bridge) : nil,
                 target: flagTargets(for: [id])?.first,
                 appearance: appearanceModel, cue: cues?.model(source: bridge))
@@ -1345,9 +1468,32 @@ extension MainWindowController: MessageWindowCommands {
     }
 }
 
+// MARK: - Next and Previous Message (spec/08 "Message list" Keyboard)
+
+extension MainWindowController: MessageNavigationCommands {
+    /// Message → Next Message (⌘↓) and Previous Message (⌘↑): one row on,
+    /// from wherever the keyboard is, the reader included. The keyboard
+    /// stays where it was, so reading on takes one key at a time.
+    @objc func nextMessage(_ sender: Any?) { messageList?.list?.moveSelection(.next) }
+
+    @objc func previousMessage(_ sender: Any?) { messageList?.list?.moveSelection(.previous) }
+
+    /// Whether a navigation command is live; nil for any other action.
+    /// Like the filing commands, not while text is edited, and only
+    /// while the list pane shows messages with a row to move to.
+    private func navigationCommandEnabled(_ action: Selector) -> Bool? {
+        guard action == #selector(nextMessage(_:)) || action == #selector(previousMessage(_:)) else {
+            return nil
+        }
+        if let text = window?.firstResponder as? NSTextView, text.isEditable { return false }
+        guard let list = messageList?.list else { return false }
+        return listPane?.pane == .messages && list.rowCount > 0
+    }
+}
+
 // MARK: - View and Mailbox commands
 
-extension MainWindowController: ReaderCommands, MailboxCommands {
+extension MainWindowController: ReaderCommands, MailboxCommands, ListLayoutCommands {
     /// The reader, while the list pane shows messages: Drafts (local)
     /// and the Out Box leave it empty (spec/08).
     private var messageReader: ReaderViewController? {
@@ -1387,10 +1533,9 @@ extension MainWindowController: ReaderCommands, MailboxCommands {
     /// Mailbox → Inbox, Flagged, Drafts (local) or Out Box (⌘1–⌘4):
     /// chosen as a click in the sidebar would.
     @objc func goToMailbox(_ sender: Any?) {
-        guard let id = (sender as? NSMenuItem)?.representedObject as? String, let sidebar,
-            sidebarModel?.entry(id: id) != nil
+        guard let id = (sender as? NSMenuItem)?.representedObject as? String,
+            chooseEntryID(id)
         else { return NSSound.beep() }
-        sidebar.choose(entryID: id)
     }
 
     /// Whether a View or Mailbox command is live, checking the reader's
@@ -1406,9 +1551,27 @@ extension MainWindowController: ReaderCommands, MailboxCommands {
         case #selector(goToMailbox(_:)):
             guard let id = menuItem.representedObject as? String else { return false }
             return sidebar != nil && sidebarModel?.entry(id: id) != nil
+        case #selector(toggleSeparateAccounts(_:)):
+            let state = strands?.menuState(for: shownLanes, spec: messageList?.shownSpec)
+            menuItem.state = state?.on == true ? .on : .off
+            menuItem.toolTip = state?.help
+            return state?.enabled == true
         default:
             return nil
         }
+    }
+
+    /// The lanes of the list the window shows, while it shows messages.
+    private var shownLanes: ListLanes? {
+        listPane?.pane == .messages ? messageList?.list?.lanes : nil
+    }
+
+    /// View → Separate Accounts (⌥⌘S): the Unified Inbox's accounts in
+    /// lanes, or back in one list (spec/08 "Message list").
+    @objc func toggleSeparateAccounts(_ sender: Any?) {
+        guard let lanes = shownLanes, messageList?.shownSpec == .unified(.inbox),
+            lanes.request(separate: !lanes.isSeparated)
+        else { return NSSound.beep() }
     }
 }
 
@@ -1418,6 +1581,7 @@ extension MainWindowController: NSMenuItemValidation, NSToolbarItemValidation {
             return selectedOccurrenceId != nil
         }
         if let enabled = viewCommandEnabled(menuItem) { return enabled }
+        if let action = menuItem.action, let enabled = navigationCommandEnabled(action) { return enabled }
         if let action = menuItem.action, let enabled = filingCommandEnabled(action) { return enabled }
         guard let action = menuItem.action, let state = flagCommandState(action) else { return true }
         menuItem.title = state.title
