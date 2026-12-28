@@ -409,20 +409,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let serial = contentSerial
         let sheet = NSWindow()
         let view = GraphAccountSheet(
+            source: bridge,
             writes: writes, revision: writes.revision,
-            connect: { [weak self] tenant, client, code, verifier in
-                guard let self else { throw CancellationError() }
-                guard backups.canWrite else { throw GraphSetupError.archiveReadOnly }
-                guard serial == contentSerial else { throw GraphSetupError.archiveChanged }
-                try await bridge.connectGraph(tenant: tenant, client: client, code: code, verifier: verifier)
-                guard serial == contentSerial else { return }
-                reloadSidebar()
-                onAccountAdded?()
+            connected: { [weak self] _, _, _ in
+                guard let self, serial == self.contentSerial else { return }
+                self.reloadSidebar()
+                self.onAccountAdded?()
             },
             dismiss: { [weak sheet] in
                 if let sheet { sheet.sheetParent?.endSheet(sheet) }
             },
-            address: address, signingInAgain: signingInAgain
+            address: address, signingInAgain: signingInAgain,
+            prepare: { [weak self] in
+                guard let self else { throw CancellationError() }
+                guard self.backups.canWrite else { throw GraphSetupError.archiveReadOnly }
+                guard serial == self.contentSerial else { throw GraphSetupError.archiveChanged }
+            }
         )
         let host = NSHostingController(rootView: view)
         sheet.contentViewController = host

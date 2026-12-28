@@ -3,6 +3,7 @@ import AuthenticationServices
 import CryptoKit
 import Security
 import SwiftUI
+import SweetbriarBridge
 
 enum GraphAuthError: LocalizedError, Equatable {
     case malformedCallback, stateMismatch, administrator, denied, refused, busy, cancelled, unavailable
@@ -284,7 +285,7 @@ struct GraphRegistration: Equatable {
 struct GraphAccountSheet: View {
     let writes: ArchiveWriteTasks
     let revision: UInt64
-    let connect: @MainActor (_ tenant: String?, _ client: String, _ code: Data, _ verifier: Data) async throws -> Void
+    let connected: @MainActor (_ accountId: String, _ tenant: String?, _ client: String) async -> Void
     let dismiss: @MainActor () -> Void
     /// The address of an account that is imported or signs in again.
     var address: String?
@@ -292,10 +293,34 @@ struct GraphAccountSheet: View {
     var signingInAgain = false
     /// Leaves the form with the registration as it stands.
     var back: ((GraphRegistration) -> Void)?
-    @State var registration = GraphRegistration()
+    @State private var registration: GraphRegistration
+    @State private var model: GraphAccountSetupModel
     @State private var message: String?
     @State private var session: GraphAuthSession?
     @State private var connecting = false
+
+    init(
+        source: any GraphAccountSetupSource,
+        writes: ArchiveWriteTasks,
+        revision: UInt64,
+        connected: @escaping @MainActor (_ accountId: String, _ tenant: String?, _ client: String) async -> Void,
+        dismiss: @escaping @MainActor () -> Void,
+        address: String? = nil,
+        signingInAgain: Bool = false,
+        back: ((GraphRegistration) -> Void)? = nil,
+        registration: GraphRegistration = GraphRegistration(),
+        prepare: @escaping @MainActor () throws -> Void = {}
+    ) {
+        self.writes = writes
+        self.revision = revision
+        self.connected = connected
+        self.dismiss = dismiss
+        self.address = address
+        self.signingInAgain = signingInAgain
+        self.back = back
+        _registration = State(initialValue: registration)
+        _model = State(initialValue: GraphAccountSetupModel(source: source, prepare: prepare))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -408,7 +433,11 @@ struct GraphAccountSheet: View {
                 if !writes.run(revision: revision, {
                     defer { connecting = false }
                     do {
-                        try await connect(tenant, client, Data(code.utf8), Data(verifier.utf8))
+                        let accountId = try await model.connect(
+                            tenant: tenant, client: client,
+                            code: Data(code.utf8), verifier: Data(verifier.utf8)
+                        )
+                        await connected(accountId, tenant, client)
                         dismiss()
                     } catch {
                         message = Self.connectFailureMessage(error)
