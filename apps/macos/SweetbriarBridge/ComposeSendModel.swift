@@ -41,6 +41,9 @@ public final class ComposeSendModel {
     /// Whether this window already remembered `ack` via the banner's
     /// Keep (spec/05: memory only, never persisted).
     public typealias CrossAccountAcknowledged = @MainActor (String) -> Bool
+    /// Whether the window can still begin without first publishing its
+    /// busy state. The window uses this to keep marked IME text intact.
+    public typealias CanBegin = @MainActor () -> Bool
 
     public private(set) var state: State = .idle
     /// When to say that nobody answered this message (spec/05 "Answers").
@@ -56,6 +59,7 @@ public final class ComposeSendModel {
     private let source: any SendSource
     private let settingsSource: any SendSafetySettingsSource
     private let draftId: String
+    private let canBegin: CanBegin
     private let settlePendingSave: SettlePendingSave
     private let closeAfterHold: CloseAfterHold
     private let confirmCrossAccount: ConfirmCrossAccount
@@ -86,6 +90,7 @@ public final class ComposeSendModel {
         source: any SendSource,
         settingsSource: any SendSafetySettingsSource,
         draftId: String,
+        canBegin: @escaping CanBegin = { true },
         settlePendingSave: @escaping SettlePendingSave,
         closeAfterHold: @escaping CloseAfterHold = {},
         confirmCrossAccount: @escaping ConfirmCrossAccount = { _ in false },
@@ -97,6 +102,7 @@ public final class ComposeSendModel {
         self.source = source
         self.settingsSource = settingsSource
         self.draftId = draftId
+        self.canBegin = canBegin
         self.settlePendingSave = settlePendingSave
         self.closeAfterHold = closeAfterHold
         self.confirmCrossAccount = confirmCrossAccount
@@ -126,7 +132,10 @@ public final class ComposeSendModel {
     public func schedule(at time: Date) async -> Bool { await send(at: time) }
 
     private func send(at time: Date?) async -> Bool {
-        guard !isBusy else { return false }
+        // Publishing .sending freezes the editor. Check before that:
+        // freezing AppKit's text view commits marked input, which would
+        // let the settle guard below see already-committed text.
+        guard !isBusy, canBegin() else { return false }
         state = .sending
         let task = Task { await queue(at: time) }
         queueing = task
