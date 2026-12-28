@@ -556,6 +556,21 @@ struct ComposeWindowTests {
         }
     }
 
+    @Test func newComposeWindowsCascadeInsteadOfStacking() async throws {
+        try await withComposeFixture { f in
+            let owner = f.makeOwner()
+            owner.newMessage()
+            owner.newMessage()
+            try #require(
+                await composeEventually {
+                    owner.windows.count == 2 && owner.windows.values.allSatisfy { $0.model.content != nil }
+                })
+            let origins = owner.windows.values.compactMap { $0.window?.frame.origin }
+            #expect(origins.count == 2)
+            #expect(origins.first != origins.last)
+        }
+    }
+
     /// spec/08 "Latency log": New Message's span ends once the window's
     /// editor takes keystrokes.
     @Test func newMessageEndsItsOpenSpanWhenTheEditorTakesKeystrokes() async throws {
