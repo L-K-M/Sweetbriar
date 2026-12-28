@@ -190,6 +190,8 @@ struct SavedViewUITests {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 600, height: 200),
             styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        #expect(!window.isReleasedWhenClosed)
         defer { window.close() }
         window.contentView = controller.view
         model.updateText("hello")
@@ -238,6 +240,8 @@ struct SavedViewUITests {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 600, height: 200),
             styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        #expect(!window.isReleasedWhenClosed)
         defer { window.close() }
         window.contentView = controller.view
         model.updateText("hello")
@@ -271,6 +275,8 @@ struct SavedViewUITests {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 600, height: 200),
             styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        #expect(!window.isReleasedWhenClosed)
         defer { window.close() }
         window.contentView = controller.view
         model.updateText("hello")
