@@ -92,7 +92,9 @@ place, so it isn't synced. One that was synced as a folder before becomes
 a `virtual` mailbox, and the account's folders are listed from the start
 once, which puts its messages back; the records of what it couldn't
 deliver go, as that listing makes them again. A hidden folder (`isHidden`) isn't
-synced either.
+synced either. A folder the folder delta removes becomes `gone`: its
+archived messages stay, its records of undelivered messages go, and no
+later sync asks for it.
 
 One message or folder must not stop the account. A 403 on /me or the
 Inbox pauses the account. A 403 or a 404 on another folder leaves that
