@@ -21,6 +21,8 @@ use crate::{
     EndpointSecurity, Engine, EngineError, IdentitySendable, Secret,
 };
 
+mod recovery;
+
 const PASSWORD: &str = "bridge-worker-secret-5E1B";
 /// Only a failing test waits this long, so a busy machine can have it.
 const DEADLINE: Duration = Duration::from_secs(60);
@@ -1551,13 +1553,16 @@ fn move_intent_script(kind: Kind) -> Script {
                     Reply::ok("[READ-ONLY] EXAMINE completed"),
                 ],
             ),
-            Step::on(
-                Expect::command("UID FETCH 12 UID"),
-                vec![
-                    Reply::untagged("1 FETCH (UID 12)"),
-                    Reply::ok("UID FETCH completed"),
-                ],
-            ),
+            match kind {
+                Kind::Bridge => recovery::archive_identifiers(&[PROVIDER_KEY]),
+                Kind::Generic => Step::on(
+                    Expect::command("UID FETCH 12 UID"),
+                    vec![
+                        Reply::untagged("1 FETCH (UID 12)"),
+                        Reply::ok("UID FETCH completed"),
+                    ],
+                ),
+            },
             Step::on(
                 Expect::command("UNSELECT"),
                 vec![Reply::ok("UNSELECT completed")],
@@ -1571,6 +1576,9 @@ fn move_intent_script(kind: Kind) -> Script {
         ],
         emptied_inbox(),
     );
+    if kind == Kind::Bridge {
+        script.steps.push(profile.status_step("Archive"));
+    }
     script.steps.push(Step::on(
         Expect::command("UNSELECT"),
         vec![Reply::ok("UNSELECT completed")],
@@ -1706,8 +1714,10 @@ fn a_filed_message_shows_in_its_new_mailbox_at_once(kind: Kind) {
     // The look asks for a mailbox's STATUS and reads it before it asks for
     // the next one's. The move's own answer may already have put the
     // message in Archive, so only the last STATUS says the look is over.
+    // Bridge also asked for Archive's UIDNEXT before sending MOVE.
+    let checkpoints = usize::from(kind == Kind::Bridge);
     eventually("the look has asked about every mailbox", || {
-        commands(&server, "STATUS") == SYNC_ORDER.len() - 1
+        commands(&server, "STATUS") == SYNC_ORDER.len() - 1 + checkpoints
     });
     eventually("the message is in Archive", || {
         occurrences(&engine, &account)

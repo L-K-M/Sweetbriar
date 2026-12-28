@@ -42,7 +42,7 @@ pub use intents::{
     ClaimedImapIntent, ImapFilingOp, ImapIntentAction, ImapIntentTarget, claim_next_imap_intent,
     finish_imap_filing, imap_account, imap_account_generation, imap_destination,
     imap_intent_evidence, imap_intent_target, plan_imap_filing, plan_imap_flag_intents,
-    plan_imap_move_undo, quarantine_imap_occurrence, record_imap_evidence,
+    plan_imap_move_undo, quarantine_imap_occurrence, record_imap_evidence, recover_imap_intents,
 };
 pub use inventory::{InventoryStats, record_inventory, resolve_imap_breaker_event};
 pub use roles::{FolderRole, choose_folder};

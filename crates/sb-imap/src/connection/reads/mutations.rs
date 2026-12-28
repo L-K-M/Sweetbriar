@@ -185,7 +185,8 @@ impl Connection {
             true,
         )
         .map_err(|_| ImapError::command("UID COPY", "invalid destination mailbox"))?;
-        self.copy_receipt(body, ReadKind::UidCopy, uid).await
+        self.copy_receipt(body, ReadKind::UidCopy, uid, |_| {})
+            .await
     }
 
     /// `UID MOVE <uid> <destination>`: the server removes the source
@@ -195,6 +196,19 @@ impl Connection {
         &mut self,
         uid: NonZeroU32,
         destination: &str,
+    ) -> Result<ReadObservation<Option<CopyReceipt>>, ImapError> {
+        self.move_uid_with_receipt(uid, destination, |_| {}).await
+    }
+
+    /// Report MOVE's untagged COPYUID as soon as it arrives, even if
+    /// waiting for the tagged completion is cancelled. A receipt is
+    /// evidence for reconciliation, not proof of completion. A malformed
+    /// or conflicting mapping invalidates the evidence with `None`.
+    pub async fn move_uid_with_receipt(
+        &mut self,
+        uid: NonZeroU32,
+        destination: &str,
+        on_receipt: impl FnMut(Option<CopyReceipt>),
     ) -> Result<ReadObservation<Option<CopyReceipt>>, ImapError> {
         self.uid_context()?;
         let mailbox = destination
@@ -208,7 +222,8 @@ impl Connection {
             mailbox,
             uid: true,
         };
-        self.copy_receipt(body, ReadKind::UidMove, uid).await
+        self.copy_receipt(body, ReadKind::UidMove, uid, on_receipt)
+            .await
     }
 
     /// `UID EXPUNGE <uid>`: remove exactly the one message the intent
@@ -235,6 +250,7 @@ impl Connection {
         body: CommandBody<'static>,
         kind: ReadKind,
         source_uid: NonZeroU32,
+        mut on_receipt: impl FnMut(Option<CopyReceipt>),
     ) -> Result<ReadObservation<Option<CopyReceipt>>, ImapError> {
         let mut receipt = None;
         let mut malformed = false;
@@ -253,23 +269,35 @@ impl Connection {
                     destination,
                 }) = &body.code
                 {
+                    if malformed {
+                        return Ok(());
+                    }
                     let source_uids = source.clone().0.into_inner();
                     let destination_uids = destination.clone().0.into_inner();
                     match (source_uids.as_slice(), destination_uids.as_slice()) {
                         ([UidElement::Single(uid)], [UidElement::Single(destination_uid)])
                             if *uid == source_uid =>
                         {
-                            receipt = Some(CopyReceipt {
+                            let reported = CopyReceipt {
                                 uid_validity: *uid_validity,
                                 destination_uid: destination_uid.get(),
-                            });
+                            };
+                            if let Some(previous) = receipt {
+                                malformed = previous != reported;
+                            } else {
+                                receipt = Some(reported);
+                                on_receipt(receipt);
+                            }
                         }
                         _ => malformed = true,
+                    }
+                    if malformed {
+                        on_receipt(None);
                     }
                 }
                 Ok(())
             })
-            .await?;
+            .await;
         if malformed {
             return Err(ImapError::command(
                 "UID COPY/MOVE",
@@ -278,7 +306,7 @@ impl Connection {
         }
         Ok(ReadObservation {
             observation: receipt,
-            notices,
+            notices: notices?,
         })
     }
 

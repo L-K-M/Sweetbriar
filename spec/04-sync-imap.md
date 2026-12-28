@@ -309,9 +309,14 @@ connection.
    - For `set_flags`: none needed; flags are applied as deltas.
    - A target that isn't `present`, or a move source that no longer holds
      it, quarantines the intent (`epoch_change` for `epoch_stale`,
-     otherwise `ambiguous_match`).
-   - **On startup,** `in_flight` intents return to `pending` with the
-     reconcile-before-retry flag (step 4).
+     otherwise `ambiguous_match`). An interrupted move can still be
+     checked for completion under step 4 if the first inventory after
+     reconnect already saw the source leave. This permits only reads
+     of the server while that occurrence is missing.
+   - **On startup and at each new session** (a reconnect after a
+     dropped connection), `in_flight` intents return to `pending` with
+     the reconcile-before-retry flag (step 4): only the account's worker
+     runs its intents, so one still `in_flight` was interrupted.
 2. **Act** with the policy's command.
 3. **Interpret the response,** per operation:
    - **`set_flags`** (`UID STORE … FLAGS.SILENT`, which returns no flag
@@ -337,11 +342,15 @@ connection.
    - **`proton_bridge`** move or copy: in the destination, fetch
      `BODY.PEEK[HEADER.FIELDS (X-PM-INTERNAL-ID)]` for UIDs at or above
      the destination's `uidnext` recorded in `evidence_json` before the
-     action, and look for the `provider_key`;
+     action, and look for the `provider_key`. The checkpoint includes
+     the destination UIDVALIDITY. Only a unique match in that epoch
+     identifies the new occurrence without a receipt.
    - **`generic_imap`** move or copy: the `COPYUID` mapping recorded in
      `intents.evidence_json` as it arrived, or a qualified `EMAILID`.
-     Without either, a move whose source UID is gone is `done`;
-     anything else is quarantined (`ambiguous_match`). The engine never
+     With a receipt, verify its destination epoch and UID even if
+     the source UID is already gone. Without either form of evidence,
+     a move whose source UID is gone is `done`.
+     Anything else is quarantined (`ambiguous_match`). The engine never
      re-issues `COPY`, or goes on to `STORE \Deleted`, without that
      evidence.
 5. **Order:** intents for the same occurrence run in order. Independent
