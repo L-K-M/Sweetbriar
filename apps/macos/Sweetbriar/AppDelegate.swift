@@ -791,8 +791,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     ) {
         let userInfo = response.notification.request.content.userInfo
         let tapped = response.actionIdentifier == UNNotificationDefaultActionIdentifier
-        if tapped, userInfo[OutBoxNotifier.outBoxKey] != nil {
+        if tapped, let attemptId = userInfo[OutBoxNotifier.outBoxKey] as? String {
             Task { @MainActor in
+                await self.outBoxNotifier?.withdraw(attemptId: attemptId)
                 NSApp.activate(ignoringOtherApps: true)
                 self.mainWindow?.showWindow(nil)
                 self.mainWindow?.showOutBox()
