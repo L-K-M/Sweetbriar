@@ -86,8 +86,26 @@ pub struct Flag {
     pub status: String,
 }
 
+/// The entries that say which item they are about. One that doesn't can't
+/// be stored or asked for again, and must not cost the page its others.
+fn identified<'de, D, T>(from: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Vec::<serde_json::Value>::deserialize(from)?
+        .into_iter()
+        .filter(|entry| entry.get("id").is_some_and(serde_json::Value::is_string))
+        .map(|entry| serde_json::from_value(entry).map_err(serde::de::Error::custom))
+        .collect()
+}
+
 #[derive(Deserialize)]
 pub struct Page<T> {
+    #[serde(
+        deserialize_with = "identified",
+        bound(deserialize = "T: serde::de::DeserializeOwned")
+    )]
     pub value: Vec<T>,
     #[serde(rename = "@odata.nextLink")]
     next: Option<String>,
