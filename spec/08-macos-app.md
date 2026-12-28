@@ -629,7 +629,8 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   negation, explicit timezone/clock and ids. Complex Boolean groups remain
   editable text, never flattened into a different query. No Swift parser.
 - Scope controls choose All accounts, one account or one mailbox; default
-  All accounts. Names are presentation only, ids are sent to the core.
+  All accounts. Names are presentation only, ids are sent to the core. A
+  nested mailbox uses its full path so equal leaf names stay distinct.
   Sort is Relevance (default) or Date. A scope chip is distinct from an
   `in:` membership clause; show both when both constrain the query.
 - Debounce committed text by 30 ms; marked text is not submitted. An invalid
