@@ -318,6 +318,20 @@ struct CommandPaletteTests {
         #expect(command.accessibilityLabel() == "Reply, Message, ⌘R")
     }
 
+    @Test func aLongCommandPathKeepsItsFullValue() throws {
+        let path = "Message > Move > Projects > 2026 > Client correspondence"
+        let palette = CommandPalette(entries: [command("Move Message…", path, "⌘M")])
+        let cell = try #require(
+            palette.tableView(palette.table, viewFor: nil, row: 0) as? CommandPaletteCell)
+        let pathLabel = try #require(
+            cell.subviews.compactMap { $0 as? NSTextField }
+                .first { $0.stringValue == path })
+
+        #expect(pathLabel.lineBreakMode == .byTruncatingMiddle)
+        #expect(pathLabel.toolTip == path)
+        #expect(cell.accessibilityLabel()?.contains(path) == true)
+    }
+
     /// Return and Escape end the sheet with the chosen row and with none.
     @Test func returnChoosesAndEscapeDoesNot() async throws {
         for (command, expected) in [

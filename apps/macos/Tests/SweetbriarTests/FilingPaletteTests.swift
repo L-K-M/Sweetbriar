@@ -86,5 +86,36 @@ struct FilingPaletteTests {
         #expect(FilingChoice.removeLabel.candidates(in: all, shownMailboxId: nil).map(\.name) == ["Travel"])
         #expect(FilingChoice.move.candidates(in: all, shownMailboxId: 1).isEmpty)
     }
+
+    @Test func aLongMailboxNameKeepsItsFullValue() throws {
+        let name = "Clients > Active > Very Long Organization Name > Correspondence"
+        let palette = FilingPalette(
+            choice: .move, mailboxes: [mailbox(1, name)], recent: [],
+            accountName: "Work", account: nil)
+        let cell = try #require(
+            palette.tableView(palette.table, viewFor: nil, row: 0) as? NSTableCellView)
+
+        #expect(cell.toolTip == name)
+        #expect(cell.textField?.toolTip == name)
+        #expect(cell.accessibilityLabel() == name)
+    }
+
+    @Test func filteringScrollsTheNewFirstRowIntoView() {
+        let many = (0..<80).map {
+            mailbox(Int64($0 + 1), String(format: "Mailbox %02d", $0 + 1))
+        }
+        let palette = FilingPalette(
+            choice: .move, mailboxes: many, recent: [], accountName: "Work", account: nil)
+        palette.panel.contentView?.layoutSubtreeIfNeeded()
+        palette.table.scrollRowToVisible(79)
+        palette.panel.contentView?.layoutSubtreeIfNeeded()
+        #expect(!palette.table.visibleRect.intersects(palette.table.rect(ofRow: 0)))
+
+        palette.field.stringValue = "Mailbox 01"
+        palette.filter()
+        palette.panel.contentView?.layoutSubtreeIfNeeded()
+        #expect(palette.table.selectedRow == 0)
+        #expect(palette.table.visibleRect.intersects(palette.table.rect(ofRow: 0)))
+    }
 }
 #endif

@@ -67,7 +67,7 @@ final class CommandPaletteCell: NSTableCellView {
         super.init(frame: .zero)
         self.identifier = identifier
         title.lineBreakMode = .byTruncatingTail
-        secondary.lineBreakMode = .byTruncatingTail
+        secondary.lineBreakMode = .byTruncatingMiddle
         secondary.textColor = .secondaryLabelColor
         shortcut.textColor = .secondaryLabelColor
         for label in [title, secondary, shortcut] {
@@ -98,6 +98,9 @@ final class CommandPaletteCell: NSTableCellView {
         title.stringValue = row.title
         secondary.stringValue = row.secondary
         shortcut.stringValue = row.shortcut
+        title.toolTip = row.title
+        secondary.toolTip = row.secondary
+        shortcut.toolTip = row.shortcut
         setAccessibilityLabel(row.spoken)
     }
 }
