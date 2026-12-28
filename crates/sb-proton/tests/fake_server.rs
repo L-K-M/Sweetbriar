@@ -69,7 +69,11 @@ async fn sign_in_completes_and_every_request_carries_the_honest_identity() {
         assert_eq!(request.app_version.as_deref(), Some("Other"));
         assert_eq!(
             request.user_agent.as_deref(),
-            Some("Sweetbriar/0.0.1 (macOS 15.1)")
+            Some(concat!(
+                "Sweetbriar/",
+                env!("CARGO_PKG_VERSION"),
+                " (macOS 15.1)"
+            ))
         );
     }
     assert_eq!(requests[0].path, "/auth/v4/info");
