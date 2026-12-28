@@ -54,7 +54,9 @@ final class TagPickerView: NSView {
             chips.trailingAnchor.constraint(greaterThanOrEqualTo: chipScroll.contentView.trailingAnchor),
         ])
 
-        let row = NSStackView(views: [chipScroll, field, addButton])
+        let trailingSpace = NSView()
+        trailingSpace.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let row = NSStackView(views: [chipScroll, field, addButton, trailingSpace])
         row.orientation = .horizontal
         row.spacing = 6
         row.alignment = .centerY
@@ -72,6 +74,8 @@ final class TagPickerView: NSView {
             // The field takes what is left of the row, so without a cap
             // it spans the whole reader and strands the button that
             // commits it at the far edge.
+            // Trailing space absorbs the rest of a wide reader rather
+            // than stretching the chip scroller past the field.
             field.widthAnchor.constraint(lessThanOrEqualToConstant: 200),
         ])
         setAccessibilityIdentifier("readerTag.picker")

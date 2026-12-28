@@ -174,6 +174,10 @@ final class ComposeWindowController: NSWindowController, NSWindowDelegate, NSTex
         guard let sendSource, let sendSettingsSource else { return nil }
         return ComposeSendModel(
             source: sendSource, settingsSource: sendSettingsSource, draftId: model.draftId,
+            canBegin: { [weak self] in
+                guard let self else { return false }
+                return !self.hasMarkedInput
+            },
             settlePendingSave: { [weak self] in
                 guard let self else { return nil }
                 return try await self.settlePendingSaveForSend()

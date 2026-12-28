@@ -231,11 +231,13 @@ private func makeNotice(ack: String = "cross_account:[1]") -> CrossAccountNotice
 private func makeModel(
     _ source: FakeSendSource, _ settings: FakeSendSettingsSource, _ sleepBox: GatedSleep,
     _ settle: SettleSpy, _ close: CloseSpy,
+    canBegin: @escaping @MainActor () -> Bool = { true },
     confirm: @escaping @MainActor (CrossAccountNotice) async -> Bool = { _ in true },
     acknowledged: @escaping @MainActor (String) -> Bool = { _ in false }
 ) -> ComposeSendModel {
     ComposeSendModel(
         source: source, settingsSource: settings, draftId: "draft-1",
+        canBegin: canBegin,
         settlePendingSave: { try await settle.settle() },
         closeAfterHold: { close.close() },
         confirmCrossAccount: confirm,
@@ -264,6 +266,24 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
 
 @MainActor
 @Suite(.serialized) struct ComposeSendModelTests {
+    @Test func aRefusedStartDoesNotPublishBusyOrSettleTheDraft() async throws {
+        let source = FakeSendSource()
+        let settings = FakeSendSettingsSource()
+        let settle = SettleSpy()
+        let close = CloseSpy()
+        let model = makeModel(
+            source, settings, GatedSleep(), settle, close, canBegin: { false })
+
+        #expect(await model.send() == false)
+        #expect(await model.schedule(at: Date(timeIntervalSince1970: 1_900_000_000)) == false)
+        #expect(model.state == .idle)
+        #expect(!model.isBusy)
+        #expect(settle.calls == 0)
+        #expect(await source.sends.isEmpty)
+        #expect(await settings.reads == 0)
+        #expect(close.calls == 0)
+    }
+
     @Test func sendSettlesThenQueuesTheCurrentRevisionWithNoAcks() async throws {
         let source = FakeSendSource()
         let settings = FakeSendSettingsSource()
