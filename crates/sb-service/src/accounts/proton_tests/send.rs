@@ -425,18 +425,32 @@ async fn a_dropped_send_reply_is_outcome_unknown_and_never_retried() {
     let h = setup(vec![TestAccount::new(USER, PASSWORD)]).await;
     let _id = sign_in(&h).await;
     let ident = identity(&h).await;
-    h.server
-        .set_fault(Some(Fault::OnceSend(Box::new(Fault::DropAfterApply))));
+    // The worker asks Proton about an unknown outcome at once, and learns
+    // that this send was applied. Hold that request, or the attempt is
+    // accepted before a slow machine sees it unknown.
+    h.server.set_fault(Some(Fault::Then(
+        Box::new(Fault::OnceSend(Box::new(Fault::DropAfterApply))),
+        Box::new(Fault::HoldAt {
+            path: "/mail/v4/messages".to_owned(),
+        }),
+    )));
     let queued = queue(&h, &ident, &[INTERNAL]).await;
 
     advance(&h, UNDO_MS).await;
     let row = until_state(&h, &queued.attempt_id, AttemptState::OutcomeUnknown).await;
     assert_recipients(&row, RecipientState::Unknown);
     assert_eq!(h.server.sends(), 1, "the fake applied the send once");
+
+    h.server.set_fault(None);
+    let _ = until_state(&h, &queued.attempt_id, AttemptState::Accepted).await;
     for _ in 0..3 {
         advance(&h, 1_000).await;
     }
-    assert_eq!(h.server.sends(), 1, "an unknown outcome is never retried");
+    assert_eq!(
+        requests_with_prefix(&h, "POST", "/mail/v4/messages/"),
+        1,
+        "an unknown outcome is never retried"
+    );
 }
 
 #[tokio::test]
