@@ -15,7 +15,7 @@ io-imap = { version = "=0.7.1", default-features = false, features = ["client"] 
 # RFC 3501 section 5.1.3 modified UTF-7 (M2.2b0). Exact pin; already
 # in the tree as io-imap's transitive dependency, so no version update.
 base64 = { version = "=0.23.1" }
-# `nom`'s alloc feature is what imap-codec alpha.9 forgets to ask
+# `nom`'s alloc feature is what imap-codec alpha.10 forgets to ask
 # for, so a direct pin supplies it by unification.
 nom = { version = "=7.1.3", features = ["alloc"] }
 # The workspace's TLS crate (spec/01); 0.23.46 carries the
