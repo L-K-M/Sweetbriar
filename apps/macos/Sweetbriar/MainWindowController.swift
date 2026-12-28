@@ -378,19 +378,33 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         signIn?.begin(signingInAgain: account)
     }
 
-    /// File → Add Microsoft 365 Account…, or Sign In Again for `account`,
-    /// whose address the sheet and Microsoft's page then name.
-    func beginGraphAccountSetup(signingInAgain account: Account? = nil) {
-        guard let account, let bridge else { return showGraphAccountSheet(address: nil) }
-        Task {
-            let identities = try? await bridge.composeCatalog(preferredAccountId: nil).identities
-            showGraphAccountSheet(address: identities?.first {
-                $0.accountId == account.accountId && $0.isDefault
-            }?.email)
+    /// Renew `account`'s sign-in the way its kind does (spec/08): from the
+    /// sidebar, Activity or Settings.
+    func signInAgain(_ account: Account) {
+        switch account.kind {
+        case .proton: beginProtonSignIn(signingInAgain: account)
+        case .graph: beginGraphAccountSetup(signingInAgain: account)
+        case .imap: beginImapPasswordChange(for: account)
+        case .local: break
         }
     }
 
-    private func showGraphAccountSheet(address: String?) {
+    /// File → Add Microsoft 365 Account…, or Sign In Again for `account`,
+    /// whose address the sheet and Microsoft's page then name.
+    func beginGraphAccountSetup(signingInAgain account: Account? = nil) {
+        guard let account else { return showGraphAccountSheet(address: nil) }
+        guard let bridge else { return }
+        Task {
+            let identities = try? await bridge.composeCatalog(preferredAccountId: nil).identities
+            showGraphAccountSheet(
+                address: identities?.first {
+                    $0.accountId == account.accountId && $0.isDefault
+                }?.email,
+                signingInAgain: true)
+        }
+    }
+
+    private func showGraphAccountSheet(address: String?, signingInAgain: Bool = false) {
         guard backups.canWrite, let window, window.attachedSheet == nil, let bridge else { return }
         let serial = contentSerial
         let sheet = NSWindow()
@@ -406,12 +420,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             dismiss: { [weak sheet] in
                 if let sheet { sheet.sheetParent?.endSheet(sheet) }
             },
-            address: address
+            address: address, signingInAgain: signingInAgain
         )
         let host = NSHostingController(rootView: view)
         sheet.contentViewController = host
         sheet.setContentSize(host.view.fittingSize)
-        sheet.title = "Add Microsoft 365 Account"
+        sheet.title = GraphAccountSheet.title(signingInAgain: signingInAgain)
         sheet.styleMask.remove([.closable, .miniaturizable, .resizable])
         window.beginSheet(sheet)
     }
@@ -483,7 +497,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let appearanceModel = appearance.model(source: bridge)
         let sidebar = SidebarViewController(
             model: sidebarModel, appearance: appearanceModel, activity: activity)
-        sidebar.onSignInAgain = { [weak self] account in self?.beginProtonSignIn(signingInAgain: account) }
+        sidebar.onSignInAgain = { [weak self] account in self?.signInAgain(account) }
         sidebar.onOpenActivity = { [weak self] in self?.onOpenActivity?() }
         let policy = backups
         sidebar.canWrite = { policy.canWrite }

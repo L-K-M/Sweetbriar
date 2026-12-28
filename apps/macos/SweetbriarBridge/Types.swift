@@ -326,6 +326,14 @@ extension Account {
     /// here: a generic IMAP one. Bridge's comes from Bridge.
     public var changesPassword: Bool { kind == .imap && username != nil }
 
+    /// Whether a worker keeps the account in step with a server, so that
+    /// it has a condition to show (spec/08 "Activity / account health").
+    public var syncs: Bool { kind != .local }
+
+    /// Whether its sign-in can be renewed here: a Bridge account's
+    /// password comes from Bridge.
+    public var signsInAgain: Bool { syncs && (kind != .imap || changesPassword) }
+
     /// What the button that brings back its sign-in says (spec/08).
     public var signInTitle: String { changesPassword ? "Change Password…" : "Sign in again" }
 }

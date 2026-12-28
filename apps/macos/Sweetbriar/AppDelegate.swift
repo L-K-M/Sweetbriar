@@ -428,20 +428,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func signInAgain(_ account: Account) {
-        switch account.kind {
-        case .graph:
-            addGraphAccount(signingInAgain: account)
-        case .imap:
-            mainWindow?.showWindow(nil)
-            mainWindow?.beginImapPasswordChange(for: account)
-        default:
-            mainWindow?.beginProtonSignIn(signingInAgain: account)
-        }
+        mainWindow?.showWindow(nil)
+        mainWindow?.signInAgain(account)
     }
 
-    private func addGraphAccount(signingInAgain account: Account? = nil) {
+    private func addGraphAccount() {
         mainWindow?.showWindow(nil)
-        mainWindow?.beginGraphAccountSetup(signingInAgain: account)
+        mainWindow?.beginGraphAccountSetup()
     }
 
     /// File → Import Accounts… and Settings → Accounts → Add Account →
