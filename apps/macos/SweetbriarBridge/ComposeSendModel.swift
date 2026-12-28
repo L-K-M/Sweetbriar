@@ -72,6 +72,8 @@ public final class ComposeSendModel {
     private var cancelKey: String?
     private var cancelAttemptId: String?
     private var holdTask: Task<Void, Never>?
+    /// The send that is being queued.
+    private var queueing: Task<Bool, Never>?
 
     public init(
         source: any SendSource,
@@ -117,6 +119,18 @@ public final class ComposeSendModel {
     private func send(at time: Date?) async -> Bool {
         guard !isBusy else { return false }
         state = .sending
+        let task = Task { await queue(at: time) }
+        queueing = task
+        defer { if queueing == task { queueing = nil } }
+        return await task.value
+    }
+
+    /// Returns once a send that has begun is in the Out Box or was given
+    /// up, never waiting for its undo window. A window that closes and a
+    /// quit wait for this, or the message stays behind as a draft.
+    public func waitUntilQueued() async { _ = await queueing?.value }
+
+    private func queue(at time: Date?) async -> Bool {
         let revision: String
         do {
             guard let settled = try await settlePendingSave() else {

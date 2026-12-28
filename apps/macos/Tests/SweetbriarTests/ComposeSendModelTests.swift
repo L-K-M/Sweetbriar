@@ -332,6 +332,12 @@ private func closes(_ close: CloseSpy, stayAt count: Int) async -> Bool {
         #expect(await source.sends.count == 1)
 
         #expect(model.reminderError != nil)
+
+        let direct = makeModel(source, FakeSendSettingsSource(), GatedSleep(), SettleSpy(), close)
+        direct.reminder = .oneDay
+        #expect(await direct.send())
+        #expect(direct.state == .held(attemptId: "attempt-1", remaining: 7))
+        #expect(direct.reminderError != nil)
     }
 
     /// Another time is another action; the same time again is a retry.
