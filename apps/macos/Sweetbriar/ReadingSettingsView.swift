@@ -2,7 +2,7 @@ import SweetbriarBridge
 import SwiftUI
 
 /// Settings → Reading (spec/08 "Reader" Marking read; spec/02
-/// `reader.mark_read`): when the reader marks a shown unread Proton
+/// `reader.mark_read`): when the reader marks a shown unread
 /// message read.
 struct ReadingSettingsView: View {
     let model: ReadingSettingsModel
@@ -29,7 +29,7 @@ struct ReadingSettingsView: View {
                     }
                     .disabled(model.isLoading || model.isSaving || model.markRead == nil)
                     .accessibilityIdentifier("readingMarkRead")
-                    Text("When a Proton message you open is marked read. Manually leaves it unread until you mark it with ⇧⌘U.")
+                    Text("When a message you open is marked read. Manually leaves it unread until you mark it with ⇧⌘U.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     if model.isLoading { ProgressView("Loading reading settings…") }

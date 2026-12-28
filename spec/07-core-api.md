@@ -91,10 +91,12 @@ async fn Core::shutdown(self);   // flush writer, release the lease
   flags `\Seen` and `\Flagged`, as in the intent payload (02); another
   name, a name given twice (in one list or in both), or two empty lists
   is `InvalidInput`. The
-  selection's occurrences must belong to one Proton (`proton_api`)
-  account; an empty selection, occurrences of several accounts, or of
-  the local archive are `InvalidInput` on `selection`, and the shell
-  calls once per account. Changing the local archive's flags is
+  selection's occurrences must belong to one Proton (`proton_api`) or
+  IMAP account, or one Microsoft 365 account that may file; an empty
+  selection, occurrences of several accounts, or of the local archive
+  are `InvalidInput` on `selection`, and the shell calls once per
+  account. An IMAP account's change applies to the occurrences given and
+  answers no `UndoToken`, as its inverse is another flag change. Changing the local archive's flags is
   deferred to a later step.
   Each change is planned per logical message in one transaction
   (04-sync-proton "Running an intent"), skipping messages whose flag

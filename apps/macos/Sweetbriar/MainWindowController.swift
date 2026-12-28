@@ -1108,7 +1108,7 @@ extension MainWindowController: MessageFlagCommands {
     }
 
     /// A mailbox window's whole selection past the explicit limit, as
-    /// its `SelectionToken`, when that mailbox is a Proton account's
+    /// its `SelectionToken`, when that mailbox's account takes flags
     /// (spec/08 "Message list" Keyboard). Nil for anything else.
     var flagWindowSelection: MessageSelection? {
         messageList?.list.flatMap { flagWindowSelection(for: $0.selectedIDs) }
@@ -1194,8 +1194,7 @@ extension MainWindowController: MessageFlagCommands {
     }
 
     private func supportsFlags(_ accountId: String) -> Bool {
-        guard let account = sidebarModel?.sections.first(where: { $0.id == accountId })?.account else { return false }
-        return account.kind == .proton || (account.kind == .graph && account.graphCanFile)
+        sidebarModel?.sections.first { $0.id == accountId }?.account?.takesFlags ?? false
     }
 
     /// Message → Mark as Read or Unread (⇧⌘U).
@@ -1244,7 +1243,7 @@ extension MainWindowController: MessageFlagCommands {
         default:
             return nil
         }
-        return MarkAllRead.account(shown: shown, isProton: supportsFlags)
+        return MarkAllRead.account(shown: shown, takesFlags: supportsFlags)
     }
 
     /// The accounts whose Inbox the Unified Inbox gathers.
