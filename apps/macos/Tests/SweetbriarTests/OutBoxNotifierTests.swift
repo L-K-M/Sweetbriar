@@ -106,6 +106,11 @@ import Testing
             let posted = await poster.notifications
             #expect(posted.map(\.identifier) == ["no-reply.quiet.5", "answered-send.since"])
             #expect(!"\(posted)".contains("Private plans"))
+            let cancelled = try #require(
+                posted.first { $0.identifier == "answered-send.since" })
+            #expect(
+                cancelled.body.contains(
+                    SendLater.formatted(Date(timeIntervalSince1970: 1_700_000_000))))
         }
 
         /// Refused permission isn't an announcement: a later grant shows it.

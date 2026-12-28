@@ -2,7 +2,7 @@
 use sb_resources::{
     AddressOperand, ClaimedRecipient, RecipientKind, SendFailure, Timestamp, claim_send_attempt,
     earliest_hold_until, mark_outcome_unknown, mark_send_accepted, mark_send_failed,
-    queue_due_held, ready_send_attempt_exists,
+    queue_due_held, ready_send_attempt_exists, requeue_before_request,
 };
 
 use super::{
@@ -195,6 +195,16 @@ pub(super) async fn drain(
                     "Microsoft 365 refused this message. Check the addresses and attachment sizes.",
                 )
                 .await?
+            }
+            Err(Error::NotSent) => {
+                let attempt = id.clone();
+                worker
+                    .resources()
+                    .write(WritePriority::Sync, move |tx| {
+                        requeue_before_request(tx, &attempt, now)
+                    })
+                    .await?;
+                return Err(Error::NotSent.into());
             }
             Err(error @ (Error::Access | Error::Unauthorized | Error::Throttle(_))) => {
                 let reason = if matches!(error, Error::Throttle(_)) {

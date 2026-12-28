@@ -688,3 +688,48 @@ async fn a_move_reads_its_untagged_receipt() {
     assert_eq!(receipt.uid_validity.get(), 4100);
     assert_eq!(receipt.destination_uid, 12);
 }
+
+/// UIDPLUS receipts must name exactly the one source UID that was
+/// copied or moved and exactly one nonzero destination UID.
+#[tokio::test]
+async fn a_copy_receipt_must_echo_the_one_source_and_destination_uid() {
+    let uid = std::num::NonZeroU32::new(7).unwrap();
+    for receipt in [
+        "[COPYUID 4100 99 12] wrong source",
+        "[COPYUID 4100 7,8 12] two sources",
+        "[COPYUID 4100 7:8 12] source range",
+        "[COPYUID 4100 7 12:13] destination range",
+        "[COPYUID 4100 7 12,13] two destinations",
+    ] {
+        let (_server, mut client) = selected(vec![Step::on(
+            Expect::command("UID COPY"),
+            vec![Reply::ok(receipt)],
+        )])
+        .await;
+        let copied = client.copy_uid(uid, "Archive").await;
+        assert!(
+            matches!(copied, Err(ImapError::Command { .. })),
+            "receipt {receipt:?} was accepted"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_move_receipt_rejects_a_wrong_source_uid() {
+    let (_server, mut client) = selected(vec![Step::on(
+        Expect::command("UID MOVE"),
+        vec![
+            Reply::untagged("OK [COPYUID 4100 99 12] Moved UIDs."),
+            Reply::untagged("1 EXPUNGE"),
+            Reply::ok("Move completed"),
+        ],
+    )])
+    .await;
+    let moved = client
+        .move_uid(std::num::NonZeroU32::new(7).unwrap(), "Archive")
+        .await;
+    assert!(
+        matches!(moved, Err(ImapError::Command { .. })),
+        "a mismatched move receipt was accepted"
+    );
+}

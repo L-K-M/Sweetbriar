@@ -72,4 +72,87 @@ struct SidebarHealthRowTests {
         let expected = grouped.string(from: 1234) ?? "1234"
         #expect(text == "Review \(expected) disappeared messages")
     }
+
+    /// Every account that syncs can fail to, so each has the row; the
+    /// local archive has none.
+    @Test func everySyncedAccountShowsItsCondition() async throws {
+        let model = SidebarModel(source: SyncedAccounts())
+        await model.reload()
+        let activity = ActivityModel(source: RefusedAccounts())
+        let sidebar = SidebarViewController(
+            model: model, appearance: AppearanceModel(source: SidebarAppearanceSource()),
+            activity: activity)
+        _ = sidebar.view
+        sidebar.reloadSections()
+        activity.start()
+        defer { activity.stop() }
+        for _ in 0..<1_000 where sidebar.shownHealthRows.isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(
+            sidebar.shownHealthRows == [
+                "proton": "Sign in again", "graph": "Sign in again",
+                "imap": "The server refused the username or password",
+            ])
+    }
+}
+
+private let kinds: [(id: String, kind: AccountKind)] = [
+    ("local", .local), ("proton", .proton), ("graph", .graph), ("imap", .imap),
+]
+
+private actor SyncedAccounts: SidebarSource {
+    func accounts() async throws -> [Account] {
+        kinds.map {
+            Account(
+                accountId: $0.id, kind: $0.kind, displayName: $0.id, state: .needsAttention,
+                stateReason: nil, sortOrder: 0)
+        }
+    }
+    func mailboxes(accountId: String) async throws -> Mailboxes {
+        Mailboxes(generation: 1, mailboxes: [])
+    }
+    func savedViews() async throws -> [SavedView] { [] }
+    func upsertSavedView(idempotencyKey: String, params: SavedViewParams) async throws -> Receipt {
+        throw CoreFailure.unavailable(reason: "unused")
+    }
+    func deleteSavedView(idempotencyKey: String, viewId: String) async throws -> Receipt {
+        throw CoreFailure.unavailable(reason: "unused")
+    }
+}
+
+/// Every account's sign-in was refused.
+private actor RefusedAccounts: ActivitySource {
+    struct NoEvents: ActivityHealthEvents {
+        func next() async throws { try await Task.sleep(for: .seconds(3_600)) }
+    }
+
+    func accountHealth() async throws -> [AccountHealth] {
+        kinds.map {
+            AccountHealth(
+                accountId: $0.id, state: .needsAttention, stateReason: nil, condition: .signInAgain,
+                warnings: [], breakerEvents: [],
+                coverage: SearchCoverage(
+                    generation: 0, extractorVersion: 1, totalMessages: 0, headersSynced: 0,
+                    bodiesAcquired: 0, indexed: 0, partial: 0, failed: 0, pending: 0, queueLength: 0,
+                    indexState: .ready, rebuild: nil, limitations: []),
+                lastSync: nil)
+        }
+    }
+    func subscribeAccountHealth() async throws -> NoEvents { NoEvents() }
+    func intents(filter: IntentFilter, after: String?, limit: UInt32) async throws -> IntentPage {
+        IntentPage(rows: [], after: nil, hasMore: false)
+    }
+    func recovery(accountId: String?, after: String?, limit: UInt32) async throws -> RecoveryPage {
+        RecoveryPage(rows: [], after: nil, hasMore: false)
+    }
+    func resolveBreakerEvent(
+        idempotencyKey: String, eventId: String, resolution: BreakerResolution
+    ) async throws -> Receipt { throw CoreFailure.unavailable(reason: "unused") }
+    func releaseIntents(idempotencyKey: String, intentIds: [String]) async throws -> Receipt {
+        throw CoreFailure.unavailable(reason: "unused")
+    }
+    func cancelIntents(idempotencyKey: String, intentIds: [String]) async throws -> Receipt {
+        throw CoreFailure.unavailable(reason: "unused")
+    }
 }

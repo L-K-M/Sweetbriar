@@ -15,6 +15,9 @@ final class AccountsSettingsModel {
     /// The mailboxes of each account whose Archive and Trash folders the
     /// user can choose, by account id.
     private(set) var mailboxes: [String: [Mailbox]] = [:]
+    /// Why an account's folder list could not be read, by account id.
+    /// The account's last good list stays in `mailboxes`.
+    private(set) var mailboxErrors: [String: String] = [:]
     /// True while a list read runs; the view shows a spinner only
     /// until the first list lands.
     private(set) var isLoading = false
@@ -116,7 +119,7 @@ final class AccountsSettingsModel {
 
     /// The folder the user chose for `role`, or nil for the automatic one.
     static func chosenFolder(for role: FolderRole, in mailboxes: [Mailbox]) -> Mailbox? {
-        mailboxes.first { $0.role == role.mailboxRole && $0.roleChosen }
+        mailboxes.first { $0.role == role.mailboxRole && $0.roleChosen && !$0.gone }
     }
 
     /// The choice that follows the server, naming the folder it means.
@@ -137,14 +140,13 @@ final class AccountsSettingsModel {
         let generation = loadGeneration
         isLoading = true
         loadError = nil
+        mailboxErrors = [:]
         defer { if generation == loadGeneration { isLoading = false } }
         do {
             let listed = try await source.accounts()
             guard generation == loadGeneration else { return }
             accounts = listed
-            let read = try await readMailboxes(of: listed)
-            guard generation == loadGeneration else { return }
-            mailboxes = read
+            await readMailboxes(of: listed, generation: generation)
         } catch {
             guard generation == loadGeneration else { return }
             // A cancelled read (the tab went away) is no failure to show.
@@ -155,13 +157,28 @@ final class AccountsSettingsModel {
         await loadPreviews(for: generation)
     }
 
-    private func readMailboxes(of accounts: [Account]) async throws -> [String: [Mailbox]] {
+    /// Read each account's folders independently. A failed account keeps
+    /// its last good list and records its own error; the others still land.
+    private func readMailboxes(of accounts: [Account], generation: UInt64?) async {
         var read: [String: [Mailbox]] = [:]
+        var errors: [String: String] = [:]
         for account in accounts where account.changesPassword {
-            read[account.accountId] = try await source.mailboxes(accountId: account.accountId)
-                .mailboxes
+            do {
+                let listed = try await source.mailboxes(accountId: account.accountId).mailboxes
+                guard generation == nil || generation == loadGeneration else { return }
+                read[account.accountId] = listed
+            } catch {
+                guard generation == nil || generation == loadGeneration else { return }
+                if error is CancellationError { return }
+                errors[account.accountId] = error.localizedDescription
+                if let previous = mailboxes[account.accountId] {
+                    read[account.accountId] = previous
+                }
+            }
         }
-        return read
+        guard generation == nil || generation == loadGeneration else { return }
+        mailboxes = read
+        mailboxErrors = errors
     }
 
     /// Re-read the previews setting; a failure keeps the last value.
@@ -282,8 +299,8 @@ final class AccountsSettingsModel {
         onAccountsChanged()
         do {
             let listed = try await source.accounts()
-            mailboxes = try await readMailboxes(of: listed)
             accounts = listed
+            await readMailboxes(of: listed, generation: nil)
         } catch {
             // The command landed; only the list is stale.
             commandError = "\(status), but the account list didn't refresh: "

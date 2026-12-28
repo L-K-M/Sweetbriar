@@ -730,6 +730,19 @@ impl Core {
         core.set_app_active(active);
         Ok(())
     }
+
+    /// `check_for_new_mail()` (spec/07 "Account management"): a
+    /// lifecycle signal like `set_app_active`, for Mailbox → Get New
+    /// Mail. Every account worker resting between polls syncs now; a
+    /// call within 5 s of one that woke them changes nothing.
+    pub async fn check_for_new_mail(&self) -> Result<(), CoreError> {
+        let guard = self.service.read().await;
+        let Some(core) = guard.as_ref() else {
+            return Err(CoreError::unavailable_shut_down());
+        };
+        core.check_for_new_mail();
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1017,7 +1030,7 @@ mod tests {
     /// `resolve_breaker_event` crosses the FFI under a key: Accept and
     /// Keep leave the event `accepted`/`kept`, a repeated key answers
     /// the stored receipt, an unknown event is `NotFound`, and
-    /// `set_app_active`, `retry_connections` and `report_hang` are
+    /// `set_app_active`, `retry_connections` `check_for_new_mail` and `report_hang` are
     /// signals that store nothing.
     #[test]
     fn breaker_events_and_the_activity_signal_cross_the_ffi() {
@@ -1108,6 +1121,7 @@ mod tests {
         block_on(core.set_app_active(true)).expect("the signal");
         block_on(core.retry_connections()).expect("the signal");
         block_on(core.report_hang(1_500)).expect("the signal");
+        block_on(core.check_for_new_mail()).expect("Get New Mail's signal");
         assert_eq!(
             count_rows(&db, "SELECT COUNT(*) FROM command_receipts"),
             2,

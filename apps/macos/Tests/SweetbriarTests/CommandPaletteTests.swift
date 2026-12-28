@@ -346,6 +346,31 @@ struct CommandPaletteTests {
             #expect(chosen == expected)
         }
     }
+
+    @Test func escapeStillCancelsWhenTheTableHasFocus() async throws {
+        let parent = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 420),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        parent.isReleasedWhenClosed = false
+        defer { parent.close() }
+        let palette = palette()
+        var ended = false
+        var chosen = -1
+        palette.begin(on: parent) { row in
+            ended = true
+            chosen = row ?? -1
+        }
+
+        #expect(palette.panel.makeFirstResponder(palette.table))
+        #expect(palette.panel.firstResponder === palette.table)
+        #expect(palette.panel.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: nil))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !ended, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(ended)
+        #expect(chosen == -1)
+    }
 }
 
 @MainActor

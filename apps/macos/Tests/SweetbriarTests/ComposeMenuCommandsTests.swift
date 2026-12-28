@@ -153,13 +153,16 @@ struct ComposeMenuCommandsTests {
         #expect(view.items.contains { $0.action == #selector(NSSplitViewController.toggleSidebar(_:)) })
         #expect(view.items.contains { $0.action == #selector(NSWindow.toggleFullScreen(_:)) })
 
+        // Get New Mail and a separator come first (spec/08 "Menus and
+        // commands"); the go-to items follow them.
         let mailbox = try menu("Mailbox", in: bar)
-        let ids = mailbox.items.compactMap { $0.representedObject as? String }
+        let goTo = Array(mailbox.items.drop(while: { $0.representedObject == nil }))
+        let ids = goTo.compactMap { $0.representedObject as? String }
         #expect(ids == [
             SidebarModel.unifiedInboxID, SidebarModel.unifiedFlaggedID,
             SidebarModel.unifiedDraftsID, SidebarModel.unifiedOutBoxID,
         ])
-        #expect(mailbox.items.map(\.keyEquivalent) == ["1", "2", "3", "4"])
-        #expect(mailbox.items.allSatisfy { $0.action == #selector(MailboxCommands.goToMailbox(_:)) })
+        #expect(goTo.map(\.keyEquivalent) == ["1", "2", "3", "4"])
+        #expect(goTo.allSatisfy { $0.action == #selector(MailboxCommands.goToMailbox(_:)) })
     }
 }

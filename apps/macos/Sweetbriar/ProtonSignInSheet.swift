@@ -49,6 +49,7 @@ final class ProtonSignInSheet {
             self.sheet = nil
         }
         guard let window else { return }
+        guard window.attachedSheet == nil else { return }
         let form = ProtonSignInForm(source: source, signingInAgain: account)
         let view = ProtonSignInView(
             form: form, writes: writes, revision: writes.revision, canWrite: canWrite,

@@ -1296,6 +1296,14 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func cancelProtonSignIn(token: CancelToken, signInId: String) async throws 
     
     /**
+     * `check_for_new_mail()` (spec/07 "Account management"): a
+     * lifecycle signal like `set_app_active`, for Mailbox → Get New
+     * Mail. Every account worker resting between polls syncs now; a
+     * call within 5 s of one that woke them changes nothing.
+     */
+    func checkForNewMail() async throws 
+    
+    /**
      * `choose_folder(account_id, role, mailbox_id)` (spec/07 "Account
      * management") under an idempotency key the shell made: a generic
      * IMAP account's Archive or Trash folder, or none to follow the
@@ -2277,6 +2285,28 @@ open func cancelProtonSignIn(token: CancelToken, signInId: String)async throws  
             rustFutureFunc: {
                 uniffi_sb_ffi_fn_method_core_cancel_proton_sign_in(
                         self.uniffiCloneHandle(),FfiConverterTypeCancelToken_lower(token),FfiConverterString.lower(signInId)
+                )
+            },
+            pollFunc: ffi_sb_ffi_rust_future_poll_void,
+            completeFunc: ffi_sb_ffi_rust_future_complete_void,
+            freeFunc: ffi_sb_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `check_for_new_mail()` (spec/07 "Account management"): a
+     * lifecycle signal like `set_app_active`, for Mailbox → Get New
+     * Mail. Every account worker resting between polls syncs now; a
+     * call within 5 s of one that woke them changes nothing.
+     */
+open func checkForNewMail()async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_sb_ffi_fn_method_core_check_for_new_mail(
+                        self.uniffiCloneHandle()
                 )
             },
             pollFunc: ffi_sb_ffi_rust_future_poll_void,
@@ -20071,6 +20101,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_cancel_proton_sign_in() != 9704) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_sb_ffi_checksum_method_core_check_for_new_mail() != 49412) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_sb_ffi_checksum_method_core_choose_folder() != 23463) {
