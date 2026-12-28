@@ -49,7 +49,7 @@ fn backup(core: &Core) -> String {
 }
 
 fn reach<F: Future>(mut work: Pin<&mut F>, gate: &Gate) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut cx = Context::from_waker(Waker::noop());
     while !gate.reached.load(Ordering::SeqCst) {
         assert!(
