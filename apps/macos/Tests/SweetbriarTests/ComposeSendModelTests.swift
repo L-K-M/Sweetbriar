@@ -231,11 +231,13 @@ private func makeNotice(ack: String = "cross_account:[1]") -> CrossAccountNotice
 private func makeModel(
     _ source: FakeSendSource, _ settings: FakeSendSettingsSource, _ sleepBox: GatedSleep,
     _ settle: SettleSpy, _ close: CloseSpy,
+    canBegin: @escaping @MainActor () -> Bool = { true },
     confirm: @escaping @MainActor (CrossAccountNotice) async -> Bool = { _ in true },
     acknowledged: @escaping @MainActor (String) -> Bool = { _ in false }
 ) -> ComposeSendModel {
     ComposeSendModel(
         source: source, settingsSource: settings, draftId: "draft-1",
+        canBegin: canBegin,
         settlePendingSave: { try await settle.settle() },
         closeAfterHold: { close.close() },
         confirmCrossAccount: confirm,
@@ -270,30 +272,32 @@ private final class BusyLog {
 
 @MainActor
 @Suite(.serialized) struct ComposeSendModelTests {
-    /// The window freezes its editor once it sees a send begin, and a
-    /// text view that is frozen commits what an input method is still
-    /// composing. The settle refuses such text, so it comes first.
-    @Test(arguments: [false, true])
-    func aSendTheWindowRefusesNeverFreezesIt(scheduled: Bool) async {
+    /// Refusing marked input happens before `.sending`, so the window
+    /// never freezes the editor and commits the composition.
+    @Test func aRefusedStartDoesNotPublishBusyOrSettleTheDraft() async throws {
         let log = BusyLog()
         let source = FakeSendSource()
-        let model = ComposeSendModel(
-            source: source, settingsSource: FakeSendSettingsSource(), draftId: "draft-1",
-            settlePendingSave: { throw CoreFailure.localRefusal(reason: "Still composing.") })
+        let settings = FakeSendSettingsSource()
+        let settle = SettleSpy()
+        let close = CloseSpy()
+        let model = makeModel(
+            source, settings, GatedSleep(), settle, close, canBegin: { false })
         withObservationTracking {
             _ = model.state
         } onChange: {
             Task { @MainActor in log.seen.append(model.isBusy) }
         }
 
-        let sent =
-            scheduled
-            ? await model.schedule(at: Date(timeIntervalSince1970: 1_900_000_000)) : await model.send()
-        #expect(!sent)
-        #expect(await eventually { !log.seen.isEmpty })
-        #expect(log.seen == [false])
-        #expect(model.state == .failed(message: "Still composing."))
+        #expect(await model.send() == false)
+        #expect(await model.schedule(at: Date(timeIntervalSince1970: 1_900_000_000)) == false)
+        try await Task.sleep(for: .milliseconds(10))
+        #expect(log.seen.allSatisfy { !$0 })
+        #expect(model.state == .idle)
+        #expect(!model.isBusy)
+        #expect(settle.calls == 0)
         #expect(await source.sends.isEmpty)
+        #expect(await settings.reads == 0)
+        #expect(close.calls == 0)
     }
 
     @Test func sendSettlesThenQueuesTheCurrentRevisionWithNoAcks() async throws {
