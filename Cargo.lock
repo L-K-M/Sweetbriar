@@ -3268,14 +3268,14 @@ dependencies = [
 
 [[package]]
 name = "sb-bindgen"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "sb-cli"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "sb-service",
  "sb-test-support",
@@ -3283,7 +3283,7 @@ dependencies = [
 
 [[package]]
 name = "sb-engine"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "palette",
  "sb-resources",
@@ -3295,7 +3295,7 @@ dependencies = [
 
 [[package]]
 name = "sb-ffi"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "rusqlite",
  "sb-service",
@@ -3306,7 +3306,7 @@ dependencies = [
 
 [[package]]
 name = "sb-graph"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3326,7 +3326,7 @@ dependencies = [
 
 [[package]]
 name = "sb-imap"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "io-imap",
@@ -3344,7 +3344,7 @@ dependencies = [
 
 [[package]]
 name = "sb-mime"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ammonia",
  "cssparser 0.38.0",
@@ -3364,7 +3364,7 @@ dependencies = [
 
 [[package]]
 name = "sb-platform"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "apple-native-keyring-store",
  "keyring-core",
@@ -3374,7 +3374,7 @@ dependencies = [
 
 [[package]]
 name = "sb-proton"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3401,7 +3401,7 @@ dependencies = [
 
 [[package]]
 name = "sb-resources"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "sb-graph",
  "sb-imap",
@@ -3418,7 +3418,7 @@ dependencies = [
 
 [[package]]
 name = "sb-service"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "proton-srp",
  "rustls",
@@ -3431,14 +3431,14 @@ dependencies = [
 
 [[package]]
 name = "sb-smtp"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "sb-types",
 ]
 
 [[package]]
 name = "sb-store"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "idna",
  "jiff 1.0.3",
@@ -3453,7 +3453,7 @@ dependencies = [
 
 [[package]]
 name = "sb-test-support"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3479,7 +3479,7 @@ dependencies = [
 
 [[package]]
 name = "sb-types"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "secrecy",
  "zeroize",
@@ -4787,7 +4787,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "html5ever",
  "sb-mime",
