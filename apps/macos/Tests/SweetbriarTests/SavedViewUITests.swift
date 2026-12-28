@@ -419,6 +419,30 @@ struct SavedViewUITests {
         #expect(scroll.contentView.bounds.intersects(last.convert(last.bounds, to: scroll.contentView)))
     }
 
+    /// The field starts the row of a message without tags, and follows
+    /// the last tag of one that has a few.
+    @Test func theTagFieldFollowsTheTags() throws {
+        let picker = TagPickerView(frame: NSRect(x: 0, y: 0, width: 900, height: 24))
+        let field = try #require(find(in: picker, id: "readerTag.field"))
+        func place(_ view: NSView) -> NSRect { view.convert(view.bounds, to: picker) }
+
+        picker.configure(tags: [])
+        picker.layoutSubtreeIfNeeded()
+        #expect(place(field).minX <= 4)
+
+        picker.configure(tags: ["Work", "Travel"].map {
+            ReaderTag(tagId: $0, name: $0, colorSrgb: nil)
+        })
+        picker.layoutSubtreeIfNeeded()
+        let last = try #require(find(in: picker, id: "readerTag.remove.Travel"))
+        #expect(place(field).minX >= place(last).maxX)
+        #expect(place(field).minX - place(last).maxX <= 10)
+
+        picker.configure(tags: [])
+        picker.layoutSubtreeIfNeeded()
+        #expect(place(field).minX <= 4)
+    }
+
     /// The note editor saves on end-editing and clears an empty note.
     @Test func theNoteEditorSavesAndClearsOnEndEditing() async throws {
         let file = try readerFile()
