@@ -587,7 +587,8 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   - Rows have one height per list: production heights vary with the
     preview mode and font, not per row (research 08).
 - **Rows:**
-  - sender, subject, snippet, date;
+  - sender, subject, snippet, date; a missing or blank sender or subject
+    reads "No Sender" or "No Subject";
   - three lines: the sender (medium, bold while unread) with the date,
     then the subject, then the snippet in the secondary color. Each has
     its font's full height. More room separates two rows than two lines;

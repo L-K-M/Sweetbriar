@@ -92,7 +92,7 @@ struct MailboxPresentationTests {
 
         let copied = ReaderViewController.headerText(
             message(subject: nil, cc: [ReaderAddress(name: "Cy", address: "cy@example.test")]))
-        #expect(copied.string.hasPrefix("(No Subject)\n"))
+        #expect(copied.string.hasPrefix("No Subject\n"))
         #expect(copied.string.contains("\nCc: Cy <cy@example.test>\n"))
     }
 
