@@ -121,6 +121,7 @@ async fn run_one(
             file(
                 worker,
                 account_id,
+                policy,
                 connection,
                 &intent_id,
                 &target,
@@ -135,6 +136,7 @@ async fn run_one(
             file(
                 worker,
                 account_id,
+                policy,
                 connection,
                 &intent_id,
                 &target,
@@ -202,6 +204,7 @@ async fn set_flag(
 async fn file(
     worker: &Worker,
     account_id: &str,
+    policy: Policy,
     connection: &mut Connection,
     intent_id: &str,
     target: &ImapIntentTarget,
@@ -265,9 +268,28 @@ async fn file(
         return Ok(());
     };
 
-    // A copy is done once the destination holds the new UID.
+    // A copy is done once the destination holds the new UID. A move
+    // with COPYUID also proves the destination before it completes;
+    // only a move the server ran without UIDPLUS falls back to the
+    // source UID being gone.
+    if !destination_holds(connection, &dest_name, receipt).await? {
+        reconcile(worker, intent_id).await;
+        return Ok(());
+    }
     if !removes_source {
-        if destination_holds(connection, &dest_name, receipt, uid).await? {
+        finish(worker, intent_id).await;
+        return Ok(());
+    }
+
+    // Checking the destination changed the selected mailbox. Return to
+    // the source and recheck its epoch before acting on it again.
+    if !reselect_source(worker, connection, intent_id, target).await? {
+        return Ok(());
+    }
+    if moves {
+        // A UID MOVE removes the source itself; it is done once the
+        // source UID is gone (spec/04 "Completion").
+        if !connection.uid_exists(uid).await?.observation {
             finish(worker, intent_id).await;
         } else {
             reconcile(worker, intent_id).await;
@@ -275,28 +297,24 @@ async fn file(
         return Ok(());
     }
 
+    // A copy-and-delete fallback resumes under the live target check
+    // (spec/04 "The live target check") before it changes the source.
+    if !live_target(policy, connection, target, uid).await? {
+        quarantine(worker, intent_id, QuarantineReason::AmbiguousMatch).await;
+        return Ok(());
+    }
+
     // Phase 2 and 3: the source goes only after the destination is
     // proven, and only through the recorded phases.
-    if !moves {
-        if !phases.flagged {
-            connection
-                .store_flag(uid, SystemFlag::Deleted, true)
-                .await?;
-            record(worker, intent_id, Phase::Flagged).await;
-        }
-        if !phases.expunged {
-            connection.expunge_uid(uid).await?;
-            record(worker, intent_id, Phase::Expunged).await;
-        }
+    if !phases.flagged {
+        connection
+            .store_flag(uid, SystemFlag::Deleted, true)
+            .await?;
+        record(worker, intent_id, Phase::Flagged).await;
     }
-    // The move is done when the source UID is gone (spec/04
-    // "Completion"); the destination arrives with the next sync.
-    if connection
-        .selection()
-        .map(|selection| selection.name.as_str())
-        != Some(target.remote_name.as_str())
-    {
-        connection.select(&target.remote_name).await?;
+    if !phases.expunged {
+        connection.expunge_uid(uid).await?;
+        record(worker, intent_id, Phase::Expunged).await;
     }
     let gone = !connection.uid_exists(uid).await?.observation;
     if gone {
@@ -389,7 +407,6 @@ async fn destination_holds(
     connection: &mut Connection,
     destination: &str,
     receipt: CopyReceipt,
-    _source_uid: NonZeroU32,
 ) -> Result<bool, ImapError> {
     let selection = connection.examine(destination).await?.observation;
     if selection.uid_validity.get() != receipt.uid_validity.get() {
@@ -399,6 +416,23 @@ async fn destination_holds(
         return Ok(false);
     };
     Ok(connection.uid_exists(uid).await?.observation)
+}
+
+/// Return to the source mailbox after a destination check and verify
+/// that its epoch did not change meanwhile. A changed epoch
+/// quarantines the intent rather than touching a new epoch's UIDs.
+async fn reselect_source(
+    worker: &Worker,
+    connection: &mut Connection,
+    intent_id: &str,
+    target: &ImapIntentTarget,
+) -> Result<bool, ImapError> {
+    let selection = connection.select(&target.remote_name).await?.observation;
+    if selection.uid_validity.get() != target.uidvalidity {
+        quarantine(worker, intent_id, QuarantineReason::EpochChange).await;
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 /// The policy's live target check (spec/04 "Intents and the mutation
