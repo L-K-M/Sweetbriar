@@ -47,6 +47,11 @@ enum GraphAuth {
         "offline_access", "https://graph.microsoft.com/User.Read",
         "https://graph.microsoft.com/Mail.ReadWrite", "https://graph.microsoft.com/Mail.Send",
     ]
+    /// What an administrator needs to know when the account uses the
+    /// organization's own Entra registration instead of Sweetbriar's.
+    static let ownRegistrationHelp =
+        "The registration must allow the delegated permissions User.Read, "
+        + "Mail.ReadWrite, Mail.Send and offline_access. It needs no client secret."
 
     static func canonicalUUID(_ text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -341,6 +346,22 @@ struct GraphAccountSheet: View {
                         TextField("Application (client) ID", text: $registration.client)
                     }
                     Text("Ask your administrator for these IDs from the app registration in Microsoft Entra.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Text("Redirect URI")
+                        Text(verbatim: GraphAuth.redirectURI)
+                            .font(.system(.callout, design: .monospaced))
+                            .textSelection(.enabled)
+                            .accessibilityLabel("Required redirect URI: \(GraphAuth.redirectURI)")
+                        Spacer()
+                        Button("Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(GraphAuth.redirectURI, forType: .string)
+                        }
+                        .controlSize(.small)
+                        .accessibilityLabel("Copy redirect URI")
+                    }
+                    Text(GraphAuth.ownRegistrationHelp)
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
