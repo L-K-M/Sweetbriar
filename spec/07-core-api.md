@@ -1445,7 +1445,7 @@ fn release_lease(lease_id: LeaseId);
   in memory. The Swift adapter wraps each call in
   `withTaskCancellationHandler` and cancels the token when the task is
   cancelled; the core then stops at the next await point with
-  `Cancelled`. UniFFI 0.32.2's generated Swift never cancels the Rust
+  `Cancelled`. UniFFI 0.33.0's generated Swift never cancels the Rust
   future, so the token is the only cancel path. The lifecycle signals
   `set_app_active` and `check_for_new_mail` take none: they raise a
   signal and return, so there is nothing to cancel.
