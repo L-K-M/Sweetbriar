@@ -733,7 +733,10 @@ M4.4c. Choosing Out Box shows the Out Box in the list pane, as Drafts
   - a navigation generation counter drops responses for a previously
     shown message: every selection change takes a new ticket, and
     every body, resource, link and error completion checks it before
-    it shows anything; a stale lease is released.
+    it shows anything; a stale lease is released;
+  - when WebKit's process for the body ends, the body is loaded again
+    once. One that ends it again within 30 s is reported, with View →
+    Message Source as the way to read it.
 - **Canvas:** the rendition is a body fragment, so the reader paints
   what WebKit's defaults would leave to chance. A body that declares no
   colour or background of its own (no `color`, `background-color` or
