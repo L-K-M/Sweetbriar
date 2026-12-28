@@ -1760,7 +1760,10 @@ mod tests {
             system_clock(),
         );
         let agent = config.user_agent();
-        assert_eq!(agent, "Sweetbriar/0.0.1 (macOS 15.1)");
+        assert_eq!(
+            agent,
+            format!("Sweetbriar/{} (macOS 15.1)", env!("CARGO_PKG_VERSION"))
+        );
         assert!(!format!("{config:?}").contains("RPGPVerifier"));
     }
 }
