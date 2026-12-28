@@ -15,8 +15,8 @@ resolver = "3"
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
-sb-mime = { version = "0.1.0", path = "../crates/sb-mime" }
-sb-store = { version = "0.1.0", path = "../crates/sb-store" }
+sb-mime = { version = "0.1.1", path = "../crates/sb-mime" }
+sb-store = { version = "0.1.1", path = "../crates/sb-store" }
 
 # The isolated fuzz graph must exercise the same parser repair as the app.
 [patch.crates-io]

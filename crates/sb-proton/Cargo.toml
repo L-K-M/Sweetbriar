@@ -7,7 +7,7 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-sb-types = { version = "0.1.0", path = "../sb-types" }
+sb-types = { version = "0.1.1", path = "../sb-types" }
 # M2.11's HTTP stack (spec/01's Crates table): hyper 1's http1 client
 # over the workspace's tokio-rustls, with hyper-util's pooling client and
 # http-body-util's body types. Chosen over reqwest to keep TLS, timeouts
@@ -75,7 +75,7 @@ log = { version = "=0.4.34", features = ["max_level_debug"] }
 jiff = { version = "=1.0.3", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-sb-test-support = { version = "0.1.0", path = "../sb-test-support" }
+sb-test-support = { version = "0.1.1", path = "../sb-test-support" }
 secrecy = "=0.10.3"
 tokio = { version = "=1.54.1", default-features = false, features = [
     "macros",
