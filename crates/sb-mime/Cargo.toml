@@ -7,7 +7,7 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-sb-types = { version = "0.1.0", path = "../sb-types" }
+sb-types = { version = "0.1.1", path = "../sb-types" }
 # spec/01 crate table: MIME parsing, bounded per spec/10. `full_encoding`
 # keeps single/multi-byte charset coverage; Sweetbriar enforces the
 # resource budgets before delegating (see src/walk.rs).

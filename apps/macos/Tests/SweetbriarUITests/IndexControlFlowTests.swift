@@ -126,8 +126,10 @@ final class IndexControlFlowTests: XCTestCase {
         let window = app.windows["Sweetbriar"]
         XCTAssertTrue(window.outlines["sidebar"].staticTexts["Local Archive"].waitForExistence(timeout: Self.timeout))
         // The launch's own list settles first: showing it resets the field.
+        // AppKit exposes the text as a label, while SwiftUI uses a value.
+        let emptyText = ["No messages", "No messages in Unified Inbox"]
         let emptyList = window.staticTexts.matching(
-            NSPredicate(format: "label IN %@", ["No messages", "No messages in Unified Inbox"]))
+            NSPredicate(format: "label IN %@ OR value IN %@", emptyText, emptyText))
         XCTAssertTrue(emptyList.firstMatch.waitForExistence(timeout: Self.timeout))
         return app
     }

@@ -53,11 +53,20 @@ final class TagPickerView: NSView {
             chips.bottomAnchor.constraint(equalTo: chipScroll.contentView.bottomAnchor),
             chips.trailingAnchor.constraint(greaterThanOrEqualTo: chipScroll.contentView.trailingAnchor),
         ])
+        chipScroll.isHidden = true
 
-        let row = NSStackView(views: [chipScroll, field, addButton])
+        let trailingSpace = NSView()
+        trailingSpace.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let row = NSStackView(views: [chipScroll, field, addButton, trailingSpace])
         row.orientation = .horizontal
         row.spacing = 6
         row.alignment = .centerY
+        // The scroller takes the width of its chips, so the field follows
+        // the last one. The row would rather stay wider than its views than
+        // stretch the scroller, and neither may widen the reader pane.
+        row.setHuggingPriority(.init(1), for: .horizontal)
+        let fitted = chipScroll.widthAnchor.constraint(equalTo: chips.widthAnchor)
+        fitted.priority = .init(200)
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
         NSLayoutConstraint.activate([
@@ -65,6 +74,7 @@ final class TagPickerView: NSView {
             row.trailingAnchor.constraint(equalTo: trailingAnchor),
             row.topAnchor.constraint(equalTo: topAnchor),
             row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            fitted,
             chipScroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 40),
             chipScroll.widthAnchor.constraint(lessThanOrEqualToConstant: 240),
             chipScroll.heightAnchor.constraint(equalToConstant: 24),
@@ -72,6 +82,8 @@ final class TagPickerView: NSView {
             // The field takes what is left of the row, so without a cap
             // it spans the whole reader and strands the button that
             // commits it at the far edge.
+            // Trailing space absorbs the rest of a wide reader rather
+            // than stretching the chip scroller past the field.
             field.widthAnchor.constraint(lessThanOrEqualToConstant: 200),
         ])
         setAccessibilityIdentifier("readerTag.picker")
@@ -81,8 +93,10 @@ final class TagPickerView: NSView {
         fatalError("TagPickerView is built in code")
     }
 
-    /// Show `tags` as chips, in the message's order.
+    /// Show `tags` as chips, in the message's order. Without any, the
+    /// row leaves the scroller out and starts with the field.
     func configure(tags: [ReaderTag]) {
+        chipScroll.isHidden = tags.isEmpty
         for chip in chips.arrangedSubviews { chip.removeFromSuperview() }
         for tag in tags {
             let chip = TagChipButton(title: tag.name, target: self, action: #selector(removeChip(_:)))

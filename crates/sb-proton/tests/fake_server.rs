@@ -65,12 +65,13 @@ async fn sign_in_completes_and_every_request_carries_the_honest_identity() {
 
     let requests = server.requests();
     assert!(requests.len() >= 2, "info and auth were requested");
+    let expected_agent = format!(
+        "Sweetbriar/{} (macOS {MACOS_VERSION})",
+        env!("CARGO_PKG_VERSION")
+    );
     for request in &requests {
         assert_eq!(request.app_version.as_deref(), Some("Other"));
-        assert_eq!(
-            request.user_agent.as_deref(),
-            Some("Sweetbriar/0.0.1 (macOS 15.1)")
-        );
+        assert_eq!(request.user_agent.as_deref(), Some(expected_agent.as_str()));
     }
     assert_eq!(requests[0].path, "/auth/v4/info");
     assert_eq!(requests[1].path, "/auth/v4");

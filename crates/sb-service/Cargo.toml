@@ -7,7 +7,7 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-sb-engine = { version = "0.1.0", path = "../sb-engine" }
+sb-engine = { version = "0.1.1", path = "../sb-engine" }
 # The diagnostics package's one JSON document (spec/10); already pinned
 # workspace-wide.
 serde_json = "=1.0.157"
@@ -19,7 +19,7 @@ serde_json = "=1.0.157"
 test-seams = ["sb-engine/test-seams"]
 
 [dev-dependencies]
-sb-test-support = { version = "0.1.0", path = "../sb-test-support" }
+sb-test-support = { version = "0.1.1", path = "../sb-test-support" }
 # The go-proton-api lane (M2.17): the driver's JSON line, the dev
 # server's PEM certificate, and Proton's production SRP modulus
 # verifier, all already pinned workspace-wide.
@@ -35,4 +35,4 @@ proton-srp = "=0.8.4"
 # runtime; the same pinned tokio as the other crates.
 tokio = { version = "=1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "time"] }
 # This crate's own first-poll tests reach the engine's seam directly.
-sb-engine = { version = "0.1.0", path = "../sb-engine", features = ["test-seams"] }
+sb-engine = { version = "0.1.1", path = "../sb-engine", features = ["test-seams"] }
