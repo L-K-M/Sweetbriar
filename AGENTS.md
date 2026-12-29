@@ -101,7 +101,14 @@ sb-engine --release --lib search_timings -- --ignored --nocapture`,
 with `SB_SEARCH_TIMINGS_OUT=<file>` for the report and
 `SB_SEARCH_TIMINGS_ROWS=<n>` for a smaller local archive.
 
-**Only in macOS CI (`.github/workflows/macos.yml`):**
+**Only in macOS CI (`.github/workflows/macos.yml`).** GitHub has few Mac
+machines, so its Mac jobs run only when started by hand; the Linux path-filter
+and aggregate jobs still run on every PR and main push. After changing code it
+checks, run these checks on a Mac before merging, or start the workflow once
+the pull request is ready (`gh workflow run macos.yml --ref <branch>`) and
+wait for its Mac jobs. The `macos` check is green without them, with a warning
+when the change needs them. Start the workflow before tagging a release too:
+the release workflow runs fewer checks. The Mac jobs run:
 
 - `cargo test --workspace --target aarch64-apple-darwin` (M0.1 shape);
 - `cargo xtask check-layers` on the macOS toolchain — it sees the
@@ -174,9 +181,10 @@ Linux agents can't run these locally. Use macOS CI or a Mac helper:
 push commit-pinned requests to `bench/requests` and reports to
 `bench/results` (plan/README.md). Required CI checks still gate merges.
 
-M0.12 adds `nightly.yml` (daily/manual): Swift unit tests, the
-`SweetbriarSmoke` XCUITest launch and an ad-hoc signed DMG. `xcode-27`
-is advisory. The `fault-injection` job runs the sampled crash suites
+M0.12 adds `nightly.yml` (daily/manual). Its Mac jobs run only when
+started by hand: Swift unit tests, the `SweetbriarSmoke` XCUITest launch
+and an ad-hoc signed DMG. `xcode-27` is advisory.
+The `fault-injection` job runs the sampled crash suites
 at every cut point (`SB_FAULT_SCALE=full`) and the power-loss
 simulation on both layers (spec/11). The `proptest` job runs the Proton
 sync model and the outbox model with `SB_PROPTEST_SCALE=20` times the
