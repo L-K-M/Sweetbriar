@@ -3,7 +3,7 @@
 //! SQLite owns each `sqlite3_file` until xClose. Its embedded pointer owns an
 //! Arc to the retained reader; a thread-local slot transfers that Arc to
 //! xOpen. The VFS stays registered for the life of the process.
-use rusqlite::{Connection, OpenFlags, ffi};
+use rusqlite::{Connection, OpenFlags, config::DbConfig, ffi};
 use sb_types::fs::ReadFile;
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -88,7 +88,27 @@ pub(crate) const UNTRUSTED_EXPR_DEPTH: i32 = 1_000;
 /// this VFS, including a WAL, journal, temporary file or source pathname.
 /// The image's schema is parsed at `UNTRUSTED_EXPR_DEPTH` from the first
 /// statement on.
+///
+/// No view or virtual table the image declares can run: views are disabled
+/// and every virtual-table module is dropped. Otherwise listing one table
+/// expands each view, and the views inside it, and connects each virtual
+/// table in the file. They still appear in the schema, and SQLite's own
+/// pragma tables keep working.
 pub(crate) fn open(file: Box<dyn ReadFile>) -> rusqlite::Result<Connection> {
+    let connection = open_with_modules(file)?;
+    // SAFETY: the handle is this live connection's, and a null keep-list
+    // drops every module.
+    let rc = unsafe { ffi::sqlite3_drop_modules(connection.handle(), std::ptr::null_mut()) };
+    if rc != ffi::SQLITE_OK {
+        return Err(rusqlite::Error::SqliteFailure(ffi::Error::new(rc), None));
+    }
+    Ok(connection)
+}
+
+/// `open`, keeping the virtual-table modules. Only for a caller that compares
+/// the image's whole catalog with the app's own before it runs anything else:
+/// the integrity check needs FTS5 for the search table.
+pub(crate) fn open_with_modules(file: Box<dyn ReadFile>) -> rusqlite::Result<Connection> {
     let rc = *REGISTERED.get_or_init(register);
     if rc != ffi::SQLITE_OK {
         return Err(rusqlite::Error::SqliteFailure(ffi::Error::new(rc), None));
@@ -118,6 +138,7 @@ pub(crate) fn open(file: Box<dyn ReadFile>) -> rusqlite::Result<Connection> {
             rusqlite::limits::Limit::SQLITE_LIMIT_EXPR_DEPTH,
             UNTRUSTED_EXPR_DEPTH,
         )?;
+        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false)?;
         Ok(connection)
     })
 }
@@ -361,6 +382,51 @@ mod tests {
         let image = open(Box::new(std::fs::File::open(&path).unwrap())).unwrap();
 
         assert_eq!(image.limit(limit).unwrap(), UNTRUSTED_EXPR_DEPTH);
+    }
+
+    #[test]
+    fn an_untrusted_image_lists_views_and_virtual_tables_without_running_them() {
+        let scratch = ScratchDir::new("sqlite-image-programs");
+        let path = scratch.path().join("state.sqlite");
+        let store = Connection::open(&path).unwrap();
+        store
+            .execute_batch(
+                "CREATE VIEW inner_view AS SELECT 1 AS n;
+                 CREATE VIEW outer_view AS SELECT n FROM inner_view;
+                 CREATE VIRTUAL TABLE declared_table USING fts5(body);",
+            )
+            .unwrap();
+        // SQLite learns the columns of a view by expanding the views in it,
+        // and those of a virtual table by connecting it. Until then it
+        // counts none.
+        let columns = |image: &Connection| {
+            ["outer_view", "declared_table"].map(|name| {
+                image
+                    .query_row(
+                        "SELECT ncol FROM pragma_table_list WHERE name = ?1",
+                        [name],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .unwrap()
+            })
+        };
+        assert!(columns(&store).iter().all(|&count| count > 0));
+        store.close().unwrap();
+        let file = || Box::new(std::fs::File::open(&path).unwrap());
+
+        let image = open(file()).unwrap();
+        assert_eq!(columns(&image), [0, 0]);
+        for object in ["inner_view", "declared_table"] {
+            assert!(
+                image.prepare(&format!("SELECT * FROM {object}")).is_err(),
+                "{object}"
+            );
+        }
+
+        // The integrity check needs the module, but no view either.
+        let image = open_with_modules(file()).unwrap();
+        assert!(image.prepare("SELECT * FROM declared_table").is_ok());
+        assert!(image.prepare("SELECT * FROM inner_view").is_err());
     }
 
     #[test]

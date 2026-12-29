@@ -242,7 +242,8 @@ where
         exhausted: exhausted.clone(),
         fault: fault.clone(),
     });
-    let connection = match crate::image_vfs::open(file) {
+    // The catalog scan runs no module; `after_catalog` sees only our own.
+    let connection = match crate::image_vfs::open_with_modules(file) {
         Ok(connection) => connection,
         Err(_) if cancel.load(Ordering::Acquire) => return Ok(None),
         Err(error) => {

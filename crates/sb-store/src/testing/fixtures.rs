@@ -87,6 +87,15 @@ pub(crate) fn message(conn: &Connection, account: &str, acquisition: Option<i64>
     conn.last_insert_rowid()
 }
 
+/// A virtual table a crafted backup image can carry beside valid tables:
+/// connecting it reads its configuration from a view that never ends.
+pub(crate) const HOSTILE_VIRTUAL_TABLE: &str = "
+    CREATE VIRTUAL TABLE hostile USING fts5(body);
+    DROP TABLE hostile_config;
+    CREATE VIEW hostile_config AS
+        WITH RECURSIVE x(n) AS (VALUES(0) UNION ALL SELECT n + 1 FROM x)
+        SELECT 'k' || n AS k, n AS v FROM x;";
+
 #[cfg(test)]
 mod tests {
     use super::*;
