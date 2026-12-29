@@ -940,7 +940,11 @@ an already-open file, without resolving its pathname or opening WAL, journal,
 shared-memory or temporary files. Holding the file preserves its identity,
 not OS-enforced immutability: a same-UID process holding an earlier writable
 file descriptor can still change its bytes. Inspection bounds SQLite work and
-checks cancellation before reporting success. Crash recovery removes a scratch
+checks cancellation before reporting success. No view or virtual table the
+image declares runs: views are disabled and every virtual-table module is
+dropped as the image opens. Only the restore integrity check keeps the
+modules, for the FTS5 search table, and it runs after the image's whole
+catalog has matched the app's own. Crash recovery removes a scratch
 directory only with durable ownership and directory identity evidence. If a
 crash precedes that proof, recovery retains the unprovable directory and its
 row for resolution; it must not infer ownership from emptiness.

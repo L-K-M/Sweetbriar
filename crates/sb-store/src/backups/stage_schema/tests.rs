@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{scratch_paths, test_seams};
+use crate::testing::{fixtures::HOSTILE_VIRTUAL_TABLE, scratch_paths, test_seams};
 use sb_test_support::{ScratchDir, real_fs};
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::PathBuf;
@@ -92,6 +92,14 @@ fn views_virtual_tables_and_non_strict_tables_are_refused() {
         require_corrupt(image.inspect());
         assert!(start.elapsed() < Duration::from_secs(3), "{declaration}");
     }
+}
+
+#[test]
+fn a_virtual_table_elsewhere_in_the_image_never_runs() {
+    let image = Image::new();
+    image.sql(HOSTILE_VIRTUAL_TABLE);
+    let result = image.inspect();
+    assert!(matches!(result, Ok(Some(_))), "{result:?}");
 }
 
 #[test]

@@ -560,6 +560,22 @@ mod tests {
     }
 
     #[test]
+    fn a_virtual_table_elsewhere_in_the_image_never_runs() {
+        let scratch = sb_test_support::ScratchDir::new("walker-hostile-table");
+        let path = scratch.path().join("image.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE acquisitions(content_sha256 TEXT NOT NULL, byte_length INTEGER NOT NULL); CREATE TABLE send_attempts(mime_sha256 TEXT NOT NULL); CREATE TABLE draft_revisions(attachments_json TEXT NOT NULL);").unwrap();
+        conn.execute_batch(crate::testing::fixtures::HOSTILE_VIRTUAL_TABLE)
+            .unwrap();
+        drop(conn);
+        let conn = crate::image_vfs::open(Box::new(std::fs::File::open(&path).unwrap())).unwrap();
+
+        let result = guarded(&conn, &AtomicBool::new(false), 100, validate_schema);
+
+        assert!(matches!(result, Ok(Some(()))), "{result:?}");
+    }
+
+    #[test]
     fn out_of_order_btree_rows_never_certify_a_complete_walk() {
         for table in ["acquisitions", "send_attempts", "draft_revisions"] {
             for (left, right) in [(199, 200), (3, 4)] {
