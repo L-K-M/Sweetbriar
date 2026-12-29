@@ -107,7 +107,7 @@ The IMAP cases run twice, for a Bridge account and for a generic one
   subscription changes without queue changes; M1.6k2 checks service job-kind
   routing/idempotency, M1.6l2 checks status/progress FFI mappings and M1.6l4
   checks control exports. Swift tests cover DTO mapping, chip round-trips,
-  error-index conversion and stale request suppression; a PR macOS UI test
+  error-index conversion and stale request suppression; a macOS CI UI test
   imports synthetic mail and searches by address, subject and body phrase,
   changes scope/sort and observes results plus incomplete coverage (M1.6p).
   M1.6p2 owns the separate rebuild/cancel/relaunch/resume and I/O-retry UI
@@ -521,9 +521,9 @@ The repository is public, so GitHub-hosted runners are free.
 | Workflow | Trigger | Runner | Jobs |
 |---|---|---|---|
 | `ci.yml` | every PR and push to `main` | `ubuntu-24.04` | `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `cargo doc` (deny broken links); `cargo xtask check-layers` (with the pinned nightly installed for rustdoc JSON); `cargo deny check`; `cargo about generate` to a temp file and diff against `THIRD_PARTY_NOTICES.md`; Dovecot protocol suite |
-| `macos.yml` | every PR and push to `main` for Linux jobs; Mac jobs by hand (`gh workflow run macos.yml --ref <branch>`) | `macos-26`; its `changes` and `macos` jobs on `ubuntu-24.04` | A Linux `changes` path-filter job; hand-started `build` and `scripts` jobs run `cargo test` (aarch64), `cargo xtask check-layers`, `cargo xtask ffi`, `cargo xtask check-ffi`, XcodeGen, `xcodebuild build` + `test`, and the install test of `scripts/build.sh` (manual runs ignore the filter outputs and exercise the full suite). A final `macos` aggregate always runs and succeeds when the other jobs succeeded or the Mac jobs were skipped, so the merge gate always has a result |
+| `macos.yml` | every PR and push to `main` for Linux jobs; Mac jobs by hand (`gh workflow run macos.yml --ref <branch>`) | `macos-26`; its `changes` and `macos` jobs on `ubuntu-24.04` | A Linux `changes` path-filter job; hand-started `build` and `scripts` jobs run `cargo test` (aarch64), `cargo xtask check-layers`, `cargo xtask ffi`, `cargo xtask check-ffi`, XcodeGen, `xcodebuild build` + `test`, and the install test of `scripts/build.sh` (manual runs ignore the filter outputs and exercise the full suite). A final `macos` aggregate always runs and succeeds when the other jobs succeeded or the Mac jobs were skipped, so the merge gate always has a result; it warns when the skipped jobs cover the change |
 | `nightly.yml` | schedule (daily) + manual; its Mac jobs only manual | `ubuntu-24.04`, `macos-26`, `xcode-27` (advisory) | full fault-injection and proptest runs, the memory soak, fuzzing (time-boxed), XCUITest smoke, unsigned `.dmg` artifact |
-| `release.yml` | tag `v*` | `macos-26` | unsigned (ad-hoc) `.dmg` attached to the GitHub Release; Developer ID signing, notarization and Sparkle come later (plan) |
+| `release.yml` | tag `v*` | `macos-26` | the `ci.yml` jobs, `check-ffi`, the Swift unit tests and the XCUITest launch smoke; unsigned (ad-hoc) `.dmg` attached to the GitHub Release; Developer ID signing, notarization and Sparkle come later (plan) |
 
 **Rules:**
 - **Pinning:** runners are pinned (`macos-26`, not `macos-latest`). Every
@@ -558,10 +558,12 @@ The repository is public, so GitHub-hosted runners are free.
   `xtask/`, `apps/`, the Cargo files or `scripts/build.sh` also needs its macOS
   checks: run them on a Mac, or start `macos.yml` on the branch and wait for
   its Mac jobs. GitHub has few Mac machines, so no pull request starts those
-  Mac jobs by itself. `main` has no branch protection; agents check this
-  themselves (plan/README). Each is a final aggregate job that always runs and
-  succeeds only when its workflow's other jobs succeeded (or, for `macos`,
-  were skipped by the Mac event gate).
+  Mac jobs by itself; `macos` then passes with a warning. A release tag does
+  not start them either, so start `macos.yml` on the commit before tagging it.
+  `main` has no branch protection; agents check this themselves (plan/README).
+  Each is a final aggregate job that always runs and succeeds only when its
+  workflow's other jobs succeeded (or, for `macos`, were skipped by the Mac
+  event gate).
   The nightly checks are advisory.
 - **What agents must run before opening a PR:** `cargo xtask ci`, which
   runs everything in `ci.yml` except the Dovecot suite, available as

@@ -3,6 +3,8 @@ name: macos
 # GitHub has few Mac machines. The Linux path-filter and aggregate jobs still
 # run on pull requests and main; Mac jobs run only when started by hand:
 # gh workflow run macos.yml --ref <branch>
+# A release tag starts release.yml, not this workflow, and that runs fewer
+# checks: start this one on the commit before tagging it.
 on:
   push:
     branches: [main]
@@ -13,7 +15,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # By event too, so a long hand-started run on main doesn't hold up pushes.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -68,9 +71,8 @@ jobs:
   # `xcodebuild build test` of the app scheme, and the zipped .app
   # artifact (spec/11).
   build:
-    needs: changes
-    # Hand-started runs ignore the filter outputs and exercise the full suite.
-    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+    # Hand-started runs ignore the filter and exercise the full suite.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     # Runs that passed on 2026-11-21 and 22 took 71 to 89 minutes on a
     # hosted runner: the Rust tests 38 to 49, the list benchmark 11 to
@@ -428,8 +430,7 @@ jobs:
   # so its install test runs there too, against fakes: a short job of
   # its own, not the build's hour.
   scripts:
-    needs: changes
-    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     timeout-minutes: 10
     steps:
@@ -443,6 +444,7 @@ jobs:
 
   # Aggregate merge gate: always runs so the check exists on every PR;
   # succeeds when the build jobs succeeded or were skipped by the Mac gate.
+  # Skipped jobs checked nothing, so it warns when the change needs them.
   macos:
     if: always()
     needs: [changes, build, scripts]
@@ -458,3 +460,8 @@ jobs:
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           [ "$(echo "$NEEDS" | jq '[.[] | .result] | all(. == "success" or . == "skipped")')" = "true" ]
+          if echo "$NEEDS" | jq -e '
+              (.changes.outputs.rust == "true" and .build.result == "skipped")
+              or (.changes.outputs.scripts == "true" and .scripts.result == "skipped")' >/dev/null; then
+            echo "::warning title=Mac checks did not run::This change needs them. Run them on a Mac, or start this workflow on the branch: gh workflow run macos.yml --ref <branch>"
+          fi

@@ -311,8 +311,8 @@ decided.
   - a `check-ffi` lint: only `SweetbriarBridge` imports `SweetbriarCore`
     or `SweetbriarCoreFFI` (08);
   - `macos.yml` extended to the full shape in 11: XcodeGen (pinned, 11),
-    `xcodebuild` build and test, and the path-filtered build jobs behind
-    the always-reporting `macos` job.
+    `xcodebuild` build and test, and the build jobs behind the
+    always-reporting `macos` job (11 says what starts them).
 - **Acceptance:**
   - from Rust: a token cancelled before a command leaves no effect and
     answers `Cancelled`; a query waiting in the core answers
@@ -326,7 +326,8 @@ decided.
     cancelled call and per-frame batching;
   - an ad-hoc signed (`CODE_SIGN_IDENTITY=-`) `.app` zip is uploaded as an
     artifact;
-  - a PR changing only `.cargo/config.toml` runs the macOS build jobs;
+  - a PR changing only `.cargo/config.toml` counts as needing the macOS
+    build jobs;
   - **owner (O3):** it launches on the owner's Mac.
 
 ### M0.10 Message list prototype — L, macos-ci + owner

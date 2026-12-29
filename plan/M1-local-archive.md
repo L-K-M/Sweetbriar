@@ -207,7 +207,7 @@ local drafts. No network yet.
     M1.4e–g and M1.4i.
   - **M1.4k Store-backed benchmark — L:** Run List Benchmark's store
     mode. Depends on M1.4i and M1.4j.
-  - **M1.4l Qualification — M:** the import XCUITest on PR macOS CI and
+  - **M1.4l Qualification — M:** the import XCUITest on macOS CI and
     the owner checklists for O5 and O9. Depends on M1.4j and M1.4k.
 
 - **Goal:** the macOS main window shows the real local archive.
@@ -287,7 +287,7 @@ local drafts. No network yet.
     invariant runner. Owns the first acceptance check. Depends on d, m
     and n.
   - **M1.5p macOS qualification — M:** the zero-connections and
-    generation tests on PR macOS CI and the owner checklist. Depends on
+    generation tests on macOS CI and the owner checklist. Depends on
     o.
 
 - **Goal:** messages render as sanitized sender layout or literal plain

@@ -106,7 +106,9 @@ machines, so its Mac jobs run only when started by hand; the Linux path-filter
 and aggregate jobs still run on every PR and main push. After changing code it
 checks, run these checks on a Mac before merging, or start the workflow once
 the pull request is ready (`gh workflow run macos.yml --ref <branch>`) and
-wait for its Mac jobs:
+wait for its Mac jobs. The `macos` check is green without them, with a warning
+when the change needs them. Start the workflow before tagging a release too:
+the release workflow runs fewer checks. The Mac jobs run:
 
 - `cargo test --workspace --target aarch64-apple-darwin` (M0.1 shape);
 - `cargo xtask check-layers` on the macOS toolchain — it sees the
