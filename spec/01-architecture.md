@@ -38,7 +38,7 @@ apps/
     SweetbriarBridge/      Swift adapter over the generated bindings (L1)
     SweetbriarCore/        local Swift package: binaryTarget(XCFramework) + generated Swift (committed)
     Tests/                 Swift Testing unit tests, XCUITest smoke tests
-  linux/                   later: GTK4/libadwaita app (L0) using sb-service directly via sb-cli-style client
+linux/                     GTK4/libadwaita app (L0) using sb-ffi via UniFFI Python (spec/linux)
 fixtures/                  test corpora (11)
 spec/  plan/  research/    this documentation
 AGENTS.md                  how agents build, test and what runs only in macOS CI
@@ -284,7 +284,7 @@ is committed, and updates are their own PRs.
   notices plus a pointer to the source; a modified MPL file must be
   published.
 - **LGPL** is allowed only for dynamically linked Linux platform
-  libraries (GTK, *later*).
+  libraries (GTK and libsecret).
 - **Never linked:** GPL or AGPL in any form. Sweetbriar doesn't use
   Proton Bridge (GPLv3) and never copies its code; its source is read
   for protocol facts only (04-sync-proton).

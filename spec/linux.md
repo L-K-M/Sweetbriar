@@ -13,3 +13,14 @@ import, reading and search with synthetic mail in an isolated session.
 Check keyboard navigation, narrow windows, light and dark appearance,
 reopening the archive, missing keyring, and sandbox access separately.
 Port qualifications are separate from the macOS pilot.
+
+## Delivery and acceptance
+
+The estimated port exceeds 3,000 changed lines. Split it at the plan's
+1,450-line review limit into the desktop shell and platform services
+(about 1,200), account and composition workflows (about 1,400), and
+archive management and distribution (about 1,000). The first step covers
+the binary Secret Service round trip and synthetic mail smoke test. The
+second needs local draft round trips, failed setup and synthetic provider
+checks. The third needs backup and restore, index controls and installed
+package checks on both architectures. Record untested paths separately.
