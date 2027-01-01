@@ -633,6 +633,24 @@ mod tests {
         assert_eq!(sanitize_html(PANIC_MARKER), Err(HtmlSanitizeError::Panic));
     }
 
+    #[test]
+    fn style_filter_handles_excessively_nested_css_without_panicking() {
+        // RUSTSEC-2026-0756: cssparser reports nesting beyond its limit,
+        // which ammonia 4.2.7 handled with unreachable!(). Keep this input
+        // ahead of any future sanitizer use of filter_style_properties.
+        let css = format!("{}red{}", ":is(".repeat(80), ")".repeat(80));
+        let html = format!(r#"<p style="color:{css}">kept</p>"#);
+        let sanitized = Builder::new()
+            .add_generic_attributes(["style"])
+            .filter_style_properties(["color"].into_iter().collect())
+            .clean(&html)
+            .to_string();
+        assert_eq!(
+            mail_parser::decoders::html::html_to_text(&sanitized).trim(),
+            "kept"
+        );
+    }
+
     #[derive(Debug)]
     struct Element {
         tag: String,
