@@ -23,7 +23,7 @@ nom = { version = "=7.1.3", features = ["alloc"] }
 # The platform verifier for a generic server's certificate (spec/10);
 # already pinned in the tree by sb-proton.
 rustls-platform-verifier = "=0.7.1"
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 # The async transport (spec/01): no default features, just what the
 # ring provider needs, matching the rustls features above.
 tokio = { version = "=1.54.1", default-features = false, features = ["net", "io-util", "time"] }
