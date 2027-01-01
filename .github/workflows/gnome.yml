@@ -1,0 +1,37 @@
+name: GNOME
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'linux/**'
+      - 'crates/sb-bindgen/**'
+      - 'crates/sb-platform/**'
+      - 'crates/sb-ffi/**'
+      - '.github/workflows/gnome.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    container: rust:1.99.0-trixie
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: '1.99.0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      GTK_A11Y: none
+      GSK_RENDERER: cairo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: |
+          apt-get update
+          apt-get install -y python3-gi gir1.2-adw-1 libsecret-1-0 librsvg2-common adwaita-icon-theme gnome-keyring dbus-x11 xvfb xauth
+      - run: |
+          dbus-run-session -- sh -ec '
+            printf test | gnome-keyring-daemon --unlock
+            cargo test -p sb-platform linux_secret_round_trip -- --ignored
+          '
+      - run: |
+          linux/build.sh
+          dbus-run-session -- xvfb-run -a timeout 45 python3 -Es dist/gnome/smoke.py

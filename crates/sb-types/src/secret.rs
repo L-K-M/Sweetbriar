@@ -1,6 +1,6 @@
 //! The `SecretStore` seam (spec/10 "Credentials"): the platform-protected
 //! credential store — the data-protection Keychain on macOS; on Linux
-//! the pinned Secret Service backend is being resolved. `sb-platform`
+//! libsecret accesses Secret Service. `sb-platform`
 //! implements the real stores; the
 //! database only ever holds an opaque `credential_ref` (spec/02), never
 //! the secret itself.

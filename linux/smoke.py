@@ -1,0 +1,79 @@
+"""Run in a private dbus-run-session under xvfb-run, alongside main.py."""
+import os
+from pathlib import Path
+import tempfile
+import sys
+
+from main import App, GLib, Gtk, Import
+
+
+def steps(win, source):
+    while not hasattr(win, "list_content") or not win.list_content.get_child():
+        yield
+    importer = Import(win, str(source))
+    while not hasattr(importer, "accept"):
+        yield
+    importer.submit()
+    while not importer.dialog.get_can_close():
+        yield
+    assert "1 imported" in importer.status.get_text(), importer.status.get_text()
+    importer.dialog.close()
+    while not win.page or not win.page.rows:
+        yield
+    assert win.page.rows[0].subject == "Harbor plans"
+    win.select(win.page.rows[0])
+    while not isinstance(win.reader.get_child(), Gtk.ScrolledWindow):
+        yield
+    body = win.reader.get_child().get_child()
+    while not isinstance(body, Gtk.TextView):
+        body = body.get_last_child()
+    assert "Meet at the pier" in body.get_buffer().props.text
+    for _ in range(10):
+        yield
+    win.search.set_text("Harbor")
+    while not win.page or not win.page.search or not win.page.rows:
+        yield
+    assert win.page.rows[0].subject == "Harbor plans"
+    win.search.set_text("mountain")
+    while not win.page or not win.page.search or win.page.rows:
+        yield
+    win.clear_search()
+    while not win.page or not win.page.rows:
+        yield
+    yield "done"
+
+
+def check():
+    app = App()
+    app.register()
+    app.activate()
+    actions = steps(app.main, source)
+    done = False
+
+    def tick():
+        nonlocal done
+        try:
+            if next(actions) == "done":
+                done = True
+                app.main.close()
+                return False
+        except StopIteration:
+            done = True
+            return False
+        return True
+
+    GLib.timeout_add(100, tick)
+    app.run([sys.argv[0]])
+    assert done
+    app.main.worker.join(timeout=3)
+    assert not app.main.worker.is_alive()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as root:
+        os.environ.update(XDG_DATA_HOME=root, XDG_CACHE_HOME=root + "/cache")
+        source = Path(root) / "Harbor.eml"
+        source.write_text("From: Mara <mara@example.test>\nTo: Bo <bo@example.test>\n"
+                          "Date: Fri, 01 Jan 2027 11:30:00 +0000\nSubject: Harbor plans\n"
+                          "Message-ID: <harbor@example.test>\n\nMeet at the pier at noon.\n")
+        check()
