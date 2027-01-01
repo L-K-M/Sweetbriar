@@ -3478,7 +3478,7 @@ DEALINGS IN THE SOFTWARE.
 ## MIT License (MIT)
 
 Used by:
-- `ammonia 4.2.7` — <https://github.com/rust-ammonia/ammonia>
+- `ammonia 4.2.9` — <https://github.com/rust-ammonia/ammonia>
 
 ```text
 Copyright (c) 2015-2022 The ammonia Developers
