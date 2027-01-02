@@ -57,6 +57,7 @@ class Window(Adw.ApplicationWindow):
         self.worker = threading.Thread(target=self.loop.run_forever)
         self.worker.start()
         self.closing = False
+        self.delivery = None
         self.core = self.page = self.selected = self.spec = None
         self.settings = {}
         self.text_size = desktop.TextSize(self)
@@ -94,7 +95,7 @@ class Window(Adw.ApplicationWindow):
         asyncio.run_coroutine_threadsafe(coroutine, self.loop).add_done_callback(finish)
 
     def close_requested(self, *_):
-        if not self.core:
+        if not self.delivery:
             return not hasattr(self, "open_failed")
         if not self.closing:
             if self.get_visible_dialog() and not self.get_visible_dialog().get_can_close():

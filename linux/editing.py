@@ -266,15 +266,19 @@ class ExternalEdit:
         suffix = ".md" if composer.format.get_selected() else ".txt"
         self.directory = edit_files.WorkingCopy(composer._body_text(), suffix)
         self.path = self.directory.path
+        self.ended = False
+        self.monitor = None
         try:
             folder = Gio.File.new_for_path(str(self.directory.folder))
             self.monitor = folder.monitor_directory(Gio.FileMonitorFlags.NONE, None)
             self.monitor.connect("changed", lambda *_: self.schedule())
             self.launcher = Gtk.FileLauncher(file=Gio.File.new_for_path(str(self.path)), writable=True)
         except Exception:
+            self.ended = True
+            if self.monitor:
+                self.monitor.cancel()
             self.directory.cleanup()
             raise
-        self.ended = False
 
     def launch(self):
         def launched(launcher, result):

@@ -42,6 +42,7 @@ def private_copy_check():
 def desktop_checks(win):
     account = win.page.rows[0].account_id
     second = account + "-other"
+    original = win.inboxes
     win.inboxes = {account: "Home", second: "Work"}
     win.strands.configure(sb.WindowSpec.UNIFIED(sb.MailboxRole.INBOX))
     win.strands.toggle(True)
@@ -50,6 +51,7 @@ def desktop_checks(win):
         assert win.strands.separate and row.span == (0, 2)
     win.strands.toggle(False)
     assert row.get_child() == row.summary
+    win.inboxes = original
     win.strands.configure(win.spec)
     win.resize_text(1)
     assert win.text_size.factor > 1
@@ -329,6 +331,8 @@ def steps(win, source):
         form.win_dialog.close()
         for _ in range(3):
             yield
+    # A checkout has no registered desktop file. Installed builds exercise
+    # the same Preferences dialog with default-mail registration available.
     for cls in (Preferences, Activity, Backups):
         dialog = cls(win, cls.__name__)
         while not dialog.box.get_first_child():

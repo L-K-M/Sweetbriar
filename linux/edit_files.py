@@ -25,7 +25,7 @@ def directory_lock(path):
 
 def staging():
     path = Path(GLib.get_user_runtime_dir()) / "ch.lkmc.Sweetbriar-edits"
-    path.mkdir(mode=0o700, exist_ok=True)
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
     return path
 
 
@@ -56,6 +56,7 @@ class WorkingCopy:
 def sweep(root=None):
     """Never read bodies, follow symlinks or delete a live session's files."""
     root = root or staging()
+    problem = None
     with directory_lock(root):
         for folder in root.iterdir():
             if not folder.name.startswith("draft-") or folder.is_symlink() or not folder.is_dir():
@@ -65,3 +66,7 @@ def sweep(root=None):
                     shutil.rmtree(folder)
             except (BlockingIOError, FileNotFoundError):
                 continue
+            except OSError as error:
+                problem = error
+    if problem:
+        raise problem

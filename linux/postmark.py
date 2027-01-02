@@ -13,6 +13,7 @@ class Postmark:
     def __init__(self, composer, editor):
         self.draft = composer
         self.strike = 0
+        self.duration = 1
         self.name = f"compose-{id(self)}"
         composer.window.add_css_class(self.name)
         self.style = Gtk.CssProvider()
@@ -64,7 +65,8 @@ class Postmark:
         keys.connect("key-pressed", self.pressed)
         keys.connect("key-released", self.released)
         composer.window.add_controller(keys)
-        composer.window.connect("notify::is-active", lambda *_: self.cover())
+        self.keys = keys
+        self.active_signal = composer.window.connect("notify::is-active", lambda *_: self.cover())
 
     def refresh(self):
         draft = self.draft
@@ -122,6 +124,8 @@ class Postmark:
             gi.require_version("GSound", "1.0")
             from gi.repository import GSound
             app = self.draft.window.get_application()
+            if not app:
+                return
             if not hasattr(app, "sounds"):
                 app.sounds = GSound.Context.new()
             app.sounds.play_simple({GSound.ATTR_MEDIA_FILENAME: str(path),
@@ -209,4 +213,8 @@ class Postmark:
 
     def dispose(self):
         self.cancel_strike()
+        window = self.draft.window
+        window.disconnect(self.active_signal)
+        window.remove_controller(self.keys)
+        window.remove_css_class(self.name)
         Gtk.StyleContext.remove_provider_for_display(self.display, self.style)

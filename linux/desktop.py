@@ -52,7 +52,7 @@ class Strands:
 
     def open(self, account):
         target = next((b for b in self.win.mailboxes if b.account_id == account
-                       and b.role == sb.MailboxRole.INBOX), None)
+                       and not b.gone and b.selectable and b.role == sb.MailboxRole.INBOX), None)
         if target:
             self.win.show_mail(self.accounts[account], sb.WindowSpec.MAILBOX(target.mailbox_id))
 
@@ -101,10 +101,11 @@ class Strands:
             return False
         target = row.span[0] + (1 if symbol == Gdk.KEY_Right else -1)
         choices = [r for r in self.win.rows if r.span[0] == target]
-        if choices:
-            item = min(choices, key=lambda r: abs(r.get_index() - row.get_index()))
-            item.grab_focus()
-            self.win.select(item.item)
+        if not choices:
+            return False
+        item = min(choices, key=lambda r: abs(r.get_index() - row.get_index()))
+        item.grab_focus()
+        self.win.select(item.item)
         return True
 
 
@@ -115,6 +116,8 @@ def menu_for_row(win, row):
         if win.filing.active and not row.is_selected():
             win.rows.select_row(row)
         items = win.filing.targets() if win.filing.active else [row.item]
+        if not items:
+            return
         popover = Gtk.Popover()
         popover.set_parent(row)
         rect = Gdk.Rectangle()
@@ -178,11 +181,16 @@ def ordered(win, boxes):
 
 
 def default_mail(win, group):
-    app = Gio.DesktopAppInfo.new("ch.lkmc.Sweetbriar.desktop")
+    try:
+        app = Gio.DesktopAppInfo.new("ch.lkmc.Sweetbriar.desktop")
+    except TypeError:
+        # GLib returns NULL for an uninstalled desktop file. PyGObject
+        # raises TypeError for NULL constructor results.
+        return
     if not app:
         return
     scheme = "x-scheme-handler/mailto"
-    row = Adw.ActionRow(title="Default Mail App")
+    row = Adw.ActionRow(title="Default Mail App", use_markup=False)
     group.add(row)
     def change():
         try:
@@ -195,7 +203,7 @@ def default_mail(win, group):
     row.add_suffix(control)
     def show():
         current = Gio.AppInfo.get_default_for_uri_scheme("mailto")
-        row.set_subtitle(GLib.markup_escape_text(current.get_display_name()) if current else "None")
+        row.set_subtitle((current.get_display_name() or "Unknown app") if current else "None")
         control.set_sensitive(current is None or current.get_id() != app.get_id())
     show()
 
