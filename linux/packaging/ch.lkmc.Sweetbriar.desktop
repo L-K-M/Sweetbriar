@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Sweetbriar
+Comment=Local-first email with offline reading and search
+Exec=sweetbriar
+Icon=ch.lkmc.Sweetbriar
+Terminal=false
+Categories=Network;Email;
+Keywords=email;mail;archive;IMAP;Proton;Microsoft 365;
+StartupNotify=true
+DBusActivatable=false

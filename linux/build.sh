@@ -9,3 +9,4 @@ cargo build --locked --release -p sb-ffi
 cp "$target/release/libsb_ffi.so" "$out/"
 cargo run --locked -p sb-bindgen -- generate --language python --out-dir "$out" "$out/libsb_ffi.so"
 cp linux/*.py "$out/"
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$out/Rust-Licenses.html"

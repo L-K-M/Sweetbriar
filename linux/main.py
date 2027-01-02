@@ -9,6 +9,7 @@ from ui import (Adw, Gio, GLib, Gtk, button, choose, column, confirm, icon,
                 key, line, menu_button, scroll, toolbar)
 import sb_ffi as sb
 from importer import Import
+from archive import Activity, Backups, Preferences
 from reader import read, render
 
 
@@ -85,7 +86,17 @@ class Window(Adw.ApplicationWindow):
         if not self.core:
             return not hasattr(self, "open_failed")
         if not self.closing:
+            if self.get_visible_dialog() and not self.get_visible_dialog().get_can_close():
+                return True
+            for child in self.get_application().get_windows():
+                if child != self:
+                    child.present()
+                    self.toast("Close the other windows first")
+                    return True
             self.closing = True
+            if hasattr(self, "network_signal"):
+                Gio.NetworkMonitor.get_default().disconnect(self.network_signal)
+                self.notifications.cancel()
             self.set_sensitive(False)
             if self.watch:
                 self.watch.cancel()
@@ -144,11 +155,20 @@ class Window(Adw.ApplicationWindow):
         self.action("close", self.close, "<Control>w", "<Control>q")
         self.action("save-view", self.save_view)
         self.action("about", self.about)
+        self.action("preferences", lambda: Preferences(self, "Preferences"), "<Control>comma")
+        self.action("backups", lambda: Backups(self, "Backups"))
+        self.action("activity", lambda: Activity(self, "Activity"), "<Control>period")
+        self.action("mark-all", self.mark_all)
+        self.action("sort", self.toggle_sort)
+        self.action("scope", self.toggle_scope)
+        self.lookup_action("scope").set_enabled(False)
         self.sidebar = Gtk.ListBox(css_classes=["navigation-sidebar"])
         self.sidebar.connect("row-activated", lambda _, row: row.activate_mail())
         side, bar = toolbar("Sweetbriar", scroll(self.sidebar))
         bar.pack_end(menu_button([("Import Mail…", "import"), ("Import Folder…", "folder"),
-                                  ("Check for New Mail", "refresh"), ("About Sweetbriar", "about")]))
+                                  ("Check for New Mail", "refresh"), ("Activity", "activity"),
+                                  ("Backups", "backups"), ("Preferences", "preferences"),
+                                  ("About Sweetbriar", "about")]))
         self.rows = Gtk.ListBox(show_separators=True)
         self.rows.connect("row-activated", lambda _, row: self.select(row.item))
         self.listing = column()
@@ -172,6 +192,12 @@ class Window(Adw.ApplicationWindow):
         listing, self.list_bar = toolbar("Mail", self.listing)
         self.toggle = icon("sidebar-show-symbolic", "Mailboxes", self.toggle_sidebar)
         self.list_bar.pack_start(self.toggle)
+        self.list_bar.pack_end(menu_button([("Mark All as Read…", "mark-all"),
+                                            ("Toggle Mailbox Search", "scope"),
+                                            ("Toggle Relevance Sort", "sort")],
+                                           "Mailbox Options", "view-more-symbolic"))
+        self.scope = sb.SearchScope.ALL()
+        self.sort = sb.SearchSort.DATE
         self.action("sidebar", self.toggle_sidebar, "F9")
         self.reader = Adw.Bin()
         reader, self.reader_bar = toolbar("Message", self.reader)
@@ -193,6 +219,70 @@ class Window(Adw.ApplicationWindow):
         self.connect("notify::is-active", lambda *_: self.run(core.set_app_active(self.is_active())))
         self.run(core.set_app_active(self.is_active()))
         self.refresh()
+        self.notifications = sb.CancelToken()
+        self.run(self.listen(), failed=self.error)
+        network = Gio.NetworkMonitor.get_default()
+        self.network_signal = network.connect("network-changed", self.network_changed)
+
+    def network_changed(self, monitor, online):
+        if online and not self.closing:
+            self.run(self.core.retry_connections())
+
+    async def listen(self):
+        t = self.notifications
+        sub = await self.core.subscribe_new_mail(t)
+        while not t.is_cancelled():
+            event = await sub.next(t)
+            GLib.idle_add(self.arrived, event)
+
+    def arrived(self, event):
+        if self.closing:
+            return
+        self.refresh()
+        if self.is_active():
+            return
+
+        def notify(message=None):
+            notice = Gio.Notification.new("New Mail")
+            if message and self.settings.get("notifications.previews") == "on":
+                from reader import addresses
+                notice.set_body(addresses(message.headers._from) + "\n" + (message.headers.subject or "(No subject)"))
+            else:
+                notice.set_body("One new message" if event.count == 1 else f"{event.count:,} new messages")
+            self.get_application().send_notification(event.account_id, notice)
+        if event.count == 1 and event.message_ids and self.settings.get("notifications.previews") == "on":
+            self.run(self.core.get_message(sb.CancelToken(), event.message_ids[0]), notify, lambda _: notify())
+        else:
+            notify()
+
+    def mark_all(self):
+        if not self.page or not self.page.rows:
+            return
+        page = self.page
+        selection = sb.MessageSelection.WINDOW(page.window_id, page.generation)
+        def ask(flags):
+            if not flags.unread:
+                self.toast("All messages are already read")
+                return
+            confirm(self, "Mark All as Read?", f"Mark {flags.unread:,} unread messages as read in this view.",
+                    "Mark Read", lambda: self.run(self.core.set_flags(
+                        sb.CancelToken(), key(), selection, ["\\Seen"], []), lambda _: self.refresh()))
+        self.run(self.core.selection_flags(sb.CancelToken(), selection), ask)
+
+    def toggle_scope(self):
+        if self.scope.is_all() and getattr(self, "home", None) and self.home[1].is_mailbox():
+            self.scope = sb.SearchScope.MAILBOX(self.home[1].mailbox_id)
+            self.search.set_placeholder_text("Search this mailbox")
+        else:
+            self.scope = sb.SearchScope.ALL()
+            self.search.set_placeholder_text("Search mail")
+        self.search_focus()
+        self.search_mail()
+
+    def toggle_sort(self):
+        self.sort = sb.SearchSort.DATE if self.sort == sb.SearchSort.RELEVANCE else sb.SearchSort.RELEVANCE
+        self.search_focus()
+        self.search_mail()
 
     def about(self):
         Adw.AboutDialog(application_name="Sweetbriar", application_icon="ch.lkmc.Sweetbriar",
@@ -279,7 +369,10 @@ class Window(Adw.ApplicationWindow):
         self.split.set_show_content(False)
 
     def show_mail(self, name, spec):
+        self.lookup_action("scope").set_enabled(spec.is_mailbox())
         self.home = name, spec
+        self.scope = sb.SearchScope.ALL()
+        self.search.set_placeholder_text("Search mail")
         self.search.set_text("")
         if self.layout.get_collapsed():
             self.layout.set_show_sidebar(False)
@@ -288,13 +381,16 @@ class Window(Adw.ApplicationWindow):
     def navigate(self, name, spec):
         self.empty_reader()
         self.list_bar.get_title_widget().set_title(name)
+        self.list_bar.get_title_widget().set_subtitle("")
         self.open_page(spec)
 
     def open_page(self, spec):
         self.request += 1
         request = self.request
         self.spec = spec
-        self.save.set_sensitive(spec.is_search())
+        can_save = spec.is_search() and spec.spec.scope.is_all()
+        self.save.set_sensitive(can_save)
+        self.lookup_action("save-view").set_enabled(can_save)
         self.more.set_visible(False)
         if self.watch:
             self.watch.cancel()
@@ -392,7 +488,7 @@ class Window(Adw.ApplicationWindow):
 
     def clear_search(self):
         self.search.set_text("")
-        if hasattr(self, "home"):
+        if getattr(self, "home", None):
             self.navigate(*self.home)
         else:
             self.show_mail("Inbox", sb.WindowSpec.UNIFIED(sb.MailboxRole.INBOX))
@@ -405,8 +501,10 @@ class Window(Adw.ApplicationWindow):
 
         def parsed(query):
             if text == self.search.get_text():
-                spec = sb.SearchSpec(query_json=query, scope=sb.SearchScope.ALL(), sort=sb.SearchSort.DATE)
+                spec = sb.SearchSpec(query_json=query, scope=self.scope, sort=self.sort)
                 self.navigate("Search", sb.WindowSpec.SEARCH(spec))
+                scope = "All mail" if self.scope.is_all() else self.home[0]
+                self.list_bar.get_title_widget().set_subtitle(f"{scope} · {self.sort.name.title()}")
         self.run(self.core.parse_search(sb.CancelToken(), text, context), parsed,
                  lambda _: self.coverage_error(text))
 

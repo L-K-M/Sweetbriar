@@ -37,3 +37,9 @@ mail, Esc to leave search, saved searches, paging, stars and read state,
 notes and tags, moving to Trash and Undo, and saving attachments. Resize
 through 990 and 730 logical pixels, then reopen the archive. Check a
 locked keyring separately. Use synthetic mail for screenshots.
+
+See [Linux packages and updates](packaging/README.md) for Debian, Fedora
+and Flatpak builds. Use Preferences to set the mark-read delay, notification
+previews and Undo Send duration. Check Activity for pending changes, recovery
+and search indexing. Backups can write to a folder you choose. Keep a separate
+copy of your archive before testing restore.
