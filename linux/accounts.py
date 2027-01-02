@@ -19,6 +19,8 @@ from account_setup import (
     dropdown,
     entry,
     failure_text,
+    footer,
+    form_rows,
     key,
     note,
     rgba_hex,
@@ -280,7 +282,7 @@ class AccountsPanel:
             frame.set_child(text)
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             box.append(frame)
-            box.append(action_row("", "", save))
+            box.append(footer(save))
             row.add_row(box)
 
     def save_signature(self, identity, buffer):
@@ -359,7 +361,7 @@ class AccountsPanel:
         password = entry("Password", password=True)
         error = note("", error=True)
         error.set_visible(False)
-        box.append(password)
+        form_rows(box, [password])
         box.append(error)
 
         def submit():
@@ -371,7 +373,7 @@ class AccountsPanel:
                 self.load()
                 self.win.toast("Password updated")
             run(self.win, work(), done, error)
-        box.append(action_row("", "", button("Cancel", win_dialog.close), button("Change Password", submit)))
+        box.append(footer(button("Cancel", win_dialog.close), button("Change Password", submit)))
 
 
 def account_color(look):
@@ -404,5 +406,11 @@ def add_account(win):
     if hasattr(win.core, "connect_graph"):
         box.append(button("Microsoft 365 Account…", open_graph))
     box.append(button("IMAP Account…", open_imap))
-    box.append(action_row("", "", button("Cancel", chooser.close)))
+
+    def import_accounts():
+        from account_import import import_settings
+        chooser.close()
+        import_settings(win)
+    box.append(button("Import Account Settings…", import_accounts))
+    box.append(footer(button("Cancel", chooser.close)))
     return chooser

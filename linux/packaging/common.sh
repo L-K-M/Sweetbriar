@@ -56,6 +56,8 @@ stage_payload() {
   for module in "$repo_root"/linux/*.py; do
     install -m 0644 "$source/${module##*/}" "$appdir/"
   done
+  install -d -m 0755 "$appdir/sounds"
+  install -m 0644 "$repo_root"/media-sources/send-off/{*.ogg,README.md} "$appdir/sounds/"
   install -m 0644 "$source/sb_ffi.py" "$appdir/"
   install -m 0755 "$source/libsb_ffi.so" "$appdir/"
   cat > "$prefix/bin/$package" <<EOF_LAUNCHER

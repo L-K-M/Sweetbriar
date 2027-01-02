@@ -33,7 +33,7 @@ Section: mail
 Priority: optional
 Homepage: https://github.com/L-K-M/Sweetbriar
 Depends: $libs, python3, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1 (>= 1.6), libsecret-1-0, adwaita-icon-theme, librsvg2-common, ca-certificates
-Recommends: gir1.2-webkit-6.0
+Recommends: gir1.2-webkit-6.0, gir1.2-gsound-1.0
 Description: Local-first email client with offline reading and search
  Sweetbriar combines a GTK 4 and libadwaita desktop with a shared Rust core.
  It imports mail for offline reading and search and connects to supported

@@ -8,10 +8,16 @@ from datetime import datetime
 from ui import (Adw, Gio, GLib, Gtk, button, choose, column, confirm, icon,
                 key, line, menu_button, scroll, toolbar)
 import sb_ffi as sb
+import compose
+import commands
+import desktop
+import delivery
+import edit_files
+import mailto
 from importer import Import
 from accounts import accounts, add_account
 from archive import Activity, Backups, Preferences
-from reader import read, render
+from reader import MessageWindow, read, render
 
 
 def date_label(milliseconds):
@@ -51,11 +57,16 @@ class Window(Adw.ApplicationWindow):
         self.worker = threading.Thread(target=self.loop.run_forever)
         self.worker.start()
         self.closing = False
+        self.delivery = None
         self.core = self.page = self.selected = self.spec = None
         self.settings = {}
+        self.text_size = desktop.TextSize(self)
         self.request = self.sidebar_request = self.read_request = 0
         self.watch = None
         self.mailboxes = []
+        self.pending_links = []
+        self.detached = {}
+        self.badge_style = Gtk.CssProvider()
         self.overlay = Adw.ToastOverlay()
         self.set_content(self.overlay)
         self.overlay.set_child(Adw.StatusPage(title="Opening Mail", child=Gtk.Spinner(spinning=True)))
@@ -84,7 +95,7 @@ class Window(Adw.ApplicationWindow):
         asyncio.run_coroutine_threadsafe(coroutine, self.loop).add_done_callback(finish)
 
     def close_requested(self, *_):
-        if not self.core:
+        if not self.delivery:
             return not hasattr(self, "open_failed")
         if not self.closing:
             if self.get_visible_dialog() and not self.get_visible_dialog().get_can_close():
@@ -94,6 +105,9 @@ class Window(Adw.ApplicationWindow):
                     child.present()
                     self.toast("Close the other windows first")
                     return True
+            if not self.delivery.approved:
+                self.delivery.request()
+                return True
             self.closing = True
             if hasattr(self, "network_signal"):
                 Gio.NetworkMonitor.get_default().disconnect(self.network_signal)
@@ -111,6 +125,10 @@ class Window(Adw.ApplicationWindow):
             self.set_sensitive(True)
             self.error(future.exception())
         else:
+            Gtk.StyleContext.remove_provider_for_display(self.get_display(), self.badge_style)
+            self.delivery.stop()
+            self.text_size.close()
+            Adw.StyleManager.get_default().disconnect(self.mode_signal)
             self.destroy()
             self.loop.call_soon_threadsafe(self.loop.stop)
 
@@ -148,6 +166,26 @@ class Window(Adw.ApplicationWindow):
 
     def ready(self, core):
         self.core = core
+        try:
+            edit_files.sweep()
+        except OSError:
+            self.toast("Could not check for temporary drafts left by an external editor")
+        Gtk.StyleContext.add_provider_for_display(self.get_display(), self.badge_style,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.mode_signal = Adw.StyleManager.get_default().connect("notify::dark", lambda *_: self.refresh())
+        self.action("larger", lambda: self.resize_text(1), "<Control>plus", "<Control>equal")
+        self.action("smaller", lambda: self.resize_text(-1), "<Control>minus")
+        self.action("reset-size", lambda: self.resize_text(0), "<Control>0")
+        self.action("compose", lambda: compose.compose(self), "<Control>n")
+        self.action("drafts", lambda: compose.drafts(self), "<Control>d")
+        self.action("outbox", lambda: compose.out_box(self))
+        self.action("open-message", self.open_message, "<Control>o")
+        self.action("commands", lambda: commands.commands(self), "<Control>k")
+        self.action("shortcuts", lambda: commands.shortcuts(self), "<Control>question")
+        self.action("bulk", lambda: self.filing.toggle())
+        self.action("move", lambda: self.filing.apply("move"), "<Control><Shift>m")
+        self.action("archive", lambda: self.filing.apply("archive"), "<Control>e")
+        self.action("trash", self.trash, "<Control>Delete")
         self.action("import", lambda: self.start_import(False), "<Control>i")
         self.action("folder", lambda: self.start_import(True))
         self.action("search", self.search_focus, "<Control>f")
@@ -155,6 +193,9 @@ class Window(Adw.ApplicationWindow):
                     "<Control>r", "F5")
         self.action("close", self.close, "<Control>w", "<Control>q")
         self.action("save-view", self.save_view)
+        self.lookup_action("save-view").set_enabled(False)
+        self.action("coverage", self.show_coverage)
+        self.lookup_action("coverage").set_enabled(False)
         self.action("about", self.about)
         self.action("accounts", lambda: accounts(self))
         self.action("add-account", lambda: add_account(self))
@@ -172,22 +213,35 @@ class Window(Adw.ApplicationWindow):
                                   ("Import Mail…", "import"), ("Import Folder…", "folder"),
                                   ("Check for New Mail", "refresh"), ("Activity", "activity"),
                                   ("Backups", "backups"), ("Preferences", "preferences"),
+                                  ("Go to or Run…", "commands"), ("Keyboard Shortcuts", "shortcuts"),
                                   ("About Sweetbriar", "about")]))
         self.rows = Gtk.ListBox(show_separators=True)
-        self.rows.connect("row-activated", lambda _, row: self.select(row.item))
+        self.filing = commands.Filing(self)
+        self.action("undo-filing", self.filing.undo)
+        self.lookup_action("undo-filing").set_enabled(False)
+        self.rows.connect("row-activated", lambda _, row: None if self.filing.active else self.select(row.item))
         self.listing = column()
         self.search = Gtk.SearchEntry(placeholder_text="Search mail", hexpand=True)
+        self.parsing = None
+        self.query_text = None
+        self.search.connect("changed", self.edited_query)
         self.search.connect("activate", lambda _: self.search_mail())
         self.search.connect("stop-search", lambda _: self.clear_search())
         self.search.connect("search-changed", self.changed)
         self.save = icon("bookmark-new-symbolic", "Save Search", self.save_view)
         search = Gtk.Box(spacing=4, margin_start=8, margin_end=8, margin_bottom=6)
         search.append(self.search)
+        self.save.set_visible(False)
         search.append(self.save)
+        self.integrity = Adw.Banner(title="The archive is read-only", button_label="Details")
+        self.integrity.connect("button-clicked", lambda _: Activity(self, "Activity"))
+        self.listing.append(self.integrity)
         self.listing.append(search)
+        self.listing.append(self.filing.toolbar)
         self.coverage = line("", "caption", "dim-label")
         self.coverage.set_margin_start(12)
         self.listing.append(self.coverage)
+        self.strands = desktop.Strands(self)
         self.list_content = Adw.Bin(vexpand=True)
         self.listing.append(self.list_content)
         self.list_scroll = scroll(self.rows)
@@ -196,7 +250,14 @@ class Window(Adw.ApplicationWindow):
         listing, self.list_bar = toolbar("Mail", self.listing)
         self.toggle = icon("sidebar-show-symbolic", "Mailboxes", self.toggle_sidebar)
         self.list_bar.pack_start(self.toggle)
-        self.list_bar.pack_end(menu_button([("Mark All as Read…", "mark-all"),
+        self.list_bar.pack_end(icon("mail-message-new-symbolic", "New Message",
+                                    lambda: compose.compose(self)))
+        self.list_bar.pack_end(menu_button([("Select Messages", "bulk"),
+                                            ("Move to Folder…", "move"), ("Archive", "archive"),
+                                            ("Move to Trash", "trash"), ("Undo Filing", "undo-filing"),
+                                            ("Mark All as Read…", "mark-all"),
+                                            ("Separate Accounts", "strands"),
+                                            ("Search Coverage", "coverage"),
                                             ("Toggle Mailbox Search", "scope"),
                                             ("Toggle Relevance Sort", "sort")],
                                            "Mailbox Options", "view-more-symbolic"))
@@ -212,6 +273,7 @@ class Window(Adw.ApplicationWindow):
         self.layout = Adw.OverlaySplitView(sidebar=side, content=self.split,
                                            min_sidebar_width=210, max_sidebar_width=280,
                                            sidebar_width_fraction=0.21)
+        self.reader.add_css_class("view")
         self.set_size_request(320, 360)
         for width, widget in [(990, self.layout), (730, self.split)]:
             bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(f"max-width: {width}sp"))
@@ -223,14 +285,55 @@ class Window(Adw.ApplicationWindow):
         self.connect("notify::is-active", lambda *_: self.run(core.set_app_active(self.is_active())))
         self.run(core.set_app_active(self.is_active()))
         self.refresh()
+        self.delivery = delivery.Delivery(self)
+        if getattr(self, "pending_outbox", False):
+            compose.out_box(self)
         self.notifications = sb.CancelToken()
+        self.run(self.monitor_health(), failed=self.error)
+        self.run(self.monitor_accounts(), failed=self.error)
         self.run(self.listen(), failed=self.error)
         network = Gio.NetworkMonitor.get_default()
         self.network_signal = network.connect("network-changed", self.network_changed)
+        for link in self.pending_links:
+            self.open_mailto(link)
+        self.pending_links.clear()
+
+    def resize_text(self, change):
+        self.text_size.resize(change)
+
+    def open_mailto(self, uri):
+        if not self.core:
+            self.pending_links.append(uri)
+            return
+        try:
+            fields = mailto.fields(uri)
+        except ValueError:
+            self.toast("Could not read this mail link")
+            return
+        compose.compose(self, fields=fields)
 
     def network_changed(self, monitor, online):
         if online and not self.closing:
             self.run(self.core.retry_connections())
+
+    async def monitor_health(self):
+        token = self.notifications
+        sub = await self.core.subscribe_health(token)
+        while not token.is_cancelled():
+            health = await self.core.health(token)
+            GLib.idle_add(self.integrity.set_revealed, health.integrity.is_read_only())
+            await sub.next(token)
+
+    async def monitor_accounts(self):
+        token = self.notifications
+        subscription = await self.core.subscribe_account_health(token)
+        while not token.is_cancelled():
+            await subscription.next(token)
+            GLib.idle_add(self.account_changed)
+
+    def account_changed(self):
+        if not self.closing:
+            self.refresh()
 
     async def listen(self):
         t = self.notifications
@@ -253,16 +356,36 @@ class Window(Adw.ApplicationWindow):
                 notice.set_body(addresses(message.headers._from) + "\n" + (message.headers.subject or "(No subject)"))
             else:
                 notice.set_body("One new message" if event.count == 1 else f"{event.count:,} new messages")
-            self.get_application().send_notification(event.account_id, notice)
+            app = self.get_application()
+            notice.set_default_action_and_target("app.inbox", GLib.Variant("s", event.account_id))
+            app.send_notification(event.account_id, notice)
         if event.count == 1 and event.message_ids and self.settings.get("notifications.previews") == "on":
             self.run(self.core.get_message(sb.CancelToken(), event.message_ids[0]), notify, lambda _: notify())
         else:
             notify()
 
+    def open_message(self):
+        if not self.selected:
+            self.toast("Select a message first")
+            return
+        oid = self.selected.occurrence_id
+        if oid not in self.detached:
+            self.detached[oid] = MessageWindow(self, self.selected)
+        self.detached[oid].present()
+
+    def trash(self):
+        focus = self.get_focus()
+        if isinstance(focus, (Gtk.Editable, Gtk.TextView)):
+            return
+        self.filing.apply("trash")
+
     def mark_all(self):
         if not self.page or not self.page.rows:
             return
         page = self.page
+        if any(item.account_id not in self.flag_accounts for item in page.rows):
+            self.toast("Mark as Read is available for Proton and IMAP mail")
+            return
         selection = sb.MessageSelection.WINDOW(page.window_id, page.generation)
         def ask(flags):
             if not flags.unread:
@@ -327,17 +450,25 @@ class Window(Adw.ApplicationWindow):
 
     def rebuild(self, groups, views, settings, appearance):
         self.settings = {s.key: s.value for s in settings}
+        self.inboxes = desktop.inboxes(groups)
+        self.appearance = appearance
+        for draft in compose._composers.values():
+            draft.postmark.refresh()
+        self.flag_accounts = {a.account_id for a, _ in groups if a.kind in (sb.AccountKind.IMAP, sb.AccountKind.PROTON)}
         self.sidebar.remove_all()
         self.mailboxes = []
         self.sidebar_item("Inbox", "mail-unread-symbolic",
                           lambda: self.show_mail("Inbox", sb.WindowSpec.UNIFIED(sb.MailboxRole.INBOX)))
         self.sidebar_item("Starred", "starred-symbolic",
                           lambda: self.show_mail("Starred", sb.WindowSpec.FLAGGED()))
+        self.sidebar_item("Drafts", "document-edit-symbolic", lambda: compose.drafts(self))
+        self.sidebar_item("Out Box", "mail-send-symbolic", lambda: compose.out_box(self))
         for view in views:
             self.sidebar_item(view.name, "user-bookmarks-symbolic",
                               lambda v=view: self.show_mail(v.name, sb.WindowSpec.VIEW(v.view_id)))
         first = None
-        for account, boxes in groups:
+        styles = []
+        for index, (account, boxes) in enumerate(groups):
             heading = Gtk.Box(spacing=7, margin_start=6)
             look = next((a for a in appearance.accounts if a.account_id == account.account_id), None)
             if look:
@@ -349,11 +480,11 @@ class Window(Adw.ApplicationWindow):
                     except GLib.Error:
                         self.toast("The account logo could not be displayed")
                 else:
-                    style = Gtk.CssProvider()
                     colors = look.tokens.dark if Adw.StyleManager.get_default().get_dark() else look.tokens.light
-                    style.load_from_data(("avatar { background-color: " + colors.marker_srgb +
-                                          "; color: " + colors.marker_ink_srgb + "; }").encode())
-                    badge.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+                    label = f"account-{index}"
+                    badge.add_css_class(label)
+                    styles.append(f"avatar.{label} {{ background-color: {colors.marker_srgb}; "
+                                  f"color: {colors.marker_ink_srgb}; }}")
                 heading.append(badge)
             heading.append(line(account.display_name, "heading", "caption"))
             heading.set_margin_top(14)
@@ -364,11 +495,22 @@ class Window(Adw.ApplicationWindow):
                 self.mailboxes.append(box)
                 row = self.sidebar_item(box.name, "folder-symbolic", lambda b=box: self.show_mail(
                     b.name, sb.WindowSpec.MAILBOX(b.mailbox_id)), box.unread)
+                row.group = account.display_name
+                self.filing.destination(row, box)
                 if first is None or box.role == sb.MailboxRole.INBOX:
                     first = row
                 if self.spec and self.spec.is_mailbox() and self.spec.mailbox_id == box.mailbox_id:
                     self.sidebar.select_row(row)
-        if self.spec:
+        self.badge_style.load_from_string("\n".join(styles))
+        if account := getattr(self, "pending_inbox", None):
+            self.pending_inbox = None
+            target = next((b for b in self.mailboxes if b.account_id == account
+                           and b.role == sb.MailboxRole.INBOX), None)
+            if target:
+                self.show_mail(target.name, sb.WindowSpec.MAILBOX(target.mailbox_id))
+            else:
+                self.show_mail("Inbox", sb.WindowSpec.UNIFIED(sb.MailboxRole.INBOX))
+        elif self.spec:
             self.open_page(self.spec)
         elif first:
             self.sidebar.select_row(first)
@@ -410,10 +552,14 @@ class Window(Adw.ApplicationWindow):
         self.open_page(spec)
 
     def open_page(self, spec):
+        self.filing.end()
         self.request += 1
         request = self.request
         self.spec = spec
-        can_save = spec.is_search() and spec.spec.scope.is_all()
+        self.lookup_action("coverage").set_enabled(False)
+        can_save = (spec.is_search() and spec.spec.scope.is_all()
+                    and self.query_text == self.search.get_text())
+        self.save.set_visible(spec.is_search())
         self.save.set_sensitive(can_save)
         self.lookup_action("save-view").set_enabled(can_save)
         self.more.set_visible(False)
@@ -437,10 +583,12 @@ class Window(Adw.ApplicationWindow):
             self.run(self.core.close_window(page.window_id))
             return
         self.rows.remove_all()
+        self.strands.configure(self.spec)
         self.append_page(page)
         self.list_scroll.get_vadjustment().set_value(0)
         self.coverage.set_visible(page.search is not None)
         if page.search:
+            self.lookup_action("coverage").set_enabled(True)
             c = page.search.coverage
             self.coverage.set_text(f"{c.indexed:,} of {c.total_messages:,} indexed · "
                                    f"{page.search.excluded_unknown:,} unknown")
@@ -462,6 +610,17 @@ class Window(Adw.ApplicationWindow):
         self.page = page
         for item in page.rows:
             row = message_row(item)
+            self.filing.drag(row)
+            self.strands.place(row)
+            desktop.menu_for_row(self, row)
+            double_click = Gtk.GestureClick()
+            double_click.set_button(1)
+            def clicked(_, count, x, y, mail=item):
+                if count == 2 and not self.filing.active:
+                    self.select(mail)
+                    self.open_message()
+            double_click.connect("pressed", clicked)
+            row.add_controller(double_click)
             self.rows.append(row)
             if self.selected and self.selected.occurrence_id == item.occurrence_id:
                 self.rows.select_row(row)
@@ -488,6 +647,12 @@ class Window(Adw.ApplicationWindow):
 
     def select(self, item, mark=True):
         self.selected = item
+        row = self.rows.get_row_at_index(0)
+        while row:
+            if row.item.occurrence_id == item.occurrence_id:
+                self.rows.select_row(row)
+                break
+            row = row.get_next_sibling()
         self.read_request += 1
         request = self.read_request
         self.reader.set_child(Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER))
@@ -497,7 +662,8 @@ class Window(Adw.ApplicationWindow):
                 return
             render(self, *result)
             mode = self.settings.get("reader.mark_read", "manual")
-            if mark and item.unread and result[1] is not None and mode != "manual":
+            if (mark and item.unread and item.account_id in self.flag_accounts
+                    and result[1] is not None and mode != "manual"):
                 def seen():
                     if request == self.read_request and self.is_active() and self.split.get_show_content():
                         selection = sb.MessageSelection.OCCURRENCE_IDS([item.occurrence_id])
@@ -511,6 +677,25 @@ class Window(Adw.ApplicationWindow):
     def search_focus(self):
         self.split.set_show_content(False)
         self.search.grab_focus()
+
+    def show_coverage(self):
+        if not self.page or not self.page.search:
+            return
+        info = self.page.search
+        c = info.coverage
+        details = (f"{c.total_messages:,} messages in scope\n{c.headers_synced:,} headers synced\n"
+                   f"{c.bodies_acquired:,} bodies downloaded\n{c.indexed:,} indexed\n"
+                   f"{c.partial:,} partial · {c.pending:,} pending · {c.failed:,} failed\n"
+                   f"{info.excluded_unknown:,} excluded because their content is unknown")
+        confirm(self, "Search Coverage", details, "View Activity", lambda: Activity(self, "Activity"))
+
+    def edited_query(self, *_):
+        if self.parsing:
+            self.parsing.cancel()
+            self.parsing = None
+        self.query_text = None
+        self.save.set_sensitive(False)
+        self.lookup_action("save-view").set_enabled(False)
 
     def changed(self, entry):
         if entry.get_text():
@@ -526,27 +711,31 @@ class Window(Adw.ApplicationWindow):
             self.show_mail("Inbox", sb.WindowSpec.UNIFIED(sb.MailboxRole.INBOX))
 
     def search_mail(self):
+        self.edited_query()
         text = self.search.get_text()
         if not text.strip():
             return
         context = sb.ParseContext(tz=GLib.TimeZone.new_local().get_identifier(), clock=int(time.time()*1000), typing=False)
 
+        self.parsing = token = sb.CancelToken()
         def parsed(query):
-            if text == self.search.get_text():
+            if token is self.parsing and text == self.search.get_text():
+                self.query_text = text
                 spec = sb.SearchSpec(query_json=query, scope=self.scope, sort=self.sort)
                 self.navigate("Search", sb.WindowSpec.SEARCH(spec))
                 scope = "All mail" if self.scope.is_all() else self.home[0]
                 self.list_bar.get_title_widget().set_subtitle(f"{scope} · {self.sort.name.title()}")
-        self.run(self.core.parse_search(sb.CancelToken(), text, context), parsed,
-                 lambda _: self.coverage_error(text))
-
-    def coverage_error(self, text):
-        if text == self.search.get_text():
-            self.coverage.set_text("Check your search terms")
-            self.coverage.set_visible(True)
+        def failed(error):
+            if token is self.parsing:
+                if isinstance(error, sb.CoreError.SearchParse):
+                    self.coverage.set_text(f"Check your search near character {error.start + 1}")
+                    self.coverage.set_visible(True)
+                else:
+                    self.error(error)
+        self.run(self.core.parse_search(token, text, context), parsed, failed)
 
     def save_view(self):
-        if not self.spec or not self.spec.is_search():
+        if not self.lookup_action("save-view").get_enabled():
             return
         entry = Gtk.Entry(placeholder_text="Name", text=self.search.get_text())
         query = self.spec.spec.query_json
@@ -562,10 +751,34 @@ class App(Adw.Application):
     def __init__(self):
         super().__init__(application_id="ch.lkmc.Sweetbriar", flags=Gio.ApplicationFlags.HANDLES_OPEN)
 
+        action = Gio.SimpleAction.new("inbox", GLib.VariantType.new("s"))
+        action.connect("activate", self.open_inbox)
+        self.add_action(action)
+
+        outbox = Gio.SimpleAction.new("outbox", None)
+        outbox.connect("activate", self.open_outbox)
+        self.add_action(outbox)
+
+    def open_outbox(self, *_):
+        self.do_activate()
+        if self.main.core:
+            compose.out_box(self.main)
+        else:
+            self.main.pending_outbox = True
+
+    def open_inbox(self, action, account):
+        self.do_activate()
+        win = self.main
+        win.pending_inbox = account.get_string()
+        if win.core:
+            win.refresh()
+
     def do_open(self, files, count, hint):
         self.do_activate()
         for file in files:
-            if file.has_uri_scheme("ch.lkmc.sweetbriar"):
+            if file.has_uri_scheme("mailto"):
+                self.main.open_mailto(file.get_uri())
+            elif file.has_uri_scheme("ch.lkmc.sweetbriar"):
                 pending = getattr(self.main, "graph_sign_in", None)
                 if pending:
                     pending.redirect(file.get_uri())
