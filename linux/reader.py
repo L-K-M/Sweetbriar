@@ -17,9 +17,30 @@ async def read(core, message_id):
         text = Path(body.file_path).read_text(errors="replace")
         attachments = json.loads(Path(body.manifest_path).read_bytes())["attachments"]
         warnings = [w.code.name.replace("_", " ").capitalize() for w in body.warnings]
+        if body.failed_sender:
+            warnings.insert(0, f"This message may not be from {body.failed_sender}. "
+                            "Your mail server reported a failed sender check.")
         if body.remote_content_blocked:
             warnings.append("Remote content blocked")
         return message, text, attachments, warnings
+    finally:
+        core.release_lease(body.lease_id)
+
+
+async def layout(core, mid):
+    body = await core.open_body(sb.CancelToken(), mid, sb.BodyKind.SANITIZED_HTML)
+    try:
+        if body.kind != sb.BodyKind.SANITIZED_HTML:
+            return None
+        manifest = Path(body.manifest_path)
+        resources = {}
+        for item in json.loads(manifest.read_bytes())["resources"]:
+            filename = item["file"]
+            if Path(filename).name != filename or filename in (".", ".."):
+                raise ValueError("Invalid resource path")
+            uri = f"sweetbriar-cid://{body.lease_id}/{item['id']}"
+            resources[uri] = (manifest.with_name(filename).read_bytes(), item["media_type"])
+        return Path(body.file_path).read_text(), resources
     finally:
         core.release_lease(body.lease_id)
 
@@ -91,6 +112,20 @@ def render(win, message, text, attachments, warnings):
                         "Mark Read" if unread else "Mark Unread", lambda: flag("\\Seen", win.selected.unread)))
     actions.append(icon("document-save-symbolic", "Save Original Message", save))
     actions.append(icon("folder-symbolic", "Organize Message", lambda: organize(win, message, selection, changed)))
+    if text is not None:
+        def show_layout(result):
+            if not win.selected or win.selected.message_id != mid:
+                return
+            if not result:
+                win.toast("Only plain text is available")
+                return
+            from web import sender_view
+            try:
+                sender_view(win, *result)
+            except (ImportError, ValueError):
+                win.toast("Install WebKitGTK 6 to view the sender’s layout")
+        actions.append(icon("view-paged-symbolic", "Show Sender Layout",
+                            lambda: win.run(layout(win.core, mid), show_layout)))
     box.append(actions)
     box.append(Gtk.Separator())
     for warning in dict.fromkeys(warnings):
