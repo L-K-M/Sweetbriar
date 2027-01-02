@@ -3,9 +3,20 @@
 set -eu
 cd "$(dirname "$0")/.."
 out=$PWD/dist/gnome
-mkdir -p "$out"
 target=${CARGO_TARGET_DIR:-target}
 cargo build --locked --release -p sb-ffi
-cp "$target/release/libsb_ffi.so" "$out/"
-cargo run --locked -p sb-bindgen -- generate --language python --out-dir "$out" "$out/libsb_ffi.so"
-cp linux/*.py "$out/"
+mkdir -p dist
+stage=$(mktemp -d "$PWD/dist/.gnome.XXXXXXXX")
+cleanup() {
+    if [ -e "$stage/old" ] && [ ! -e "$out" ]; then
+        mv -T "$stage/old" "$out" || return 1
+    fi
+    rm -rf "$stage"
+}
+trap cleanup EXIT
+mkdir "$stage/new"
+cp "$target/release/libsb_ffi.so" "$stage/new/"
+cargo run --locked -p sb-bindgen -- generate --language python --out-dir "$stage/new" "$stage/new/libsb_ffi.so"
+cp linux/*.py "$stage/new/"
+if [ -e "$out" ]; then mv -T "$out" "$stage/old"; fi
+mv -T "$stage/new" "$out"
