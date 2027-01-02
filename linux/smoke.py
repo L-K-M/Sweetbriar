@@ -34,6 +34,18 @@ def draft_checks(win, source):
     assert draft.buffer.props.text == "**Ferry\n10**"
     draft.buffer.undo()
     assert draft.buffer.props.text == "Ferry\n10"
+    assert compose.editing.mentions_file("Please see the attachment", None)
+    assert compose.editing.mentions_file("Anbei die Karte", None)
+    assert not compose.editing.mentions_file("> attached\n-- \nci-joint", None)
+    draft.external_edit(launch=False)
+    assert draft.external and not draft.body.get_editable()
+    draft.external.path.write_text("Ferry\n12")
+    draft.external.schedule(finish=True)
+    while draft.external:
+        yield
+    assert draft.buffer.props.text == "Ferry\n12"
+    draft.buffer.undo()
+    assert draft.buffer.props.text == "Ferry\n10"
     draft._save()
     draft.subject.set_text("Trip <plans>")
     draft._attach_path(str(source))
@@ -55,6 +67,38 @@ def draft_checks(win, source):
     assert draft.attachments[0]["filename"] == source.name
     assert not draft.send_button.get_sensitive()
     assert not draft._validate_send()
+    from gi.repository import Gdk
+    image = source.with_name("Test image.png")
+    blue = GLib.Bytes.new(bytes([0, 136, 255, 255]))
+    texture = Gdk.MemoryTexture.new(1, 1, Gdk.MemoryFormat.R8G8B8A8, blue, 4)
+    image.write_bytes(texture.save_to_png_bytes().get_data())
+    draft._attach_path(str(image), inline=True)
+    while draft.attaching:
+        yield
+    assert len(draft.attachments) == 2 and "@sweetbriar.invalid)" in draft.buffer.props.text
+    draft.buffer.undo()
+    assert len(draft.attachments) == 1
+    draft.buffer.redo()
+    assert len(draft.attachments) == 2
+    draft._save()
+    while draft.saving:
+        yield
+    assert not draft.dirty and draft.revision.attachments[1].content_id
+    draft.buffer.undo()
+    draft._save()
+    while draft.saving:
+        yield
+    assert not draft.dirty and len(draft.revision.attachments) == 1
+    draft.buffer.redo()
+    draft._save()
+    while draft.saving:
+        yield
+    assert not draft.dirty and len(draft.revision.attachments) == 2
+    draft.body.get_clipboard().set(texture)
+    draft.body.emit("paste-clipboard")
+    while len(draft.attachments) < 3:
+        yield
+    assert draft.attachments[-1]["media_type"] == "image/png"
     draft._discard_now(close=True)
     while compose._composers:
         yield

@@ -11,7 +11,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import Adw, Gdk, GLib, Gtk
 
 import sb_ffi as sb
 import editing
@@ -148,6 +148,8 @@ class Composer:
         self.autosave_source = self.countdown_source = 0
         self.auto_signature = None
         self.attaching = False
+        self.attachment_checked = False
+        self.external = None
         self.loading_ui = True
         self._build()
         self._populate()
@@ -199,6 +201,15 @@ class Composer:
         _margins(self.body, 10)
         self.buffer = self.body.get_buffer()
         self.buffer.connect("changed", lambda *_: self._edited())
+        editing.track_inline(self)
+        self.body.connect("paste-clipboard", self.paste_image)
+        files = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+        files.connect("drop", self.drop_files)
+        self.window.add_controller(files)
+        self.outside = button("Edit in External Editor…", self.external_edit)
+        self.outside.add_css_class("flat")
+        self.outside.set_halign(Gtk.Align.START)
+        form.append(self.outside)
         body_scroll.set_child(self.body)
         self.tools = editing.tools(self)
         form.append(self.tools)
@@ -226,6 +237,31 @@ class Composer:
         toolbar.add_top_bar(header)
         toolbar.set_content(outer)
         self.window.set_content(toolbar)
+
+    def external_edit(self, launch=True):
+        if self.external:
+            self.external.schedule(finish=True)
+            return
+        if self.attaching or self.locked:
+            return
+        try:
+            self.external = editing.ExternalEdit(self)
+        except (OSError, GLib.Error):
+            self._status("Could not prepare the external editor.")
+            return
+        self.external_state()
+        if launch:
+            self.external.launch()
+
+    def external_state(self):
+        active = self.external is not None
+        self.body.set_editable(not active)
+        self.identity.set_sensitive(not active)
+        self.discard_button.set_sensitive(not active)
+        self.tools.set_sensitive(not active)
+        self.format.set_sensitive(not active)
+        self.outside.set_label("Editing Externally · Done" if active else "Edit in External Editor…")
+        self._send_enabled()
 
     def show_copies(self):
         self.copies.set_visible(False)
@@ -383,7 +419,7 @@ class Composer:
 
     def _send_enabled(self):
         sender = self._selected_identity()
-        ready = bool(not self.locked and not self.attaching and sender and self._selectable(sender)
+        ready = bool(not self.locked and not self.external and not self.attaching and sender and self._selectable(sender)
                      and any(field.get_text().strip() for field in (self.to, self.cc, self.bcc)))
         for control in (self.send_button, self.later):
             control.set_sensitive(ready)
@@ -409,7 +445,8 @@ class Composer:
     def _render_attachments(self):
         _clear(self.attachment_box)
         for index, item in enumerate(self.attachments):
-            row = Adw.ActionRow(use_markup=False, title=item["filename"], subtitle=f"{item['size']:,} bytes")
+            prefix = "Inline · " if editing.content_id(item) else ""
+            row = Adw.ActionRow(use_markup=False, title=item["filename"], subtitle=f"{prefix}{item['size']:,} bytes")
             row.add_suffix(
                 icon("edit-delete-symbolic", "Remove attachment", lambda i=index: self._remove_attachment(i))
             )
@@ -418,6 +455,7 @@ class Composer:
     def _remove_attachment(self, index):
         if self.saving or self.finished or index >= len(self.attachments):
             return
+        self.inline.pop(editing.content_id(self.attachments[index]), None)
         del self.attachments[index]
         self._render_attachments()
         self._edited()
@@ -425,42 +463,100 @@ class Composer:
     def _attach(self):
         choose(self.window, "Attach File", self._attach_path)
 
-    def _attach_path(self, path):
-        if not self.locked:
+    def drop_files(self, target, value, x, y):
+        paths = [file.get_path() for file in value.get_files()]
+        if self.locked or self.attaching or not paths or not all(paths):
+            return False
+        self._attach_path(paths[0], remaining=paths[1:])
+        return True
+
+    def paste_image(self, body):
+        clipboard = body.get_clipboard()
+        formats = clipboard.get_formats()
+        texture = any(t.is_a(Gdk.Texture.__gtype__) for t in formats.get_gtypes())
+        image = any(formats.contain_mime_type(kind) for kind in ("image/png", "image/jpeg", "image/tiff"))
+        if not self.format.get_selected() or not (texture or image):
+            return
+        body.stop_emission_by_name("paste-clipboard")
+        version = self.edit_version
+
+        def ready(source, result):
+            if self.finished or self.locked or self.external or self.attaching or version != self.edit_version:
+                return
+            try:
+                texture = source.read_texture_finish(result)
+                if not texture or texture.get_width() * texture.get_height() > 25000000:
+                    self._status("Choose a smaller image.")
+                    return
+                data = texture.save_to_png_bytes().get_data()
+                self._attach_path("Image.png", inline=True, data=data)
+            except GLib.Error:
+                self._status("Could not paste this image.")
+        clipboard.read_texture_async(None, ready)
+
+    def _attach_path(self, path, inline=False, data=None, remaining=None):
+        if inline and (self.external or self.format.get_selected() != 1):
+            return
+        if not self.locked and not self.attaching:
+            if inline:
+                self.body.set_editable(False)
+                self.tools.set_sensitive(False)
+                self.format.set_sensitive(False)
             self.attaching = True
             self._send_enabled()
             self.attachment_button.set_sensitive(False)
 
             async def publish():
-                obj = await self.shell.core.publish_draft_attachment_file(_token(), path)
+                if inline and mimetypes.guess_type(path)[0] not in ("image/jpeg", "image/png", "image/gif"):
+                    raise ValueError("Choose a PNG, JPEG or GIF image.")
+                if data is None:
+                    obj = await self.shell.core.publish_draft_attachment_file(_token(), path)
+                else:
+                    obj = await self.shell.core.publish_draft_attachment(_token(), sb.DraftAttachmentPublish(bytes=data))
                 return obj, os.path.basename(path), mimetypes.guess_type(path)[0] or "application/octet-stream"
 
             def done(result):
                 self.attaching = False
                 self._send_enabled()
                 self.attachment_button.set_sensitive(True)
+                if inline:
+                    self.external_state()
                 obj, filename, media_type = result
-                self.attachments.append(
-                    {"object": obj, "filename": filename, "media_type": media_type, "size": obj.byte_length()}
-                )
+                item = {"object": obj, "filename": filename, "media_type": media_type, "size": obj.byte_length()}
+                self.attachments.append(item)
+                if inline:
+                    editing.insert_image(self, item)
                 self._render_attachments()
                 self._edited()
+                if remaining:
+                    self._attach_path(remaining[0], remaining=remaining[1:])
 
             def failed(error):
                 self.attaching = False
                 self._send_enabled()
                 self.attachment_button.set_sensitive(True)
+                if inline:
+                    self.external_state()
                 self._status(str(error) if isinstance(error, ValueError) else "Could not attach this file.")
 
             self.shell.run(publish(), done=done, failed=failed)
 
-    def _attachment_values(self):
-        return [
-            sb.DraftAttachment.RETAINED(item["reference"])
-            if "reference" in item
-            else sb.DraftAttachment.NEW(item["object"], item["filename"], item["media_type"], None)
-            for item in self.attachments
-        ]
+    async def _attachment_values(self, token, snapshot, base):
+        values = []
+        for item in snapshot:
+            if "reference" not in item:
+                obj = item["object"]
+            elif item.get("revision", base) == base:
+                values.append(sb.DraftAttachment.RETAINED(item["reference"]))
+                continue
+            else:
+                # Redo can restore an image after its removal was autosaved.
+                # The original publication was consumed by the earlier save.
+                obj = await self.shell.core.republish_draft_attachment(
+                    token, self.draft_id, item["revision"], item["reference"])
+            values.append(sb.DraftAttachment.NEW(obj, item["filename"], item["media_type"],
+                                                  editing.content_id(item)))
+        return values
 
     def _save(self, after=None):
         if after:
@@ -478,7 +574,8 @@ class Composer:
         version, base = self.edit_version, self.base_revision_id
         fields = tuple(entry.get_text() for entry in (self.to, self.cc, self.bcc, self.subject))
         body, format_index = self._body_text(), self.format.get_selected()
-        attachments, identity = self._attachment_values(), self._selected_identity()
+        saving_items, identity = list(self.attachments), self._selected_identity()
+        snapshot = [dict(item) for item in saving_items]
         identity_id, core = identity.identity_id if identity else None, self.shell.core
         if not self.identity.get_sensitive() and self.revision:
             identity_id = self.revision.identity_id
@@ -502,7 +599,7 @@ class Composer:
                 cc=cc,
                 bcc=bcc,
                 body_source=body,
-                attachments=attachments,
+                attachments=await self._attachment_values(token, snapshot, base),
             )
             await core.save_draft(token, _key(), self.draft_id, base, content)
             return await core.draft(token, self.draft_id)
@@ -513,15 +610,12 @@ class Composer:
             self.base_revision_id = self.revision.revision_id if self.revision else None
             self.dirty = self.edit_version != version
             if self.revision:
-                # Attachments added during this write belong to the next revision.
-                pending = self.attachments[len(attachments) :]
-                had_new = any("object" in item for item in self.attachments)
-                self.attachments = [
-                    {"reference": r, "filename": r.filename, "media_type": r.media_type, "size": r.size}
-                    for r in self.revision.attachments
-                ] + pending
-                if had_new:
-                    self._render_attachments()
+                # Update only objects captured by this save. Undo, redo or an
+                # attachment picker may already have changed the visible list.
+                for item, ref in zip(saving_items, self.revision.attachments):
+                    item.update(reference=ref, revision=self.base_revision_id)
+                    item.pop("object", None)
+                self._render_attachments()
             self._status("Not saved" if self.dirty else "Saved")
             self.shell.refresh()
             callbacks, self.after_save = self.after_save, []
@@ -557,6 +651,9 @@ class Composer:
         if self.force_close or self.finished:
             self._cleanup()
             return False
+        if self.external:
+            self.external.schedule(finish=True, close=True)
+            return True
         if self.locked or self.attaching:
             return True
         if not self.saving and self.base_revision_id is None and self._is_blank():
@@ -634,7 +731,12 @@ class Composer:
         self._flush_then(lambda: self._check_send(None, False))
 
     def _check_send(self, send_at, unless_answered):
-        if self.locked or self.attaching or self.finished or not self._validate_send():
+        if self.locked or self.attaching or self.external or self.finished or not self._validate_send():
+            return
+        sender = self._selected_identity()
+        if (not self.attachment_checked and not self.attachments and
+                editing.mentions_file(self._body_text(), sender.signature_source if sender else None)):
+            editing.ask_for_file(self, lambda: self._flush_then(lambda: self._check_send(send_at, unless_answered)))
             return
         self._set_editing(False)
         revision_id, core = self.base_revision_id, self.shell.core
@@ -780,6 +882,7 @@ class Composer:
             self.reminder,
             self.fence_box,
             self.tools,
+            self.outside,
         ):
             widget.set_sensitive(enabled)
         self._send_enabled()

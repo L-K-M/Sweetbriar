@@ -66,6 +66,10 @@ copy of your archive before testing restore.
   delivery issues and history. Keep the app running for scheduled mail.
 - In Markdown mode use Ctrl+B for bold, Ctrl+I for italic, Ctrl+K for
   links and Ctrl+Shift+V to convert a rich clipboard selection to Markdown.
+  Insert Image or paste an image to add an inline attachment. Pasted images
+  are encoded as PNG. To work in another app, choose Edit in External
+  Editor, save the document, then select Done in Sweetbriar. The editor
+  receives a temporary cleartext copy of the body. Use an editor you trust.
 
 ## Qualification limits
 

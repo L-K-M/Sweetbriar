@@ -1,9 +1,17 @@
 """Keyboard editing, local address completion and Markdown clipboard import."""
 
-from gi.repository import GLib, Gtk
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+import time
+import uuid
+
+from gi.repository import Adw, Gio, GLib, Gtk
 
 import sb_ffi as sb
-from ui import button, icon
+from ui import button, choose, confirm, icon
 
 
 def recipients(composer, form, entry):
@@ -71,7 +79,7 @@ def paste_markdown(composer):
     content = bytearray()
 
     def insert(paste):
-        if composer.locked or composer.finished or composer.edit_version != version:
+        if composer.locked or composer.external or composer.finished or composer.edit_version != version:
             composer._status("The draft changed. Paste again.")
             return
         buffer = composer.buffer
@@ -133,7 +141,173 @@ def tools(composer):
     action("format-text-bold-symbolic", "Bold", "<Control>b", lambda: surround("**"))
     action("format-text-italic-symbolic", "Italic", "<Control>i", lambda: surround("*"))
     action("insert-link-symbolic", "Link", "<Control>k", lambda: surround("[", "](https://)"))
+    action("insert-image-symbolic", "Insert Image", None,
+           lambda: choose(composer.window, "Insert Image", lambda path: composer._attach_path(path, inline=True)))
     action("edit-paste-symbolic", "Paste as Markdown", "<Control><Shift>v", lambda: paste_markdown(composer))
     composer.format.connect("notify::selected", lambda field, _: strip.set_visible(field.get_selected() == 1))
     strip.set_visible(False)
     return strip
+
+
+def mentions_file(body, signature):
+    if signature:
+        body = body.replace(signature, "")
+    lines = []
+    for line in body.splitlines():
+        if line == "-- " or line.startswith("-----"):
+            break
+        if not line.lstrip().startswith(">"):
+            lines.append(line)
+    return bool(re.search(
+        r"\b(?:attached(?!\s+to\b)|(?:I|we)(?:\s+(?:have|am|are)|['’](?:ve|m|re))?\s+attach(?:ing)?"
+        r"|(?:see|find|in)\s+(?:(?:the|my|our)\s+)?(?:attachment|enclosed)"
+        r"|anbei|angehängt\w*|beigefügt\w*|(?:im|den)\s+Anhang|in\s+der\s+Anlage"
+        r"|ci-joint\w*|en\s+pi[èe]ce\s+jointe)\b", "\n".join(lines), flags=re.I))
+
+
+def ask_for_file(composer, proceed):
+    dialog = Adw.AlertDialog(heading="Send Without an Attachment?",
+                             body="Your message mentions a file, but no files are attached.")
+    for key, label in (("cancel", "Cancel"), ("attach", "Attach…"), ("send", "Send Anyway")):
+        dialog.add_response(key, label)
+    dialog.set_close_response("cancel")
+    dialog.set_default_response("attach")
+
+    def answer(_, choice):
+        if choice == "attach":
+            composer._attach()
+        elif choice == "send":
+            composer.attachment_checked = True
+            proceed()
+    dialog.connect("response", answer)
+    dialog.present(composer.window)
+
+
+def replace_selection(buffer, text):
+    buffer.begin_user_action()
+    buffer.delete_selection(True, True)
+    buffer.insert_at_cursor(text)
+    buffer.end_user_action()
+
+
+def insert_image(composer, attachment):
+    cid = str(uuid.uuid4()) + "@sweetbriar.invalid"
+    name = Path(attachment["filename"]).stem or "Image"
+    name = re.sub(r"([^\w ])", r"\\\1", " ".join(name.splitlines()))
+    reference = f"![{name}](cid:{cid})"
+    attachment["content_id"] = cid
+    composer.inline[cid] = attachment
+    replace_selection(composer.buffer, reference)
+
+
+def track_inline(composer):
+    # Only undo/redo of an insertion also changes the attachment list.
+    # Deleting a reference by hand leaves its attachment in place.
+    composer.inline = {}
+
+    def capture(buffer):
+        composer.previous = composer._body_text()
+
+    def reconcile(buffer):
+        current = composer._body_text()
+        for cid, original in composer.inline.items():
+            if (cid in current) == (cid in composer.previous):
+                continue
+            composer.attachments = [a for a in composer.attachments if content_id(a) != cid]
+            if cid in current:
+                composer.attachments.append(original)
+        composer._render_attachments()
+        composer.previous = ""
+    for action in ("undo", "redo"):
+        composer.buffer.connect(action, capture)
+        composer.buffer.connect_after(action, reconcile)
+
+
+def content_id(attachment):
+    if "reference" in attachment:
+        return attachment["reference"].content_id
+    return attachment.get("content_id")
+
+
+class ExternalEdit:
+    """Watch the private directory so that rename-on-save editors also work."""
+
+    def __init__(self, composer):
+        self.composer = composer
+        self.timer = 0
+        self.closing = False
+        self.started = None
+        runtime = GLib.get_user_runtime_dir()
+        self.directory = tempfile.TemporaryDirectory(prefix="sweetbriar-edit-", dir=runtime if os.path.isdir(runtime) else None)
+        suffix = ".md" if composer.format.get_selected() else ".txt"
+        self.path = Path(self.directory.name) / ("Message" + suffix)
+        with self.path.open("x", encoding="utf-8") as output:
+            self.path.chmod(0o600)
+            output.write(composer._body_text())
+        folder = Gio.File.new_for_path(self.directory.name)
+        self.monitor = folder.monitor_directory(Gio.FileMonitorFlags.NONE, None)
+        self.monitor.connect("changed", lambda *_: self.schedule())
+        self.launcher = Gtk.FileLauncher(file=Gio.File.new_for_path(str(self.path)), writable=True)
+
+    def launch(self):
+        def launched(launcher, result):
+            try:
+                launcher.launch_finish(result)
+            except GLib.Error:
+                self.end()
+                self.composer._status("Could not open an external editor.")
+        self.launcher.launch(self.composer.window, None, launched)
+
+    def schedule(self, finish=False, close=False):
+        self.closing |= close
+        if finish and self.started is None:
+            self.started = time.monotonic()
+        if self.timer:
+            GLib.source_remove(self.timer)
+        elapsed = time.monotonic() - self.started if self.started else 0
+        self.timer = GLib.timeout_add(max(1, min(250, int(2000 - elapsed * 1000))), self.sync)
+
+    def read(self):
+        limit = 16 * 1024 * 1024
+        fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError()
+            data = stream.read(limit + 1)
+        if len(data) > limit or b"\0" in data:
+            raise ValueError()
+        return data.decode()
+
+    def sync(self):
+        self.timer = 0
+        c = self.composer
+        try:
+            text = self.read()
+        except (OSError, ValueError):
+            c._status("Save a valid UTF-8 file up to 16 MiB, then try again.")
+            self.started = None
+            if self.closing:
+                self.closing = False
+                def drop():
+                    self.end()
+                    c.window.close()
+                confirm(c.window, "Discard External Edits?", "The latest file could not be read.",
+                        "Discard External Edits", drop, True)
+            return False
+        if text != c._body_text():
+            c.buffer.select_range(c.buffer.get_start_iter(), c.buffer.get_end_iter())
+            replace_selection(c.buffer, text)
+        if self.started:
+            self.end()
+            if self.closing:
+                c.window.close()
+        return False
+
+    def end(self):
+        self.monitor.cancel()
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
+        self.directory.cleanup()
+        self.composer.external = None
+        self.composer.external_state()
