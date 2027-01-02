@@ -13,7 +13,7 @@ sb-types = { version = "0.1.1", path = "../sb-types" }
 libc = "=0.2.191"
 # Explicit credential-store API for the SecretStore seam (spec/01 pins,
 # spec/10); no global default store is ever installed.
-keyring-core = "=1.0.0"
+keyring-core = "=1.1.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Graph's disclosed pilot flow alone uses the login Keychain (spec/10).
