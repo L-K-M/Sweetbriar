@@ -6629,7 +6629,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 Used by:
 - `rand 0.10.3` — <https://github.com/rust-random/rand>
-- `rand 0.8.6` — <https://github.com/rust-random/rand>
+- `rand 0.8.8` — <https://github.com/rust-random/rand>
 - `rand_chacha 0.3.1` — <https://github.com/rust-random/rand>
 - `rand_core 0.6.4` — <https://github.com/rust-random/rand>
 - `rand_xorshift 0.5.0` — <https://github.com/rust-random/rngs>
