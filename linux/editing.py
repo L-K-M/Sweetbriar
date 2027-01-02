@@ -18,24 +18,35 @@ def recipients(composer, form, entry):
     choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
     form.append(choices)
 
+    pending = None
+
     def clear():
+        nonlocal pending
+        if pending:
+            pending.cancel()
+            pending = None
         while child := choices.get_first_child():
             choices.remove(child)
 
     def changed(field):
+        nonlocal pending
         clear()
         text = field.get_text()
         previous, separator, prefix = text.rpartition(",")
         if len(prefix.strip()) < 2 or composer.loading_ui or composer.locked:
             return
 
+        pending = token = sb.CancelToken()
+
         def matching(items):
-            if field.get_text() != text or composer.finished or composer.locked:
+            if pending is not token or field.get_text() != text or composer.finished or composer.locked:
                 return
             clear()
             for item in items:
 
                 def insert(address=item.address):
+                    if composer.finished or composer.locked or field.get_text() != text:
+                        return
                     field.set_text((previous + ", " if separator else "") + address)
                     clear()
                     field.grab_focus()
@@ -46,9 +57,9 @@ def recipients(composer, form, entry):
                 choices.append(choice)
 
         composer.shell.run(
-            composer.shell.core.recipient_completions(sb.CancelToken(), prefix.strip(), 4),
+            composer.shell.core.recipient_completions(token, prefix.strip(), 4),
             matching,
-            lambda _: clear(),
+            lambda _: clear() if pending is token else None,
         )
 
     entry.connect("changed", changed)
@@ -62,18 +73,33 @@ def enclose(buffer, marker, suffix=None):
     text = buffer.get_text(start, end, False)
     offset = start.get_offset()
     buffer.begin_user_action()
-    if bounds:
-        buffer.delete(start, end)
-    buffer.insert(buffer.get_iter_at_offset(offset), marker + text + suffix)
+    buffer.insert(buffer.get_iter_at_offset(end.get_offset()), suffix)
+    buffer.insert(buffer.get_iter_at_offset(offset), marker)
     offset += len(marker)
     buffer.select_range(buffer.get_iter_at_offset(offset + len(text)), buffer.get_iter_at_offset(offset))
     buffer.end_user_action()
 
 
 def paste_markdown(composer):
+    if composer.locked or composer.finished or not composer.body.get_editable():
+        return
     clipboard = composer.body.get_clipboard()
     if not clipboard.get_formats().contain_mime_type("text/html"):
-        composer.buffer.paste_clipboard(clipboard, None, True)
+        version = composer.edit_version
+
+        def ready(source, result):
+            try:
+                text = source.read_text_finish(result)
+            except GLib.Error:
+                composer._status("Could not read the clipboard.")
+                return
+            if (text and not composer.locked and not composer.finished and composer.body.get_editable()
+                    and composer.edit_version == version):
+                composer.buffer.begin_user_action()
+                composer.buffer.delete_selection(True, True)
+                composer.buffer.insert_at_cursor(text)
+                composer.buffer.end_user_action()
+        clipboard.read_text_async(None, ready)
         return
     version = composer.edit_version
     content = bytearray()
@@ -123,7 +149,7 @@ def tools(composer):
 
     def action(name, label, shortcut, callback):
         def activate(*_):
-            if not strip.get_visible():
+            if not strip.get_visible() or not composer.body.get_editable() or composer.locked:
                 return False
             callback()
             return True
@@ -145,7 +171,7 @@ def tools(composer):
            lambda: choose(composer.window, "Insert Image", lambda path: composer._attach_path(path, inline=True)))
     action("edit-paste-symbolic", "Paste as Markdown", "<Control><Shift>v", lambda: paste_markdown(composer))
     composer.format.connect("notify::selected", lambda field, _: strip.set_visible(field.get_selected() == 1))
-    strip.set_visible(False)
+    strip.set_visible(composer.format.get_selected() == 1)
     return strip
 
 

@@ -238,12 +238,14 @@ class AccountsPanel:
             inherit.set_active(identity.color_override_srgb is None)
 
             def toggled(_control, identity=identity, inherit=inherit):
-                if inherit.get_active():
-                    self.write_identity(identity, None)
+                self.write_identity(identity, None if inherit.get_active() else identity.color_srgb)
 
-            def picked_identity(rgba, identity=identity):
+            signal = inherit.connect("toggled", toggled)
+
+            def picked_identity(rgba, identity=identity, inherit=inherit, signal=signal):
+                with inherit.handler_block(signal):
+                    inherit.set_active(False)
                 self.write_identity(identity, rgba_hex(rgba))
-            inherit.connect("toggled", toggled)
             swatch = color_button(identity.color_srgb, picked_identity)
             row.add_row(action_row("Address color", identity.monogram + " · " + identity.identity_id, inherit, swatch))
 
