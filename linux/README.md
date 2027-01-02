@@ -72,6 +72,30 @@ copy of your archive before testing restore.
   Editor, save the document, then select Done in Sweetbriar. The editor
   receives a temporary cleartext copy of the body. Use an editor you trust.
 
+## Reading and sending
+
+- Use Ctrl+Alt+S or pinch out on the unified inbox to separate two to
+  four accounts. Use Left and Right to switch columns. Pinch in to join
+  them again. Right-click a row or press Shift+F10 for filing actions.
+- Use Ctrl++ and Ctrl+− to change the reading size, or Ctrl+0 to reset
+  it. In the message menu, choose Always Use Reading View for Sender to
+  remember a sender. Plain Text switches back for this message.
+- Check Search Coverage in the mailbox menu. Use Preferences to edit
+  saved searches, set your sender highlight or choose the default mail
+  application. If your desktop manages default apps, choose Sweetbriar
+  under Default Apps in GNOME Settings.
+- Save a draft with Ctrl+S. Ctrl+Enter starts the same checks as Send.
+  While Undo Send is available, hold Space to inspect the message.
+  Press Esc or Ctrl+Z, pull the envelope down or choose Undo Send to
+  return to editing if the core can still cancel the send.
+- Quit When Sent waits for immediate outgoing mail. For scheduled mail
+  leave Sweetbriar running. A reminder or missed send opens the Out Box
+  when you click the notification. The notifications omit the subject.
+- The send countdown uses GTK animation settings and the system sound
+  setting. Sound needs a GTK media backend and audio access. The default
+  Flatpak grants no audio server access. The [recordings](../media-sources/send-off/README.md)
+  have a CC0 licence.
+
 ## Qualification limits
 
 This is a pilot. The isolated session test uses generated mail. It checks

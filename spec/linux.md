@@ -30,3 +30,13 @@ reader actions, detached windows, keyboard navigation, multiple selection,
 settings import and installed package checks. Exercise Trash and Undo,
 a reply from imported mail, opening a separate reader and restoring an
 isolated backup. Check the packaged launcher and desktop URI handling.
+
+The final desktop step (about 1,000 lines) adds the unified inbox's
+account columns, local text sizing, the saved reading preference,
+outgoing mail alerts, the read-only banner and the send countdown.
+Confirm that typing a new query immediately disables saving the previous
+one. Exercise the envelope, its return to the editor, column layout,
+message text scaling and the pending delivery rules with synthetic data.
+Use GTK transitions, sound and accessibility settings. Keep the core's
+hold deadline authoritative. No animation can start a send or extend
+the time to undo it.

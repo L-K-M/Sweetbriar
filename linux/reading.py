@@ -54,6 +54,12 @@ def show_source(win, text):
 
 
 def formatted(win, result):
+    content = paragraphs(win, result)
+    if content:
+        return text_dialog(win, "Reading View", Adw.Clamp(child=content, maximum_size=710))
+
+
+def paragraphs(win, result):
     if not result.is_supported():
         win.toast("Reading View is unavailable for this message")
         return
@@ -108,7 +114,8 @@ def formatted(win, result):
                     label.add_css_class("title-" + str(min(4, part.level.value + 1)))
             content.append(label)
     blocks(result[0].blocks)
-    return text_dialog(win, "Reading View", Adw.Clamp(child=content, maximum_size=710))
+    content.add_css_class("message-text")
+    return content
 
 
 def more(actions):

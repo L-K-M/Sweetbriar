@@ -143,6 +143,9 @@ def sender_view(parent, html, resources):
     wk = webkit()
     context = wk.WebContext.new()
     view = wk.WebView(web_context=context, network_session=wk.NetworkSession.new_ephemeral())
+    shell = getattr(parent, "shell", parent)
+    if hasattr(shell, "text_size"):
+        view.set_zoom_level(shell.text_size.factor)
     settings = view.get_settings()
     settings.set_enable_javascript(False)
     settings.set_enable_javascript_markup(False)
