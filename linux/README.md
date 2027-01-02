@@ -92,7 +92,7 @@ copy of your archive before testing restore.
   leave Sweetbriar running. A reminder or missed send opens the Out Box
   when you click the notification. The notifications omit the subject.
 - The send countdown uses GTK animation settings and the system sound
-  setting. Sound needs a GTK media backend and audio access. The default
+  setting. Sound needs GSound (gir1.2-gsound-1.0 or gsound) and audio access. The default
   Flatpak grants no audio server access. The [recordings](../media-sources/send-off/README.md)
   have a CC0 licence.
 

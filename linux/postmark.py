@@ -3,6 +3,7 @@ import time
 from pathlib import Path
 from datetime import datetime
 
+import gi
 from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 
 from ui import column, line
@@ -111,19 +112,23 @@ class Postmark:
 
     def sound(self, name):
         # Mail delivery and Undo must also work on a desktop without a
-        # media backend. Each recording is a bundled CC0 asset.
+        # sound server. Each recording is a bundled CC0 asset.
         if not self.draft.window.get_settings().get_property("gtk-enable-event-sounds"):
             return
         path = Path(__file__).parent / "sounds" / (name + ".ogg")
         if not path.is_file():
             return
-        stream = Gtk.MediaFile.new_for_filename(str(path))
-        stream.set_volume(0.22)
-        stream.play()
-        def release():
-            stream.pause()
-            stream.clear()
-        GLib.timeout_add_seconds(2, release)
+        try:
+            gi.require_version("GSound", "1.0")
+            from gi.repository import GSound
+            app = self.draft.window.get_application()
+            if not hasattr(app, "sounds"):
+                app.sounds = GSound.Context.new()
+            app.sounds.play_simple({GSound.ATTR_MEDIA_FILENAME: str(path),
+                                    GSound.ATTR_CANBERRA_VOLUME: "-13"})
+        except (ImportError, ValueError, GLib.Error):
+            # GSound is optional. Visual status and cancellation always work.
+            return
 
     def land(self):
         self.strike = 0
