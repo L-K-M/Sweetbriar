@@ -83,7 +83,7 @@ bash linux/packaging/repository.sh stage/flatpak "$HTTPS_BASE/flatpak" "$FINGERP
 ```
 
 The scripts require GnuPG and the corresponding repository tools
-(apt-utils, rpm-sign and createrepo_c, or Flatpak). No files are uploaded.
+(apt-utils, rpm-sign and createrepo_c, or Flatpak and ostree). No files are uploaded.
 Verify the contents, publish over HTTPS and test upgrades from the
 previous version in isolation before advertising a channel. Retain the
 previous repository for rollback. Clients must verify the key fingerprint

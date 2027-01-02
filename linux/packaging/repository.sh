@@ -57,6 +57,7 @@ REPO
     ;;
   *.flatpak)
     id=ch.lkmc.Sweetbriar
+    test -f repo/config || ostree --repo=repo init --mode=archive
     flatpak build-import-bundle --gpg-sign="$key" repo "$file"
     flatpak build-update-repo --gpg-sign="$key" repo
     cat >"$id.flatpakref" <<REF
