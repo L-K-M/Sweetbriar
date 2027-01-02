@@ -127,6 +127,13 @@ def render(win, message, text, attachments, warnings):
         actions.append(icon("view-paged-symbolic", "Show Sender Layout",
                             lambda: win.run(layout(win.core, mid), show_layout)))
     box.append(actions)
+    from compose import compose
+    replies = Gtk.Box(spacing=6)
+    for mode, name, symbol in (("reply", "Reply", "mail-reply-sender-symbolic"),
+                               ("reply_all", "Reply All", "mail-reply-all-symbolic"),
+                               ("forward", "Forward", "mail-forward-symbolic")):
+        replies.append(icon(symbol, name, lambda action=mode: compose(win, message=message, mode=action)))
+    box.append(replies)
     box.append(Gtk.Separator())
     for warning in dict.fromkeys(warnings):
         box.append(paragraph(warning, "dim-label", "caption"))

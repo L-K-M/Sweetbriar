@@ -8,6 +8,8 @@ from datetime import datetime
 from ui import (Adw, Gio, GLib, Gtk, button, choose, column, confirm, icon,
                 key, line, menu_button, scroll, toolbar)
 import sb_ffi as sb
+import compose
+import mailto
 from importer import Import
 from accounts import accounts, add_account
 from archive import Activity, Backups, Preferences
@@ -56,6 +58,7 @@ class Window(Adw.ApplicationWindow):
         self.request = self.sidebar_request = self.read_request = 0
         self.watch = None
         self.mailboxes = []
+        self.pending_links = []
         self.overlay = Adw.ToastOverlay()
         self.set_content(self.overlay)
         self.overlay.set_child(Adw.StatusPage(title="Opening Mail", child=Gtk.Spinner(spinning=True)))
@@ -148,6 +151,9 @@ class Window(Adw.ApplicationWindow):
 
     def ready(self, core):
         self.core = core
+        self.action("compose", lambda: compose.compose(self), "<Control>n")
+        self.action("drafts", lambda: compose.drafts(self), "<Control>d")
+        self.action("outbox", lambda: compose.out_box(self))
         self.action("import", lambda: self.start_import(False), "<Control>i")
         self.action("folder", lambda: self.start_import(True))
         self.action("search", self.search_focus, "<Control>f")
@@ -196,6 +202,8 @@ class Window(Adw.ApplicationWindow):
         listing, self.list_bar = toolbar("Mail", self.listing)
         self.toggle = icon("sidebar-show-symbolic", "Mailboxes", self.toggle_sidebar)
         self.list_bar.pack_start(self.toggle)
+        self.list_bar.pack_end(icon("mail-message-new-symbolic", "New Message",
+                                    lambda: compose.compose(self)))
         self.list_bar.pack_end(menu_button([("Mark All as Read…", "mark-all"),
                                             ("Toggle Mailbox Search", "scope"),
                                             ("Toggle Relevance Sort", "sort")],
@@ -227,6 +235,20 @@ class Window(Adw.ApplicationWindow):
         self.run(self.listen(), failed=self.error)
         network = Gio.NetworkMonitor.get_default()
         self.network_signal = network.connect("network-changed", self.network_changed)
+        for link in self.pending_links:
+            self.open_mailto(link)
+        self.pending_links.clear()
+
+    def open_mailto(self, uri):
+        if not self.core:
+            self.pending_links.append(uri)
+            return
+        try:
+            fields = mailto.fields(uri)
+        except ValueError:
+            self.toast("Could not read this mail link")
+            return
+        compose.compose(self, fields=fields)
 
     def network_changed(self, monitor, online):
         if online and not self.closing:
@@ -333,6 +355,8 @@ class Window(Adw.ApplicationWindow):
                           lambda: self.show_mail("Inbox", sb.WindowSpec.UNIFIED(sb.MailboxRole.INBOX)))
         self.sidebar_item("Starred", "starred-symbolic",
                           lambda: self.show_mail("Starred", sb.WindowSpec.FLAGGED()))
+        self.sidebar_item("Drafts", "document-edit-symbolic", lambda: compose.drafts(self))
+        self.sidebar_item("Out Box", "mail-send-symbolic", lambda: compose.out_box(self))
         for view in views:
             self.sidebar_item(view.name, "user-bookmarks-symbolic",
                               lambda v=view: self.show_mail(v.name, sb.WindowSpec.VIEW(v.view_id)))
@@ -565,7 +589,9 @@ class App(Adw.Application):
     def do_open(self, files, count, hint):
         self.do_activate()
         for file in files:
-            if file.has_uri_scheme("ch.lkmc.sweetbriar"):
+            if file.has_uri_scheme("mailto"):
+                self.main.open_mailto(file.get_uri())
+            elif file.has_uri_scheme("ch.lkmc.sweetbriar"):
                 pending = getattr(self.main, "graph_sign_in", None)
                 if pending:
                     pending.redirect(file.get_uri())
