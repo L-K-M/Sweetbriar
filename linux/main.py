@@ -477,7 +477,14 @@ class Window(Adw.ApplicationWindow):
         self.run(self.core.read_window(sb.CancelToken(), page.window_id, page.generation,
                                        sb.Anchor.AFTER(page.after), 75),
                  lambda result: self.append_page(result) if page is self.page else None,
-                 lambda error: self.refresh())
+                 lambda error: self.page_failed(error) if page is self.page else None)
+
+    def page_failed(self, error):
+        self.more.set_sensitive(True)
+        if isinstance(error, sb.CoreError.ResetRequired):
+            self.refresh()
+        else:
+            self.error(error)
 
     def select(self, item, mark=True):
         self.selected = item
