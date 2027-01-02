@@ -402,5 +402,11 @@ def add_account(win):
     if hasattr(win.core, "connect_graph"):
         box.append(button("Microsoft 365 Account…", open_graph))
     box.append(button("IMAP Account…", open_imap))
+
+    def import_accounts():
+        from account_import import import_settings
+        chooser.close()
+        import_settings(win)
+    box.append(button("Import Account Settings…", import_accounts))
     box.append(action_row("", "", button("Cancel", chooser.close)))
     return chooser

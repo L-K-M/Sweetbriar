@@ -88,12 +88,13 @@ def _send_choices():
     return choices
 
 
-def compose(win, draft_id=None, message=None, mode=None, fields=None):
+def compose(win, draft_id=None, message=None, mode=None, fields=None, occurrence=None):
     """Open one composer for a new draft, a stored draft, or a reply/forward."""
     if draft_id in _composers:
         _composers[draft_id].window.present()
         return _composers[draft_id]
-    occurrence = win.selected.occurrence_id if message and win.selected else None
+    if occurrence is None and message and win.selected:
+        occurrence = win.selected.occurrence_id
     if message and occurrence not in [item.occurrence_id for item in message.occurrences]:
         win.toast("Select the original message to reply or forward")
         return
@@ -178,8 +179,16 @@ class Composer:
         clamp.set_child(form)
         self.identity = self._drop(form, "From", ["Loading sending identities…"], self._identity_changed)
         self.to = self._entry(form, "To")
+        copies = button("Cc and Bcc", lambda: self.show_copies())
+        copies.add_css_class("flat")
+        copies.set_halign(Gtk.Align.START)
+        form.append(copies)
+        self.copies = copies
         self.cc = self._entry(form, "Cc")
         self.bcc = self._entry(form, "Bcc")
+        for address in (self.cc, self.bcc):
+            address.get_parent().set_visible(False)
+            address.connect("changed", lambda entry: self.show_copies() if entry.get_text() else None)
         self.subject = self._entry(form, "Subject")
         self.format = self._drop(form, "Format", ["Plain Text", "Markdown"], lambda *_: self._edited())
         self.attachment_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -211,11 +220,17 @@ class Composer:
         self.undo_button = button("Undo Send", self._undo_send)
         self.undo_button.set_visible(False)
         bottom.append(self.undo_button)
-        form.append(bottom)
+        _margins(bottom, 8)
+        outer.append(bottom)
         toolbar = Adw.ToolbarView()
         toolbar.add_top_bar(header)
         toolbar.set_content(outer)
         self.window.set_content(toolbar)
+
+    def show_copies(self):
+        self.copies.set_visible(False)
+        self.cc.get_parent().set_visible(True)
+        self.bcc.get_parent().set_visible(True)
 
     def _later_button(self):
         popover = Gtk.Popover()
@@ -316,6 +331,8 @@ class Composer:
                 self.identity.set_selected(selected)
                 self.loading_ui = False
 
+            self._send_enabled()
+
         def failed(error):
             self._set_editing(True)
             self._status("Could not load sending identities. Reopen this draft to try again.")
@@ -326,7 +343,7 @@ class Composer:
     @staticmethod
     def _selectable(identity):
         return (
-            _name(identity.account_kind) in {"IMAP", "PROTON", "GRAPH"} and _name(identity.sendable) != "UNAVAILABLE"
+            _name(identity.account_kind) in {"PROTON", "GRAPH"} and _name(identity.sendable) != "UNAVAILABLE"
         )
 
     @staticmethod
@@ -364,9 +381,18 @@ class Composer:
     def _body_text(self):
         return self.buffer.get_text(self.buffer.get_start_iter(), self.buffer.get_end_iter(), False)
 
+    def _send_enabled(self):
+        sender = self._selected_identity()
+        ready = bool(not self.locked and not self.attaching and sender and self._selectable(sender)
+                     and any(field.get_text().strip() for field in (self.to, self.cc, self.bcc)))
+        for control in (self.send_button, self.later):
+            control.set_sensitive(ready)
+            control.set_tooltip_text(None if ready else "Choose a sending account and enter a recipient")
+
     def _edited(self):
         if self.loading_ui or self.finished:
             return
+        self._send_enabled()
         self.edit_version += 1
         self.dirty = True
         _clear(self.fence_box)
@@ -402,6 +428,7 @@ class Composer:
     def _attach_path(self, path):
         if not self.locked:
             self.attaching = True
+            self._send_enabled()
             self.attachment_button.set_sensitive(False)
 
             async def publish():
@@ -410,6 +437,7 @@ class Composer:
 
             def done(result):
                 self.attaching = False
+                self._send_enabled()
                 self.attachment_button.set_sensitive(True)
                 obj, filename, media_type = result
                 self.attachments.append(
@@ -420,6 +448,7 @@ class Composer:
 
             def failed(error):
                 self.attaching = False
+                self._send_enabled()
                 self.attachment_button.set_sensitive(True)
                 self._status(str(error) if isinstance(error, ValueError) else "Could not attach this file.")
 
@@ -541,7 +570,7 @@ class Composer:
         return False
 
     def _close_after_save(self):
-        if not self.dirty and not self.saving:
+        if not (self.dirty or self.saving or self.locked or self.attaching):
             self.force_close = True
             self.window.close()
 
@@ -753,6 +782,7 @@ class Composer:
             self.tools,
         ):
             widget.set_sensitive(enabled)
+        self._send_enabled()
 
     def _update_countdown(self):
         remaining = max(0, int(self.deadline - time.time() + 0.5))
