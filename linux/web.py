@@ -28,6 +28,11 @@ def filtered(view, allowed, ready, failed):
     def compiled(source, result):
         try:
             blocklist = source.save_finish(result)
+            # WebKit's add_filter returns void. A failed compilation must
+            # not start any network request.
+            if blocklist is None:
+                failed("Could not restrict the page’s network access.")
+                return
             view.get_user_content_manager().add_filter(blocklist)
             ready()
         except GLib.Error:
@@ -59,7 +64,14 @@ def verification_dialog(parent, url, verified, failed):
         failed("Install WebKitGTK 6 to finish Proton verification.")
         return
     dialog = Adw.Dialog(title="Verify You’re Human", content_width=520, content_height=620)
-    view = wk.WebView(network_session=wk.NetworkSession.new_ephemeral())
+    hosts = "https://verify.proton.me https://verify-api.proton.me"
+    policy = (f"connect-src {hosts}; frame-src {hosts}; form-action {hosts}; "
+              "object-src 'none'; base-uri 'none'")
+    view = wk.WebView(network_session=wk.NetworkSession.new_ephemeral(),
+                      default_content_security_policy=policy)
+    view.get_settings().set_enable_webrtc(False)
+    view.get_settings().set_enable_media_stream(False)
+    active = True
     manager = view.get_user_content_manager()
     script = """window.addEventListener('message', e => {
         if (e.source !== window || e.origin !== 'https://verify.proton.me') return;
@@ -73,8 +85,15 @@ def verification_dialog(parent, url, verified, failed):
     manager.add_script(wk.UserScript.new_for_world(script, wk.UserContentInjectedFrames.TOP_FRAME,
                        wk.UserScriptInjectionTime.START, world, ["https://verify.proton.me/*"], None))
 
+    def dismiss(*_):
+        nonlocal active
+        if active:
+            active = False
+            manager.unregister_script_message_handler("answer", world)
+            view.stop_loading()
+
     def received(_, value):
-        if not proton_url(view.get_uri() or "") or not value.is_string():
+        if not active or not proton_url(view.get_uri() or "") or not value.is_string():
             return
         try:
             message = json.loads(value.to_string())
@@ -85,13 +104,18 @@ def verification_dialog(parent, url, verified, failed):
         payload = message.get("payload")
         if message.get("type") == "HUMAN_VERIFICATION_SUCCESS" and isinstance(payload, dict):
             if all(isinstance(payload.get(k), str) and payload[k] for k in ("token", "type")):
+                dismiss()
                 dialog.close()
                 verified(payload["token"], payload["type"])
         elif message.get("type") in ("ERROR", "CLOSE"):
+            dismiss()
             dialog.close()
             failed("Verification did not finish.")
 
     def decide(_, decision, kind):
+        if not active:
+            decision.ignore()
+            return True
         if kind == wk.PolicyDecisionType.RESPONSE:
             uri = decision.get_response().get_uri()
             allowed = proton_url(uri, not decision.is_main_frame_main_resource())
@@ -106,10 +130,12 @@ def verification_dialog(parent, url, verified, failed):
     view.connect("decide-policy", decide)
     view.connect("permission-request", lambda _, request: (request.deny(), True)[1])
     dialog.set_child(toolbar("Verify You’re Human", view)[0])
-    dialog.connect("closed", lambda _: view.stop_loading())
+    dialog.connect("closed", dismiss)
     dialog.present(parent)
     filtered(view, [r"^https://verify\.proton\.me/", r"^https://verify-api\.proton\.me/",
-                    "^about:", "^blob:", "^data:"], lambda: view.load_uri(url), failed)
+                    "^about:", "^blob:", "^data:"],
+             lambda: view.load_uri(url) if active else None,
+             lambda message: failed(message) if active else None)
 
 
 def sender_view(parent, html, resources):
