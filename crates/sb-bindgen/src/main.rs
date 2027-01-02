@@ -4,5 +4,9 @@
 //! `cargo xtask ffi` and `check-ffi` drive it.
 
 fn main() {
-    uniffi::uniffi_bindgen_swift()
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("generate")) {
+        uniffi::uniffi_bindgen_main()
+    } else {
+        uniffi::uniffi_bindgen_swift()
+    }
 }

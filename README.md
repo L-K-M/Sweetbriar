@@ -5,8 +5,8 @@
 
 **Latest release:** v<!-- version -->0.1.1<!-- /version --> · [Download](https://github.com/L-K-M/Sweetbriar/releases/latest)
 
-A native, fast email client with a shared Rust core: macOS first, Linux
-later.
+A native email client for macOS and [GNOME on Linux](linux/README.md)
+with a shared Rust core. The Linux port is experimental.
 
 - [research/](research/00-summary.md): the foundation research and its
   conclusions.

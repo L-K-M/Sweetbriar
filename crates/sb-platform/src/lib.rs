@@ -12,6 +12,7 @@ mod fs;
 mod location;
 mod random;
 mod roots;
+#[cfg_attr(target_os = "linux", path = "linux_secret.rs")]
 mod secret;
 mod version;
 

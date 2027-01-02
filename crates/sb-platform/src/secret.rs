@@ -4,9 +4,7 @@
 //! `cloud-sync` is configured `false` so the synchronizable flag is
 //! never set, and writes carry the `access-policy` modifier
 //! `WhenUnlockedThisDeviceOnly`, which the store passes to
-//! `Cred::build` on `set`. Linux reports `SecretError::Unavailable`
-//! until the pinned Secret Service backend resolves its advisory
-//! conflict (see `platform_store`). Vendor status text never crosses
+//! `Cred::build` on `set`. Vendor status text never crosses
 //! the seam: failures map to `SecretError` kinds only.
 
 use std::collections::HashMap;
@@ -27,22 +25,6 @@ fn platform_store() -> Result<Arc<dyn CredentialStoreApi + Send + Sync>, SecretE
         apple_native_keyring_store::protected::Store::new_with_configuration(&config)
             .map_err(classify)?,
     )
-}
-
-#[cfg(target_os = "linux")]
-fn platform_store() -> Result<Arc<dyn CredentialStoreApi + Send + Sync>, SecretError> {
-    // The spec/01 pin (zbus-secret-service-keyring-store 1.0.1) pulls
-    // unmaintained zvariant 5 / zbus_names 4 — RUSTSEC-2026-0370..0372
-    // with no maintained upgrade. Construction reports typed
-    // unavailability until the pin is resolved; it never calls through.
-    Err(SecretError::Unavailable)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn platform_store() -> Result<Arc<dyn CredentialStoreApi + Send + Sync>, SecretError> {
-    // No backend is wired for this target; report typed unavailability
-    // instead of failing to compile.
-    Err(SecretError::Unavailable)
 }
 
 /// The real store. Constructed explicitly (not the global default) so
