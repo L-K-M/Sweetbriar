@@ -16,6 +16,7 @@ def draft_checks(win, source):
            "&from=other@example.test&attach=/etc/hosts#ignored")
     assert mailto.fields(uri) == {"to": "friend+trip@example.test", "subject": "Tripplans",
                                   "body": "Ferry\n10"}
+    assert mailto.fields("mailto:?cc=first&cc=second")["cc"] == "first, second"
     win.open_mailto(uri)
     while not compose._composers:
         yield
@@ -55,6 +56,31 @@ def draft_checks(win, source):
         for _ in range(3):
             yield
         panel.window.close()
+
+
+def uncertain_send():
+    import asyncio
+    from unittest.mock import Mock
+
+    async def lost(*args):
+        raise RuntimeError()
+
+    def run(work, done, failed):
+        try:
+            asyncio.run(work)
+        except RuntimeError as error:
+            failed(error)
+
+    draft = compose.Composer.__new__(compose.Composer)
+    draft.window, draft.shell, draft.status = Mock(), Mock(), Mock()
+    draft.draft_id = draft.base_revision_id = "test"
+    draft.shell.run = run
+    draft.shell.core.send_draft = lost
+    draft.is_reply = False
+    draft._set_editing = Mock()
+    draft._queue_send(None, False, [])
+    draft._set_editing.assert_not_called()
+    draft.window.close.assert_called_once()
 
 
 def sign_in_checks():
@@ -137,9 +163,15 @@ def steps(win, source):
 
 
 def check():
+    failed = False
+
     def fail(*args):
+        nonlocal failed
+        failed = True
         # Python exceptions from GTK callbacks usually leave the main loop running.
         sys.__excepthook__(*args)
+        if hasattr(app, "main"):
+            app.main.loop.call_soon_threadsafe(app.main.loop.stop)
         app.quit()
 
     app = App()
@@ -163,12 +195,13 @@ def check():
 
     GLib.timeout_add(100, tick)
     app.run([sys.argv[0]])
-    assert done
+    assert done and not failed
     app.main.worker.join(timeout=3)
     assert not app.main.worker.is_alive()
 
 
 if __name__ == "__main__":
+    uncertain_send()
     sign_in_checks()
     with tempfile.TemporaryDirectory() as root:
         os.environ.update(XDG_DATA_HOME=root, XDG_CACHE_HOME=root + "/cache")

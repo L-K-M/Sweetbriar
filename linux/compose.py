@@ -326,7 +326,7 @@ class Composer:
     @staticmethod
     def _selectable(identity):
         return (
-            _name(identity.account_kind) in {"IMAP", "PROTON", "GRAPH"} and _name(identity.sendable) != "UNAVAILABLE"
+            _name(identity.account_kind) in {"PROTON", "GRAPH"} and _name(identity.sendable) != "UNAVAILABLE"
         )
 
     @staticmethod
@@ -698,26 +698,21 @@ class Composer:
                     send_at_ms=int(send_at.timestamp() * 1000), unless_answered=unless_answered
                 )
                 queued = await core.schedule_send(token, _key(), self.draft_id, revision_id, acks, schedule)
-            reminder_error = None
-            if days:
-                try:
-                    when = int((datetime.now() + timedelta(days=days)).timestamp() * 1000)
-                    await core.set_reply_reminder(token, _key(), queued.attempt_id, when)
-                except Exception as error:
-                    reminder_error = str(error)
             # Once enqueued a read failure must never reopen the draft for submission.
             try:
                 box = await core.out_box(token)
                 row = next((row for row in box.live if row.attempt_id == queued.attempt_id), None)
             except Exception:
                 row = None
-            return queued, row, reminder_error
+            return queued, row
 
         def done(result):
-            queued, row, reminder_error = result
+            queued, row = result
             self.shell.refresh()
-            if reminder_error:
-                self.shell.toast("The reply reminder could not be set")
+            if days:
+                when = int(((send_at or datetime.now()) + timedelta(days=days)).timestamp() * 1000)
+                self.shell.run(core.set_reply_reminder(_token(), _key(), queued.attempt_id, when),
+                               failed=lambda _: self.shell.toast("The reply reminder could not be set"))
             if send_at is not None:
                 self.shell.toast("Message scheduled")
             if send_at is not None or not row or not row.hold_until_ms:
@@ -731,7 +726,14 @@ class Composer:
             if self._update_countdown():
                 self.countdown_source = GLib.timeout_add(250, self._update_countdown)
 
-        self.shell.run(work(), done=done, failed=self._unlock_error)
+        def uncertain(error):
+            # The command may already have committed. Only reopening from
+            # Drafts can establish whether this revision is still editable.
+            self.finished = self.force_close = True
+            self.window.close()
+            self.shell.toast("Could not confirm sending. Check the Out Box before trying again.")
+
+        self.shell.run(work(), done=done, failed=uncertain)
 
     def _set_editing(self, enabled):
         self.locked = not enabled
@@ -822,6 +824,8 @@ class DraftsWindow:
         self.reload()
 
     def reload(self):
+        self.request = request = object()
+
         async def work():
             token = _token()
             rows, catalog = await asyncio.gather(
@@ -829,7 +833,7 @@ class DraftsWindow:
             )
             return rows, catalog.identities
 
-        self.shell.run(work(), done=self._render)
+        self.shell.run(work(), done=lambda data: self._render(data) if request is self.request else None)
 
     def _render(self, result):
         rows, identities = result
@@ -958,6 +962,8 @@ class OutBoxWindow:
         return True
 
     def reload(self):
+        self.request = request = object()
+
         async def work():
             token = _token()
             box, catalog = await asyncio.gather(
@@ -965,7 +971,7 @@ class OutBoxWindow:
             )
             return box, catalog.identities
 
-        self.shell.run(work(), done=self._render)
+        self.shell.run(work(), done=lambda data: self._render(data) if request is self.request else None)
 
     def _render(self, result):
         box, identities = result

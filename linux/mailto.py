@@ -15,12 +15,15 @@ def fields(uri):
             value = value.replace("\r\n", "\n").replace("\r", "\n")
         return "".join(c for c in value if category(c) != "Cc" or (body and c in "\n\t"))
 
-    result = {"to": clean(parts.path)}
+    result = {}
+    recipients = {"to": [clean(parts.path)]}
     for pair in parts.query.split("&"):
         name, _, value = pair.partition("=")
         name = unquote(name).lower()
         if name in ("to", "cc", "bcc"):
-            result[name] = ", ".join(filter(None, [result.get(name), clean(value)]))
+            recipients.setdefault(name, []).append(clean(value))
         elif name in ("subject", "body"):
             result.setdefault(name, clean(value, body=name == "body"))
+    for name, values in recipients.items():
+        result[name] = ", ".join(filter(None, values))
     return result
