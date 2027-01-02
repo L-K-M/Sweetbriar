@@ -1,0 +1,449 @@
+"""Sweetbriar for GNOME. GTK owns the main thread, asyncio polls UniFFI."""
+import asyncio
+import sys
+import threading
+import time
+from datetime import datetime
+
+from ui import (Adw, Gio, GLib, Gtk, button, choose, column, confirm, icon,
+                key, line, menu_button, scroll, toolbar)
+import sb_ffi as sb
+from importer import Import
+from reader import read, render
+
+
+def date_label(milliseconds):
+    try:
+        date = datetime.fromtimestamp(milliseconds / 1000)
+    except (ValueError, OverflowError, OSError):
+        return ""
+    return date.strftime("%H:%M" if date.date() == datetime.now().date() else "%x")
+
+
+def message_row(item):
+    box = column(3, 12)
+    top = Gtk.Box(spacing=6)
+    if item.unread:
+        top.append(Gtk.Image(icon_name="mail-unread-symbolic", tooltip_text="Unread",
+                             css_classes=["accent"]))
+    sender = line(item.sender or "Unknown Sender", "heading" if item.unread else "body")
+    sender.set_hexpand(True)
+    top.append(sender)
+    if item.has_attachments:
+        top.append(Gtk.Image(icon_name="mail-attachment-symbolic", tooltip_text="Attachments"))
+    if item.flagged:
+        top.append(Gtk.Image(icon_name="starred-symbolic", tooltip_text="Starred"))
+    top.append(line(date_label(item.sort_date), "caption", "dim-label"))
+    box.append(top)
+    box.append(line(item.subject or "(No subject)"))
+    box.append(line(" ".join(item.snippet.split()), "dim-label"))
+    row = Gtk.ListBoxRow(child=box)
+    row.item = item
+    return row
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Sweetbriar", default_width=1160, default_height=750)
+        self.loop = asyncio.new_event_loop()
+        self.worker = threading.Thread(target=self.loop.run_forever)
+        self.worker.start()
+        self.closing = False
+        self.core = self.page = self.selected = self.spec = None
+        self.settings = {}
+        self.request = self.sidebar_request = self.read_request = 0
+        self.watch = None
+        self.mailboxes = []
+        self.overlay = Adw.ToastOverlay()
+        self.set_content(self.overlay)
+        self.overlay.set_child(Adw.StatusPage(title="Opening Mail", child=Gtk.Spinner(spinning=True)))
+        self.connect("close-request", self.close_requested)
+        try:
+            config = sb.platform_default_config()
+        except Exception as error:
+            self.open_error(error)
+        else:
+            self.run(sb.open_core(sb.CancelToken(), config), self.ready, self.open_error)
+
+    def run(self, coroutine, done=lambda result: None, failed=None):
+        def finish(future):
+            try:
+                result = future.result()
+            except Exception as error:
+                GLib.idle_add(deliver, failed or self.error, error)
+            else:
+                GLib.idle_add(deliver, done, result)
+
+        def deliver(callback, value):
+            if not self.closing:
+                callback(value)
+            return GLib.SOURCE_REMOVE
+
+        asyncio.run_coroutine_threadsafe(coroutine, self.loop).add_done_callback(finish)
+
+    def close_requested(self, *_):
+        if not self.core:
+            return not hasattr(self, "open_failed")
+        if not self.closing:
+            self.closing = True
+            self.set_sensitive(False)
+            if self.watch:
+                self.watch.cancel()
+            future = asyncio.run_coroutine_threadsafe(self.core.shutdown(), self.loop)
+            future.add_done_callback(lambda f: GLib.idle_add(self.closed, f))
+        return True
+
+    def closed(self, future):
+        if future.exception():
+            self.closing = False
+            self.set_sensitive(True)
+            self.error(future.exception())
+        else:
+            self.destroy()
+            self.loop.call_soon_threadsafe(self.loop.stop)
+
+    def open_error(self, error):
+        self.open_failed = True
+        self.overlay.set_child(Adw.StatusPage(title="Could Not Open Mail",
+                               description="Check that the archive is writable and no other copy is running.",
+                               icon_name="dialog-error-symbolic"))
+        self.error(error)
+        self.loop.call_soon_threadsafe(self.loop.stop)
+
+    def toast(self, text):
+        self.overlay.add_toast(Adw.Toast(title=text, use_markup=False))
+
+    def error(self, error):
+        if isinstance(error, sb.CoreError.Cancelled):
+            return
+        if isinstance(error, sb.CoreError.InvalidInput):
+            detail = error.message
+        elif isinstance(error, sb.CoreError.SearchParse):
+            detail = f"Check the search near character {error.start + 1}."
+        elif isinstance(error, sb.CoreError.Locked):
+            detail = "Close the other copy of Sweetbriar and try again."
+        else:
+            detail = f"{type(error).__name__}. Check the archive and account status, then try again."
+        dialog = Adw.AlertDialog(heading="Could Not Complete Action", body=detail)
+        dialog.add_response("close", "Close")
+        dialog.present(self)
+
+    def action(self, name, callback, *shortcuts):
+        action = Gio.SimpleAction.new(name, None)
+        action.connect("activate", lambda *_: callback())
+        self.add_action(action)
+        self.get_application().set_accels_for_action("win." + name, shortcuts)
+
+    def ready(self, core):
+        self.core = core
+        self.action("import", lambda: self.start_import(False), "<Control>i")
+        self.action("folder", lambda: self.start_import(True))
+        self.action("search", self.search_focus, "<Control>f")
+        self.action("refresh", lambda: self.run(core.check_for_new_mail(), lambda _: self.refresh()),
+                    "<Control>r", "F5")
+        self.action("close", self.close, "<Control>w", "<Control>q")
+        self.action("save-view", self.save_view)
+        self.action("about", self.about)
+        self.sidebar = Gtk.ListBox(css_classes=["navigation-sidebar"])
+        self.sidebar.connect("row-activated", lambda _, row: row.activate_mail())
+        side, bar = toolbar("Sweetbriar", scroll(self.sidebar))
+        bar.pack_end(menu_button([("Import Mail…", "import"), ("Import Folder…", "folder"),
+                                  ("Check for New Mail", "refresh"), ("About Sweetbriar", "about")]))
+        self.rows = Gtk.ListBox(show_separators=True)
+        self.rows.connect("row-activated", lambda _, row: self.select(row.item))
+        self.listing = column()
+        self.search = Gtk.SearchEntry(placeholder_text="Search mail", hexpand=True)
+        self.search.connect("activate", lambda _: self.search_mail())
+        self.search.connect("stop-search", lambda _: self.clear_search())
+        self.search.connect("search-changed", self.changed)
+        self.save = icon("bookmark-new-symbolic", "Save Search", self.save_view)
+        search = Gtk.Box(spacing=4, margin_start=8, margin_end=8, margin_bottom=6)
+        search.append(self.search)
+        search.append(self.save)
+        self.listing.append(search)
+        self.coverage = line("", "caption", "dim-label")
+        self.coverage.set_margin_start(12)
+        self.listing.append(self.coverage)
+        self.list_content = Adw.Bin(vexpand=True)
+        self.listing.append(self.list_content)
+        self.list_scroll = scroll(self.rows)
+        self.more = button("Load More", self.load_more)
+        self.listing.append(self.more)
+        listing, self.list_bar = toolbar("Mail", self.listing)
+        self.toggle = icon("sidebar-show-symbolic", "Mailboxes", self.toggle_sidebar)
+        self.list_bar.pack_start(self.toggle)
+        self.action("sidebar", self.toggle_sidebar, "F9")
+        self.reader = Adw.Bin()
+        reader, self.reader_bar = toolbar("Message", self.reader)
+        self.split = Adw.NavigationSplitView(
+            sidebar=Adw.NavigationPage(title="Mail", child=listing),
+            content=Adw.NavigationPage(title="Message", child=reader),
+            min_sidebar_width=298, max_sidebar_width=410, sidebar_width_fraction=0.4)
+        self.layout = Adw.OverlaySplitView(sidebar=side, content=self.split,
+                                           min_sidebar_width=210, max_sidebar_width=280,
+                                           sidebar_width_fraction=0.21)
+        self.set_size_request(320, 360)
+        for width, widget in [(990, self.layout), (730, self.split)]:
+            bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(f"max-width: {width}sp"))
+            bp.add_setter(widget, "collapsed", True)
+            if widget == self.split:
+                bp.add_setter(self.layout, "collapsed", True)
+            self.add_breakpoint(bp)
+        self.overlay.set_child(self.layout)
+        self.connect("notify::is-active", lambda *_: self.run(core.set_app_active(self.is_active())))
+        self.run(core.set_app_active(self.is_active()))
+        self.refresh()
+
+    def about(self):
+        Adw.AboutDialog(application_name="Sweetbriar", application_icon="ch.lkmc.Sweetbriar",
+                        developer_name="Sweetbriar contributors", version="0.1.1",
+                        website="https://github.com/L-K-M/Sweetbriar").present(self)
+
+    def start_import(self, folder):
+        choose(self, "Import Mail", lambda path: Import(self, path), folder=folder)
+
+    def toggle_sidebar(self):
+        self.layout.set_show_sidebar(not self.layout.get_show_sidebar())
+
+    def refresh(self):
+        self.sidebar_request += 1
+        request = self.sidebar_request
+
+        async def load():
+            token = sb.CancelToken()
+            accounts = await self.core.accounts(token)
+            groups = [(a, (await self.core.mailboxes(token, a.account_id)).mailboxes) for a in accounts]
+            return groups, await self.core.saved_views(token), await self.core.settings(token)
+
+        self.run(load(), lambda data: self.rebuild(*data) if request == self.sidebar_request else None)
+
+    def sidebar_item(self, name, symbol, callback, count=0):
+        box = Gtk.Box(spacing=9, margin_start=6, margin_end=6, margin_top=7, margin_bottom=7)
+        box.append(Gtk.Image(icon_name=symbol))
+        title = line(name)
+        title.set_hexpand(True)
+        box.append(title)
+        if count:
+            box.append(line(str(count), "caption", "numeric"))
+        row = Gtk.ListBoxRow(child=box, tooltip_text=name)
+        row.activate_mail = callback
+        self.sidebar.append(row)
+        return row
+
+    def rebuild(self, groups, views, settings):
+        self.settings = {s.key: s.value for s in settings}
+        self.sidebar.remove_all()
+        self.mailboxes = []
+        self.sidebar_item("Inbox", "mail-unread-symbolic",
+                          lambda: self.show_mail("Inbox", sb.WindowSpec.UNIFIED(sb.MailboxRole.INBOX)))
+        self.sidebar_item("Starred", "starred-symbolic",
+                          lambda: self.show_mail("Starred", sb.WindowSpec.FLAGGED()))
+        for view in views:
+            self.sidebar_item(view.name, "user-bookmarks-symbolic",
+                              lambda v=view: self.show_mail(v.name, sb.WindowSpec.VIEW(v.view_id)))
+        first = None
+        for account, boxes in groups:
+            heading = line(account.display_name, "heading", "dim-label", "caption")
+            heading.set_margin_top(14)
+            self.sidebar.append(Gtk.ListBoxRow(child=heading, selectable=False, activatable=False))
+            for box in boxes:
+                if box.gone or not box.selectable:
+                    continue
+                self.mailboxes.append(box)
+                row = self.sidebar_item(box.name, "folder-symbolic", lambda b=box: self.show_mail(
+                    b.name, sb.WindowSpec.MAILBOX(b.mailbox_id)), box.unread)
+                if first is None or box.role == sb.MailboxRole.INBOX:
+                    first = row
+                if self.spec and self.spec.is_mailbox() and self.spec.mailbox_id == box.mailbox_id:
+                    self.sidebar.select_row(row)
+        if self.spec:
+            self.open_page(self.spec)
+        elif first:
+            self.sidebar.select_row(first)
+            first.activate_mail()
+        else:
+            self.empty_reader()
+            self.more.set_visible(False)
+            self.coverage.set_visible(False)
+            self.save.set_sensitive(False)
+            start = button("Import Mail…", lambda: self.start_import(False))
+            start.add_css_class("suggested-action")
+            start.set_halign(Gtk.Align.CENTER)
+            self.list_content.set_child(Adw.StatusPage(title="No Mail Yet", icon_name="mail-unread-symbolic",
+                                        description="Import an mbox or EML file to start your archive.", child=start))
+
+    def empty_reader(self):
+        self.read_request += 1
+        self.selected = None
+        self.reader.set_child(Adw.StatusPage(title="Select a Message", icon_name="mail-read-symbolic"))
+        self.split.set_show_content(False)
+
+    def show_mail(self, name, spec):
+        self.home = name, spec
+        self.search.set_text("")
+        if self.layout.get_collapsed():
+            self.layout.set_show_sidebar(False)
+        self.navigate(name, spec)
+
+    def navigate(self, name, spec):
+        self.empty_reader()
+        self.list_bar.get_title_widget().set_title(name)
+        self.open_page(spec)
+
+    def open_page(self, spec):
+        self.request += 1
+        request = self.request
+        self.spec = spec
+        self.save.set_sensitive(spec.is_search())
+        self.more.set_visible(False)
+        if self.watch:
+            self.watch.cancel()
+        if self.page:
+            self.run(self.core.close_window(self.page.window_id))
+            self.page = None
+        self.list_content.set_child(Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER))
+        self.run(self.core.open_window(sb.CancelToken(), spec, sb.Anchor.TOP(), 75),
+                 lambda page: self.loaded(page, request),
+                 lambda error: self.load_error(error) if request == self.request else None)
+
+    def load_error(self, error):
+        self.list_content.set_child(Adw.StatusPage(title="Cannot Load Mail",
+                                    child=button("Try Again", self.refresh)))
+        self.error(error)
+
+    def loaded(self, page, request):
+        if request != self.request:
+            self.run(self.core.close_window(page.window_id))
+            return
+        self.rows.remove_all()
+        self.append_page(page)
+        self.list_scroll.get_vadjustment().set_value(0)
+        self.coverage.set_visible(page.search is not None)
+        if page.search:
+            c = page.search.coverage
+            self.coverage.set_text(f"{c.indexed:,} of {c.total_messages:,} indexed · "
+                                   f"{page.search.excluded_unknown:,} unknown")
+        if page.rows:
+            self.list_content.set_child(self.list_scroll)
+        else:
+            self.list_content.set_child(Adw.StatusPage(title="No Results" if page.search else "No Mail",
+                                        icon_name="system-search-symbolic" if page.search else "mail-unread-symbolic"))
+        self.watch = token = sb.CancelToken()
+
+        async def watch():
+            sub = await self.core.subscribe(token, page.window_id)
+            await sub.next(token)
+
+        self.run(watch(), lambda _: self.refresh() if self.request == request else None,
+                 lambda error: self.error(error) if self.request == request else None)
+
+    def append_page(self, page):
+        self.page = page
+        for item in page.rows:
+            row = message_row(item)
+            self.rows.append(row)
+            if self.selected and self.selected.occurrence_id == item.occurrence_id:
+                self.rows.select_row(row)
+                if (self.selected.flagged, self.selected.unread) != (item.flagged, item.unread):
+                    self.select(item, mark=False)
+                self.selected = item
+        self.more.set_visible(page.has_more_after)
+        self.more.set_sensitive(True)
+
+    def load_more(self):
+        page = self.page
+        self.more.set_sensitive(False)
+        self.run(self.core.read_window(sb.CancelToken(), page.window_id, page.generation,
+                                       sb.Anchor.AFTER(page.after), 75),
+                 lambda result: self.append_page(result) if page is self.page else None,
+                 lambda error: self.page_failed(error) if page is self.page else None)
+
+    def page_failed(self, error):
+        self.more.set_sensitive(True)
+        if isinstance(error, sb.CoreError.ResetRequired):
+            self.refresh()
+        else:
+            self.error(error)
+
+    def select(self, item, mark=True):
+        self.selected = item
+        self.read_request += 1
+        request = self.read_request
+        self.reader.set_child(Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER))
+        self.split.set_show_content(True)
+        def loaded(result):
+            if request != self.read_request:
+                return
+            render(self, *result)
+            mode = self.settings.get("reader.mark_read", "manual")
+            if mark and item.unread and result[1] is not None and mode != "manual":
+                def seen():
+                    if request == self.read_request and self.is_active() and self.split.get_show_content():
+                        selection = sb.MessageSelection.OCCURRENCE_IDS([item.occurrence_id])
+                        self.run(self.core.set_flags(sb.CancelToken(), key(), selection, ["\\Seen"], []))
+                GLib.timeout_add(1 if mode == "immediately" else int(mode)*1000, seen)
+
+        self.run(read(self.core, item.message_id), loaded,
+                 lambda error: self.reader.set_child(Adw.StatusPage(title="Message Unavailable"))
+                 if request == self.read_request else None)
+
+    def search_focus(self):
+        self.split.set_show_content(False)
+        self.search.grab_focus()
+
+    def changed(self, entry):
+        if entry.get_text():
+            self.search_mail()
+        elif self.spec and self.spec.is_search():
+            self.clear_search()
+
+    def clear_search(self):
+        self.search.set_text("")
+        if hasattr(self, "home"):
+            self.navigate(*self.home)
+        else:
+            self.show_mail("Inbox", sb.WindowSpec.UNIFIED(sb.MailboxRole.INBOX))
+
+    def search_mail(self):
+        text = self.search.get_text()
+        if not text.strip():
+            return
+        context = sb.ParseContext(tz=GLib.TimeZone.new_local().get_identifier(), clock=int(time.time()*1000), typing=False)
+
+        def parsed(query):
+            if text == self.search.get_text():
+                spec = sb.SearchSpec(query_json=query, scope=sb.SearchScope.ALL(), sort=sb.SearchSort.DATE)
+                self.navigate("Search", sb.WindowSpec.SEARCH(spec))
+        self.run(self.core.parse_search(sb.CancelToken(), text, context), parsed,
+                 lambda _: self.coverage_error(text))
+
+    def coverage_error(self, text):
+        if text == self.search.get_text():
+            self.coverage.set_text("Check your search terms")
+            self.coverage.set_visible(True)
+
+    def save_view(self):
+        if not self.spec or not self.spec.is_search():
+            return
+        entry = Gtk.Entry(placeholder_text="Name", text=self.search.get_text())
+        query = self.spec.spec.query_json
+
+        def save():
+            params = sb.SavedViewParams(view_id=None, name=entry.get_text(), query_json=query,
+                                        sort=sb.SavedViewSort.DATE_DESC)
+            self.run(self.core.upsert_saved_view(sb.CancelToken(), key(), params), lambda _: self.refresh())
+        confirm(self, "Save Search", "", "Save", save).set_extra_child(entry)
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="ch.lkmc.Sweetbriar")
+
+    def do_activate(self):
+        if not self.get_windows():
+            self.main = Window(self)
+        self.main.present()
+
+
+if __name__ == "__main__":
+    sys.exit(App().run(sys.argv))
