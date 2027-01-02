@@ -6,6 +6,7 @@ from gi.repository import Adw, Gio, Gtk, Pango
 
 import sb_ffi as sb
 import reading
+import desktop
 from ui import button, choose, column, icon, key, scroll
 
 
@@ -138,11 +139,63 @@ def render(win, message, text, attachments, warnings):
                 win.toast("Install WebKitGTK 6 to view the sender’s layout")
         def current(callback):
             return lambda data: callback(win, data) if win.selected and win.selected.message_id == mid else None
+        shell = getattr(win, "shell", win)
+        sender = desktop.single_sender(headers._from)
+        field = "reader.reading_view_senders"
+        prefer = sender and sender in shell.settings.get(field, "").splitlines()
+        serial = 0
+        formatted = None
+
+        def show(mode):
+            nonlocal serial
+            serial += 1
+            ticket = serial
+            if mode != "reading":
+                if formatted:
+                    formatted.set_visible(False)
+                body.set_visible(True)
+                find.set_search_mode(mode == "find")
+                return
+
+            def display(window, document):
+                nonlocal formatted
+                if ticket != serial or body.get_root() != window:
+                    return
+                if formatted is None:
+                    formatted = reading.paragraphs(window, document)
+                    if not formatted:
+                        return
+                    box.insert_child_after(formatted, find)
+                formatted.set_visible(True)
+                body.set_visible(False)
+                find.set_search_mode(False)
+            win.run(win.core.reading_document(sb.CancelToken(), mid), current(display))
+
+        def remember():
+            senders = set(shell.settings.get(field, "").splitlines())
+            if prefer:
+                senders.discard(sender)
+            else:
+                senders.add(sender)
+            value = "\n".join(sorted(senders))
+            def saved(_):
+                shell.settings[field] = value
+                if win.selected and win.selected.message_id == mid:
+                    win.select(win.selected, mark=False)
+            win.run(win.core.set_setting(sb.CancelToken(), key(), field, value), saved)
+
+        if sender:
+            options.append(("Forget Reading View for Sender" if prefer else "Always Use Reading View for Sender",
+                            remember))
         options.extend([
-            ("Reading View", lambda: win.run(win.core.reading_document(sb.CancelToken(), mid),
-                                             current(reading.formatted))),
+            ("Reading View", lambda: show("reading")),
+            ("Plain Text", lambda: show("plain")),
+
+            ("Larger Text", lambda: shell.resize_text(1)),
+            ("Smaller Text", lambda: shell.resize_text(-1)),
+            ("Reset Text Size", lambda: shell.resize_text(0)),
             ("Sender Layout", lambda: win.run(layout(win.core, mid), show_layout)),
-            ("Find in Message…", lambda: find.set_search_mode(True)),
+            ("Find in Message…", lambda: show("find")),
             ("View Message Source", lambda: win.run(reading.source(win.core, mid), current(reading.show_source))),
             ("Save Original Message…", save),
         ])
@@ -159,7 +212,10 @@ def render(win, message, text, attachments, warnings):
         body.get_buffer().set_text(text.replace("\0", "�"))
         find = reading.find_in(body)
         box.append(find)
+        body.add_css_class("message-text")
         box.append(body)
+        if prefer:
+            show("reading")
     for part in attachments:
         item = button(part["display_name"], lambda p=part: save(p))
         item.get_child().set_ellipsize(Pango.EllipsizeMode.MIDDLE)

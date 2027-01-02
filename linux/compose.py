@@ -15,6 +15,7 @@ from gi.repository import Adw, Gdk, GLib, Gtk
 
 import sb_ffi as sb
 import editing
+from postmark import Postmark
 from ui import button, choose, confirm, icon
 
 _composers = {}
@@ -165,7 +166,8 @@ class Composer:
         self.attachment_button = icon("mail-attachment-symbolic", "Attach file", self._attach)
         header.pack_start(self.discard_button)
         header.pack_start(self.attachment_button)
-        header.pack_start(icon("document-save-symbolic", "Save draft", lambda: self._save()))
+        self.save_button = icon("document-save-symbolic", "Save draft", self._save)
+        header.pack_start(self.save_button)
         self.send_button = button("Send", self._send_now)
         self.send_button.add_css_class("suggested-action")
         header.pack_end(self.send_button)
@@ -175,7 +177,9 @@ class Composer:
         scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True)
         clamp = Adw.Clamp(maximum_size=760)
         scroll.set_child(clamp)
-        outer.append(scroll)
+        self.postmark = Postmark(self, scroll)
+        outer.append(self.postmark.band)
+        outer.append(self.postmark.stack)
         form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
         _margins(form)
         clamp.set_child(form)
@@ -367,6 +371,7 @@ class Composer:
                 self.identity.set_selected(selected)
                 self.loading_ui = False
 
+            self.postmark.refresh()
             self._send_enabled()
 
         def failed(error):
@@ -397,6 +402,7 @@ class Composer:
         if self.loading_ui:
             return
         identity = self._selected_identity()
+        self.postmark.refresh()
         new = identity.signature_source if identity else None
         old, text = self.auto_signature, self._body_text()
         if old and text.endswith("\n\n" + old):
@@ -672,6 +678,7 @@ class Composer:
             self.window.close()
 
     def _cleanup(self):
+        self.postmark.dispose()
         _composers.pop(self.draft_id, None)
         for source in ("autosave_source", "countdown_source"):
             if getattr(self, source):
@@ -854,6 +861,8 @@ class Composer:
                 return
             self.attempt_id = queued.attempt_id
             self.deadline = row.hold_until_ms / 1000
+            self.undo_button.set_visible(True)
+            self.postmark.show(self.deadline)
             if self._update_countdown():
                 self.countdown_source = GLib.timeout_add(250, self._update_countdown)
 
@@ -878,6 +887,7 @@ class Composer:
             self.body,
             self.send_button,
             self.discard_button,
+            self.save_button,
             self.attachment_button,
             self.later,
             self.attachment_box,
@@ -890,12 +900,15 @@ class Composer:
         self._send_enabled()
 
     def _update_countdown(self):
-        remaining = max(0, int(self.deadline - time.time() + 0.5))
+        import math
+        self.postmark.tick(self.deadline - time.time())
+        remaining = max(0, math.ceil(self.deadline - time.time()))
         if remaining:
             self._status(f"Sending in {remaining} s")
             self.undo_button.set_visible(True)
             return True
         self.countdown_source = 0
+        self.postmark.sound("cloth2")
         self.finished = self.force_close = True
         self.window.close()
         return False
@@ -917,6 +930,7 @@ class Composer:
             self.undo_button.set_visible(False)
             self.undo_button.set_sensitive(True)
             self._set_editing(True)
+            self.postmark.restore()
             self._status("Send cancelled.")
             self.shell.refresh()
 

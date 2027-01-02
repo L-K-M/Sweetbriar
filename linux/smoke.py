@@ -10,11 +10,67 @@ from web import proton_url
 import compose
 import mailto
 import commands
+import desktop
+import delivery
+import edit_files
+import time
+from types import SimpleNamespace
 import account_import
 import plistlib
 import reading
 import reader
 import sb_ffi as sb
+
+
+def private_copy_check():
+    with tempfile.TemporaryDirectory() as parent:
+        root = Path(parent)
+        outside = root / "keep"
+        outside.mkdir()
+        (root / "draft-link").symlink_to(outside)
+        live = edit_files.WorkingCopy("Private", ".txt", root)
+        assert live.path.stat().st_mode & 0o777 == 0o600
+        old = root / "draft-abandoned"
+        old.mkdir(mode=0o700)
+        (old / "Message.md").write_text("Old draft")
+        edit_files.sweep(root)
+        assert live.path.exists() and not old.exists() and outside.exists()
+        live.cleanup()
+        assert not live.path.exists()
+
+
+def desktop_checks(win):
+    account = win.page.rows[0].account_id
+    second = account + "-other"
+    original = win.inboxes
+    win.inboxes = {account: "Home", second: "Work"}
+    win.strands.configure(sb.WindowSpec.UNIFIED(sb.MailboxRole.INBOX))
+    win.strands.toggle(True)
+    row = win.rows.get_row_at_index(0)
+    if win.split.get_width() >= 760:
+        assert win.strands.separate and row.span == (0, 2)
+    win.strands.toggle(False)
+    assert row.get_child() == row.summary
+    win.inboxes = original
+    win.strands.configure(win.spec)
+    win.resize_text(1)
+    assert win.text_size.factor > 1
+    win.resize_text(0)
+    assert win.text_size.factor == 1
+    sender = lambda a: SimpleNamespace(address=a)
+    assert desktop.single_sender([sender("Home@example.TEST")]) == "home@example.test"
+    assert not desktop.single_sender([sender("a@b"), sender("c@d")])
+    assert not desktop.single_sender([sender("a@b\nexample")])
+    state = sb.AttemptState
+    box = SimpleNamespace(live=[SimpleNamespace(state=state.SUBMITTING),
+                                SimpleNamespace(state=state.HELD, send_at_ms=50),
+                                SimpleNamespace(state=state.QUEUED, waits_for_confirmation=True)])
+    assert delivery.sending(box) == 1
+    box.live = []
+    box.history = [SimpleNamespace(attempt_id="test", state=state.CANCELLED, missed=False,
+                                  unanswered=False, answered_at_ms=100)]
+    assert not list(delivery.announcements(box, 101))
+    assert list(delivery.announcements(box, 100))[0][0] == "answered-test"
 
 
 def draft_checks(win, source):
@@ -29,6 +85,12 @@ def draft_checks(win, source):
     draft = next(iter(compose._composers.values()))
     while draft.locked:
         yield
+    draft.postmark.show(time.time() + 7)
+    draft.postmark.tick(3)
+    assert draft.postmark.stack.get_visible_child_name() == "envelope"
+    assert draft.postmark.to.get_text() == "friend+trip@example.test"
+    draft.postmark.restore()
+    assert draft.postmark.stack.get_visible_child_name() == "editor"
     draft.format.set_selected(1)
     draft.buffer.select_range(draft.buffer.get_start_iter(), draft.buffer.get_end_iter())
     compose.editing.enclose(draft.buffer, "**")
@@ -40,7 +102,7 @@ def draft_checks(win, source):
     assert not compose.editing.mentions_file("> attached\n-- \nci-joint", None)
     draft.external_edit(launch=False)
     assert draft.external and not draft.body.get_editable()
-    draft.external.path.write_text("Ferry\n12")
+    draft.external.path.write_text("\ufeffFerry\n12")
     draft.external.schedule(finish=True)
     while draft.external:
         yield
@@ -187,6 +249,7 @@ def steps(win, source):
     assert "Meet at the pier" in body.get_buffer().props.text
     for _ in range(10):
         yield
+    desktop_checks(win)
     win.open_message()
     detached = win.detached[win.selected.occurrence_id]
     while not detached.reader.get_child():
@@ -244,7 +307,11 @@ def steps(win, source):
     while not win.page or not win.page.search or not win.page.rows:
         yield
     assert win.page.rows[0].subject == "Harbor plans"
+    assert win.lookup_action("save-view").get_enabled()
+    win.search.insert_text("s", -1)
+    assert not win.lookup_action("save-view").get_enabled()
     win.search.set_text("mountain")
+    assert not win.lookup_action("save-view").get_enabled()
     while not win.page or not win.page.search or win.page.rows:
         yield
     win.clear_search()
@@ -264,6 +331,8 @@ def steps(win, source):
         form.win_dialog.close()
         for _ in range(3):
             yield
+    # A checkout has no registered desktop file. Installed builds exercise
+    # the same Preferences dialog with default-mail registration available.
     for cls in (Preferences, Activity, Backups):
         dialog = cls(win, cls.__name__)
         while not dialog.box.get_first_child():
@@ -334,11 +403,12 @@ def check():
 
 
 if __name__ == "__main__":
+    private_copy_check()
     settings_checks()
     uncertain_send()
     sign_in_checks()
     with tempfile.TemporaryDirectory() as root:
-        os.environ.update(XDG_DATA_HOME=root, XDG_CACHE_HOME=root + "/cache")
+        os.environ.update(XDG_DATA_HOME=root, XDG_CONFIG_HOME=root + "/config", XDG_CACHE_HOME=root + "/cache")
         source = Path(root) / "Harbor.eml"
         source.write_text("From: Mara <mara@example.test>\nTo: Bo <bo@example.test>\n"
                           "Date: Fri, 01 Jan 2027 11:30:00 +0000\nSubject: Harbor plans\n"

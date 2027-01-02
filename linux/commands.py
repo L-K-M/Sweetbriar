@@ -4,6 +4,7 @@ import unicodedata
 from gi.repository import Adw, Gdk, Gtk
 
 import sb_ffi as sb
+import desktop
 from ui import column, icon, key, line, scroll, toolbar
 
 
@@ -75,7 +76,7 @@ def commands(win):
             entries.append((row.get_tooltip_text(), getattr(row, "group", "Mailboxes"), row.activate_mail))
     for name, label in (
         ("compose", "New Message"), ("import", "Import Mail"), ("folder", "Import Folder"),
-        ("search", "Search Mail"), ("save-view", "Save Search"), ("refresh", "Check for New Mail"),
+        ("strands", "Separate Accounts"), ("search", "Search Mail"), ("save-view", "Save Search"), ("refresh", "Check for New Mail"),
         ("add-account", "Add Account"), ("accounts", "Accounts"), ("activity", "Activity"),
         ("backups", "Backups"), ("preferences", "Preferences"), ("sidebar", "Toggle Sidebar"),
         ("open-message", "Open in New Window"), ("bulk", "Select Messages"),
@@ -93,7 +94,9 @@ def commands(win):
 def shortcuts(win):
     group = Adw.PreferencesGroup()
     for name, keys in (
-        ("New Message", "Ctrl+N"), ("Drafts", "Ctrl+D"), ("Open in New Window", "Ctrl+O"),
+        ("Send Message", "Ctrl+Enter"), ("Save Draft", "Ctrl+S"), ("Undo Send", "Esc"),
+        ("Larger Text", "Ctrl++"), ("Smaller Text", "Ctrl+−"), ("Reset Text Size", "Ctrl+0"),
+        ("Separate Accounts", "Ctrl+Alt+S"), ("New Message", "Ctrl+N"), ("Drafts", "Ctrl+D"), ("Open in New Window", "Ctrl+O"),
         ("Search Mail", "Ctrl+F"), ("Go to or Run", "Ctrl+K"), ("Toggle Sidebar", "F9"),
         ("Import Mail", "Ctrl+I"), ("Check for New Mail", "F5"), ("Activity", "Ctrl+."),
         ("Move to Folder", "Ctrl+Shift+M"), ("Archive", "Ctrl+E"), ("Move to Trash", "Ctrl+Delete"),
@@ -200,7 +203,7 @@ class Filing:
             if not target:
                 choices = []
                 request = win.request
-                for box in destinations:
+                for box in desktop.ordered(win, destinations):
                     label = box.kind == sb.MailboxKind.LABEL
                     def invoke(b=box):
                         if win.request != request:
@@ -220,6 +223,8 @@ class Filing:
             operation = method(token, key(), selection, target.mailbox_id)
 
         def done(undo):
+            if target and action == "move":
+                desktop.recent(win, target)
             self.end()
             if win.selected and win.selected in items and action in ("archive", "trash", "move"):
                 win.empty_reader()

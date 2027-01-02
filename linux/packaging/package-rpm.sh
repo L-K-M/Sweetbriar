@@ -39,6 +39,7 @@ Requires:       adwaita-icon-theme
 Requires:       librsvg2
 Requires:       ca-certificates
 Recommends:     webkitgtk6.0
+Recommends:     gsound
 
 %description
 Sweetbriar combines a GTK 4 and libadwaita desktop with a shared Rust core.

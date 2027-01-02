@@ -5,6 +5,7 @@ import platform
 from gi.repository import Adw, Gio, Gtk
 
 import sb_ffi as sb
+import desktop
 from ui import button, choose, column, confirm, icon, key, scroll, toolbar
 
 
@@ -95,6 +96,9 @@ class Preferences(Archive):
             control.connect("notify::selected", lambda w, _: self.setting(name, keys[w.get_selected()]))
             general.add(control)
 
+        desktop.default_mail(self.win, general)
+        options("Sender Highlight", "appearance.compose_cue", [
+            ("minimal", "Minimal"), ("standard", "Standard"), ("strong", "Strong"), ("wash", "Color Wash")])
         options("Mark as Read", "reader.mark_read", [("immediately", "Immediately"),
                 ("2", "After 2 seconds"), ("5", "After 5 seconds"), ("10", "After 10 seconds"),
                 ("manual", "Manually")])
@@ -116,7 +120,33 @@ class Preferences(Archive):
                             self.win.show_mail("Inbox", sb.WindowSpec.UNIFIED(sb.MailboxRole.INBOX))
                         self.perform(self.core.delete_saved_view(sb.CancelToken(), key(), view.view_id))
                     confirm(self.win, "Delete Saved Search?", view.name, "Delete", delete, True)
-                row(group, v.name, action="Delete", callback=remove)
+                saved = row(group, v.name, action="Delete", callback=remove)
+                edit = button("Edit…", lambda view=v: self.win.run(
+                    self.core.format_search(sb.CancelToken(), view.query_json),
+                    lambda query: self.edit_search(view, query)))
+                edit.set_valign(Gtk.Align.CENTER)
+                saved.add_suffix(edit)
+
+    def edit_search(self, view, query):
+        from gi.repository import GLib
+        import time
+        form = column(8)
+        name = Gtk.Entry(text=view.name, placeholder_text="Name")
+        text = Gtk.Entry(text=query, placeholder_text="Search terms")
+        form.append(name)
+        form.append(text)
+
+        def save():
+            context = sb.ParseContext(tz=GLib.TimeZone.new_local().get_identifier(),
+                                      clock=int(time.time() * 1000), typing=False)
+            title, terms = name.get_text(), text.get_text()
+
+            async def write():
+                parsed = await self.core.parse_search(sb.CancelToken(), terms, context)
+                params = sb.SavedViewParams(view_id=view.view_id, name=title, query_json=parsed, sort=view.sort)
+                return await self.core.upsert_saved_view(sb.CancelToken(), key(), params)
+            self.perform(write())
+        confirm(self.win, "Edit Saved Search", "", "Save", save).set_extra_child(form)
 
 
 class Backups(Archive):
