@@ -40,7 +40,7 @@ async def layout(core, mid):
                 raise ValueError("Invalid resource path")
             uri = f"sweetbriar-cid://{body.lease_id}/{item['id']}"
             resources[uri] = (manifest.with_name(filename).read_bytes(), item["media_type"])
-        return Path(body.file_path).read_text(), resources
+        return Path(body.file_path).read_text(errors="replace"), resources
     finally:
         core.release_lease(body.lease_id)
 
