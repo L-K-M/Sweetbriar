@@ -22,10 +22,11 @@ Never copy the live store between machines or run two clients against it.
 ## Checks
 
 Run the synthetic import, read and search test with an isolated session
-bus and X display. Install dbus, Xvfb and xauth first.
+bus and X display. The script sets temporary XDG data and cache roots
+for the archive. Install dbus, Xvfb and xauth first.
 
 ```sh
-GTK_A11Y=none GSK_RENDERER=cairo dbus-run-session -- xvfb-run -a timeout 45 python3 -Es dist/gnome/smoke.py
+GDK_BACKEND=x11 GTK_A11Y=none GSK_RENDERER=cairo dbus-run-session -- xvfb-run -a timeout 45 python3 -Es dist/gnome/smoke.py
 ```
 
 For the binary credential test use a disposable Linux user, private D-Bus

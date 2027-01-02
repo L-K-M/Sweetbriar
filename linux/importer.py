@@ -12,6 +12,10 @@ class Import:
         self.box = column(12, 18)
         self.status = Gtk.Label(label="Checking mail…", wrap=True, xalign=0)
         self.box.append(self.status)
+        self.generation = 0
+        self.retry = button("Check Status Again", self.poll)
+        self.retry.set_visible(False)
+        self.box.append(self.retry)
         self.items = column(6)
         self.box.append(self.items)
         view, bar = toolbar("Import Mail", scroll(self.box))
@@ -26,8 +30,13 @@ class Import:
                 self.started, self.error)
 
     def error(self, error):
-        self.status.set_text("Import interrupted")
-        self.dialog.set_can_close(True)
+        if hasattr(self, "job"):
+            self.status.set_text("The import may still be running. Check its status or cancel it.")
+            self.retry.set_visible(True)
+            self.cancel.set_sensitive(True)
+        else:
+            self.status.set_text("Could not start the import")
+            self.dialog.set_can_close(True)
         self.win.error(error)
 
     def started(self, start):
@@ -36,13 +45,22 @@ class Import:
         self.poll()
 
     def poll(self):
-        self.win.run(self.win.core.import_job(sb.CancelToken(), self.job), self.update, self.error)
+        generation = self.generation
+        self.retry.set_visible(False)
+        self.win.run(self.win.core.import_job(sb.CancelToken(), self.job),
+                     lambda data: self.update(data) if generation == self.generation else None,
+                     lambda error: self.error(error) if generation == self.generation else None)
 
     def update(self, job):
+        self.cancel.set_sensitive(True)
         states = sb.ImportJobState
         totals = job.totals
         if job.state == states.AWAITING_CONFIRMATION:
             self.status.set_text(f"{sum(s.messages for s in job.sources):,} messages to check for duplicates")
+            self.choices.clear()
+            while child := self.items.get_first_child():
+                self.items.remove(child)
+            self.items.set_visible(True)
             for source in job.sources:
                 self.items.append(Gtk.Label(label=f"{source.mailbox} · {source.messages:,}", wrap=True, xalign=0))
                 if source.needs_variant:
@@ -53,11 +71,12 @@ class Import:
                 self.items.append(Gtk.Label(label=problem.detail, wrap=True, xalign=0))
             self.accept = button("Import to Local Archive", self.submit)
             self.accept.add_css_class("suggested-action")
-            self.box.append(self.accept)
+            self.items.append(self.accept)
         elif job.state in (states.INVENTORY, states.RUNNING):
             if job.state == states.RUNNING:
                 self.status.set_text(f"Checked {totals.processed:,} messages")
-            GLib.timeout_add(300, self.poll)
+            generation = self.generation
+            GLib.timeout_add(300, lambda: self.poll() if generation == self.generation else None)
         else:
             self.cancel.set_visible(False)
             self.dialog.set_can_close(True)
@@ -78,19 +97,26 @@ class Import:
         self.win.run(self.win.core.import_report(sb.CancelToken(), self.job), show)
 
     def submit(self):
+        if not self.items.get_visible() or not self.cancel.get_sensitive():
+            return
         variants = []
         for ordinal, choice in self.choices.items():
-            if not choice.get_selected():
+            if choice.get_selected() not in (1, 2):
                 choice.grab_focus()
                 self.status.set_text("Choose the format used by the exporting app.")
                 return
-            variants.append(sb.VariantChoice(ordinal=ordinal, variant=list(sb.MboxVariant)[choice.get_selected()-1]))
+            variants.append(sb.VariantChoice(ordinal=ordinal, variant=(sb.MboxVariant.MBOXO, sb.MboxVariant.MBOXRD)[choice.get_selected()-1]))
         self.items.set_visible(False)
-        self.accept.set_visible(False)
+        self.cancel.set_sensitive(False)
         self.win.run(self.win.core.confirm_import(sb.CancelToken(), key(), self.job, variants),
                      lambda _: self.poll(), self.error)
 
     def stop(self):
+        if not self.cancel.get_sensitive():
+            return
+        self.generation += 1
         self.cancel.set_sensitive(False)
+        self.items.set_visible(False)
+        self.retry.set_visible(False)
         self.win.run(self.win.core.cancel_job(sb.CancelToken(), key(), self.job),
-                     lambda _: self.dialog.force_close(), self.error)
+                     lambda _: self.poll(), self.error)
