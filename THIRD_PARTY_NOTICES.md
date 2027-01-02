@@ -3776,7 +3776,7 @@ SOFTWARE.
 
 Used by:
 - `apple-native-keyring-store 1.0.2` — <https://github.com/open-source-cooperative/apple-native-keyring-store.git>
-- `keyring-core 1.0.0` — <https://github.com/open-source-cooperative/keyring-core.git>
+- `keyring-core 1.1.1` — <https://github.com/open-source-cooperative/keyring-core.git>
 
 ```text
 Copyright (c) 2016 keyring Developers

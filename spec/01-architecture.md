@@ -256,7 +256,7 @@ is committed, and updates are their own PRs.
 | Async | `tokio` | 1.54.1 | Maintenance update, including the RUSTSEC-2026-0386 fix; existing feature sets unchanged |
 | FFI | `uniffi` | 0.33.0 | Proc-macro exports, no UDL. No async foreign callback traits (07) |
 | Template config maintenance | `askama_derive` backport, maintained `toml` | 0.16.1, 1.1.8 | RUSTSEC-2026-0374: reviewed immutable fork revision in Cargo replaces basic-toml without changing UniFFI/runtime APIs; see plan/maintenance/2026-10-basic-toml |
-| Secrets | `keyring-core` + `apple-native-keyring-store` (`protected`) + `zbus-secret-service-keyring-store` | 1.0.0 / 1.0.2 / 1.0.1 | Data-protection keychain on macOS (10); needs a signed app bundle to qualify (plan) |
+| Secrets | `keyring-core` + `apple-native-keyring-store` (`protected`) | 1.1.1 / 1.0.2 | Data-protection keychain on macOS (10) requires a signed app bundle for qualification. Linux uses the desktop libsecret library (linux.md) |
 | Secrets in memory | `secrecy` | 0.10.3 | |
 | Testing | `proptest`, `insta` | 1.12.0, 1.49.0 | |
 | Layering check | `serde`, `serde_json`, `toml` (in xtask); rustdoc JSON on `nightly-2026-10-10` | pin at use | No `syn`: the checker reads toolchain output, not source |
