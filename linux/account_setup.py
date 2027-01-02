@@ -124,6 +124,13 @@ def action_row(title, subtitle, *controls):
     return row
 
 
+def footer(*controls):
+    box = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+    for control in controls:
+        box.append(control)
+    return box
+
+
 def dropdown(values, selected=0):
     control = Gtk.DropDown.new_from_strings(values)
     control.set_selected(selected)
@@ -201,7 +208,7 @@ class ImapSetup:
         self.status = note("")
         box.append(self.status)
         self.submit = button("Add Account", self.submit_now)
-        box.append(action_row("", "", button("Cancel", self.win_dialog.close), self.submit))
+        box.append(footer(button("Cancel", self.win_dialog.close), self.submit))
         self.security.connect("notify::selected", self.security_changed)
 
     def text(self, row):
@@ -301,7 +308,7 @@ class ProtonSetup:
         self.error.set_visible(False)
         box.append(self.error)
         self.continue_button = button("Sign In", self.submit)
-        box.append(action_row("", "", button("Cancel", self.cancel), self.continue_button))
+        box.append(footer(button("Cancel", self.cancel), self.continue_button))
         self.win_dialog.connect("closed", self.abandon)
         self.show()
 
@@ -434,7 +441,7 @@ class GraphSetup:
         self.sign_in = button("Sign In", self.start)
         self.connect = button("Connect Mailbox", self.finish)
         self.connect.set_visible(False)
-        box.append(action_row("", "", button("Cancel", self.win_dialog.close), self.sign_in, self.connect))
+        box.append(footer(button("Cancel", self.win_dialog.close), self.sign_in, self.connect))
         self.win_dialog.connect("closed", self.clear_login)
         self.own.connect("toggled", lambda *_: self.update_registration())
         self.update_registration()
