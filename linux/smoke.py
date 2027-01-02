@@ -5,6 +5,23 @@ import tempfile
 import sys
 
 from main import Activity, App, Backups, GLib, Gtk, Import, Preferences
+from accounts import AccountsPanel, GraphSetup, ImapSetup, ProtonSetup
+from web import proton_url
+
+
+def sign_in_checks():
+    url = "ch.lkmc.sweetbriar://auth?state=a&code=b"
+    assert GraphSetup.callback_code(url, "a") == "b"
+    for address in (url + "&code=c", url.replace("state=a", "state=x"),
+                    url.replace("auth?", "auth.example.test?")):
+        try:
+            GraphSetup.callback_code(address, "a")
+        except ValueError:
+            continue
+        raise AssertionError("Unexpected redirect accepted")
+    assert proton_url("https://verify.proton.me/")
+    assert not proton_url("https://verify.proton.me@example.test/")
+    assert not proton_url("https://verify.proton.me.example.test/")
 
 
 def steps(win, source):
@@ -40,6 +57,20 @@ def steps(win, source):
     win.clear_search()
     while not win.page or not win.page.rows:
         yield
+    panel = AccountsPanel(win)
+    while panel.status.get_parent():
+        yield
+    assert panel.children[panel.accounts_group]
+    panel.dialog.close()
+    for setup in (ImapSetup, ProtonSetup, GraphSetup):
+        form = setup(win)
+        if setup is ImapSetup:
+            form.submit_now()
+            assert form.error.get_visible()
+        yield
+        form.win_dialog.close()
+        for _ in range(3):
+            yield
     for cls in (Preferences, Activity, Backups):
         dialog = cls(win, cls.__name__)
         while not dialog.box.get_first_child():
@@ -83,6 +114,7 @@ def check():
 
 
 if __name__ == "__main__":
+    sign_in_checks()
     with tempfile.TemporaryDirectory() as root:
         os.environ.update(XDG_DATA_HOME=root, XDG_CACHE_HOME=root + "/cache")
         source = Path(root) / "Harbor.eml"

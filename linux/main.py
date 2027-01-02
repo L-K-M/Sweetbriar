@@ -9,6 +9,7 @@ from ui import (Adw, Gio, GLib, Gtk, button, choose, column, confirm, icon,
                 key, line, menu_button, scroll, toolbar)
 import sb_ffi as sb
 from importer import Import
+from accounts import accounts, add_account
 from archive import Activity, Backups, Preferences
 from reader import read, render
 
@@ -155,6 +156,8 @@ class Window(Adw.ApplicationWindow):
         self.action("close", self.close, "<Control>w", "<Control>q")
         self.action("save-view", self.save_view)
         self.action("about", self.about)
+        self.action("accounts", lambda: accounts(self))
+        self.action("add-account", lambda: add_account(self))
         self.action("preferences", lambda: Preferences(self, "Preferences"), "<Control>comma")
         self.action("backups", lambda: Backups(self, "Backups"))
         self.action("activity", lambda: Activity(self, "Activity"), "<Control>period")
@@ -165,7 +168,8 @@ class Window(Adw.ApplicationWindow):
         self.sidebar = Gtk.ListBox(css_classes=["navigation-sidebar"])
         self.sidebar.connect("row-activated", lambda _, row: row.activate_mail())
         side, bar = toolbar("Sweetbriar", scroll(self.sidebar))
-        bar.pack_end(menu_button([("Import Mail…", "import"), ("Import Folder…", "folder"),
+        bar.pack_end(menu_button([("Add Account…", "add-account"), ("Accounts", "accounts"),
+                                  ("Import Mail…", "import"), ("Import Folder…", "folder"),
                                   ("Check for New Mail", "refresh"), ("Activity", "activity"),
                                   ("Backups", "backups"), ("Preferences", "preferences"),
                                   ("About Sweetbriar", "about")]))
@@ -303,7 +307,8 @@ class Window(Adw.ApplicationWindow):
             token = sb.CancelToken()
             accounts = await self.core.accounts(token)
             groups = [(a, (await self.core.mailboxes(token, a.account_id)).mailboxes) for a in accounts]
-            return groups, await self.core.saved_views(token), await self.core.settings(token)
+            return (groups, await self.core.saved_views(token), await self.core.settings(token),
+                    await self.core.appearance(token))
 
         self.run(load(), lambda data: self.rebuild(*data) if request == self.sidebar_request else None)
 
@@ -320,7 +325,7 @@ class Window(Adw.ApplicationWindow):
         self.sidebar.append(row)
         return row
 
-    def rebuild(self, groups, views, settings):
+    def rebuild(self, groups, views, settings, appearance):
         self.settings = {s.key: s.value for s in settings}
         self.sidebar.remove_all()
         self.mailboxes = []
@@ -333,7 +338,24 @@ class Window(Adw.ApplicationWindow):
                               lambda v=view: self.show_mail(v.name, sb.WindowSpec.VIEW(v.view_id)))
         first = None
         for account, boxes in groups:
-            heading = line(account.display_name, "heading", "dim-label", "caption")
+            heading = Gtk.Box(spacing=7, margin_start=6)
+            look = next((a for a in appearance.accounts if a.account_id == account.account_id), None)
+            if look:
+                from gi.repository import Gdk
+                badge = Adw.Avatar(size=24, text=look.symbol or look.monogram, show_initials=True)
+                if look.logo_png:
+                    try:
+                        badge.set_custom_image(Gdk.Texture.new_from_bytes(GLib.Bytes.new(look.logo_png)))
+                    except GLib.Error:
+                        self.toast("The account logo could not be displayed")
+                else:
+                    style = Gtk.CssProvider()
+                    colors = look.tokens.dark if Adw.StyleManager.get_default().get_dark() else look.tokens.light
+                    style.load_from_data(("avatar { background-color: " + colors.marker_srgb +
+                                          "; color: " + colors.marker_ink_srgb + "; }").encode())
+                    badge.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+                heading.append(badge)
+            heading.append(line(account.display_name, "heading", "caption"))
             heading.set_margin_top(14)
             self.sidebar.append(Gtk.ListBoxRow(child=heading, selectable=False, activatable=False))
             for box in boxes:
@@ -356,11 +378,14 @@ class Window(Adw.ApplicationWindow):
             self.more.set_visible(False)
             self.coverage.set_visible(False)
             self.save.set_sensitive(False)
-            start = button("Import Mail…", lambda: self.start_import(False))
+            actions = column(8)
+            start = button("Add Account…", lambda: add_account(self))
             start.add_css_class("suggested-action")
-            start.set_halign(Gtk.Align.CENTER)
+            actions.set_halign(Gtk.Align.CENTER)
+            actions.append(start)
+            actions.append(button("Import Mail…", lambda: self.start_import(False)))
             self.list_content.set_child(Adw.StatusPage(title="No Mail Yet", icon_name="mail-unread-symbolic",
-                                        description="Import an mbox or EML file to start your archive.", child=start))
+                                        description="Connect a mailbox or import mbox and EML files.", child=actions))
 
     def empty_reader(self):
         self.read_request += 1
@@ -535,7 +560,17 @@ class Window(Adw.ApplicationWindow):
 
 class App(Adw.Application):
     def __init__(self):
-        super().__init__(application_id="ch.lkmc.Sweetbriar")
+        super().__init__(application_id="ch.lkmc.Sweetbriar", flags=Gio.ApplicationFlags.HANDLES_OPEN)
+
+    def do_open(self, files, count, hint):
+        self.do_activate()
+        for file in files:
+            if file.has_uri_scheme("ch.lkmc.sweetbriar"):
+                pending = getattr(self.main, "graph_sign_in", None)
+                if pending:
+                    pending.redirect(file.get_uri())
+                else:
+                    self.main.toast("Start Microsoft sign-in from Accounts first")
 
     def do_activate(self):
         if not self.get_windows():

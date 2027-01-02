@@ -2,7 +2,8 @@
 Type=Application
 Name=Sweetbriar
 Comment=Local-first email with offline reading and search
-Exec=sweetbriar
+Exec=sweetbriar %u
+MimeType=x-scheme-handler/ch.lkmc.sweetbriar;
 Icon=ch.lkmc.Sweetbriar
 Terminal=false
 Categories=Network;Email;
