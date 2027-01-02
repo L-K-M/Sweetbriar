@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component type="desktop-application">
+  <id>ch.lkmc.Sweetbriar</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Unlicense OR 0BSD</project_license>
+  <developer id="ch.lkmc">
+    <name>Sweetbriar contributors</name>
+  </developer>
+  <name>Sweetbriar</name>
+  <summary>Local-first email with offline reading and search</summary>
+  <description>
+    <p>
+      Sweetbriar combines a native GTK desktop with a shared Rust core. It
+      imports mail for offline reading and search and connects to supported
+      accounts without loading remote content implicitly.
+    </p>
+    <ul>
+      <li>Read and search a local archive</li>
+      <li>Import mailbox files</li>
+      <li>Keep account credentials in Secret Service</li>
+    </ul>
+    <p>This is a pilot build. Keep independent backups of your mail.</p>
+  </description>
+  <launchable type="desktop-id">ch.lkmc.Sweetbriar.desktop</launchable>
+  <url type="homepage">https://github.com/L-K-M/Sweetbriar</url>
+  <url type="bugtracker">https://github.com/L-K-M/Sweetbriar/issues</url>
+  <content_rating type="oars-1.1"/>
+  <recommends>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </recommends>
+  <requires>
+    <display_length compare="ge">380</display_length>
+  </requires>
+</component>

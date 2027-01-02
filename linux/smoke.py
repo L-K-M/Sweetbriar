@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import sys
 
-from main import App, GLib, Gtk, Import
+from main import Activity, App, Backups, GLib, Gtk, Import, Preferences
 
 
 def steps(win, source):
@@ -40,6 +40,19 @@ def steps(win, source):
     win.clear_search()
     while not win.page or not win.page.rows:
         yield
+    for cls in (Preferences, Activity, Backups):
+        dialog = cls(win, cls.__name__)
+        while not dialog.box.get_first_child():
+            yield
+        if cls == Backups:
+            outcomes = []
+            dialog.perform(dialog.copy(), outcomes.append)
+            while not dialog.box.get_sensitive():
+                yield
+            assert outcomes[0].is_complete()
+        dialog.dialog.close()
+        for _ in range(4):
+            yield
     yield "done"
 
 

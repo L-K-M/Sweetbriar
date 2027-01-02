@@ -18,5 +18,6 @@ mkdir "$stage/new"
 cp "$target/release/libsb_ffi.so" "$stage/new/"
 cargo run --locked -p sb-bindgen -- generate --language python --out-dir "$stage/new" "$stage/new/libsb_ffi.so"
 cp linux/*.py "$stage/new/"
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$stage/new/Rust-Licenses.html"
 if [ -e "$out" ]; then mv -T "$out" "$stage/old"; fi
 mv -T "$stage/new" "$out"
