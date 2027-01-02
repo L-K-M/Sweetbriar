@@ -58,10 +58,13 @@ impl Endpoint {
     }
 
     async fn connect(&self) -> Result<SendRequest<Full<Bytes>>, Error> {
-        let config = ClientConfig::builder()
-            .with_platform_verifier()
-            .map_err(|_| Error::Network)?
-            .with_no_client_auth();
+        let config = ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .and_then(|builder| builder.with_platform_verifier())
+        .map_err(|_| Error::Network)?
+        .with_no_client_auth();
         let socket = TcpStream::connect((self.host, 443))
             .await
             .map_err(|_| Error::Network)?;

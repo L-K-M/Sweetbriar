@@ -1016,8 +1016,15 @@ pub(crate) fn expect_success(status: StatusCode, body: &[u8]) -> Result<(), Prot
 }
 
 fn tls_config(trust: &Trust) -> Result<Arc<ClientConfig>, ProtonError> {
+    let builder = ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| ProtonError::Unavailable {
+        message: format!("cannot configure TLS: {e}"),
+    })?;
     match trust {
-        Trust::Platform => ClientConfig::builder()
+        Trust::Platform => builder
             .with_platform_verifier()
             .map_err(|e| ProtonError::Unavailable {
                 message: format!("the platform TLS verifier is unavailable: {e}"),
@@ -1033,9 +1040,7 @@ fn tls_config(trust: &Trust) -> Result<Arc<ClientConfig>, ProtonError> {
                     })?;
             }
             Ok(Arc::new(
-                ClientConfig::builder()
-                    .with_root_certificates(store)
-                    .with_no_client_auth(),
+                builder.with_root_certificates(store).with_no_client_auth(),
             ))
         }
     }

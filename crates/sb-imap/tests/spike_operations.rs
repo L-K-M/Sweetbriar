@@ -274,11 +274,14 @@ fn pinned_client_stream(
     server: &str,
     pin: CertificateDer<'static>,
 ) -> io::Result<TlsIo<ClientConnection>> {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
     let verifier = CertPinVerifier {
         pin,
-        algs: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        algs: provider.signature_verification_algorithms,
     };
-    let config = ClientConfig::builder()
+    let config = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .map_err(io::Error::other)?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();

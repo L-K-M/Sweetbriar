@@ -34,10 +34,14 @@ pub fn server_config() -> Arc<ServerConfig> {
     let certs = vec![cert_der()];
     let key =
         PrivateKeyDer::from_pem_slice(KEY_PEM.as_bytes()).expect("the committed test key parses");
-    let config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .expect("the committed test identity configures TLS");
+    let config = ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("the test provider supports the default TLS versions")
+    .with_no_client_auth()
+    .with_single_cert(certs, key)
+    .expect("the committed test identity configures TLS");
     Arc::new(config)
 }
 
@@ -49,9 +53,13 @@ pub(crate) fn client_config() -> Arc<ClientConfig> {
     roots
         .add(cert_der())
         .expect("the committed test certificate is a trust anchor");
-    let config = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let config = ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("the test provider supports the default TLS versions")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     Arc::new(config)
 }
 

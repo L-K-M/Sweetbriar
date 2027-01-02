@@ -13,16 +13,15 @@ hyper = { version = "=1.12.0", default-features = false, features = ["client", "
 hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
 http-body-util = "=0.1.5"
 bytes = "=1.12.1"
-# The workspace's TLS crates (spec/01); 0.23.46 carries the
-# RUSTSEC-2026-0346..0349 fixes.
-rustls = { version = "=0.23.46", default-features = false, features = [
-    "ring",
+# Use the same AWS-LC provider for Rustls and Tokio (spec/01).
+rustls = { version = "=0.23.49", default-features = false, features = [
+    "aws_lc_rs",
     "std",
     "logging",
     "tls12",
 ] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = [
-    "ring",
+    "aws_lc_rs",
     "logging",
     "tls12",
 ] }
