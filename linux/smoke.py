@@ -7,6 +7,54 @@ import sys
 from main import Activity, App, Backups, GLib, Gtk, Import, Preferences
 from accounts import AccountsPanel, GraphSetup, ImapSetup, ProtonSetup
 from web import proton_url
+import compose
+import mailto
+
+
+def draft_checks(win, source):
+    uri = ("mailto:friend+trip@example.test?subject=Trip%0D%0Aplans&body=Ferry%0D%0A10"
+           "&from=other@example.test&attach=/etc/hosts#ignored")
+    assert mailto.fields(uri) == {"to": "friend+trip@example.test", "subject": "Tripplans",
+                                  "body": "Ferry\n10"}
+    win.open_mailto(uri)
+    while not compose._composers:
+        yield
+    draft = next(iter(compose._composers.values()))
+    while draft.locked:
+        yield
+    draft.format.set_selected(1)
+    draft.buffer.select_range(draft.buffer.get_start_iter(), draft.buffer.get_end_iter())
+    compose.editing.enclose(draft.buffer, "**")
+    assert draft.buffer.props.text == "**Ferry\n10**"
+    draft.buffer.undo()
+    assert draft.buffer.props.text == "Ferry\n10"
+    draft._save()
+    draft.subject.set_text("Trip <plans>")
+    draft._attach_path(str(source))
+    while draft.attaching:
+        yield
+    assert len(draft.attachments) == 1
+    draft.window.close()
+    while compose._composers:
+        yield
+    compose.compose(win, draft_id=draft.draft_id)
+    while not compose._composers:
+        yield
+    draft = next(iter(compose._composers.values()))
+    while draft.locked:
+        yield
+    assert draft.subject.get_text() == "Trip <plans>"
+    assert draft.to.get_text() == "friend+trip@example.test"
+    assert draft.buffer.props.text == "Ferry\n10"
+    assert draft.attachments[0]["filename"] == source.name
+    assert not draft._validate_send()
+    draft._discard_now(close=True)
+    while compose._composers:
+        yield
+    for panel in (compose.drafts(win), compose.out_box(win)):
+        for _ in range(3):
+            yield
+        panel.window.close()
 
 
 def sign_in_checks():
@@ -84,11 +132,18 @@ def steps(win, source):
         dialog.dialog.close()
         for _ in range(4):
             yield
+    yield from draft_checks(win, source)
     yield "done"
 
 
 def check():
+    def fail(*args):
+        # Python exceptions from GTK callbacks usually leave the main loop running.
+        sys.__excepthook__(*args)
+        app.quit()
+
     app = App()
+    sys.excepthook = fail
     app.register()
     app.activate()
     actions = steps(app.main, source)

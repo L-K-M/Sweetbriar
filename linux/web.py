@@ -140,6 +140,9 @@ def sender_view(parent, html, resources):
             if action.get_navigation_type() == wk.NavigationType.OTHER and uri == base:
                 return False
             if (action.is_user_gesture() and action.get_navigation_type() == wk.NavigationType.LINK_CLICKED
+                    and uri.lower().startswith("mailto:")):
+                parent.open_mailto(uri)
+            if (action.is_user_gesture() and action.get_navigation_type() == wk.NavigationType.LINK_CLICKED
                     and re.match(r"^https?://", uri, flags=re.I)):
                 confirm(parent, "Open Link in Browser?", uri, "Open",
                         lambda: Gtk.UriLauncher(uri=uri).launch(parent, None, None))
