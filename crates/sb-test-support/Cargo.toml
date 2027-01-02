@@ -23,10 +23,9 @@ imap-codec = "=2.0.0-alpha.10"
 # alloc-gated combinators nothing else enables; this pin supplies
 # the missing `alloc` feature by unification.
 nom = { version = "=7.1.3", features = ["alloc"] }
-# STARTTLS on the fake server: the workspace's TLS crate (spec/01),
-# at 0.23.46 — 0.23.45 carries RUSTSEC-2026-0346..0349.
+# STARTTLS on the fake server uses the same TLS provider as the app (spec/01).
 rustls = { version = "=0.23.49", default-features = false, features = [
-    "ring",
+    "aws_lc_rs",
     "std",
     "logging",
     "tls12",
@@ -69,7 +68,7 @@ tokio = { version = "=1.54.1", default-features = false, features = [
     "macros",
 ] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = [
-    "ring",
+    "aws_lc_rs",
     "logging",
     "tls12",
 ] }

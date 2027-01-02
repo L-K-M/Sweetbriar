@@ -263,13 +263,20 @@ pub(crate) fn observing_client_config() -> (Arc<ClientConfig>, Arc<Mutex<Option<
     client_config(Trust::Observe)
 }
 
+fn client_builder() -> rustls::ConfigBuilder<ClientConfig, rustls::WantsVerifier> {
+    ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("the pinned AWS-LC provider supports the default TLS versions")
+}
+
 fn client_config(trust: Trust) -> (Arc<ClientConfig>, Arc<Mutex<Option<CertificatePin>>>) {
     let presented = Arc::new(Mutex::new(None));
+    let builder = client_builder();
     if let Trust::Platform = trust {
         // The platform verifier checks the chain against the system
         // trust store and the name against the certificate.
         use rustls_platform_verifier::BuilderVerifierExt;
-        let config = ClientConfig::builder()
+        let config = builder
             .with_platform_verifier()
             .map(|builder| builder.with_no_client_auth());
         return match config {
@@ -284,10 +291,10 @@ fn client_config(trust: Trust) -> (Arc<ClientConfig>, Arc<Mutex<Option<Certifica
     }
     let verifier = CertPinVerifier {
         trust,
-        algs: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        algs: builder.crypto_provider().signature_verification_algorithms,
         presented: Arc::clone(&presented),
     };
-    let config = ClientConfig::builder()
+    let config = builder
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
@@ -304,12 +311,13 @@ pub(crate) fn platform_client_config() -> Arc<ClientConfig> {
 /// verifier cannot be built: the handshake then fails and nothing is
 /// ever trusted by accident.
 fn fail_closed_config() -> ClientConfig {
+    let builder = client_builder();
     let verifier = CertPinVerifier {
         trust: Trust::Observe,
-        algs: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        algs: builder.crypto_provider().signature_verification_algorithms,
         presented: Arc::new(Mutex::new(None)),
     };
-    ClientConfig::builder()
+    builder
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth()
@@ -357,7 +365,9 @@ mod tests {
         let cert = sb_test_support::cert_der();
         let mut verifier = CertPinVerifier {
             trust: Trust::Pinned(CertificatePin::of_der(cert.as_ref())),
-            algs: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            algs: client_builder()
+                .crypto_provider()
+                .signature_verification_algorithms,
             presented: Arc::new(Mutex::new(None)),
         };
         let name = ServerName::try_from("127.0.0.1").unwrap();
@@ -385,7 +395,9 @@ mod tests {
         let cert = sb_test_support::cert_der();
         let verifier = CertPinVerifier {
             trust: Trust::Observe,
-            algs: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            algs: client_builder()
+                .crypto_provider()
+                .signature_verification_algorithms,
             presented: Arc::new(Mutex::new(None)),
         };
         let name = ServerName::try_from("127.0.0.1").unwrap();
@@ -475,7 +487,9 @@ mod tests {
         let cert = sb_test_support::cert_der();
         let verifier = CertPinVerifier {
             trust: Trust::Pinned(CertificatePin::of_der(cert.as_ref())),
-            algs: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            algs: client_builder()
+                .crypto_provider()
+                .signature_verification_algorithms,
             presented: Arc::new(Mutex::new(None)),
         };
         let result = verifier.verify_server_cert(

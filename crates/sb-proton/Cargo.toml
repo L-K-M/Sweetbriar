@@ -25,16 +25,15 @@ bytes = "=1.12.1"
 # hyper-util's legacy connector is expressed as a tower Service; the trait
 # crate is already in the graph through hyper-util.
 tower-service = "=0.3.3"
-# The workspace's TLS crates (spec/01); 0.23.46 carries the
-# RUSTSEC-2026-0346..0349 fixes.
+# Use the same AWS-LC provider for Rustls and Tokio (spec/01).
 rustls = { version = "=0.23.49", default-features = false, features = [
-    "ring",
+    "aws_lc_rs",
     "std",
     "logging",
     "tls12",
 ] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = [
-    "ring",
+    "aws_lc_rs",
     "logging",
     "tls12",
 ] }

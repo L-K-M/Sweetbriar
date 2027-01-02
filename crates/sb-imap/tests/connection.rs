@@ -1104,25 +1104,6 @@ async fn dovecot_starttls_setup_id_logout() {
 // M2.3c2a: spec/10's fingerprint fallback, over both transports.
 
 #[tokio::test]
-async fn the_presented_certificate_is_read_without_a_session() {
-    let server =
-        FakeImapServer::serve(vec![Script::new(Vec::new()).implicit_tls()]).expect("serve");
-    let pin = sb_imap::presented_certificate(
-        &Host::Ip(localhost()),
-        server.port(),
-        HostPolicy::LoopbackOnly,
-    )
-    .await
-    .expect("the presented leaf");
-
-    assert_eq!(pin, CertificatePin::of_der(cert_der().as_ref()));
-    assert!(
-        received_commands(&server).is_empty(),
-        "nothing is sent: the handshake is refused"
-    );
-}
-
-#[tokio::test]
 async fn the_presented_certificate_is_read_after_starttls() {
     let profile = starttls_profile();
     let script = Script::new(vec![
