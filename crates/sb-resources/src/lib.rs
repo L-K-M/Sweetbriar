@@ -335,7 +335,7 @@ impl SecretStore for UnavailableSecrets {
 }
 
 /// The platform's protected secret store (spec/10), or
-/// [`UnavailableSecrets`] where it cannot be built (Linux today).
+/// [`UnavailableSecrets`] where it cannot be built.
 fn platform_secrets() -> Arc<dyn SecretStore> {
     match PlatformSecrets::new() {
         Ok(store) => Arc::new(store),

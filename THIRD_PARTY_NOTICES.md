@@ -3776,7 +3776,7 @@ SOFTWARE.
 
 Used by:
 - `apple-native-keyring-store 1.0.2` — <https://github.com/open-source-cooperative/apple-native-keyring-store.git>
-- `keyring-core 1.0.0` — <https://github.com/open-source-cooperative/keyring-core.git>
+- `keyring-core 1.1.1` — <https://github.com/open-source-cooperative/keyring-core.git>
 
 ```text
 Copyright (c) 2016 keyring Developers
@@ -6629,7 +6629,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 Used by:
 - `rand 0.10.3` — <https://github.com/rust-random/rand>
-- `rand 0.8.6` — <https://github.com/rust-random/rand>
+- `rand 0.8.8` — <https://github.com/rust-random/rand>
 - `rand_chacha 0.3.1` — <https://github.com/rust-random/rand>
 - `rand_core 0.6.4` — <https://github.com/rust-random/rand>
 - `rand_xorshift 0.5.0` — <https://github.com/rust-random/rngs>

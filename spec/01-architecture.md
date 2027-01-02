@@ -38,7 +38,7 @@ apps/
     SweetbriarBridge/      Swift adapter over the generated bindings (L1)
     SweetbriarCore/        local Swift package: binaryTarget(XCFramework) + generated Swift (committed)
     Tests/                 Swift Testing unit tests, XCUITest smoke tests
-  linux/                   later: GTK4/libadwaita app (L0) using sb-service directly via sb-cli-style client
+linux/                     GTK4/libadwaita app (L0) using sb-ffi via UniFFI Python (spec/linux)
 fixtures/                  test corpora (11)
 spec/  plan/  research/    this documentation
 AGENTS.md                  how agents build, test and what runs only in macOS CI
@@ -256,7 +256,7 @@ is committed, and updates are their own PRs.
 | Async | `tokio` | 1.54.1 | Maintenance update, including the RUSTSEC-2026-0386 fix; existing feature sets unchanged |
 | FFI | `uniffi` | 0.33.0 | Proc-macro exports, no UDL. No async foreign callback traits (07) |
 | Template config maintenance | `askama_derive` backport, maintained `toml` | 0.16.1, 1.1.8 | RUSTSEC-2026-0374: reviewed immutable fork revision in Cargo replaces basic-toml without changing UniFFI/runtime APIs; see plan/maintenance/2026-10-basic-toml |
-| Secrets | `keyring-core` + `apple-native-keyring-store` (`protected`) + `zbus-secret-service-keyring-store` | 1.0.0 / 1.0.2 / 1.0.1 | Data-protection keychain on macOS (10); needs a signed app bundle to qualify (plan) |
+| Secrets | `keyring-core` + `apple-native-keyring-store` (`protected`) | 1.1.1 / 1.0.2 | Data-protection keychain on macOS (10) requires a signed app bundle for qualification. Linux uses the desktop libsecret library (linux.md) |
 | Secrets in memory | `secrecy` | 0.10.3 | |
 | Testing | `proptest`, `insta` | 1.12.0, 1.49.0 | |
 | Layering check | `serde`, `serde_json`, `toml` (in xtask); rustdoc JSON on `nightly-2026-10-10` | pin at use | No `syn`: the checker reads toolchain output, not source |
@@ -284,7 +284,7 @@ is committed, and updates are their own PRs.
   notices plus a pointer to the source; a modified MPL file must be
   published.
 - **LGPL** is allowed only for dynamically linked Linux platform
-  libraries (GTK, *later*).
+  libraries (GTK and libsecret).
 - **Never linked:** GPL or AGPL in any form. Sweetbriar doesn't use
   Proton Bridge (GPLv3) and never copies its code; its source is read
   for protocol facts only (04-sync-proton).
