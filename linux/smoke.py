@@ -110,6 +110,8 @@ def draft_checks(win, source):
 
 
 def settings_checks():
+    from account_setup import provider
+    assert provider("user@aol.com")[0] == "imap.aol.com"
     data = b'''user_pref("mail.accountmanager.accounts", "account1");
     user_pref("mail.account.account1.server", "server1");
     user_pref("mail.server.server1.type", "imap");

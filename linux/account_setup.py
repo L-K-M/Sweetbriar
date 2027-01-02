@@ -25,7 +25,7 @@ PROVIDERS = {
     "yahoo.com": ("imap.mail.yahoo.com", "Yahoo needs an app password. Create one in your Yahoo account security settings.", True),
     "ymail.com": ("imap.mail.yahoo.com", "Yahoo needs an app password. Create one in your Yahoo account security settings.", True),
     "rocketmail.com": ("imap.mail.yahoo.com", "Yahoo needs an app password. Create one in your Yahoo account security settings.", True),
-    "aol.com": ("export.imap.aol.com", "AOL needs an app password. Create one in your AOL account security settings.", True),
+    "aol.com": ("imap.aol.com", "AOL needs an app password. Create one in your AOL account security settings.", True),
     "fastmail.com": ("imap.fastmail.com", "Fastmail needs an app password. Create one in your Fastmail settings.", False),
     "fastmail.fm": ("imap.fastmail.com", "Fastmail needs an app password. Create one in your Fastmail settings.", False),
     "gmx.net": ("imap.gmx.net", "Turn on IMAP access in GMX's email settings first.", False),
