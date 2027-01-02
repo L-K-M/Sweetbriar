@@ -12,6 +12,7 @@ import compose
 import commands
 import desktop
 import delivery
+import edit_files
 import mailto
 from importer import Import
 from accounts import accounts, add_account
@@ -164,6 +165,10 @@ class Window(Adw.ApplicationWindow):
 
     def ready(self, core):
         self.core = core
+        try:
+            edit_files.sweep()
+        except OSError:
+            self.toast("Could not check for temporary drafts left by an external editor")
         Gtk.StyleContext.add_provider_for_display(self.get_display(), self.badge_style,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.mode_signal = Adw.StyleManager.get_default().connect("notify::dark", lambda *_: self.refresh())

@@ -4,13 +4,13 @@ import os
 from pathlib import Path
 import re
 import stat
-import tempfile
 import time
 import uuid
 
 from gi.repository import Adw, Gio, GLib, Gtk
 
 import sb_ffi as sb
+import edit_files
 from ui import button, choose, confirm, icon
 
 
@@ -263,30 +263,36 @@ class ExternalEdit:
         self.timer = 0
         self.closing = False
         self.started = None
-        runtime = GLib.get_user_runtime_dir()
-        self.directory = tempfile.TemporaryDirectory(prefix="sweetbriar-edit-", dir=runtime if os.path.isdir(runtime) else None)
         suffix = ".md" if composer.format.get_selected() else ".txt"
-        self.path = Path(self.directory.name) / ("Message" + suffix)
-        with self.path.open("x", encoding="utf-8") as output:
-            self.path.chmod(0o600)
-            output.write(composer._body_text())
-        folder = Gio.File.new_for_path(self.directory.name)
-        self.monitor = folder.monitor_directory(Gio.FileMonitorFlags.NONE, None)
-        self.monitor.connect("changed", lambda *_: self.schedule())
-        self.launcher = Gtk.FileLauncher(file=Gio.File.new_for_path(str(self.path)), writable=True)
+        self.directory = edit_files.WorkingCopy(composer._body_text(), suffix)
+        self.path = self.directory.path
+        try:
+            folder = Gio.File.new_for_path(str(self.directory.folder))
+            self.monitor = folder.monitor_directory(Gio.FileMonitorFlags.NONE, None)
+            self.monitor.connect("changed", lambda *_: self.schedule())
+            self.launcher = Gtk.FileLauncher(file=Gio.File.new_for_path(str(self.path)), writable=True)
+        except Exception:
+            self.directory.cleanup()
+            raise
+        self.ended = False
 
     def launch(self):
         def launched(launcher, result):
             try:
                 launcher.launch_finish(result)
-            except GLib.Error:
+            except GLib.Error as error:
+                if self.ended:
+                    return
                 self.end()
-                self.composer._status("Could not open an external editor.")
+                if not error.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                    self.composer._status("Could not open an external editor.")
         self.launcher.launch(self.composer.window, None, launched)
 
     def schedule(self, finish=False, close=False):
+        if self.ended:
+            return
         self.closing |= close
-        if finish and self.started is None:
+        if (finish or close) and self.started is None:
             self.started = time.monotonic()
         if self.timer:
             GLib.source_remove(self.timer)
@@ -302,7 +308,7 @@ class ExternalEdit:
             data = stream.read(limit + 1)
         if len(data) > limit or b"\0" in data:
             raise ValueError()
-        return data.decode()
+        return data.decode("utf-8-sig")
 
     def sync(self):
         self.timer = 0
@@ -310,6 +316,9 @@ class ExternalEdit:
         try:
             text = self.read()
         except (OSError, ValueError):
+            if self.started and time.monotonic() - self.started < 2:
+                self.schedule()
+                return False
             c._status("Save a valid UTF-8 file up to 16 MiB, then try again.")
             self.started = None
             if self.closing:
@@ -330,10 +339,16 @@ class ExternalEdit:
         return False
 
     def end(self):
+        if self.ended:
+            return
+        self.ended = True
         self.monitor.cancel()
         if self.timer:
             GLib.source_remove(self.timer)
             self.timer = 0
-        self.directory.cleanup()
+        try:
+            self.directory.cleanup()
+        except OSError:
+            self.composer.shell.toast("A temporary draft remains. Sweetbriar will retry cleanup next launch.")
         self.composer.external = None
         self.composer.external_state()

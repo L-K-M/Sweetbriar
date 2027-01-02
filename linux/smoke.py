@@ -12,6 +12,7 @@ import mailto
 import commands
 import desktop
 import delivery
+import edit_files
 import time
 from types import SimpleNamespace
 import account_import
@@ -19,6 +20,23 @@ import plistlib
 import reading
 import reader
 import sb_ffi as sb
+
+
+def private_copy_check():
+    with tempfile.TemporaryDirectory() as parent:
+        root = Path(parent)
+        outside = root / "keep"
+        outside.mkdir()
+        (root / "draft-link").symlink_to(outside)
+        live = edit_files.WorkingCopy("Private", ".txt", root)
+        assert live.path.stat().st_mode & 0o777 == 0o600
+        old = root / "draft-abandoned"
+        old.mkdir(mode=0o700)
+        (old / "Message.md").write_text("Old draft")
+        edit_files.sweep(root)
+        assert live.path.exists() and not old.exists() and outside.exists()
+        live.cleanup()
+        assert not live.path.exists()
 
 
 def desktop_checks(win):
@@ -82,7 +100,7 @@ def draft_checks(win, source):
     assert not compose.editing.mentions_file("> attached\n-- \nci-joint", None)
     draft.external_edit(launch=False)
     assert draft.external and not draft.body.get_editable()
-    draft.external.path.write_text("Ferry\n12")
+    draft.external.path.write_text("\ufeffFerry\n12")
     draft.external.schedule(finish=True)
     while draft.external:
         yield
@@ -381,6 +399,7 @@ def check():
 
 
 if __name__ == "__main__":
+    private_copy_check()
     settings_checks()
     uncertain_send()
     sign_in_checks()
