@@ -24,3 +24,9 @@ controls and installed package checks on both architectures. Account setup
 and isolated web views (about 1,300) need failed setup and synthetic
 provider checks. Composition (about 1,100) needs draft round trips and
 send safeguards. Record untested paths separately.
+
+The desktop integration pass (about 1,100 lines) covers the remaining
+reader actions, detached windows, keyboard navigation, multiple selection,
+settings import and installed package checks. Exercise Trash and Undo,
+a reply from imported mail, opening a separate reader and restoring an
+isolated backup. Check the packaged launcher and desktop URI handling.

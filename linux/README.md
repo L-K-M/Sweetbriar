@@ -44,3 +44,39 @@ and Flatpak builds. Use Preferences to set the mark-read delay, notification
 previews and Undo Send duration. Check Activity for pending changes, recovery
 and search indexing. Backups can write to a folder you choose. Keep a separate
 copy of your archive before testing restore.
+
+## Using the desktop
+
+- Use Ctrl+K to search mailboxes and commands, Ctrl+? to see shortcuts,
+  Ctrl+O for a separate reader and Ctrl+Shift+M to file messages.
+- Use the mailbox menu to select several messages. Drag a selection to
+  a folder or label, or use the filing command. The local archive
+  supports Trash and Undo. The core only changes read and star flags on
+  Proton and IMAP accounts.
+- Add accounts from the main menu. Import Account Settings accepts a
+  Thunderbird prefs.js or a MailMaven accounts plist you select. Review
+  each server before entering credentials. Linux cannot query Apple Mail
+  through macOS Automation.
+- Install WebKitGTK 6 for Proton human verification and Sender Layout
+  (`gir1.2-webkit-6.0` on Debian or `webkitgtk6.0` on Fedora). The
+  reader starts with plain text. The message menu also offers Reading
+  View, message source and a way to save the original.
+- Ctrl+N creates a local draft. Ctrl+D opens drafts. Choose a sending
+  identity for Proton or Microsoft 365. Review every recipient, including
+  any Cc or Bcc supplied by a mail link. The Out Box lists pending sends,
+  delivery issues and history. Keep the app running for scheduled mail.
+- In Markdown mode use Ctrl+B for bold, Ctrl+I for italic, Ctrl+K for
+  links and Ctrl+Shift+V to convert a rich clipboard selection to Markdown.
+  Insert Image or paste an image to add an inline attachment. Pasted images
+  are encoded as PNG. To work in another app, choose Edit in External
+  Editor, save the document, then select Done in Sweetbriar. The editor
+  receives a temporary cleartext copy of the body. Use an editor you trust.
+
+## Qualification limits
+
+This is a pilot. The isolated session test uses generated mail. It checks
+import, search, reader windows, drafts and attachments, filing and Undo,
+account input checks, backup and restore. It does not qualify real provider
+sign-in, CAPTCHA, live delivery, notifications, assistive technology or
+large-archive latency. Use test accounts for those checks. Do not run
+smoke.py in the session of a running Sweetbriar instance.

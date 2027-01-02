@@ -5,6 +5,7 @@ from pathlib import Path
 from gi.repository import Adw, Gio, Gtk, Pango
 
 import sb_ffi as sb
+import reading
 from ui import button, choose, column, icon, key, scroll
 
 
@@ -76,6 +77,8 @@ def render(win, message, text, attachments, warnings):
     for name, items in (("To", headers.to), ("Cc", headers.cc)):
         if items:
             box.append(paragraph(f"{name}   {addresses(items)}", "dim-label"))
+    box.append(paragraph(" · ".join(filter(None, (message.account_display_name, reading.date_text(headers.date)))),
+                         "dim-label", "caption"))
     if message.note:
         box.append(paragraph(message.note, "accent"))
     if message.tags:
@@ -87,7 +90,14 @@ def render(win, message, text, attachments, warnings):
         choose(win, "Save Attachment" if part else "Save Original Message", copy,
                save_name=Path(part["display_name"]).name if part else "Message.eml")
 
-    actions = Gtk.Box(spacing=6)
+    actions = Gtk.Box(spacing=3, css_classes=["toolbar"])
+    from compose import compose
+    for mode, name, symbol in (("reply", "Reply", "mail-reply-sender-symbolic"),
+                               ("reply_all", "Reply All", "mail-reply-all-symbolic"),
+                               ("forward", "Forward", "mail-forward-symbolic")):
+        actions.append(icon(symbol, name, lambda action=mode: compose(getattr(win, "shell", win), message=message, mode=action,
+                                                                    occurrence=win.selected.occurrence_id)))
+    actions.append(Gtk.Box(hexpand=True))
     selection = sb.MessageSelection.OCCURRENCE_IDS([win.selected.occurrence_id])
 
     def changed(undo):
@@ -105,13 +115,15 @@ def render(win, message, text, attachments, warnings):
             win.read_request += 1
         win.run(win.core.set_flags(sb.CancelToken(), key(), selection, [name] if add else [],
                                    [] if add else [name]), changed)
-    star, unread = win.selected.flagged, win.selected.unread
-    actions.append(icon("starred-symbolic" if star else "non-starred-symbolic",
-                        "Remove Star" if star else "Star", lambda: flag("\\Flagged", not win.selected.flagged)))
-    actions.append(icon("mail-read-symbolic" if unread else "mail-unread-symbolic",
-                        "Mark Read" if unread else "Mark Unread", lambda: flag("\\Seen", win.selected.unread)))
-    actions.append(icon("document-save-symbolic", "Save Original Message", save))
-    actions.append(icon("folder-symbolic", "Organize Message", lambda: organize(win, message, selection, changed)))
+    if message.account_id in win.flag_accounts:
+        star, unread = win.selected.flagged, win.selected.unread
+        actions.append(icon("starred-symbolic" if star else "non-starred-symbolic",
+                            "Remove Star" if star else "Star", lambda: flag("\\Flagged", not win.selected.flagged)))
+        actions.append(icon("mail-read-symbolic" if unread else "mail-unread-symbolic",
+                            "Mark Read" if unread else "Mark Unread", lambda: flag("\\Seen", win.selected.unread)))
+    options = [("Organize Message…", lambda: organize(win, message, selection, changed))]
+    if hasattr(win, "open_message"):
+        options.append(("Open in New Window", win.open_message))
     if text is not None:
         def show_layout(result):
             if not win.selected or win.selected.message_id != mid:
@@ -124,16 +136,18 @@ def render(win, message, text, attachments, warnings):
                 sender_view(win, *result)
             except (ImportError, ValueError):
                 win.toast("Install WebKitGTK 6 to view the sender’s layout")
-        actions.append(icon("view-paged-symbolic", "Show Sender Layout",
-                            lambda: win.run(layout(win.core, mid), show_layout)))
+        def current(callback):
+            return lambda data: callback(win, data) if win.selected and win.selected.message_id == mid else None
+        options.extend([
+            ("Reading View", lambda: win.run(win.core.reading_document(sb.CancelToken(), mid),
+                                             current(reading.formatted))),
+            ("Sender Layout", lambda: win.run(layout(win.core, mid), show_layout)),
+            ("Find in Message…", lambda: find.set_search_mode(True)),
+            ("View Message Source", lambda: win.run(reading.source(win.core, mid), current(reading.show_source))),
+            ("Save Original Message…", save),
+        ])
+    actions.append(reading.more(options))
     box.append(actions)
-    from compose import compose
-    replies = Gtk.Box(spacing=6)
-    for mode, name, symbol in (("reply", "Reply", "mail-reply-sender-symbolic"),
-                               ("reply_all", "Reply All", "mail-reply-all-symbolic"),
-                               ("forward", "Forward", "mail-forward-symbolic")):
-        replies.append(icon(symbol, name, lambda action=mode: compose(win, message=message, mode=action)))
-    box.append(replies)
     box.append(Gtk.Separator())
     for warning in dict.fromkeys(warnings):
         box.append(paragraph(warning, "dim-label", "caption"))
@@ -143,9 +157,14 @@ def render(win, message, text, attachments, warnings):
         body = Gtk.TextView(editable=False, cursor_visible=True, wrap_mode=Gtk.WrapMode.WORD_CHAR,
                             pixels_below_lines=3, css_classes=["view"])
         body.get_buffer().set_text(text.replace("\0", "�"))
+        find = reading.find_in(body)
+        box.append(find)
         box.append(body)
     for part in attachments:
-        box.append(button(part["display_name"], lambda p=part: save(p)))
+        item = button(part["display_name"], lambda p=part: save(p))
+        item.get_child().set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        item.set_tooltip_text(part["display_name"])
+        box.append(item)
     win.reader.set_child(scroll(Adw.Clamp(child=box, maximum_size=760)))
 
 
@@ -203,3 +222,53 @@ def organize(win, message, selection, changed):
     box.append(button("Move to Trash", lambda: update(
         core.delete_to_trash(sb.CancelToken(), key(), selection), True)))
     dialog.present(win)
+
+
+class MessageWindow(Adw.ApplicationWindow):
+    def __init__(self, shell, item):
+        super().__init__(application=shell.get_application(), title=item.subject or "No Subject",
+                         default_width=700, default_height=710)
+        from ui import toolbar
+        self.shell = shell
+        self.core = shell.core
+        self.mailboxes = shell.mailboxes
+        self.settings = shell.settings
+        self.flag_accounts = shell.flag_accounts
+        self.run = shell.run
+        self.refresh = shell.refresh
+        self.read_request = 0
+        self.reader = Adw.Bin()
+        self.overlay = Adw.ToastOverlay()
+        self.overlay.set_child(toolbar(self.get_title(), self.reader)[0])
+        self.set_content(self.overlay)
+        self.connect("close-request", self.closing)
+        self.select(item)
+
+    def closing(self, *_):
+        self.read_request += 1
+        if self.selected:
+            self.shell.detached.pop(self.selected.occurrence_id, None)
+        self.selected = None
+        return False
+
+    def select(self, item, mark=True):
+        self.selected = item
+        self.read_request += 1
+        request = self.read_request
+        def display(result):
+            if request == self.read_request:
+                render(self, *result)
+        self.run(read(self.core, item.message_id), display)
+
+    def toast(self, text):
+        self.overlay.add_toast(Adw.Toast(title=text, use_markup=False))
+
+    def empty_reader(self):
+        self.close()
+
+    def show_mail(self, *args):
+        self.shell.present()
+        self.shell.show_mail(*args)
+
+    def open_mailto(self, uri):
+        self.shell.open_mailto(uri)
